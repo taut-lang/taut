@@ -18,6 +18,14 @@ use std::io::{BufWriter, Write};
 use std::sync::atomic::Ordering;
 use taut_syntax::{Item, Program};
 
+static CACHE_SERIALIZATION_ERRORS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Number of cache serialization errors encountered in this process (MUST always be 0).
+pub fn cache_serialization_error_count() -> usize {
+    CACHE_SERIALIZATION_ERRORS.load(Ordering::Relaxed)
+}
+
 fn canonical_file_path_for_cache(path: &str) -> String {
     crate::pkg_meta::canonical_meta_file_key(path)
 }
@@ -349,20 +357,21 @@ fn load_fn_delta_cached_with_opts_and_target(
         let dir = fn_cache_dir();
         let shard = dir.join(format!("fn_{}", FN_VERIFY_CACHE_VERSION));
         let bin_path = shard.join(format!("{}.bin", key));
-        let decoded_user = if let Ok(bytes) = std::fs::read(&bin_path) {
-            crate::bin_codec::from_slice::<ItemCheckDelta>(&bytes)
-                .ok()
-                .map(|d| (d, bin_path))
+        let decoded_user = if let Ok(bytes) = taut_syntax::cache::read_cached_with_lazy_touch(
+            &bin_path,
+            taut_syntax::cache::FN_LRU_TOUCH_INTERVAL,
+        ) {
+            crate::bin_codec::from_slice::<ItemCheckDelta>(&bytes).ok()
         } else {
             let json_path = shard.join(format!("{}.json", key));
-            std::fs::read(&json_path).ok().and_then(|bytes| {
-                serde_json::from_slice::<ItemCheckDelta>(&bytes)
-                    .ok()
-                    .map(|d| (d, json_path))
-            })
+            taut_syntax::cache::read_cached_with_lazy_touch(
+                &json_path,
+                taut_syntax::cache::FN_LRU_TOUCH_INTERVAL,
+            )
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ItemCheckDelta>(&bytes).ok())
         };
-        if let Some((delta, entry_path)) = decoded_user {
-            taut_syntax::cache::touch_if_stale(&entry_path);
+        if let Some(delta) = decoded_user {
             if retain_mem_cache {
                 if let Ok(mut guard) = fn_mem_cache().lock() {
                     if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
@@ -447,9 +456,19 @@ pub(crate) fn store_fn_delta_cached_with_opts(
                 std::fs::File::create(&tmp)
             })
         };
-        if let Ok(encoded) = crate::bin_codec::to_vec(delta)
-            && let Ok(f) = open_tmp()
-        {
+        let encoded = match crate::bin_codec::to_vec(delta) {
+            Ok(b) => b,
+            Err(err) => {
+                CACHE_SERIALIZATION_ERRORS.fetch_add(1, Ordering::Relaxed);
+                debug_assert!(
+                    false,
+                    "taut-verify fn cache serialization failed for `{}`: {}",
+                    key, err
+                );
+                return;
+            }
+        };
+        if let Ok(f) = open_tmp() {
             let mut bw = BufWriter::new(f);
             let ok = bw.write_all(&encoded).is_ok() && bw.flush().is_ok();
             drop(bw);
@@ -509,6 +528,49 @@ fn trim_shard_dir(shard_dir: &std::path::Path, max_entries: usize) {
     }
 }
 
+fn write_sharded_bin<T: Serialize>(
+    cache_dir: &std::path::Path,
+    prefix: &str,
+    dir_name: &str,
+    hash: &str,
+    value: &T,
+) {
+    let encoded = match crate::bin_codec::to_vec(value) {
+        Ok(b) => b,
+        Err(err) => {
+            CACHE_SERIALIZATION_ERRORS.fetch_add(1, Ordering::Relaxed);
+            debug_assert!(
+                false,
+                "taut-verify binary cache serialization failed for `{}/{}`: {}",
+                dir_name, hash, err
+            );
+            eprintln!(
+                "warning: taut-verify binary cache serialization failed for `{}/{}`: {}",
+                dir_name, hash, err
+            );
+            return;
+        }
+    };
+    let shard_dir = cache_dir.join(dir_name);
+    if std::fs::create_dir_all(&shard_dir).is_err() {
+        return;
+    }
+    let target = shard_dir.join(format!("{}.bin", hash));
+    let tmp = shard_dir.join(format!("{}.{}.tmp", hash, std::process::id()));
+    if let Ok(file) = std::fs::File::create(&tmp) {
+        let mut bw = BufWriter::new(file);
+        let ok = bw.write_all(&encoded).is_ok() && bw.flush().is_ok();
+        drop(bw);
+        if ok {
+            let _ = std::fs::rename(&tmp, &target);
+            prune_stale_cache_versions(cache_dir, prefix, dir_name);
+            trim_shard_dir(&shard_dir, MAX_SHARDED_CACHE_ENTRIES);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 fn write_sharded_json<T: Serialize>(
     cache_dir: &std::path::Path,
     prefix: &str,
@@ -516,6 +578,22 @@ fn write_sharded_json<T: Serialize>(
     hash: &str,
     value: &T,
 ) {
+    let encoded = match serde_json::to_vec(value) {
+        Ok(b) => b,
+        Err(err) => {
+            CACHE_SERIALIZATION_ERRORS.fetch_add(1, Ordering::Relaxed);
+            debug_assert!(
+                false,
+                "taut-verify JSON cache serialization failed for `{}/{}`: {}",
+                dir_name, hash, err
+            );
+            eprintln!(
+                "warning: taut-verify JSON cache serialization failed for `{}/{}`: {}",
+                dir_name, hash, err
+            );
+            return;
+        }
+    };
     let shard_dir = cache_dir.join(dir_name);
     if std::fs::create_dir_all(&shard_dir).is_err() {
         return;
@@ -524,7 +602,7 @@ fn write_sharded_json<T: Serialize>(
     let tmp = shard_dir.join(format!("{}.{}.tmp", hash, std::process::id()));
     if let Ok(file) = std::fs::File::create(&tmp) {
         let mut bw = BufWriter::new(file);
-        let ok = serde_json::to_writer(&mut bw, value).is_ok() && bw.flush().is_ok();
+        let ok = bw.write_all(&encoded).is_ok() && bw.flush().is_ok();
         drop(bw);
         if ok {
             let _ = std::fs::rename(&tmp, &target);
@@ -800,12 +878,24 @@ pub fn check_program_cached_on_disk_with_warn_opts(
     let summary_dir = cli_summary_dir_name();
 
     if summary_only {
-        let summary_path = cache_dir
+        let summary_bin = cache_dir
+            .join(&summary_dir)
+            .join(format!("{}.bin", entry_key));
+        if let Ok(bytes) = std::fs::read(&summary_bin) {
+            if let Ok(summary_rec) = crate::bin_codec::from_slice::<CliVerifySummaryDisk>(&bytes) {
+                taut_syntax::cache::touch_if_stale(&summary_bin);
+                return (
+                    apply_w0451_filter(summary_rec.into_report(), warn_redundant_checks),
+                    true,
+                );
+            }
+        }
+        let summary_json = cache_dir
             .join(&summary_dir)
             .join(format!("{}.json", entry_key));
-        if let Ok(bytes) = std::fs::read(&summary_path) {
+        if let Ok(bytes) = std::fs::read(&summary_json) {
             if let Ok(summary_rec) = serde_json::from_slice::<CliVerifySummaryDisk>(&bytes) {
-                taut_syntax::cache::touch_if_stale(&summary_path);
+                taut_syntax::cache::touch_if_stale(&summary_json);
                 return (
                     apply_w0451_filter(summary_rec.into_report(), warn_redundant_checks),
                     true,
@@ -814,25 +904,35 @@ pub fn check_program_cached_on_disk_with_warn_opts(
         }
     }
 
-    let full_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(bytes) = std::fs::read(&full_path) {
-        let full_opt = serde_json::from_slice::<CachedCheckReportDisk>(&bytes)
-            .map(CachedCheckReportDisk::into_report)
-            .or_else(|_| serde_json::from_slice::<CheckReport>(&bytes));
-        if let Ok(full_rep) = full_opt {
-            taut_syntax::cache::touch_if_stale(&full_path);
-            if summary_only {
-                let summary_rec = CliVerifySummaryDisk::from_report(&full_rep);
-                write_sharded_json(
-                    cache_dir,
-                    "verify_cli_summary_",
-                    &summary_dir,
-                    &entry_key,
-                    &summary_rec,
-                );
-            }
-            return (apply_w0451_filter(full_rep, warn_redundant_checks), true);
+    let full_bin = cache_dir.join(&dir_name).join(format!("{}.bin", entry_key));
+    let full_hit: Option<(CheckReport, std::path::PathBuf)> =
+        if let Ok(bytes) = std::fs::read(&full_bin) {
+            crate::bin_codec::from_slice::<CachedCheckReportDisk>(&bytes)
+                .ok()
+                .map(|r| (r.into_report(), full_bin))
+        } else {
+            let full_json = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
+            std::fs::read(&full_json).ok().and_then(|bytes| {
+                serde_json::from_slice::<CachedCheckReportDisk>(&bytes)
+                    .map(CachedCheckReportDisk::into_report)
+                    .or_else(|_| serde_json::from_slice::<CheckReport>(&bytes))
+                    .ok()
+                    .map(|r| (r, full_json))
+            })
+        };
+    if let Some((full_rep, hit_path)) = full_hit {
+        taut_syntax::cache::touch_if_stale(&hit_path);
+        if summary_only {
+            let summary_rec = CliVerifySummaryDisk::from_report(&full_rep);
+            write_sharded_bin(
+                cache_dir,
+                "verify_cli_summary_",
+                &summary_dir,
+                &entry_key,
+                &summary_rec,
+            );
         }
+        return (apply_w0451_filter(full_rep, warn_redundant_checks), true);
     }
 
     let mut cfg = CheckConfig::for_cli();
@@ -840,9 +940,9 @@ pub fn check_program_cached_on_disk_with_warn_opts(
     let report = check_program_with_config(prog, cfg);
     if report.ok {
         let disk_rec = CachedCheckReportDisk::from_report(&report);
-        write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
+        write_sharded_bin(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
         let summary_rec = CliVerifySummaryDisk::from_report(&report);
-        write_sharded_json(
+        write_sharded_bin(
             cache_dir,
             "verify_cli_summary_",
             &summary_dir,

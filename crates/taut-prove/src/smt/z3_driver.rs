@@ -994,7 +994,7 @@ pub(super) fn solve_raw_smtlib_with_options(
             return hit;
         }
     }
-    let outcome = taut_lean_smt::solve_smt_script(script, vars, fetch_model, shrink);
+    let outcome = taut_lean_smt::solve_smt_script(script, vars, fetch_model, shrink, false);
     if outcome == SmtOutcome::Proved {
         maybe_record_proved_cert(&hash, script);
     }

@@ -963,6 +963,7 @@ impl CheckerCtx {
                                                 env,
                                                 smt_int_vars,
                                                 smt_premises,
+                                                !cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree"),
                                             )
                                         {
                                             self.record_proved_safe_index(target.id);
@@ -994,6 +995,7 @@ impl CheckerCtx {
                                             env,
                                             smt_int_vars,
                                             smt_premises,
+                                            !cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree"),
                                         )
                                     {
                                         self.record_proved_safe_index(target.id);

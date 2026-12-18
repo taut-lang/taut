@@ -121,8 +121,9 @@ pub(crate) fn compute_live_local_copies(
         })
         .map(|(_, (nm, _))| nm.as_str())
         .collect();
+    use super::val_map::{MirValMap, MirValSet};
     use taut_mir::rc_analysis::{visit_inst_uses as for_each_inst_val_use, visit_term_uses as for_each_term_val_use};
-    let mut val_uses: BTreeMap<MirVal, (usize, BlockId)> = BTreeMap::new();
+    let mut val_uses: MirValMap<(usize, BlockId)> = MirValMap::new();
     let mut add_use = |v: MirVal, bid: BlockId| {
         val_uses
             .entry(v)
@@ -135,8 +136,8 @@ pub(crate) fn compute_live_local_copies(
     let is_ptr_val = |v: MirVal| -> bool {
         val_tys.is_none_or(|vt| vt.get(&v).copied().unwrap_or(KirScalar::Ptr) == KirScalar::Ptr)
     };
-    let mut load_local_name: BTreeMap<MirVal, &str> = BTreeMap::new();
-    let mut origin_loads: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    let mut load_local_name: MirValMap<&str> = MirValMap::new();
+    let mut origin_loads: MirValMap<Vec<MirVal>> = MirValMap::new();
     for bb in &f.blocks {
         let bid = bb.id;
         for inst in &bb.insts {
@@ -155,10 +156,10 @@ pub(crate) fn compute_live_local_copies(
     // `bytes_ptr`/`list_data_ptr`/`text_cstr_ptr`/`__kova_*`, pointer arithmetic `wrapping_add`/
     // `Add`/`Sub`/`__ptr_add`, casts `CastInt`, `BlockParam`s, and raw-pointer local aliases)
     // so a heap local is NEVER last-use-moved while a sibling borrowed pointer from it is live!
-    let mut raw_ptr_derived: BTreeSet<MirVal> = BTreeSet::new();
+    let mut raw_ptr_derived: MirValSet = MirValSet::new();
     let mut raw_ptr_local_vals: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
     let merge_origins_raw =
-        |map: &mut BTreeMap<MirVal, Vec<MirVal>>, src: MirVal, dst: MirVal| -> bool {
+        |map: &mut MirValMap<Vec<MirVal>>, src: MirVal, dst: MirVal| -> bool {
             let Some(src_list) = map.get(&src).cloned() else {
                 return false;
             };
@@ -213,7 +214,11 @@ pub(crate) fn compute_live_local_copies(
                                 orig_changed = true;
                             }
                         }
-                        super::borrow_release::BorrowInstKind::RawPtrDerive { dst, parent } => {
+                        super::borrow_release::BorrowInstKind::RawPtrDerive { dst, parent }
+                            if !sigs.zip(val_ty_names).is_some_and(|(s, v)| {
+                                super::borrow_release::is_resolved_user_fn_call(inst, s, v)
+                            }) =>
+                        {
                             if raw_ptr_derived.insert(dst) {
                                 orig_changed = true;
                             }
@@ -244,6 +249,7 @@ pub(crate) fn compute_live_local_copies(
                                 }
                             }
                         }
+                        super::borrow_release::BorrowInstKind::RawPtrDerive { .. } => {}
                     }
                 }
             }
@@ -1538,7 +1544,7 @@ pub(crate) fn validate_fn_kir_soundness(
         if let Some((lhs, rhs)) = line.split_once(" = ") {
             let dst = lhs.trim();
             let rhs = rhs.trim();
-            if rhs.contains("@kova_taut_alloc_words(") {
+            if rhs.contains("@kova_taut_alloc_words(") || rhs.contains("@__kova_cow_clone_") {
                 fresh_heap_bases.insert(dst.to_string());
                 if cur_blk_lbl.starts_with("rclone_slow_") {
                     rclone_slow_cloned
@@ -2136,6 +2142,7 @@ fn record_mut_call_args(
         || callee.starts_with("__kova_mk_simd_cmpeq_mask16")
         || callee.starts_with("__kova_drop_")
         || callee.starts_with("__kova_freeze_")
+        || callee.starts_with("__kova_cow_clone_")
     {
         return;
     }

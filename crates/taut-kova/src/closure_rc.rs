@@ -237,6 +237,10 @@ fn closure_val_may_cross_thread(
     false
 }
 
+pub(crate) fn detect_module_uses_concurrency(funcs: &[&MirFunction]) -> bool {
+    module_uses_concurrency(funcs)
+}
+
 /// Deduplicated registry of module-level `@__kova_drop_{clo,cell}_<id>` destructors registered
 /// with `taut_rc_register_drop(tag, fn_ptr, 0)`.
 #[derive(Debug, Default)]
@@ -245,12 +249,22 @@ pub(crate) struct CustomTautObjDropRegistry {
     entries: BTreeMap<(bool, Vec<(usize, String)>), (i64, String)>,
     ordered: Vec<(bool, Vec<(usize, String)>, i64, String)>,
     pub(crate) module_uses_concurrency: bool,
+    content_addressed: bool,
 }
 
 impl CustomTautObjDropRegistry {
     pub(crate) fn new(funcs: &[&MirFunction]) -> Self {
         Self {
             module_uses_concurrency: module_uses_concurrency(funcs),
+            content_addressed: false,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn new_content_addressed(uses_concurrency: bool) -> Self {
+        Self {
+            module_uses_concurrency: uses_concurrency,
+            content_addressed: true,
             ..Self::default()
         }
     }
@@ -272,12 +286,36 @@ impl CustomTautObjDropRegistry {
         if let Some(existing) = self.entries.get(&key) {
             return existing.clone();
         }
-        let id = self.ordered.len();
-        let tag = CUSTOM_TAUT_OBJ_TAG_BASE + id as i64;
-        let sym = if is_cell {
-            format!("__kova_drop_cell_{}", id)
+        let (tag, sym) = if self.content_addressed {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(if is_cell { &b"cell\0"[..] } else { &b"clo\0"[..] });
+            for (slot, helper) in &key.1 {
+                h.update((*slot as u64).to_le_bytes());
+                h.update(helper.as_bytes());
+                h.update(b"\0");
+            }
+            let dig = h.finalize();
+            let raw = u64::from_le_bytes([
+                dig[0], dig[1], dig[2], dig[3], dig[4], dig[5], dig[6], dig[7],
+            ]);
+            let tag = CUSTOM_TAUT_OBJ_TAG_BASE + ((raw & 0x0000_FFFF_FFFF_FFFF) as i64);
+            let hex: String = dig.iter().take(6).map(|b| format!("{:02x}", b)).collect();
+            let sym = if is_cell {
+                format!("__kova_drop_cell_{}", hex)
+            } else {
+                format!("__kova_drop_clo_{}", hex)
+            };
+            (tag, sym)
         } else {
-            format!("__kova_drop_clo_{}", id)
+            let id = self.ordered.len();
+            let tag = CUSTOM_TAUT_OBJ_TAG_BASE + id as i64;
+            let sym = if is_cell {
+                format!("__kova_drop_cell_{}", id)
+            } else {
+                format!("__kova_drop_clo_{}", id)
+            };
+            (tag, sym)
         };
         self.ordered.push((key.0, key.1.clone(), tag, sym.clone()));
         self.entries.insert(key, (tag, sym.clone()));

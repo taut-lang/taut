@@ -152,6 +152,7 @@ impl Z3BatchSession {
                         vars,
                         fetch_model,
                         shrink,
+                        false,
                     ));
                 }
                 taut_lean_smt::SmtEngineMode::Auto => {
@@ -168,6 +169,7 @@ impl Z3BatchSession {
                             vars,
                             fetch_model,
                             shrink,
+                            false,
                         ) {
                             return Ok(out);
                         }
@@ -359,7 +361,17 @@ pub fn check_smt_batch(
 
     let mut fast_indices = Vec::with_capacity(goals.len());
     let mut special_indices = Vec::new();
+    let mut prescreened_results: Vec<Option<SmtOutcome>> = vec![None; goals.len()];
+    let mut active_count = 0usize;
     for (i, g) in goals.iter().enumerate() {
+        if slice::opt_only_goal_has_unconstrained_int_symbol(base, g) {
+            taut_lean_smt::record_opt_prescreen_skip();
+            prescreened_results[i] = Some(SmtOutcome::Unknown(
+                "opt-only pre-screen: goal depends on unconstrained Int symbol".to_string(),
+            ));
+            continue;
+        }
+        active_count += 1;
         if goal_is_special_theory(g) {
             special_indices.push(i);
         } else {
@@ -367,10 +379,23 @@ pub fn check_smt_batch(
         }
     }
 
+    if active_count == 0 {
+        return prescreened_results
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+    }
+
     if fast_indices.len() < 2 {
-        return goals
-            .iter()
-            .map(|g| solve_individual_goal(base, g, opts.fetch_model))
+        for (i, g) in goals.iter().enumerate() {
+            if prescreened_results[i].is_none() {
+                prescreened_results[i] =
+                    Some(solve_individual_goal(base, g, opts.fetch_model));
+            }
+        }
+        return prescreened_results
+            .into_iter()
+            .map(|r| r.unwrap())
             .collect();
     }
 
@@ -407,7 +432,7 @@ pub fn check_smt_batch(
         fast_indices = linear_indices;
     }
 
-    let mut results: Vec<Option<SmtOutcome>> = vec![None; goals.len()];
+    let mut results: Vec<Option<SmtOutcome>> = prescreened_results;
     for group in [&fast_indices, &bv_speculative_indices] {
         if group.is_empty() {
             continue;
@@ -528,10 +553,24 @@ fn run_sliced_batch_group(
 
     let engine_mode = taut_lean_smt::active_smt_engine();
 
-    // 1. Check VC cache for each goal before touching any solver.
+    // 1. Check VC cache (and post-COI opt-only pre-screen) for each goal before touching any solver.
     {
         let guard = cache().lock().unwrap();
         for &g_idx in group_indices {
+            if sliced_base.opt_only_prescreen
+                && sliced_base.speculative
+                && !opts.fetch_model
+                && !coi.lossy_connected
+                && !dropped_quant
+                && slice::opt_only_goal_has_unconstrained_int_symbol(&sliced_base, &goals[g_idx])
+            {
+                taut_lean_smt::record_opt_prescreen_skip();
+                results[g_idx] = Some(SmtOutcome::Unknown(
+                    "opt-only pre-screen (post-COI batch): goal depends on unconstrained Int symbol"
+                        .to_string(),
+                ));
+                continue;
+            }
             let base_h = goal_vc_hash(&preamble, &goals[g_idx]);
             let ck = taut_lean_smt::vc_cache_key_for_mode(&base_h, engine_mode);
             let nm_h = ck
@@ -586,6 +625,7 @@ fn run_sliced_batch_group(
                             &sliced_base.vars,
                             false,
                             false,
+                            base.speculative,
                         )
                     } else {
                         None
@@ -639,6 +679,7 @@ fn run_sliced_batch_group(
                             &sliced_base.vars,
                             false,
                             false,
+                            base.speculative,
                         ) {
                             Some(SmtOutcome::Proved) => {
                                 tl_hits += 1;

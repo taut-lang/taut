@@ -39,6 +39,7 @@ pub(super) struct PendingL1SafetyObligation {
 fn compute_safety_group_key(q: &SmtQuery) -> u64 {
     let mut h = DefaultHasher::new();
     q.speculative.hash(&mut h);
+    q.opt_only_prescreen.hash(&mut h);
     q.rlimit.hash(&mut h);
     q.premises.hash(&mut h);
     q.vars.len().hash(&mut h);
@@ -67,6 +68,7 @@ fn compute_safety_group_key(q: &SmtQuery) -> u64 {
 
 fn queries_share_preamble(a: &SmtQuery, b: &SmtQuery) -> bool {
     a.speculative == b.speculative
+        && a.opt_only_prescreen == b.opt_only_prescreen
         && a.rlimit == b.rlimit
         && a.premises == b.premises
         && a.vars == b.vars

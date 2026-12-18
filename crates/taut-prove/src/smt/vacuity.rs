@@ -32,7 +32,7 @@ impl SmtQuery {
         {
             return hit == SmtOutcome::Proved;
         }
-        let outcome = taut_lean_smt::solve_smt_script(&script, &BTreeMap::new(), false, false);
+        let outcome = taut_lean_smt::solve_smt_script(&script, &BTreeMap::new(), false, false, true);
         let is_deterministic_unknown = matches!(
             &outcome,
             SmtOutcome::Unknown(msg) if msg == "z3 returned `unknown` (Fail-Closed)"

@@ -1268,6 +1268,7 @@ impl CheckerCtx {
     }
 
     /// Bounds checking helper for `b"..."` and `Span[T]` / `MutSpan[T]` indexing (`D-55`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_span_or_bytestr_index_bounds(
         &mut self,
         expr: &Expr,
@@ -1276,6 +1277,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        is_checkfree: bool,
     ) {
         if let ExprKind::ByteStr(bytes) = &target.kind {
             let len = bytes.len();
@@ -1353,6 +1355,7 @@ impl CheckerCtx {
                     env,
                     smt_int_vars,
                     smt_premises,
+                    !is_checkfree,
                 ) {
                     Ok(Some(tier)) => {
                         self.record_proved_safe_index(expr.id);

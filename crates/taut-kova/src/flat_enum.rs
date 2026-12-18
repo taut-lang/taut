@@ -37,7 +37,7 @@ pub(crate) enum FlatEnumKind {
 }
 
 /// Module-wide fail-closed registry of enums eligible for flat `List[Enum]` storage.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct FlatEnumRegistry {
     /// Enum canonical/short name -> flat storage kind.
     pub(crate) enabled: BTreeMap<String, FlatEnumKind>,

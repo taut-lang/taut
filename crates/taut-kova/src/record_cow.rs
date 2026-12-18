@@ -258,6 +258,218 @@ pub(crate) fn emit_rec_rc_inc(
     let _ = writeln!(body_out, "    call.void @kova_taut_rec_rc_inc({})", vreg);
 }
 
+/// Minimum record word count to emit a shared out-of-line cold CoW clone helper
+/// `@__kova_cow_clone_<Record>` instead of inline-expanding the word-copy + `rc_inc` loop
+/// at every mutation site (`DEF-215b`).
+pub(crate) const OUT_OF_LINE_COW_CLONE_MIN_WORDS: usize = 3;
+
+/// Descriptor for a shared out-of-line record CoW clone helper `@__kova_cow_clone_<Key>`
+/// placed in the shared helper unit (`FnKind::DropHelper`), mirroring `@__kova_drop_rec_*`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CowCloneHelperSpec {
+    pub(crate) helper_name: String,
+    /// Per-word kind for `0..nwords`:
+    /// - `0`: raw 8-byte scalar word (`load.i64` + `store`)
+    /// - `1`: Perceus COW container (`load.ptr<as0>` + `@kova_taut_rc_inc` + `store`)
+    /// - `2`: Perceus heap record / boxed enum (`load.ptr<as0>` + `@kova_taut_rec_rc_inc` + `store`)
+    pub(crate) word_kinds: Vec<u8>,
+}
+
+impl CowCloneHelperSpec {
+    #[inline]
+    pub(crate) fn has_rc_words(&self) -> bool {
+        self.word_kinds.iter().any(|&k| k != 0)
+    }
+}
+
+fn cow_clone_word_kinds_hash(word_kinds: &[u8]) -> u32 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h ^= word_kinds.len() as u64;
+    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    for &b in word_kinds {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (h ^ (h >> 32)) as u32
+}
+
+fn sanitize_cow_clone_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "Rec".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Computes `(helper_name, has_rc_words)` and registers the shared out-of-line CoW clone helper
+/// `@__kova_cow_clone_<Record>` in `needed_cow_clone_helpers`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn register_cow_clone_helper(
+    needed_cow_clone_helpers: &mut BTreeMap<String, CowCloneHelperSpec>,
+    rec_tn: Option<&str>,
+    nwords: usize,
+    field_tys: &[String],
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) -> (String, bool) {
+    let nw = nwords.max(1);
+    let mut word_kinds = Vec::with_capacity(nw);
+    for w in 0..nw {
+        let fty_opt = field_tys
+            .get(w)
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty());
+        let is_cow = uses_taut_rt && is_cow_rc_ty(fty_opt, flat_pod_enabled, meta);
+        let is_nested_rec = uses_taut_rt
+            && !is_cow
+            && layouts.is_known_heap_record_or_enum(fty_opt, unboxed_scalar_records);
+        let kind = if is_cow {
+            1u8
+        } else if is_nested_rec {
+            2u8
+        } else {
+            0u8
+        };
+        word_kinds.push(kind);
+    }
+    let has_rc = word_kinds.iter().any(|&k| k != 0);
+    let base = match rec_tn.map(str::trim).filter(|s| !s.is_empty() && *s != "Any") {
+        Some(rn) => format!("__kova_cow_clone_{}", sanitize_cow_clone_ident(rn)),
+        None => format!(
+            "__kova_cow_clone_w{}_{:08x}",
+            nw,
+            cow_clone_word_kinds_hash(&word_kinds)
+        ),
+    };
+    let helper_name = match needed_cow_clone_helpers.get(&base) {
+        None => {
+            needed_cow_clone_helpers.insert(
+                base.clone(),
+                CowCloneHelperSpec {
+                    helper_name: base.clone(),
+                    word_kinds,
+                },
+            );
+            base
+        }
+        Some(existing) if existing.word_kinds == word_kinds => base,
+        Some(_) => {
+            let disambig = format!("{}_{:08x}", base, cow_clone_word_kinds_hash(&word_kinds));
+            needed_cow_clone_helpers
+                .entry(disambig.clone())
+                .or_insert_with(|| CowCloneHelperSpec {
+                    helper_name: disambig.clone(),
+                    word_kinds,
+                });
+            disambig
+        }
+    };
+    (helper_name, has_rc)
+}
+
+/// Emits pure-KIR definitions for all referenced `@__kova_cow_clone_<Record>` cold helpers
+/// into the shared helper unit (`FnKind::DropHelper`, zero inline N-word clone bloat!).
+pub(crate) fn emit_needed_cow_clone_helpers(
+    needed_cow_clone_helpers: &BTreeMap<String, CowCloneHelperSpec>,
+    extern_decls: &mut BTreeMap<String, String>,
+    out: &mut String,
+) {
+    if needed_cow_clone_helpers.is_empty() {
+        return;
+    }
+    extern_decls.insert(
+        "kova_taut_alloc_words".to_string(),
+        "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    let mut needs_cow_inc = false;
+    let mut needs_rec_inc = false;
+    for spec in needed_cow_clone_helpers.values() {
+        let nw = spec.word_kinds.len().max(1);
+        let has_rc = spec.has_rc_words();
+        if has_rc {
+            let _ = writeln!(
+                out,
+                "\nfn @{}(ptr<as0>, i64) -> (ptr<as0>) cc(c) {{",
+                spec.helper_name
+            );
+            let _ = writeln!(out, "entry(ptr<as0> %src, i64 %skip):");
+        } else {
+            let _ = writeln!(
+                out,
+                "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(c) {{",
+                spec.helper_name
+            );
+            let _ = writeln!(out, "entry(ptr<as0> %src):");
+        }
+        let _ = writeln!(out, "    %nw = const.i64 {}", nw);
+        let _ = writeln!(out, "    %dst = call.ptr<as0> @kova_taut_alloc_words(%nw)");
+        // Copy all scalar words unconditionally first (zero branches).
+        for (w, &kind) in spec.word_kinds.iter().enumerate() {
+            if kind != 0 {
+                continue;
+            }
+            let _ = writeln!(out, "    %so_{w} = const.i64 {}", w * 8);
+            let _ = writeln!(out, "    %sp_{w} = ptr_add.ptr<as0> %src, %so_{w}");
+            let _ = writeln!(out, "    %dp_{w} = ptr_add.ptr<as0> %dst, %so_{w}");
+            let _ = writeln!(out, "    %sv_{w} = load.i64 %sp_{w}, align 8");
+            let _ = writeln!(out, "    store %dp_{w}, %sv_{w}, align 8");
+        }
+        // Copy RC-bearing words gated by `%skip != w` (leaving skipped word zeroed from alloc_words).
+        for (w, &kind) in spec.word_kinds.iter().enumerate() {
+            if kind == 0 {
+                continue;
+            }
+            if kind == 1 {
+                needs_cow_inc = true;
+            } else {
+                needs_rec_inc = true;
+            }
+            let _ = writeln!(out, "    %wk_{w} = const.i64 {w}");
+            let _ = writeln!(out, "    %do_{w} = icmp.ne.i1 %skip, %wk_{w}");
+            let _ = writeln!(out, "    br %do_{w}, cp_{w}(), nx_{w}()");
+            let _ = writeln!(out, "cp_{w}():");
+            let _ = writeln!(out, "    %ro_{w} = const.i64 {}", w * 8);
+            let _ = writeln!(out, "    %rsp_{w} = ptr_add.ptr<as0> %src, %ro_{w}");
+            let _ = writeln!(out, "    %rdp_{w} = ptr_add.ptr<as0> %dst, %ro_{w}");
+            let _ = writeln!(out, "    %rv_{w} = load.ptr<as0> %rsp_{w}, align 8");
+            if kind == 1 {
+                let _ = writeln!(out, "    call.void @kova_taut_rc_inc(%rv_{w})");
+            } else {
+                let _ = writeln!(out, "    call.void @kova_taut_rec_rc_inc(%rv_{w})");
+            }
+            let _ = writeln!(out, "    store %rdp_{w}, %rv_{w}, align 8");
+            let _ = writeln!(out, "    jmp nx_{w}()");
+            let _ = writeln!(out, "nx_{w}():");
+        }
+        let _ = writeln!(out, "    ret %dst");
+        let _ = writeln!(out, "}}");
+    }
+    if needs_cow_inc {
+        extern_decls.insert(
+            "kova_taut_rc_inc".to_string(),
+            "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
+        );
+    }
+    if needs_rec_inc {
+        extern_decls.insert(
+            "kova_taut_rec_rc_inc".to_string(),
+            "extern fn @kova_taut_rec_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
+        );
+    }
+}
+
 /// Emit a fresh heap clone of a record (`@kova_taut_alloc_words(nwords)` with header `[-8] == 1`),
 /// copying every non-`skip_slot` word, emitting `@kova_taut_rc_inc` on every copied COW
 /// `List`/`Bytes` field, and marking every copied nested heap-record field as shared (`[-8] = 2`).
@@ -348,10 +560,12 @@ pub(crate) fn emit_clone_record(
 pub(crate) fn emit_ensure_unique_record(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
+    needed_cow_clone_helpers: &mut BTreeMap<String, CowCloneHelperSpec>,
     next_tmp: &mut impl FnMut(&str) -> String,
     split_counter: &mut usize,
     bb_id: u32,
     src_ptr: &str,
+    rec_tn: Option<&str>,
     nwords: usize,
     field_tys: &[String],
     skip_slot: Option<usize>,
@@ -390,20 +604,52 @@ pub(crate) fn emit_ensure_unique_record(
         shared, slow_lbl, done_lbl, src_ptr
     );
     let _ = writeln!(body_out, "{}():", slow_lbl);
-    let cloned = emit_clone_record(
-        body_out,
-        extern_decls,
-        next_tmp,
-        src_ptr,
-        nwords,
-        field_tys,
-        skip_slot,
-        layouts,
-        unboxed_scalar_records,
-        flat_pod_enabled,
-        meta,
-        uses_taut_rt,
-    );
+    let cloned = if uses_taut_rt && nwords >= OUT_OF_LINE_COW_CLONE_MIN_WORDS {
+        let (helper_name, has_rc) = register_cow_clone_helper(
+            needed_cow_clone_helpers,
+            rec_tn,
+            nwords,
+            field_tys,
+            layouts,
+            unboxed_scalar_records,
+            flat_pod_enabled,
+            meta,
+            uses_taut_rt,
+        );
+        let rcl = next_tmp("rcl");
+        if has_rc {
+            let sk = next_tmp("csk");
+            let sk_val = skip_slot.map(|s| s as i64).unwrap_or(-1);
+            let _ = writeln!(body_out, "    {} = const.i64 {}", sk, sk_val);
+            let _ = writeln!(
+                body_out,
+                "    {} = call.ptr<as0> @{}({}, {})",
+                rcl, helper_name, src_ptr, sk
+            );
+        } else {
+            let _ = writeln!(
+                body_out,
+                "    {} = call.ptr<as0> @{}({})",
+                rcl, helper_name, src_ptr
+            );
+        }
+        rcl
+    } else {
+        emit_clone_record(
+            body_out,
+            extern_decls,
+            next_tmp,
+            src_ptr,
+            nwords,
+            field_tys,
+            skip_slot,
+            layouts,
+            unboxed_scalar_records,
+            flat_pod_enabled,
+            meta,
+            uses_taut_rt,
+        )
+    };
     if let Some(sreg) = update_slot {
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, cloned);
     }
@@ -444,6 +690,7 @@ pub(crate) fn compute_unique_local_records(
     escaping_locals: &BTreeSet<String>,
     inout_param_map: &BTreeMap<String, usize>,
     fresh_record_return_fns: &BTreeSet<String>,
+    inout_preserves_unique: &BTreeMap<String, BTreeSet<usize>>,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
 ) -> BTreeSet<String> {
@@ -714,20 +961,34 @@ pub(crate) fn compute_unique_local_records(
                     disq_val(operand, &mut disqualified);
                 }
                 MirInst::Call { dst, callee, args, .. } => {
-                    // Any `inout` writeback callee can reassign the slot to an aliased/shared
-                    // record (e.g. `fn replace(inout dst R, src R) { dst = src }`), so never
-                    // preserve static uniqueness across an `inout` call!
+                    let preserved_set = inout_preserves_unique.get(callee);
+                    let mut wb_slots: BTreeSet<&str> = BTreeSet::new();
+                    let mut preserved_arg_idxs: BTreeSet<usize> = BTreeSet::new();
                     if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                        for (_, sn) in ps {
-                            disqualified.insert(sn.clone());
+                        for (pi, sn) in ps {
+                            wb_slots.insert(sn.as_str());
+                            if preserved_set.is_some_and(|set| set.contains(pi)) {
+                                preserved_arg_idxs.insert(*pi);
+                            } else {
+                                disqualified.insert(sn.clone());
+                            }
                         }
                     }
-                    let is_ro_non_esc = sigs
-                        .get(callee)
-                        .is_some_and(is_non_escaping_readonly_sig);
+                    let csig = sigs.get(callee);
+                    let is_ro_non_esc = csig.is_some_and(is_non_escaping_readonly_sig);
                     if !is_ro_non_esc {
-                        for a in args {
-                            disq_val(a, &mut disqualified);
+                        for (ai, a) in args.iter().enumerate() {
+                            if preserved_arg_idxs.contains(&ai) {
+                                continue;
+                            }
+                            let aliases_wb = val_local_origin
+                                .get(a)
+                                .is_some_and(|ln| wb_slots.contains(ln.as_str()));
+                            let arg_ro = !aliases_wb
+                                && csig.is_some_and(|s| s.param_is_non_escaping_ro(ai));
+                            if !arg_ro {
+                                disq_val(a, &mut disqualified);
+                            }
                         }
                     }
                 }
@@ -739,21 +1000,59 @@ pub(crate) fn compute_unique_local_records(
                     inout_slot,
                     ..
                 } => {
+                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                    let msig = resolve_method_sig(sigs, recv_tn, method);
+                    let callee_orig = msig.and_then(|ms| {
+                        sigs.iter()
+                            .find(|(_, s)| s.kir_name == ms.kir_name)
+                            .map(|(orig, _)| orig.as_str())
+                    });
+                    let preserved_set = callee_orig.and_then(|c| inout_preserves_unique.get(c));
+                    let mut wb_slots: BTreeSet<&str> = BTreeSet::new();
+                    let mut preserved_pidxs: BTreeSet<usize> = BTreeSet::new();
                     if let Some(sn) = inout_slot {
-                        disqualified.insert(sn.clone());
-                    }
-                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                        for (_, sn) in ps {
+                        wb_slots.insert(sn.as_str());
+                        if preserved_set.is_some_and(|set| set.contains(&0)) {
+                            preserved_pidxs.insert(0);
+                        } else {
                             disqualified.insert(sn.clone());
                         }
                     }
-                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
-                    let msig = resolve_method_sig(sigs, recv_tn, method);
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (pi, sn) in ps {
+                            wb_slots.insert(sn.as_str());
+                            if preserved_set.is_some_and(|set| set.contains(pi)) {
+                                preserved_pidxs.insert(*pi);
+                            } else {
+                                disqualified.insert(sn.clone());
+                            }
+                        }
+                    }
                     let is_ro_non_esc = msig.is_some_and(is_non_escaping_readonly_sig);
                     if !is_ro_non_esc {
-                        disq_val(receiver, &mut disqualified);
-                        for a in args {
-                            disq_val(a, &mut disqualified);
+                        if !preserved_pidxs.contains(&0) {
+                            let aliases_wb = val_local_origin
+                                .get(receiver)
+                                .is_some_and(|ln| wb_slots.contains(ln.as_str()));
+                            let recv_ro = !aliases_wb
+                                && msig.is_some_and(|s| s.param_is_non_escaping_ro(0));
+                            if !recv_ro {
+                                disq_val(receiver, &mut disqualified);
+                            }
+                        }
+                        for (ai, a) in args.iter().enumerate() {
+                            let pidx = ai + 1;
+                            if preserved_pidxs.contains(&pidx) {
+                                continue;
+                            }
+                            let aliases_wb = val_local_origin
+                                .get(a)
+                                .is_some_and(|ln| wb_slots.contains(ln.as_str()));
+                            let arg_ro = !aliases_wb
+                                && msig.is_some_and(|s| s.param_is_non_escaping_ro(pidx));
+                            if !arg_ro {
+                                disq_val(a, &mut disqualified);
+                            }
                         }
                     }
                 }
@@ -894,6 +1193,7 @@ pub(crate) fn compute_fresh_record_return_fns(
             }
             let (_, _, val_ty_names, local_ty_names) = &inferred_funcs[idx];
             let (val_local_origin, escaping, inout_map, alloc_vals, call_callee) = &per_fn_info[idx];
+            let empty_preserves: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
             let uniq_recs = compute_unique_local_records(
                 f,
                 sigs,
@@ -903,6 +1203,7 @@ pub(crate) fn compute_fresh_record_return_fns(
                 escaping,
                 inout_map,
                 &fresh_fns,
+                &empty_preserves,
                 layouts,
                 unboxed_scalar_records,
             );
@@ -937,6 +1238,127 @@ pub(crate) fn compute_fresh_record_return_fns(
         }
     }
     fresh_fns
+}
+
+/// Module-wide greatest fixed point identifying `(fn_name, inout_param_idx)` pairs that
+/// strictly preserve heap-record uniqueness across the call (i.e., if the caller passes a
+/// uniquely-owned `rc == 1` record, it NEVER aliases, returns, escapes, or overwrites the
+/// `inout` slot with a non-fresh record, so the caller's slot remains uniquely owned after
+/// return — e.g. `Deque.push_back`/`pop_front`, `NativeCtx.clear_trap`, `Instance.step`).
+pub(crate) fn compute_inout_preserves_unique_params(
+    funcs: &[&MirFunction],
+    inferred_funcs: &[(
+        BTreeMap<MirVal, KirScalar>,
+        BTreeMap<String, KirScalar>,
+        BTreeMap<MirVal, String>,
+        BTreeMap<String, String>,
+    )],
+    sigs: &BTreeMap<String, FnSig>,
+    fresh_record_return_fns: &BTreeSet<String>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut preserves: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut per_fn_info: Vec<(
+        BTreeMap<MirVal, String>,
+        BTreeSet<String>,
+        BTreeMap<String, usize>,
+    )> = Vec::with_capacity(funcs.len());
+
+    for (idx, f) in funcs.iter().enumerate() {
+        let (_, _, _, local_ty_names) = &inferred_funcs[idx];
+        let sig = &sigs[&f.name];
+        let mut val_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
+        let mut escaping: BTreeSet<String> = BTreeSet::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        val_local_origin.insert(*dst, name.clone());
+                    }
+                    MirInst::Call { callee, args, .. }
+                        if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                            && !args.is_empty() =>
+                    {
+                        if let Some(ln) = val_local_origin.get(&args[0]) {
+                            escaping.insert(ln.clone());
+                        }
+                    }
+                    MirInst::AddrOfLocal { name, .. } => {
+                        escaping.insert(name.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut inout_map: BTreeMap<String, usize> = BTreeMap::new();
+        let mut seed_idxs: BTreeSet<usize> = BTreeSet::new();
+        for &pi in &f.inout_params {
+            if let Some((pn, _)) = f.params.get(pi) {
+                inout_map.insert(pn.clone(), pi);
+                let ptn = local_ty_names
+                    .get(pn)
+                    .map(String::as_str)
+                    .or_else(|| sig.param_ty_names.get(pi).map(String::as_str));
+                if !escaping.contains(pn)
+                    && layouts.is_known_heap_record(ptn, unboxed_scalar_records)
+                {
+                    seed_idxs.insert(pi);
+                }
+            }
+        }
+        if !seed_idxs.is_empty() {
+            preserves.insert(f.name.clone(), seed_idxs);
+        }
+        per_fn_info.push((val_local_origin, escaping, inout_map));
+    }
+
+    loop {
+        let mut changed = false;
+        for (idx, f) in funcs.iter().enumerate() {
+            let Some(cur_set) = preserves.get(&f.name).cloned() else {
+                continue;
+            };
+            if cur_set.is_empty() {
+                continue;
+            }
+            let (_, _, val_ty_names, local_ty_names) = &inferred_funcs[idx];
+            let (val_local_origin, escaping, inout_map) = &per_fn_info[idx];
+            let uniq = compute_unique_local_records(
+                f,
+                sigs,
+                val_ty_names,
+                local_ty_names,
+                val_local_origin,
+                escaping,
+                inout_map,
+                fresh_record_return_fns,
+                &preserves,
+                layouts,
+                unboxed_scalar_records,
+            );
+            let mut next_set = BTreeSet::new();
+            for pi in cur_set {
+                if let Some((pn, _)) = f.params.get(pi)
+                    && uniq.contains(pn)
+                {
+                    next_set.insert(pi);
+                }
+            }
+            if next_set.len() != preserves[&f.name].len() {
+                changed = true;
+                if next_set.is_empty() {
+                    preserves.remove(&f.name);
+                } else {
+                    preserves.insert(f.name.clone(), next_set);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    preserves
 }
 
 /// Identifies leaf `FieldLoad`/`LoadIndex` instructions eligible for Kova zero-CoW unique

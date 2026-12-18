@@ -739,6 +739,12 @@ pub struct SmtQuery {
     /// Avoids multi-second nonlinear retries on unprovable speculative checks while keeping
     /// mandatory contract verification at full solver budget.
     pub speculative: bool,
+    /// Strictly opt-in optimization-only pre-screen flag (`T4`): when BOTH `speculative` AND
+    /// `opt_only_prescreen` are `true` (and `!need_model` and `!is_proof_recording()`), allows
+    /// skipping L1 SMT on bounds/range goals that directly contain an unconstrained `Int` symbol
+    /// with zero constraining premises. NEVER set on `requires`, `ensures`, `assert`, refinements,
+    /// mandatory casts, invariants, `@verify.checkfree`, or `pending_oob_diag`!
+    pub opt_only_prescreen: bool,
     /// When `true` (default), allows the zero-Z3 concrete counterexample probe on complete queries.
     /// Automatically disabled on premise-dropping fast-path clones (COI / QF).
     pub allow_concrete_probe: bool,
@@ -862,6 +868,7 @@ impl SmtQuery {
             raw_goal: None,
             rlimit: 500_000,
             speculative: false,
+            opt_only_prescreen: false,
             allow_concrete_probe: true,
             need_model: true,
             dropped_premise: false,
@@ -1007,7 +1014,9 @@ pub use auto_opaque::auto_summary_stats;
 pub use batch::{BatchSolveOpts, Z3BatchSession, check_smt_batch};
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
-pub use taut_lean_smt::{SmtEngineMode, SmtEngineStats, active_smt_engine, smt_engine_stats};
+pub use taut_lean_smt::{
+    SmtEngineMode, SmtEngineStats, active_smt_engine, opt_prescreen_skipped_count, smt_engine_stats,
+};
 pub use z3_driver::{
     run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats, z3_query_stats,
 };

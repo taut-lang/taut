@@ -385,7 +385,7 @@ fn is_kir_sym_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'.'
 }
 
-fn short_unit_tag(bucket: &str) -> String {
+pub(crate) fn short_unit_tag(bucket: &str) -> String {
     let mut h = Sha256::new();
     h.update(b"kova-unit-tag-v1\0");
     h.update(bucket.as_bytes());
@@ -637,7 +637,10 @@ fn parse_monolithic_kir<'a>(
                 || name.starts_with("__kova_drop_cell_")
             {
                 FnKind::Microkernel
-            } else if name.starts_with("__kova_drop_") || name.starts_with("__kova_freeze_") {
+            } else if name.starts_with("__kova_drop_")
+                || name.starts_with("__kova_freeze_")
+                || name.starts_with("__kova_cow_clone_")
+            {
                 FnKind::DropHelper
             } else {
                 FnKind::User
@@ -1246,6 +1249,126 @@ pub(crate) fn plan_split_kir_units<'a>(
     })
 }
 
+/// Assemble one standalone per-package `KirUnit` from a pre-filtered subset KIR string
+/// containing the unit's primary functions, optional cross-unit inline-leaf candidates,
+/// unit-local microkernels, `data` blobs, and `extern fn` declarations (`T3` incremental emit).
+pub(crate) fn assemble_single_pkg_unit(
+    sub_kir_text: &str,
+    module_name: &str,
+    bucket: &str,
+    unit_tag: &str,
+    primary_kir_names: &BTreeSet<String>,
+    inline_leaf_max_insts: usize,
+) -> KirUnit {
+    let (data_decls, verbatim_globals, extern_decls, fns) = parse_monolithic_kir(sub_kir_text);
+    let mut fn_by_name: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
+    let mut primary_indices: Vec<usize> = Vec::new();
+    for (idx, f) in fns.iter().enumerate() {
+        fn_by_name.insert(f.name, idx);
+        if f.kind == FnKind::User && primary_kir_names.contains(f.name) {
+            primary_indices.push(idx);
+        }
+    }
+    primary_indices.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
+
+    let mut cloned_leaves: Vec<(&str, usize)> = Vec::new();
+    if inline_leaf_max_insts > 0 {
+        let own_set: BTreeSet<usize> = primary_indices.iter().copied().collect();
+        let mut cloned_map: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut work: VecDeque<(usize, u8)> =
+            primary_indices.iter().map(|&i| (i, 0u8)).collect();
+        const MAX_CLONED_LEAVES_PER_UNIT: usize = 128;
+
+        while let Some((fi, depth)) = work.pop_front() {
+            if depth >= 2 || cloned_map.len() >= MAX_CLONED_LEAVES_PER_UNIT {
+                continue;
+            }
+            for &callee_name in &fns[fi].direct_calls {
+                if cloned_map.len() >= MAX_CLONED_LEAVES_PER_UNIT {
+                    break;
+                }
+                if cloned_map.contains_key(callee_name) {
+                    continue;
+                }
+                let Some(&ci) = fn_by_name.get(callee_name) else {
+                    continue;
+                };
+                if own_set.contains(&ci) {
+                    continue;
+                }
+                let cf = &fns[ci];
+                let has_ext_fn_addr = cf.sym_addr_refs.iter().any(|&s| {
+                    !data_decls.contains_key(s)
+                        && fn_by_name.get(s).is_none_or(|&ti| {
+                            fns[ti].kind != FnKind::Microkernel && !own_set.contains(&ti)
+                        })
+                });
+                if cf.kind != FnKind::User
+                    || cf.is_recursive
+                    || has_ext_fn_addr
+                    || cf.name == "taut_main"
+                    || cf.name == "main"
+                    || cf.name.starts_with("__kova_static_addr_")
+                    || !cf.header_sig.starts_with("fn @")
+                    || cf.inst_count > inline_leaf_max_insts
+                {
+                    continue;
+                }
+                cloned_map.insert(cf.name, ci);
+                work.push_back((ci, depth + 1));
+            }
+        }
+        cloned_leaves = cloned_map.into_iter().collect();
+    }
+
+    assemble_kir_unit(
+        module_name,
+        bucket.to_string(),
+        unit_tag.to_string(),
+        &primary_indices,
+        &cloned_leaves,
+        &fns,
+        &fn_by_name,
+        &data_decls,
+        &verbatim_globals,
+        &extern_decls,
+    )
+}
+
+/// Assemble the shared helper unit (`__kova_drop_*`, `__kova_freeze_*`, `__kova_cow_clone_*`,
+/// `__kova_static_addr_*`) with unit-scoped `kova_taut_*` microkernels so zero duplicate symbols
+/// can ever collide with user package units (`T3` incremental emit).
+pub(crate) fn assemble_shared_helper_unit(
+    sub_kir_text: &str,
+    module_name: &str,
+    bucket: &str,
+    unit_tag: &str,
+    primary_syms: &BTreeSet<String>,
+) -> KirUnit {
+    let (data_decls, verbatim_globals, extern_decls, fns) = parse_monolithic_kir(sub_kir_text);
+    let mut fn_by_name: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
+    let mut primary_indices: Vec<usize> = Vec::new();
+    for (idx, f) in fns.iter().enumerate() {
+        fn_by_name.insert(f.name, idx);
+        if primary_syms.contains(f.name) {
+            primary_indices.push(idx);
+        }
+    }
+    primary_indices.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
+    assemble_kir_unit(
+        module_name,
+        bucket.to_string(),
+        unit_tag.to_string(),
+        &primary_indices,
+        &[],
+        &fns,
+        &fn_by_name,
+        &data_decls,
+        &verbatim_globals,
+        &extern_decls,
+    )
+}
+
 /// Stream monolithic KIR text into per-package `KirUnit`s ONE unit at a time (plus a shared
 /// `@__kova_drop_*` unit when drop helpers are present), never holding all split units in memory
 /// simultaneously.
@@ -1349,6 +1472,7 @@ pub(crate) fn scope_static_lib_internal_symbols(
                 || sym.starts_with("__kova_cold_")
                 || sym.starts_with("__kova_drop_")
                 || sym.starts_with("__kova_freeze_")
+                || sym.starts_with("__kova_cow_clone_")
             {
                 let ns = format!("__ksl_{}_{}", tag, sym);
                 vis_syms.insert(ns.clone());

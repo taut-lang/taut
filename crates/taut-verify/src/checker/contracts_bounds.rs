@@ -480,6 +480,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        opt_only_prescreen: bool,
     ) -> Result<Option<ProofTier>, (SmtQuery, String, Vec<(Expr, BTreeMap<String, String>)>)> {
         let len_expr = Expr {
             kind: ExprKind::Call {
@@ -536,6 +537,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                opt_only_prescreen,
             ));
         }
         if !self.expr_smt_encodable(index) {
@@ -543,6 +545,7 @@ impl CheckerCtx {
         }
         let mut q = self.new_smt_query();
         q.speculative = true;
+        q.opt_only_prescreen = opt_only_prescreen;
         q.need_model = false;
         q.rlimit = 60_000;
         for v in smt_int_vars {
@@ -592,6 +595,7 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        opt_only_prescreen: bool,
     ) -> Option<ProofTier> {
         let len_expr = Expr {
             kind: ExprKind::Call {
@@ -649,6 +653,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                opt_only_prescreen,
             ) {
                 return Some(t);
             }
@@ -658,6 +663,7 @@ impl CheckerCtx {
                 env,
                 smt_int_vars,
                 smt_premises,
+                opt_only_prescreen,
             ) {
                 return Some(t);
             }
@@ -667,6 +673,7 @@ impl CheckerCtx {
         }
         let mut q = self.new_smt_query();
         q.speculative = true;
+        q.opt_only_prescreen = opt_only_prescreen;
         q.need_model = false;
         q.rlimit = 60_000;
         for v in smt_int_vars {

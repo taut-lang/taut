@@ -517,6 +517,25 @@ pub(crate) fn is_raw_ptr_param_ty(sig: &FnSig, pi: usize) -> bool {
             ))
 }
 
+/// True iff `inst` is a direct `Call` or `MethodCall` that resolves to a user-defined function
+/// in `sigs` (whose exact raw-pointer return/escape behavior is computed interprocedurally via
+/// `compute_params_non_escaping_ro` -> `raw_ptr_return_parents`, so name-based `RawPtrDerive`
+/// heuristics MUST NOT misclassify ordinary scalar accessors such as `NativeCtx.raw_addr()`).
+pub(crate) fn is_resolved_user_fn_call(
+    inst: &MirInst,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+) -> bool {
+    match inst {
+        MirInst::Call { callee, .. } => sigs.contains_key(callee),
+        MirInst::MethodCall {
+            receiver, method, ..
+        } => resolve_method_sig(sigs, val_ty_names.get(receiver).map(String::as_str), method)
+            .is_some(),
+        _ => false,
+    }
+}
+
 /// True iff `inst` passes `u` to a resolved user function/method parameter whose `FnSig` marks
 /// that parameter as raw-pointer-escaping or impure raw-pointer-returning (`param_unsafe_raw_ptr`).
 pub(crate) fn call_arg_escapes_raw_ptr(
@@ -683,6 +702,17 @@ pub(crate) fn step_raw_ptr_taint_inst(
                 .get(dst)
                 .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_locals.contains(s))))
     {
+        if !shell_only
+            && let Some((rdst, ps)) = raw_ptr_return_parents(inst, sigs, val_ty_names)
+            && ps.iter().any(|p| tainted_vals.contains(p))
+        {
+            if tainted_raw_ptrs.insert(rdst) {
+                *tchanged = true;
+            }
+            if tainted_vals.insert(rdst) {
+                *tchanged = true;
+            }
+        }
         let raw_esc = inout_slot
             .as_ref()
             .is_some_and(|s| tainted_raw_ptr_locals.contains(s))
@@ -699,6 +729,17 @@ pub(crate) fn step_raw_ptr_taint_inst(
             .get(dst)
             .is_some_and(|ps| ps.iter().any(|(_, s)| tainted_locals.contains(s)))
     {
+        if !shell_only
+            && let Some((rdst, ps)) = raw_ptr_return_parents(inst, sigs, val_ty_names)
+            && ps.iter().any(|p| tainted_vals.contains(p))
+        {
+            if tainted_raw_ptrs.insert(rdst) {
+                *tchanged = true;
+            }
+            if tainted_vals.insert(rdst) {
+                *tchanged = true;
+            }
+        }
         let raw_esc = f
             .call_inout_writebacks
             .get(dst)
@@ -919,7 +960,9 @@ pub(crate) fn plan_fresh_cow_drops(
                         borrowed_parents.entry(dst).or_default().insert(parent);
                     }
                 }
-                Some(BorrowInstKind::RawPtrDerive { dst, parent }) => {
+                Some(BorrowInstKind::RawPtrDerive { dst, parent })
+                    if !is_resolved_user_fn_call(inst, sigs, val_ty_names) =>
+                {
                     raw_ptr_derived.insert(dst);
                     borrowed_parents.entry(dst).or_default().insert(parent);
                 }
