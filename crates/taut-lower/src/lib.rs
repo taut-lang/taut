@@ -6,6 +6,7 @@
 //! LLVM, or GPU shader compilers (`naga`).
 
 pub mod async_cfg;
+pub mod async_frame_opt;
 pub mod common;
 pub mod coverage;
 pub mod gpu_bridge;

@@ -419,12 +419,27 @@ fn synthesize_record_parser_fn(rname: &str, layout: &RecordLayout) -> FnDecl {
     )
 }
 
+fn zero_init_expr_for_ty(ty: &TypeExpr, layouts: &LayoutTable, span: Span) -> Expr {
+    let eff = layouts.layout_engine.erase_niche_option_ty(ty);
+    let resolved = crate::resolve_alias_ty(&eff, &layouts.alias_bases);
+    match &resolved {
+        TypeExpr::Named { name, .. } if name == "Bool" => Expr::new(ExprKind::Bool(false), span),
+        TypeExpr::Named { name, .. }
+            if matches!(name.as_str(), "Float" | "Float64" | "Float32") =>
+        {
+            Expr::new(ExprKind::Float(0.0), span)
+        }
+        _ => mk_int(0, span),
+    }
+}
+
 /// Lowers `async fn f(params...) -> R` into two synchronous `FnDecl`s:
 /// 1. `fn f(params...) -> Int` (tagged `@__taut_async_ctor`): allocates the Perceus async frame,
-///    stores params into frame slots, and returns the frame handle.
-/// 2. `fn f__poll(__frame Int) -> Int` (tagged `@__taut_async_poll` + `@__taut_async_frame_vars`):
-///    executes the stackless state machine over `AsyncCfg` blocks with exact RC frame-slot
-///    synchronization and M:N cooperative preemption backedges.
+///    stores entry-live params into frame slots, and returns the frame handle.
+/// 2. `fn f__poll(__frame Int) -> Int` (tagged `@__taut_async_poll`):
+///    executes the stackless state machine over `AsyncCfg` blocks using Check-Out / Check-In
+///    per-state RC ownership (zero leaks / zero double-free across reused RC slots and
+///    mid-flight cancellation), targeted per-state reload/spill, and M:N cooperative preemption.
 fn lower_async_fn_to_sync_fns(
     f: &FnDecl,
     layouts: &LayoutTable,
@@ -474,7 +489,15 @@ fn lower_async_fn_to_sync_fns(
         is_mut: false,
         span,
     });
+    let entry_live: BTreeSet<&str> = cfg
+        .live_at_state
+        .first()
+        .map(|vs| vs.iter().map(String::as_str).collect())
+        .unwrap_or_default();
     for p in &f.params {
+        if !entry_live.contains(p.name.as_str()) {
+            continue;
+        }
         let slot = cfg.frame_slots[&p.name];
         let helper = if cfg.rc_vars.contains(&p.name) {
             "__taut_async_slot_set_owned"
@@ -530,55 +553,99 @@ fn lower_async_fn_to_sync_fns(
     };
 
     // 2. Poll state-machine function `f__poll(__frame Int) -> Int`
+    // Declare only actually-referenced locals (spilled + active stack-only) as ordinary
+    // Perceus `OwnedRc` / `Scalar` locals (zero-initialized on entry, automatically dropped
+    // on `poll_fn` exit). Dead unreferenced temps (`__if_res_*`) emit zero allocas.
     let mut poll_stmts: Vec<Stmt> = Vec::new();
-    for (vname, &slot) in &cfg.frame_slots {
+    for vname in &cfg.referenced_vars {
         let vty = cfg
             .var_types
             .get(vname)
             .cloned()
             .unwrap_or_else(|| named_ty("Int"));
+        let init_val = zero_init_expr_for_ty(&vty, layouts, span);
         poll_stmts.push(Stmt::Let {
             name: vname.clone(),
             ty: Some(vty),
-            value: mk_call(
-                "__taut_async_slot_get",
-                vec![mk_ident("__frame", span), mk_int(slot, span)],
-                span,
-            ),
+            value: init_val,
             is_mut: true,
             span,
         });
     }
 
-    // Assign state IDs:
+    // Read canonical state IDs computed by `async_frame_opt`:
     // - state 0 -> bb case 0
     // - await poll states -> 1..=K (mapped to distinct bb cases `blocks.len() + k`)
     // - preempt resume states -> K+1.. (mapped directly to target block index)
     let base_poll_case = cfg.blocks.len() as i64;
     let mut poll_states: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
-    let mut next_state_id = 1i64;
-    for (bi, blk) in cfg.blocks.iter().enumerate() {
-        if matches!(blk.term, AsyncCfgTerm::Await { .. }) {
-            let pstate = next_state_id;
-            next_state_id += 1;
-            let pcase = base_poll_case + (poll_states.len() as i64);
-            poll_states.insert(bi, (pstate, pcase));
-        }
+    for (&bi, &pstate) in &cfg.await_states {
+        let pcase = base_poll_case + (poll_states.len() as i64);
+        poll_states.insert(bi, (pstate as i64, pcase));
     }
     let mut preempt_states: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
-    for (bi, blk) in cfg.blocks.iter().enumerate() {
-        if let AsyncCfgTerm::PreemptBackEdge(target) = blk.term {
-            let rstate = next_state_id;
-            next_state_id += 1;
-            preempt_states.insert(bi, (rstate, target as i64));
+    for (&bi, &rstate) in &cfg.preempt_states {
+        if let AsyncCfgTerm::PreemptBackEdge(target) = cfg.blocks[bi].term {
+            preempt_states.insert(bi, (rstate as i64, target as i64));
         }
     }
 
-    let emit_save_all_slots = |dst: &mut Vec<Stmt>| {
-        for (vname, &slot) in &cfg.frame_slots {
+    // Check-Out (resume at `state_id`): reload ONLY vars live at `state_id`; for RC vars,
+    // transfer ownership (+1) into the local `OwnedRc` cell and immediately zero `__frame[slot]`
+    // so every RC frame slot >= 4 stays 0 while `poll_fn` runs (safe across reuse, cancel & return).
+    let emit_checkout_state_slots = |state_id: usize, dst: &mut Vec<Stmt>| {
+        let Some(live_vars) = cfg.live_at_state.get(state_id) else {
+            return;
+        };
+        for vname in live_vars {
+            let slot = cfg.frame_slots[vname];
+            let raw_get = mk_call(
+                "__taut_async_slot_get",
+                vec![mk_ident("__frame", span), mk_int(slot, span)],
+                span,
+            );
+            let is_rc = cfg.rc_vars.contains(vname);
+            let rhs = if is_rc {
+                mk_call("__taut_async_take_owned", vec![raw_get], span)
+            } else {
+                raw_get
+            };
+            dst.push(Stmt::Assign {
+                id: NodeId::DUMMY,
+                target: mk_ident(vname, span),
+                op: AssignOp::Set,
+                value: rhs,
+                span,
+            });
+            if is_rc {
+                dst.push(mk_expr_stmt(
+                    mk_call(
+                        "__taut_async_slot_set",
+                        vec![mk_ident("__frame", span), mk_int(slot, span), mk_int(0, span)],
+                        span,
+                    ),
+                    span,
+                ));
+            }
+        }
+    };
+
+    // Check-In (suspend at `state_id`): spill ONLY vars live across `state_id`; for RC vars,
+    // store an owned (+1) reference into the previously-zeroed `__frame[slot]`.
+    let emit_checkin_state_slots = |state_id: usize, dst: &mut Vec<Stmt>| {
+        let Some(live_vars) = cfg.live_at_state.get(state_id) else {
+            return;
+        };
+        for vname in live_vars {
+            let slot = cfg.frame_slots[vname];
+            let helper = if cfg.rc_vars.contains(vname) {
+                "__taut_async_slot_set_owned"
+            } else {
+                "__taut_async_slot_set"
+            };
             dst.push(mk_expr_stmt(
                 mk_call(
-                    "__taut_async_slot_set",
+                    helper,
                     vec![
                         mk_ident("__frame", span),
                         mk_int(slot, span),
@@ -592,13 +659,32 @@ fn lower_async_fn_to_sync_fns(
     };
 
     // Map saved `__frame[0]` state to initial `__bb` dispatch case (`-1` => already done -> return 1).
+    // Entry (`0`) and Preempt (`rstate`) check out their exact live slots here; Await states
+    // (`pstate`) defer check-out until AFTER the child future polls Ready (`1`), eliminating all
+    // payload slot reloads when re-polling a still-pending child!
     let mut init_arms: Vec<MatchArm> = Vec::new();
-    init_arms.push(MatchArm {
-        patterns: vec![Pattern::Int(0, span)],
-        guard: None,
-        body: mk_int(0, span),
-        span,
-    });
+    {
+        let mut entry_stmts = Vec::new();
+        emit_checkout_state_slots(0, &mut entry_stmts);
+        let body = if entry_stmts.is_empty() {
+            mk_int(0, span)
+        } else {
+            Expr::new(
+                ExprKind::Block(Block {
+                    stmts: entry_stmts,
+                    tail: Some(Box::new(mk_int(0, span))),
+                    span,
+                }),
+                span,
+            )
+        };
+        init_arms.push(MatchArm {
+            patterns: vec![Pattern::Int(0, span)],
+            guard: None,
+            body,
+            span,
+        });
+    }
     for &(pstate, pcase) in poll_states.values() {
         init_arms.push(MatchArm {
             patterns: vec![Pattern::Int(pstate, span)],
@@ -608,10 +694,24 @@ fn lower_async_fn_to_sync_fns(
         });
     }
     for &(rstate, rtarget) in preempt_states.values() {
+        let mut resume_stmts = Vec::new();
+        emit_checkout_state_slots(rstate as usize, &mut resume_stmts);
+        let body = if resume_stmts.is_empty() {
+            mk_int(rtarget, span)
+        } else {
+            Expr::new(
+                ExprKind::Block(Block {
+                    stmts: resume_stmts,
+                    tail: Some(Box::new(mk_int(rtarget, span))),
+                    span,
+                }),
+                span,
+            )
+        };
         init_arms.push(MatchArm {
             patterns: vec![Pattern::Int(rstate, span)],
             guard: None,
-            body: mk_int(rtarget, span),
+            body,
             span,
         });
     }
@@ -656,7 +756,7 @@ fn lower_async_fn_to_sync_fns(
             AsyncCfgTerm::PreemptBackEdge(target) => {
                 let (rstate, _) = preempt_states[&bi];
                 let mut yield_stmts = Vec::new();
-                emit_save_all_slots(&mut yield_stmts);
+                emit_checkin_state_slots(rstate as usize, &mut yield_stmts);
                 yield_stmts.push(mk_expr_stmt(
                     mk_call(
                         "__taut_async_slot_set",
@@ -756,7 +856,8 @@ fn lower_async_fn_to_sync_fns(
                 next_bb,
             } => {
                 let (pstate, pcase) = poll_states[&bi];
-                emit_save_all_slots(&mut arm_stmts);
+                // Evaluate child_expr FIRST while all locals in `bi` are live, then check in ONLY
+                // variables live across `pstate`.
                 arm_stmts.push(mk_expr_stmt(
                     mk_call(
                         "__taut_async_slot_set_owned",
@@ -769,6 +870,7 @@ fn lower_async_fn_to_sync_fns(
                     ),
                     span,
                 ));
+                emit_checkin_state_slots(pstate as usize, &mut arm_stmts);
                 arm_stmts.push(mk_expr_stmt(
                     mk_call(
                         "__taut_async_slot_set",
@@ -831,17 +933,26 @@ fn lower_async_fn_to_sync_fns(
                     ),
                     span,
                 ));
-                poll_arm_stmts.push(Stmt::Let {
-                    name: "__cres".to_string(),
-                    ty: Some(named_ty("Int")),
-                    value: mk_call(
+                // Take child result BEFORE releasing `__cf` (preserving DEF-134 ordering).
+                if let Some(bname) = bind_var {
+                    let raw_res = mk_call(
                         "__taut_async_slot_get",
                         vec![mk_ident("__cf", span), mk_int(2, span)],
                         span,
-                    ),
-                    is_mut: false,
-                    span,
-                });
+                    );
+                    let val_expr = if cfg.rc_vars.contains(bname) {
+                        mk_call("__taut_async_take_owned", vec![raw_res], span)
+                    } else {
+                        raw_res
+                    };
+                    poll_arm_stmts.push(Stmt::Assign {
+                        id: NodeId::DUMMY,
+                        target: mk_ident(bname, span),
+                        op: AssignOp::Set,
+                        value: val_expr,
+                        span,
+                    });
+                }
                 poll_arm_stmts.push(mk_expr_stmt(
                     mk_call("__taut_async_rc_dec", vec![mk_ident("__cf", span)], span),
                     span,
@@ -854,33 +965,8 @@ fn lower_async_fn_to_sync_fns(
                     ),
                     span,
                 ));
-                if let Some(bname) = bind_var {
-                    let slot = cfg.frame_slots[bname];
-                    let val_expr = if cfg.rc_vars.contains(bname) {
-                        mk_call("__taut_async_take_owned", vec![mk_ident("__cres", span)], span)
-                    } else {
-                        mk_ident("__cres", span)
-                    };
-                    poll_arm_stmts.push(Stmt::Assign {
-                        id: NodeId::DUMMY,
-                        target: mk_ident(bname, span),
-                        op: AssignOp::Set,
-                        value: val_expr,
-                        span,
-                    });
-                    poll_arm_stmts.push(mk_expr_stmt(
-                        mk_call(
-                            "__taut_async_slot_set",
-                            vec![
-                                mk_ident("__frame", span),
-                                mk_int(slot, span),
-                                mk_ident(bname, span),
-                            ],
-                            span,
-                        ),
-                        span,
-                    ));
-                }
+                // Check out ONLY variables live across `pstate` (never includes `bind_var`).
+                emit_checkout_state_slots(pstate as usize, &mut poll_arm_stmts);
                 poll_arm_stmts.push(Stmt::Assign {
                     id: NodeId::DUMMY,
                     target: mk_ident("__bb", span),
@@ -909,9 +995,8 @@ fn lower_async_fn_to_sync_fns(
                 } else {
                     "__taut_async_slot_set"
                 };
-                // Evaluate return value BEFORE saving frame slots? Wait: saving frame slots only reads
-                // them (never mutates), and if res_expr modifies a local or calls a fn, evaluating res_expr
-                // FIRST matches `emit_async_fn`!
+                // All RC frame slots >= 4 are already 0 (checked out on entry/resume), so normal
+                // completion needs zero frame-slot writes; `MirRcPlan` drops all `OwnedRc` locals!
                 let ret_tmp = "__async_ret_val";
                 arm_stmts.push(Stmt::Let {
                     name: ret_tmp.to_string(),
@@ -920,7 +1005,6 @@ fn lower_async_fn_to_sync_fns(
                     is_mut: false,
                     span,
                 });
-                emit_save_all_slots(&mut arm_stmts);
                 arm_stmts.push(mk_expr_stmt(
                     mk_call(
                         res_helper,
@@ -1011,29 +1095,13 @@ fn lower_async_fn_to_sync_fns(
         span,
     });
 
-    let frame_var_args: Vec<AttrArg> = cfg
-        .frame_slots
-        .keys()
-        .map(|k| AttrArg {
-            key: None,
-            value: mk_str(k, span),
-        })
-        .collect();
     let poll_fn = FnDecl {
-        attrs: vec![
-            Attr {
-                name: "__taut_async_poll".to_string(),
-                source_name: None,
-                args: Vec::new(),
-                span,
-            },
-            Attr {
-                name: "__taut_async_frame_vars".to_string(),
-                source_name: None,
-                args: frame_var_args,
-                span,
-            },
-        ],
+        attrs: vec![Attr {
+            name: "__taut_async_poll".to_string(),
+            source_name: None,
+            args: Vec::new(),
+            span,
+        }],
         is_pub: false,
         is_pub_pkg: false,
         is_pure: false,
