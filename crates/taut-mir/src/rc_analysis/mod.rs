@@ -359,6 +359,9 @@ pub struct MirRcPlan {
     /// payload slot when `RC == 1` so unextracted sibling fields still drop cleanly while
     /// preserving `RC == 1` on the extracted payload, and falling back to `rc_inc` if shared).
     pub moving_enum_loads: BTreeSet<MirVal>,
+    /// Enum scrutinee `MirVal`s whose type has a custom user `impl Drop` destructor (or could not
+    /// be proven drop-free when the program defines enum `Drop` impls); audited by Invariant 9.
+    pub custom_drop_enum_vals: BTreeSet<MirVal>,
     /// `Borrowed` SSA values live across a mutation of their owning slot (retained at def -> `FreshOwned`).
     pub retain_on_def: BTreeSet<MirVal>,
     /// `LoadLocal` SSA values whose `+1` ownership transfers at a later `DropLocal` (`ZeroOnlyTransfer`).
@@ -432,6 +435,13 @@ pub trait MirRcHooks {
         false
     }
     fn is_pure_scalar_fn(&self, _callee: &str) -> bool {
+        false
+    }
+    /// True if `enum_val` may have a custom user `impl Drop` destructor (fail-closed when its
+    /// enum type is unknown and the program defines any enum `Drop` impl). Moving-match payload
+    /// slot-zeroing MUST NEVER zero payload slots of such enums because `Drop::drop(self)` runs
+    /// before the shell is freed and legitimately reads `self`'s payload fields.
+    fn enum_val_has_custom_drop(&self, _enum_val: MirVal) -> bool {
         false
     }
 }

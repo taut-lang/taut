@@ -900,7 +900,16 @@ impl JitProgram {
         // Build static immortal read-only Cranelift data objects (`rc = -1`, zero heap alloc!)
         // for `None` and every unit enum variant tag that does not have a custom `Drop` impl.
         let mut drop_enum_tags: BTreeSet<i64> = BTreeSet::new();
+        let mut drop_enum_types: BTreeSet<String> = BTreeSet::new();
         for ds in &prepared.drop_impls {
+            if enum_names.contains(&ds.target_type)
+                || enum_variants.values().any(|vl| vl.enum_name == ds.target_type)
+            {
+                drop_enum_types.insert(ds.target_type.clone());
+                if let Some(base) = ds.target_type.split("__mono__").next() {
+                    drop_enum_types.insert(base.to_string());
+                }
+            }
             for (vname, vl) in &enum_variants {
                 if !vname.contains('.') && vl.enum_name == ds.target_type {
                     if let Some(&vtag) = enum_tags.get(vname) {
@@ -1157,6 +1166,7 @@ impl JitProgram {
                 field_to_idx: &field_to_idx,
                 enum_tags: &enum_tags,
                 enum_variants: &enum_variants,
+                drop_enum_types: &drop_enum_types,
                 dyn_interfaces,
                 vtable_data_ids: &vtable_data_ids,
                 unit_enum_data_ids: &unit_enum_data_ids,

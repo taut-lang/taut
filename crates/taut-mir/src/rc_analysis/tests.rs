@@ -10,6 +10,7 @@ struct SimpleTestHooks {
     rc_vals: BTreeSet<MirVal>,
     load_locals: BTreeMap<MirVal, String>,
     rmw_loads: BTreeSet<MirVal>,
+    custom_drop_enums: BTreeSet<MirVal>,
 }
 
 impl SimpleTestHooks {
@@ -64,6 +65,7 @@ impl SimpleTestHooks {
             rc_vals,
             load_locals,
             rmw_loads: BTreeSet::new(),
+            custom_drop_enums: BTreeSet::new(),
         }
     }
 }
@@ -132,6 +134,9 @@ impl MirRcHooks for SimpleTestHooks {
     }
     fn push_elem_is_rc(&self, _list_val: MirVal, elem_val: MirVal) -> bool {
         self.rc_vals.contains(&elem_val)
+    }
+    fn enum_val_has_custom_drop(&self, enum_val: MirVal) -> bool {
+        self.custom_drop_enums.contains(&enum_val)
     }
 }
 
@@ -809,5 +814,58 @@ fn multi_payload_match() Int {
         errs.iter()
             .any(|e| e.message.contains("has reachable re-read") || e.message.contains("not FreshOwned")),
         "unexpected Invariant 9 errors: {errs:?}"
+    );
+
+    // 6. Negative control: enum with custom `impl Drop` MUST NEVER be in `moving_enum_loads`,
+    //    AND fault-injecting it into `moving_enum_loads` MUST fail Invariant 9!
+    let mfn_dead = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "dead_local_match")
+        .expect("dead_local_match");
+    let reach_dead = compute_reachable_rpo(mfn_dead);
+    let rc_slots_dead: Vec<&str> = mfn_dead
+        .local_types
+        .iter()
+        .filter(|(_, ty)| matches!(ty, MirType::Any | MirType::Text))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let mut hooks_drop = SimpleTestHooks::from_mir(mfn_dead, &reach_dead, &rc_slots_dead, true);
+    let mut enum_targets_and_loads = Vec::new();
+    for &bi in &reach_dead {
+        for inst in &mfn_dead.blocks[bi].insts {
+            if let MirInst::EnumFieldLoad { dst, target, .. } = inst {
+                hooks_drop.custom_drop_enums.insert(*target);
+                enum_targets_and_loads.push((*target, *dst));
+            }
+        }
+    }
+    assert!(!enum_targets_and_loads.is_empty());
+    let mut plan_drop = analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_drop, MirRcConfig::default());
+    assert!(
+        plan_drop.moving_enum_loads.is_empty(),
+        "custom-Drop enum MUST NOT promote EnumFieldLoad into moving_enum_loads, got {:?}",
+        plan_drop.moving_enum_loads
+    );
+    assert!(
+        plan_drop
+            .custom_drop_enum_vals
+            .contains(&enum_targets_and_loads[0].0),
+        "custom-Drop enum target must be recorded in plan.custom_drop_enum_vals"
+    );
+    verify_mir_rc_plan(mfn_dead, &reach_dead, &plan_drop)
+        .expect("clean custom-Drop plan must satisfy Invariant 9");
+    // Fault-injection: force custom-Drop EnumFieldLoad into moving_enum_loads -> MUST fail!
+    plan_drop.moving_enum_loads.insert(enum_targets_and_loads[0].1);
+    plan_drop
+        .val_ownership
+        .insert(enum_targets_and_loads[0].1, ValOwnership::FreshOwned);
+    let drop_errs = verify_mir_rc_plan(mfn_dead, &reach_dead, &plan_drop)
+        .expect_err("Invariant 9 MUST reject moving_enum_loads targeting a custom-Drop enum");
+    assert!(
+        drop_errs
+            .iter()
+            .any(|e| e.message.contains("with custom Drop impl")),
+        "unexpected Invariant 9 custom-Drop errors: {drop_errs:?}"
     );
 }

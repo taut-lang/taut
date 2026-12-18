@@ -20,6 +20,34 @@ use super::prep::KovaProgramMeta;
 use super::record_cow::is_cow_rc_ty;
 use super::types::{KirScalar, LayoutTables};
 
+/// True if `tn_opt` may have a custom user `impl Drop` destructor (fail-closed if type name is
+/// missing while `meta.drop_types` is non-empty). Moving-match payload slot-zeroing and raw
+/// shell-free MUST NEVER zero or discard payloads of custom-`Drop` enums.
+pub(crate) fn ty_has_custom_drop(tn_opt: Option<&str>, meta: Option<&KovaProgramMeta>) -> bool {
+    let Some(m) = meta else {
+        return false;
+    };
+    if m.drop_types.is_empty() {
+        return false;
+    }
+    let Some(tn) = tn_opt else {
+        return true;
+    };
+    if m.drop_types.contains(tn) {
+        return true;
+    }
+    let stripped = super::types::strip_type_generics(tn);
+    if m.drop_types.contains(&stripped) {
+        return true;
+    }
+    let short = stripped.rsplit('.').next().unwrap_or(&stripped);
+    if m.drop_types.contains(short) {
+        return true;
+    }
+    let mono_base = short.split("__mono__").next().unwrap_or(short);
+    m.drop_types.contains(mono_base)
+}
+
 /// Returns the set of `EnumFieldLoad` `dst` `MirVal`s eligible for slot-zeroing moving extraction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_moving_enum_slot_unwraps(
@@ -561,7 +589,9 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
     loop {
         let mut changed = false;
         for (&target, loads) in &enum_loads_by_target {
-            if disqualified.contains(&target) {
+            if disqualified.contains(&target)
+                || ty_has_custom_drop(val_ty_names.get(&target).map(String::as_str), meta)
+            {
                 continue;
             }
             let Some(&(def_bb, _)) = def_loc.get(&target) else {
@@ -573,7 +603,10 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
                 continue;
             }
             for &(lbb, lii, dst, idx) in loads {
-                if moving.contains(&dst) || !is_movable_payload(dst) {
+                if moving.contains(&dst)
+                    || !is_movable_payload(dst)
+                    || val_uses.get(&dst).is_none_or(Vec::is_empty)
+                {
                     continue;
                 }
                 // Path-exclusivity: NO other `EnumFieldLoad` on `(target, idx)` may be reachable

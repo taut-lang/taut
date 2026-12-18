@@ -56,6 +56,7 @@ pub(super) fn compile_fn_impl(
         env.record_names,
         env.enum_names,
         env.enum_tags,
+        env.drop_enum_types,
         env.unit_enum_data_ids,
         env.fn_metas,
         env.extern_fns,

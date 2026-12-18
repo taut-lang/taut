@@ -549,6 +549,7 @@ fn emit_llvm_ir_units_inner(
 
     let mut drop_registrations: Vec<(i64, String, bool)> = Vec::new();
     let mut drop_tags: BTreeSet<i64> = BTreeSet::new();
+    let mut drop_enum_types: BTreeSet<String> = BTreeSet::new();
     for ds in &prepared.drop_impls {
         if !fn_metas.contains_key(&ds.fn_name) {
             continue;
@@ -557,6 +558,14 @@ fn emit_llvm_ir_units_inner(
             if rl.c_layout.is_none() {
                 drop_tags.insert(rl.tag);
                 drop_registrations.push((rl.tag, ds.fn_name.clone(), ds.is_inout_self));
+            }
+        }
+        if enum_names.contains(&ds.target_type)
+            || enum_variants.values().any(|vl| vl.enum_name == ds.target_type)
+        {
+            drop_enum_types.insert(ds.target_type.clone());
+            if let Some(base) = ds.target_type.split("__mono__").next() {
+                drop_enum_types.insert(base.to_string());
             }
         }
         for (vname, vl) in &enum_variants {
@@ -731,6 +740,7 @@ fn emit_llvm_ir_units_inner(
             opt_unboxed_fns: &opt_unboxed_fns,
             opt_unboxed_methods: &opt_unboxed_methods,
             drop_tags: &drop_tags,
+            drop_enum_types: &drop_enum_types,
             stack_promotable_vars: stack_promotable_vars.get(&f.name),
             has_drops: !drop_registrations.is_empty(),
             source_files: &program.source_files,

@@ -34,6 +34,7 @@ pub(super) struct MirJitEnv<'a> {
     pub(super) field_to_idx: &'a BTreeMap<String, usize>,
     pub(super) enum_tags: &'a BTreeMap<String, i64>,
     pub(super) enum_variants: &'a BTreeMap<String, EnumVariantLayout>,
+    pub(super) drop_enum_types: &'a BTreeSet<String>,
     pub(super) dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     pub(super) vtable_data_ids: &'a BTreeMap<String, DataId>,
     pub(super) unit_enum_data_ids: &'a BTreeMap<i64, DataId>,

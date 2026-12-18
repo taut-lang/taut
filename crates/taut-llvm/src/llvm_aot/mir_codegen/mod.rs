@@ -65,6 +65,7 @@ pub(super) struct MirCodegenEnv<'a> {
     pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
     pub(super) opt_unboxed_methods: &'a BTreeMap<String, opt_abi::OptUnboxedMethodKind>,
     pub(super) drop_tags: &'a BTreeSet<i64>,
+    pub(super) drop_enum_types: &'a BTreeSet<String>,
     pub(super) stack_promotable_vars: Option<&'a BTreeSet<String>>,
     pub(super) has_drops: bool,
     pub(super) source_files: &'a [String],

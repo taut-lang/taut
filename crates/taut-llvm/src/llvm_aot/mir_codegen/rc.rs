@@ -59,6 +59,7 @@ struct LlvmRcHooks<'a> {
     opt: &'a MirOptPlan,
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
+    drop_enum_types: &'a BTreeSet<String>,
     fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
     pure_scalar_fns: &'a BTreeSet<String>,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
@@ -226,6 +227,23 @@ impl MirRcHooks for LlvmRcHooks<'_> {
     fn is_pure_scalar_fn(&self, callee: &str) -> bool {
         self.pure_scalar_fns.contains(callee)
     }
+    fn enum_val_has_custom_drop(&self, enum_val: MirVal) -> bool {
+        if self.drop_enum_types.is_empty() {
+            return false;
+        }
+        match self.types.val_kinds.get(&enum_val) {
+            Some(MirValKind::Enum { name }) => {
+                if self.drop_enum_types.contains(name) {
+                    return true;
+                }
+                let base = name.split("__mono__").next().unwrap_or(name);
+                let base = base.split('[').next().unwrap_or(base);
+                self.drop_enum_types.contains(base)
+            }
+            // Fail closed if enum concrete type is unresolved while any enum Drop exists.
+            _ => true,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -239,6 +257,7 @@ pub(super) fn analyze_llvm_rc_plan(
     records: &BTreeMap<String, LlvmRecordLayout>,
     record_names: &BTreeSet<String>,
     enum_names: &BTreeSet<String>,
+    drop_enum_types: &BTreeSet<String>,
     fn_metas: &BTreeMap<String, LlvmFnMeta>,
     pure_scalar_fns: &BTreeSet<String>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
@@ -256,6 +275,7 @@ pub(super) fn analyze_llvm_rc_plan(
         opt,
         alias_bases,
         records,
+        drop_enum_types,
         fn_metas,
         pure_scalar_fns,
         extern_fns,

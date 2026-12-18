@@ -427,3 +427,227 @@ pub fn run_test_entry() {
         &[],
     );
 }
+
+#[test]
+fn def213_moving_match_custom_drop_enum_preserves_payload_on_drop() {
+    // Regression for CI failure in `step5_drop_raii_and_weak_cycle_breaking`:
+    // An enum with `impl ops.Drop` MUST NEVER have its payload slots zeroed by moving-match
+    // extraction (dead local wildcard, dead local bound payload, OR fresh temporary match),
+    // because `Drop::drop(inout self)` runs before shell free and legitimately reads payloads!
+    let src = r#"
+import std.core as ops
+
+enum Handle {
+    Open(Int, AtomicInt),
+    Closed(AtomicInt),
+}
+
+impl ops.Drop for Handle {
+    pub fn drop(inout self) {
+        match self {
+            Open(code, log) => {
+                discard log.fetch_add(code, 0)
+            }
+            Closed(log) => {
+                discard log.fetch_add(1, 0)
+            }
+        }
+    }
+}
+
+fn make_open_handle(code Int, log AtomicInt) Handle {
+    Handle.Open(code, log)
+}
+
+fn run_custom_drop_matches(log AtomicInt) Int {
+    var observed = 0
+    // 1. Dead locals matched with wildcards (`Open(_, _)`, `Closed(_)`) -> Drop adds +50 + 1
+    {
+        let h1 = Handle.Open(50, log)
+        let h2 = Handle.Closed(log)
+        match h1 { Open(_, _) => {} Closed(_) => { return -1 } }
+        match h2 { Closed(_) => {} Open(_, _) => { return -2 } }
+    }
+    // 2. Dead local matched with BOUND payload (`Open(code, l)`) -> reads `l` AND Drop adds +20
+    {
+        let h3 = Handle.Open(20, log)
+        match h3 {
+            Open(code, l) => {
+                observed += code + l.load(0)
+            }
+            Closed(_) => { return -3 }
+        }
+    }
+    // 3. Fresh temporary matched with BOUND payload (`make_open_handle(7, log)`) -> Drop adds +7
+    let tmp_code = match make_open_handle(7, log) {
+        Open(code, l) => {
+            assert(l.load(0) >= 71)
+            code
+        }
+        Closed(_) => -4,
+    }
+    observed + tmp_code
+}
+
+pub fn main() Int {
+    let log = AtomicInt.new(0)
+    let obs = run_custom_drop_matches(log)
+    // After 1: log == 51; in 2: observed = 20 + 51 = 71, then h3 drops => log == 71;
+    // in 3: tmp_code = 7, temp Handle drops with intact `log` => log == 78.
+    // obs = 71 + 7 = 78; final log = 78.
+    obs * 1000 + log.load(0)
+}
+
+pub fn kova_no_slot_zero_entry() {
+    let log = AtomicInt.new(0)
+    var h = Handle.Open(30, log)
+    match h {
+        Open(code, l) => {
+            assert(code == 30)
+            assert(l.load(0) == 0)
+        }
+        Closed(_) => { assert(false) }
+    }
+    // Calling explicit drop after match MUST still see intact `log` payload (+30)!
+    h.drop()
+    assert(log.load(0) == 30)
+}
+"#;
+
+    let dir = temp_dir("custom_drop_enum");
+    let src_path = dir.join("main.taut");
+    fs::write(&src_path, src).expect("write custom drop enum source");
+    let prog = load_package(&src_path, LoadMode::Production).expect("load package");
+    let rep = check_program(&prog);
+    assert!(
+        rep.ok,
+        "[custom_drop_enum] verification failed: {:?}",
+        rep.diagnostics
+    );
+
+    // 1. LLVM AOT at -O0 and -O3: Drop sees intact payloads, live_objects=0, and
+    //    `run_custom_drop_matches` MUST NOT emit `@taut_rc_take_slot`.
+    for opt in ["O0", "O3"] {
+        let bin = dir.join(format!("custom_drop_llvm_{opt}"));
+        let ir_path = dir.join(format!("custom_drop_llvm_{opt}.ll"));
+        let mut opts = BuildOptions {
+            opt_level: opt.into(),
+            emit_ll_path: Some(ir_path.clone()),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        compile_with_options(&prog, &bin, &opts)
+            .unwrap_or_else(|e| panic!("[custom_drop_enum] LLVM AOT -{opt} compile failed: {e}"));
+        if opt == "O0" {
+            let ir = fs::read_to_string(&ir_path).expect("read LLVM IR");
+            let start = ir
+                .find("define internal i64 @taut_fn_run_custom_drop_matches(")
+                .expect("run_custom_drop_matches in LLVM IR");
+            let end = ir[start..].find("\n}\n").map_or(ir.len(), |o| start + o);
+            let body = &ir[start..end];
+            assert!(
+                !body.contains("@taut_rc_take_slot"),
+                "[custom_drop_enum] LLVM IR MUST NOT emit @taut_rc_take_slot on custom-Drop enum:\n{body}"
+            );
+        }
+        let run = Command::new(&bin)
+            .env("TAUT_CHECK_LEAKS", "1")
+            .output()
+            .unwrap_or_else(|e| panic!("[custom_drop_enum] run LLVM AOT -{opt} failed: {e}"));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success()
+                && stdout.contains("main() => 78078")
+                && stdout.contains("live_objects=0"),
+            "[custom_drop_enum] LLVM AOT -{opt} mismatch:\nstdout={stdout}\nstderr={stderr}"
+        );
+    }
+
+    // 2. Cranelift JIT: Drop sees intact payloads AND live_objects == 0.
+    {
+        let _guard = JIT_RT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("[custom_drop_enum] JIT compile failed");
+        taut_rt::perceus::reset_stats();
+        let ret = jit.call_0("main").expect("[custom_drop_enum] JIT main failed");
+        let stats = taut_rt::perceus::snapshot_stats();
+        assert_eq!(ret, 78078, "[custom_drop_enum] JIT return mismatch");
+        assert_eq!(
+            stats.live_objects, 0,
+            "[custom_drop_enum] JIT leak detected: live_objects={}",
+            stats.live_objects
+        );
+    }
+
+    // 3. Kova KIR structural gate + native execution at -O0 and -O3:
+    //    MUST NOT emit `emo_uniq_` / `emo_sh_` / `kova_taut_free_words` on custom-Drop enum
+    //    `Handle`, AND payload remains intact through match + `h.drop()` with `live == 0`.
+    let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None)
+        .expect("[custom_drop_enum] prepare_ssa_mir_and_meta_for_kova failed");
+    assert!(
+        meta.drop_types.contains("Handle"),
+        "[custom_drop_enum] KovaProgramMeta.drop_types must record `Handle`, got {:?}",
+        meta.drop_types
+    );
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "def213_custom_drop_enum".to_string(),
+            checked_overflow: true,
+            meta: Some(meta.clone()),
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("[custom_drop_enum] Kova KIR emit failed")
+    .kir_text;
+    for fn_sym in ["fn @taut_fn_run_custom_drop_matches(", "fn @taut_fn_kova_no_slot_zero_entry("] {
+        let start = kir
+            .find(fn_sym)
+            .unwrap_or_else(|| panic!("missing `{fn_sym}` in Kova KIR"));
+        let end = kir[start..].find("\n}\n").map_or(kir.len(), |o| start + o);
+        let body = &kir[start..end];
+        assert!(
+            !body.contains("emo_uniq_") && !body.contains("emo_sh_"),
+            "[custom_drop_enum] Kova KIR `{fn_sym}` MUST NOT zero payload slots on custom-Drop enum:\n{body}"
+        );
+    }
+    if is_kova_available() {
+        let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+        for opt in ["O0", "O3"] {
+            let out_path = dir.join(format!("custom_drop_kova_{opt}{exe_ext}"));
+            let opts = KovaBuildOptions {
+                module_name: format!("def213_cd_h_{opt}"),
+                opt_level: opt.to_string(),
+                checked_overflow: true,
+                meta: Some(meta.clone()),
+                ..KovaBuildOptions::default()
+            };
+            build_test_harness_with_kova(&mir, &out_path, &["kova_no_slot_zero_entry".to_string()], &opts)
+                .unwrap_or_else(|e| panic!("[custom_drop_enum] Kova build -{opt} failed: {e}"));
+            let run = Command::new(&out_path)
+                .output()
+                .unwrap_or_else(|e| panic!("[custom_drop_enum] Kova run -{opt} failed: {e}"));
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                run.status.success(),
+                "[custom_drop_enum] Kova -{opt} failed (status={:?}):\nstdout={stdout}\nstderr={stderr}",
+                run.status
+            );
+            let metrics = parse_kova_test_ok_metrics(&stdout);
+            assert_eq!(metrics.len(), 1);
+            assert_eq!(
+                metrics[0].3, 0,
+                "[custom_drop_enum] Kova -{opt} leaked objects: live={}",
+                metrics[0].3
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

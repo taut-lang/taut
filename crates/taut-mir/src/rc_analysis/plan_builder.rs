@@ -587,7 +587,7 @@ pub fn analyze_mir_rc_plan(
     // RC `EnumFieldLoad`s out of non-escaping dying `FreshOwned` (including `ZeroOnlyTransfer`
     // from `mem.take(...)`) or dead `OwnedRc` local enum scrutinees to `FreshOwned` via
     // runtime-uniqueness-checked `taut_rc_take_slot(target, index, 1)`.
-    let moving_enum_loads = compute_moving_enum_loads(
+    let (moving_enum_loads, custom_drop_enum_vals) = compute_moving_enum_loads(
         mfn,
         reachable,
         &id_to_bb,
@@ -655,6 +655,7 @@ pub fn analyze_mir_rc_plan(
         rmw_move_out_loads: config.rmw_move_out_loads,
         moving_tuple_loads,
         moving_enum_loads,
+        custom_drop_enum_vals,
         retain_on_def,
         zero_only_transfer_vals: drop_audit.zero_only_transfer_vals,
     };
@@ -783,7 +784,7 @@ fn compute_moving_enum_loads(
     all_uses: &BTreeMap<MirVal, Vec<(u32, Option<usize>)>>,
     stack_promoted_vals: &BTreeSet<MirVal>,
     val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
-) -> BTreeSet<MirVal> {
+) -> (BTreeSet<MirVal>, BTreeSet<MirVal>) {
     let mut non_match_uses: BTreeSet<MirVal> = BTreeSet::new();
     // target -> Vec<(bb_id, inst_idx, dst, field_index)>
     let mut enum_loads_by_target: BTreeMap<MirVal, Vec<(u32, usize, MirVal, usize)>> =
@@ -820,7 +821,7 @@ fn compute_moving_enum_loads(
         });
     }
     if enum_loads_by_target.is_empty() {
-        return BTreeSet::new();
+        return (BTreeSet::new(), BTreeSet::new());
     }
 
     // Precompute per-block slot read-before-kill / kill-before-read for dead local scrutinees.
@@ -1004,11 +1005,21 @@ fn compute_moving_enum_loads(
         true
     };
 
+    let mut custom_drop_enum_vals: BTreeSet<MirVal> = BTreeSet::new();
+    for &target in enum_loads_by_target.keys() {
+        if hooks.enum_val_has_custom_drop(target) {
+            custom_drop_enum_vals.insert(target);
+        }
+    }
+
     let mut moving: BTreeSet<MirVal> = BTreeSet::new();
     loop {
         let mut changed = false;
         for (&target, loads) in &enum_loads_by_target {
-            if non_match_uses.contains(&target) || stack_promoted_vals.contains(&target) {
+            if non_match_uses.contains(&target)
+                || stack_promoted_vals.contains(&target)
+                || custom_drop_enum_vals.contains(&target)
+            {
                 continue;
             }
             let Some(&(def_bb, def_ii_opt)) = val_def_pos.get(&target) else {
@@ -1028,6 +1039,7 @@ fn compute_moving_enum_loads(
                     || !hooks.is_val_rc(dst)
                     || hooks.is_val_fixed_array(dst)
                     || moving.contains(&dst)
+                    || all_uses.get(&dst).is_none_or(Vec::is_empty)
                 {
                     continue;
                 }
@@ -1055,6 +1067,6 @@ fn compute_moving_enum_loads(
             break;
         }
     }
-    moving
+    (moving, custom_drop_enum_vals)
 }
 

@@ -86,6 +86,7 @@ struct JitRcHooks<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, RecordLayout>,
     enum_tags: &'a BTreeMap<String, i64>,
+    drop_enum_types: &'a BTreeSet<String>,
     unit_enum_data_ids: &'a BTreeMap<i64, DataId>,
     fn_metas: &'a BTreeMap<String, FnMeta>,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
@@ -237,6 +238,23 @@ impl MirRcHooks for JitRcHooks<'_> {
             .is_some_and(MirValKind::list_elem_is_rc)
             || self.types.is_val_rc(elem_val)
     }
+    fn enum_val_has_custom_drop(&self, enum_val: MirVal) -> bool {
+        if self.drop_enum_types.is_empty() {
+            return false;
+        }
+        match self.types.val_kinds.get(&enum_val) {
+            Some(MirValKind::Enum { name }) => {
+                if self.drop_enum_types.contains(name) {
+                    return true;
+                }
+                let base = name.split("__mono__").next().unwrap_or(name);
+                let base = base.split('[').next().unwrap_or(base);
+                self.drop_enum_types.contains(base)
+            }
+            // Fail closed if enum concrete type is unresolved while any enum Drop exists.
+            _ => true,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,6 +268,7 @@ pub(super) fn analyze_jit_rc_plan(
     record_names: &BTreeSet<String>,
     enum_names: &BTreeSet<String>,
     enum_tags: &BTreeMap<String, i64>,
+    drop_enum_types: &BTreeSet<String>,
     unit_enum_data_ids: &BTreeMap<i64, DataId>,
     fn_metas: &BTreeMap<String, FnMeta>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
@@ -301,6 +320,7 @@ pub(super) fn analyze_jit_rc_plan(
         alias_bases,
         records,
         enum_tags,
+        drop_enum_types,
         unit_enum_data_ids,
         fn_metas,
         extern_fns,

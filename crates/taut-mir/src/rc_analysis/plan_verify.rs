@@ -432,6 +432,16 @@ pub fn verify_mir_rc_plan(
                     ),
                 });
             }
+            if plan.custom_drop_enum_vals.contains(&target) {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_enum_loads %{} targets enum %{} with custom Drop impl",
+                        v.0, target.0
+                    ),
+                });
+            }
             let target_ok = match plan.val_ownership.get(&target).copied() {
                 Some(ValOwnership::FreshOwned) => true,
                 Some(ValOwnership::Borrowed) => load_local_slot.get(&target).is_some_and(|sn| {
