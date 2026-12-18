@@ -1,0 +1,420 @@
+// packages/taut-rt-core/rt_core_opt_test.taut
+// Equivalence proofs, boundary regression tests, and negative-control spec checks for
+// Phase 4.1 Pilot 2 (`packages/taut-rt-core/`).
+// Verified under BOTH `taut test --backend kova` and `taut test --backend aot` (`live=0`).
+
+import std.testing
+import std.verify
+import std.mem
+
+// =========================================================================
+// 1. Original Reference Implementations (for Z3 + Runtime Equivalence Proofs)
+// =========================================================================
+
+@mem.no_heap
+pure fn ref_orig_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 256
+    requires 0 <= priv_count && priv_count <= max_batch
+{
+    let raw = if avail == 1 {
+        1
+    } else if is_steal != 0 {
+        if avail >= 32 {
+            max_batch
+        } else if avail > 16 {
+            if max_batch < 8 { max_batch } else { 8 }
+        } else {
+            1
+        }
+    } else if avail > max_batch {
+        max_batch
+    } else {
+        avail
+    }
+    let free_priv = max_batch - priv_count
+    let capped = if raw - 1 > free_priv { free_priv + 1 } else { raw }
+    let bounded = if capped > avail { avail } else { capped }
+    if bounded < 1 { 1 } else { bounded }
+}
+
+/// Narrow-domain (`max_batch <= 32`) variant matching `packages/taut-rt/sync/rt_sync_abi.taut::sync_sched_batch_take`.
+@mem.no_heap
+pure fn ref_narrow_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 256
+    requires 0 <= priv_count && priv_count <= max_batch
+{
+    let cap = (max_batch - priv_count) + 1
+    let m0 = if cap < max_batch { cap } else { max_batch }
+    if is_steal != 0 {
+        if avail >= 32 {
+            m0
+        } else if avail > 16 {
+            if m0 < 8 { m0 } else { 8 }
+        } else {
+            1
+        }
+    } else if avail < m0 {
+        avail
+    } else {
+        m0
+    }
+}
+
+@mem.no_heap
+pure fn ref_orig_arena_align_up(used Int, align_mask Int) Int
+    requires 0 <= used && used <= 1073741824
+    requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
+{
+    if align_mask == 7 {
+        let rem = used % 8
+        if rem == 0 { used } else { used + (8 - rem) }
+    } else if align_mask == 15 {
+        let rem = used % 16
+        if rem == 0 { used } else { used + (16 - rem) }
+    } else if align_mask == 31 {
+        let rem = used % 32
+        if rem == 0 { used } else { used + (32 - rem) }
+    } else {
+        let rem = used % 64
+        if rem == 0 { used } else { used + (64 - rem) }
+    }
+}
+
+@mem.no_heap
+pure fn ref_orig_list_shrink_cap(old_len Int, old_cap Int) Int
+    requires 0 <= old_len && old_len <= 268435456
+    requires old_len <= old_cap && old_cap <= 268435456
+{
+    if old_cap > 32 && old_len * 4 < old_cap {
+        let half = old_cap / 2
+        if half < old_len { old_len } else { half }
+    } else {
+        old_cap
+    }
+}
+
+@mem.no_heap
+pure fn ref_orig_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int) Int
+    requires 0 <= header_bytes && header_bytes <= 1024
+    requires 1 <= elem_size && elem_size <= 64
+{
+    if count < 0 || count > 1073741800 {
+        -1
+    } else {
+        let payload = count * elem_size
+        let total = header_bytes + payload
+        if total > 68719476736 { -1 } else { total }
+    }
+}
+
+@mem.no_heap
+pure fn ref_orig_next_list_cap(cur_cap Int, min_needed Int) Int
+    requires 0 <= cur_cap && cur_cap <= 268435456
+    requires 1 <= min_needed && min_needed <= 268435456
+{
+    let doubled = if cur_cap >= 134217728 { 268435456 } else { cur_cap * 2 }
+    let grown = if doubled < min_needed { min_needed } else { doubled }
+    if grown < 8 { 8 } else { grown }
+}
+
+// =========================================================================
+// 2. Z3-Checked Equivalence & Cross-Spec Verification Lemmas
+// =========================================================================
+
+@mem.no_heap
+@verify.checkfree
+pure fn prove_ring_batch_take_wide_equiv(avail Int, is_steal Int, max_batch Int, priv_count Int) Bool
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 256
+    requires 0 <= priv_count && priv_count <= max_batch
+    ensures result == true
+{
+    taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
+    == ref_orig_ring_batch_take(avail, is_steal, max_batch, priv_count)
+}
+
+@mem.no_heap
+@verify.checkfree
+pure fn prove_ring_batch_take_narrow_equiv(avail Int, is_steal Int, max_batch Int, priv_count Int) Bool
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 32
+    requires 0 <= priv_count && priv_count <= max_batch
+    ensures result == true
+{
+    ref_narrow_ring_batch_take(avail, is_steal, max_batch, priv_count)
+    == taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+pure fn prove_arena_align_up_bitmask_spec(used Int, align_mask Int) Int
+    requires 0 <= used && used <= 1073741824
+    requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
+    ensures used <= result && result <= used + align_mask
+    ensures (result & align_mask) == 0
+{
+    taut_rt_core_arena_align_up(used, align_mask)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+pure fn prove_list_shrink_cap_div2_spec(old_len Int, old_cap Int) Int
+    requires 0 <= old_len && old_len <= 268435456
+    requires old_len <= old_cap && old_cap <= 268435456
+    ensures (old_cap > 32 && old_len * 4 < old_cap) => result == old_cap / 2
+    ensures !(old_cap > 32 && old_len * 4 < old_cap) => result == old_cap
+{
+    taut_rt_core_list_shrink_cap(old_len, old_cap)
+}
+
+@mem.no_heap
+@verify.checkfree
+pure fn prove_list_shrink_cap_equiv(old_len Int, old_cap Int) Bool
+    requires 0 <= old_len && old_len <= 268435456
+    requires old_len <= old_cap && old_cap <= 268435456
+    ensures result == true
+{
+    taut_rt_core_list_shrink_cap(old_len, old_cap) == ref_orig_list_shrink_cap(old_len, old_cap)
+}
+
+@mem.no_heap
+@verify.checkfree
+pure fn prove_checked_alloc_bytes_equiv(header_bytes Int, count Int, elem_size Int) Bool
+    requires 0 <= header_bytes && header_bytes <= 1024
+    requires 1 <= elem_size && elem_size <= 64
+    ensures result == true
+{
+    taut_rt_core_checked_alloc_bytes(header_bytes, count, elem_size)
+    == ref_orig_checked_alloc_bytes(header_bytes, count, elem_size)
+}
+
+@mem.no_heap
+@verify.checkfree
+pure fn prove_next_list_cap_equiv(cur_cap Int, min_needed Int) Bool
+    requires 0 <= cur_cap && cur_cap <= 268435456
+    requires 1 <= min_needed && min_needed <= 268435456
+    ensures result == true
+{
+    taut_rt_core_next_list_cap(cur_cap, min_needed) == ref_orig_next_list_cap(cur_cap, min_needed)
+}
+
+// =========================================================================
+// 3. Runtime Unit, Boundary & Negative-Control Witness Tests
+// =========================================================================
+
+fn check_ring_batch_for_mb(mb Int)
+    requires 1 <= mb && mb <= 256
+{
+    let p1 = if mb > 1 { 1 } else { 0 }
+    let pm = mb / 2
+    var av = 1
+    while av <= 64
+        invariant 1 <= av && av <= 65
+    {
+        var st = 0
+        while st <= 1
+            invariant 0 <= st && st <= 2
+        {
+            testing.assert_eq_int(
+                taut_rt_core_ring_batch_take(av, st, mb, 0),
+                ref_orig_ring_batch_take(av, st, mb, 0),
+                "ring_batch_take equiv p0"
+            )
+            testing.assert_eq_int(
+                taut_rt_core_ring_batch_take(av, st, mb, p1),
+                ref_orig_ring_batch_take(av, st, mb, p1),
+                "ring_batch_take equiv p1"
+            )
+            testing.assert_eq_int(
+                taut_rt_core_ring_batch_take(av, st, mb, pm),
+                ref_orig_ring_batch_take(av, st, mb, pm),
+                "ring_batch_take equiv pm"
+            )
+            testing.assert_eq_int(
+                taut_rt_core_ring_batch_take(av, st, mb, mb),
+                ref_orig_ring_batch_take(av, st, mb, mb),
+                "ring_batch_take equiv pe"
+            )
+            if mb <= 32 {
+                testing.assert_eq_int(
+                    ref_narrow_ring_batch_take(av, st, mb, pm),
+                    taut_rt_core_ring_batch_take(av, st, mb, pm),
+                    "narrow equiv when mb <= 32"
+                )
+            }
+            st += 1
+        }
+        av += 1
+    }
+}
+
+fn check_arena_align_for_mask(m Int)
+    requires m == 7 || m == 15 || m == 31 || m == 63
+{
+    let align = m + 1
+    var u = 0
+    while u <= 512
+        invariant 0 <= u && u <= 513
+    {
+        let opt_r = taut_rt_core_arena_align_up(u, m)
+        let orig_r = ref_orig_arena_align_up(u, m)
+        testing.assert_eq_int(opt_r, orig_r, "arena_align_up opt == orig")
+        testing.assert_eq_int(opt_r & m, 0, "arena_align_up bitmask == 0")
+        testing.assert_eq_int(opt_r % align, 0, "arena_align_up modulo == 0")
+        testing.assert_true(u <= opt_r && opt_r <= u + m, "arena_align_up tight bounds")
+        u += 1
+    }
+}
+
+@test
+fn test_ring_batch_take_wide_boundary_and_equiv() {
+    // Critical wide-domain boundary (`avail=32, is_steal=1, max_batch=33, priv_count=0`):
+    // narrow upper-clamp deletion would unsoundly return 33 (> avail = 32), whereas wide returns 32.
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(32, 1, 33, 0), 32, "wide avail=32 max_batch=33 must clamp to 32")
+    testing.assert_eq_int(ref_orig_ring_batch_take(32, 1, 33, 0), 32, "orig avail=32 max_batch=33")
+    testing.assert_eq_int(
+        ref_narrow_ring_batch_take(32, 1, 33, 0),
+        33,
+        "narrow counterexample diverges at max_batch=33"
+    )
+    testing.assert_true(prove_ring_batch_take_wide_equiv(32, 1, 33, 0), "Z3 wide equiv witness")
+    testing.assert_true(prove_ring_batch_take_narrow_equiv(32, 1, 32, 0), "Z3 narrow equiv witness")
+
+    // Exact (16, 32, 8) threshold checks
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(16, 1, 32, 0), 1, "steal avail==16 -> 1")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(17, 1, 32, 0), 8, "steal avail==17 -> 8")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(17, 1, 5, 0), 5, "steal avail==17 max_batch=5 -> 5")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(31, 1, 32, 0), 8, "steal avail==31 -> 8")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(32, 1, 32, 0), 32, "steal avail==32 -> 32")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(31, 1, 32, 28), 5, "steal avail==31 priv=28 -> cap=5")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(10, 0, 32, 0), 10, "local avail==10 -> 10")
+    testing.assert_eq_int(taut_rt_core_ring_batch_take(64, 0, 32, 32), 1, "full priv -> 1")
+
+    // Sweep across all regimes and max_batch values (including > 32)
+    check_ring_batch_for_mb(1)
+    check_ring_batch_for_mb(4)
+    check_ring_batch_for_mb(7)
+    check_ring_batch_for_mb(8)
+    check_ring_batch_for_mb(9)
+    check_ring_batch_for_mb(16)
+    check_ring_batch_for_mb(32)
+    check_ring_batch_for_mb(33)
+    check_ring_batch_for_mb(64)
+    check_ring_batch_for_mb(256)
+}
+
+@test
+fn test_arena_align_up_bitmask_and_modulo_equiv() {
+    check_arena_align_for_mask(7)
+    check_arena_align_for_mask(15)
+    check_arena_align_for_mask(31)
+    check_arena_align_for_mask(63)
+    testing.assert_eq_int(prove_arena_align_up_bitmask_spec(13, 7), 16, "bitmask spec 13->16")
+    testing.assert_eq_int(prove_arena_align_up_bitmask_spec(1073741824, 63), 1073741824, "bitmask spec max")
+}
+
+@test
+fn test_sysmon_action_all_seven_regions() {
+    let preempt_ns = 500000
+    let active_ns = 2000000
+    let passive_ns = 10000000
+    // Region 1: P_IDLE (0), P_SCHED (1), P_HANDOFF (4) -> always 0
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(0, 1, 99999999, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_IDLE -> 0"
+    )
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(1, 1, 99999999, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_SCHED -> 0"
+    )
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(4, 1, 99999999, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_HANDOFF -> 0"
+    )
+    // Region 2: P_SYSCALL (3) && elapsed >= active_ns -> 2
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(3, 0, active_ns, preempt_ns, active_ns, passive_ns),
+        2,
+        "P_SYSCALL >= active -> 2"
+    )
+    // Region 3: P_SYSCALL (3) && elapsed < active_ns -> 0 (negative control caught 0ns false detach!)
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(3, 1, 0, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_SYSCALL 0ns -> 0"
+    )
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(3, 1, active_ns - 1, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_SYSCALL < active -> 0"
+    )
+    // Region 4: P_USER (2) && same_epoch == 0 -> 0
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(2, 0, passive_ns + 1, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_USER diff epoch -> 0"
+    )
+    // Region 5: P_USER (2) && same_epoch != 0 && elapsed >= passive_ns -> 3
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(2, 1, passive_ns, preempt_ns, active_ns, passive_ns),
+        3,
+        "P_USER >= passive -> 3"
+    )
+    // Region 6: P_USER (2) && same_epoch != 0 && preempt_ns <= elapsed < passive_ns -> 1 (previously missing spec!)
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(2, 1, preempt_ns, preempt_ns, active_ns, passive_ns),
+        1,
+        "P_USER == preempt -> 1"
+    )
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(2, 1, passive_ns - 1, preempt_ns, active_ns, passive_ns),
+        1,
+        "P_USER < passive -> 1"
+    )
+    // Region 7: P_USER (2) && same_epoch != 0 && elapsed < preempt_ns -> 0
+    testing.assert_eq_int(taut_rt_core_sysmon_action(2, 1, 0, preempt_ns, active_ns, passive_ns), 0, "P_USER 0ns -> 0")
+    testing.assert_eq_int(
+        taut_rt_core_sysmon_action(2, 1, preempt_ns - 1, preempt_ns, active_ns, passive_ns),
+        0,
+        "P_USER < preempt -> 0"
+    )
+}
+
+@test
+fn test_shrink_alloc_cap_and_pack_wait_hint_equiv() {
+    // list_shrink_cap equivalence + div2 spec
+    testing.assert_true(prove_list_shrink_cap_equiv(0, 64), "shrink equiv (0,64)")
+    testing.assert_true(prove_list_shrink_cap_equiv(15, 64), "shrink equiv (15,64)")
+    testing.assert_true(prove_list_shrink_cap_equiv(16, 64), "shrink equiv (16,64)")
+    testing.assert_true(prove_list_shrink_cap_equiv(8, 33), "shrink equiv (8,33)")
+    testing.assert_eq_int(prove_list_shrink_cap_div2_spec(8, 33), 16, "shrink odd 33 >> 1 == 16")
+    testing.assert_eq_int(taut_rt_core_list_shrink_cap(8, 32), 32, "shrink cap==32 unchanged")
+
+    // checked_alloc_bytes equivalence (dead upper branch removed)
+    testing.assert_true(prove_checked_alloc_bytes_equiv(1024, 1073741800, 64), "alloc max boundary equiv")
+    testing.assert_true(prove_checked_alloc_bytes_equiv(40, 1073741801, 1), "alloc over count equiv")
+    testing.assert_true(prove_checked_alloc_bytes_equiv(40, -1, 8), "alloc neg count equiv")
+    testing.assert_eq_int(taut_rt_core_checked_alloc_bytes(1024, 1073741800, 64), 68719476224, "max alloc <= 64GiB")
+
+    // next_list_cap equivalence (clamped doubling)
+    testing.assert_true(prove_next_list_cap_equiv(0, 1), "next_list_cap (0,1)")
+    testing.assert_true(prove_next_list_cap_equiv(134217727, 1), "next_list_cap (2^27-1,1)")
+    testing.assert_true(prove_next_list_cap_equiv(134217728, 1), "next_list_cap (2^27,1)")
+    testing.assert_true(prove_next_list_cap_equiv(268435456, 268435456), "next_list_cap max")
+    testing.assert_eq_int(taut_rt_core_next_list_cap(134217727, 1), 268435454, "next_list_cap 2^27-1 doubles")
+    testing.assert_eq_int(taut_rt_core_next_list_cap(134217728, 1), 268435456, "next_list_cap 2^27 clamps")
+
+    // pack_wait_hint bit 63 = 0 (non-negative!) and exact roundtrip
+    let h0 = taut_rt_core_pack_wait_hint(0, 0)
+    let hmax = taut_rt_core_pack_wait_hint(127, 72057594037927935)
+    testing.assert_true(h0 >= 0 && hmax >= 0, "pack_wait_hint bit 63 == 0 (non-negative)")
+    testing.assert_eq_int(hmax >> 56, 127, "pack_wait_hint unmasked arithmetic shr == tag")
+    testing.assert_eq_int(taut_rt_core_unpack_wait_tag(hmax), 127, "unpack_wait_tag(hmax)")
+}

@@ -34,46 +34,59 @@ pub const SYSMON_DETACH_ACTIVE Int = 2
 pub const SYSMON_DETACH_PASSIVE Int = 3
 
 /// CWE-190 overflow-safe List capacity growth (`taut_perceus_core.c`).
-/// Guarantees: `min_needed <= result`, `8 <= result <= MAX_LIST_CAP`, and 0 overflow traps.
+/// Guarantees exact doubling up to `MAX_LIST_CAP`, `min_needed <= result`, `8 <= result <= MAX_LIST_CAP`, and 0 overflow traps.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_next_list_cap(cur_cap Int, min_needed Int) Int
     requires 0 <= cur_cap && cur_cap <= 268435456
     requires 1 <= min_needed && min_needed <= 268435456
-    ensures min_needed <= result && 8 <= result && result <= 268435456
+    ensures (cur_cap >= 134217728) => result == 268435456
+    ensures (cur_cap < 134217728) => (
+    result == (if cur_cap * 2 >= min_needed && cur_cap * 2 >= 8 {
+            cur_cap * 2
+        } else if min_needed >= 8 {
+            min_needed
+        } else {
+            8
+    })
+)
 {
-    let doubled = if cur_cap >= 134217728 { 268435456 } else { cur_cap * 2 }
+    let clamped = if cur_cap < 134217728 { cur_cap } else { 134217728 }
+    let doubled = clamped + clamped
     let grown = if doubled < min_needed { min_needed } else { doubled }
     if grown < 8 { 8 } else { grown }
 }
 
 /// CWE-190 / CWE-680 overflow-safe heap byte-size calculation (`header_bytes + count * elem_size`).
-/// Returns `-1` on negative count or multiplication/addition overflow; never wraps silently.
+/// Returns `-1` on negative or out-of-range count; exact byte size otherwise (upper overflow check proved dead).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int) Int
     requires 0 <= header_bytes && header_bytes <= 1024
     requires 1 <= elem_size && elem_size <= 64
-    ensures result == -1 || (header_bytes <= result && result <= 68719476736)
+    ensures result == (if count < 0 || count > 1073741800 { -1 } else { header_bytes + count * elem_size })
 {
     if count < 0 || count > 1073741800 {
         -1
     } else {
-        let payload = count * elem_size
-        let total = header_bytes + payload
-        if total > 68719476736 { -1 } else { total }
+        header_bytes + count * elem_size
     }
 }
 
 /// Bounds-safe start index clamp for `Bytes` / `Text` / `List` slices (`taut_portable_core.c`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_clamp_slice_start(olen Int, start Int) Int
     requires 0 <= olen
-    ensures 0 <= result && result <= olen
+    ensures (start < 0) => result == 0
+    ensures (start > olen) => result == olen
+    ensures (0 <= start && start <= olen) => result == start
 {
     if start < 0 {
         0
@@ -88,11 +101,14 @@ pub pure fn taut_rt_core_clamp_slice_start(olen Int, start Int) Int
 /// Guarantees `start_clamped <= result <= olen` so `result - start_clamped >= 0` never underflows.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx Int) Int
     requires 0 <= olen
     requires 0 <= start_clamped && start_clamped <= olen
-    ensures start_clamped <= result && result <= olen
+    ensures (end_idx < start_clamped) => result == start_clamped
+    ensures (end_idx > olen) => result == olen
+    ensures (start_clamped <= end_idx && end_idx <= olen) => result == end_idx
 {
     if end_idx < start_clamped {
         start_clamped
@@ -106,54 +122,68 @@ pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx In
 /// Power-of-two ring slot masking for Chase-Lev / SPMC deque (`TN_DEQUE_CAP = 4096`, `taut_sync.c`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_ring_slot(idx Int) Int
-    ensures 0 <= result && result <= 4095
+    ensures result == (idx & 4095)
 {
     idx & 4095
 }
 
 /// Chase-Lev / SPMC batch take sizing (`tn_ring_take_batch` in `taut_sync.c`).
-/// Proves: `1 <= result <= avail` and `result - 1 <= max_batch - priv_count` (zero priv buffer OOB!).
+/// Exact 3-regime policy (`(16, 32, 8)` thresholds) over the wide `1 <= max_batch <= 256` domain;
+/// algebraically unified without the provably dead `bounded < 1` branch.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 256
     requires 0 <= priv_count && priv_count <= max_batch
-    ensures 1 <= result && result <= avail && result <= max_batch + 1
-    ensures (result - 1) + priv_count <= max_batch
-{
-    let raw = if avail == 1 {
-        1
-    } else if is_steal != 0 {
-        if avail >= 32 {
-            max_batch
-        } else if avail > 16 {
-            if max_batch < 8 { max_batch } else { 8 }
+    ensures (is_steal != 0 && avail <= 16) => result == 1
+    ensures (is_steal != 0 && avail > 16 && avail < 32) => (
+    result == (if max_batch < 8 {
+            if max_batch <= (max_batch - priv_count + 1) { max_batch } else { max_batch - priv_count + 1 }
         } else {
+            if 8 <= (max_batch - priv_count + 1) { 8 } else { max_batch - priv_count + 1 }
+    })
+)
+ensures (is_steal == 0 || avail >= 32) => (
+    result == (if avail <= max_batch {
+            if avail <= (max_batch - priv_count + 1) { avail } else { max_batch - priv_count + 1 }
+        } else {
+            if max_batch <= (max_batch - priv_count + 1) { max_batch } else { max_batch - priv_count + 1 }
+    })
+)
+{
+    let cap = (max_batch - priv_count) + 1
+    let m0 = if cap < max_batch { cap } else { max_batch }
+    let limit = if avail < m0 { avail } else { m0 }
+    if is_steal != 0 && avail < 32 {
+        if avail <= 16 {
             1
+        } else if limit < 8 {
+            limit
+        } else {
+            8
         }
-    } else if avail > max_batch {
-        max_batch
     } else {
-        avail
+        limit
     }
-    let free_priv = max_batch - priv_count
-    let capped = if raw - 1 > free_priv { free_priv + 1 } else { raw }
-    let bounded = if capped > avail { avail } else { capped }
-    if bounded < 1 { 1 } else { bounded }
 }
 
 /// Authoritative M:N `sysmon` decision kernel (`tn_sysmon_loop` in `taut_sync.c`).
-/// Statically proves:
+/// Statically proves all 7 `(status, same_epoch, elapsed_ns)` regions:
 ///   - `P_IDLE` (0), `P_SCHED` (1), and `P_HANDOFF` (4) NEVER trigger preempt or detach (`result == 0`)!
-///   - `P_SYSCALL` (3) with `elapsed_ns >= active_ns` triggers `SYSMON_DETACH_ACTIVE` (2).
-///   - `P_USER` (2) with same epoch & `elapsed_ns >= passive_ns` triggers `SYSMON_DETACH_PASSIVE` (3).
-///   - `P_USER` (2) with same epoch & `preempt_ns <= elapsed_ns < passive_ns` triggers `SYSMON_PREEMPT` (1).
+///   - `P_SYSCALL` (3): `elapsed_ns >= active_ns` -> `SYSMON_DETACH_ACTIVE` (2), else `0`.
+///   - `P_USER` (2) with `same_epoch == 0` -> `0`.
+///   - `P_USER` (2) with same epoch & `elapsed_ns >= passive_ns` -> `SYSMON_DETACH_PASSIVE` (3).
+///   - `P_USER` (2) with same epoch & `preempt_ns <= elapsed_ns < passive_ns` -> `SYSMON_PREEMPT` (1).
+///   - `P_USER` (2) with same epoch & `elapsed_ns < preempt_ns` -> `0`.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_sysmon_action(
     status Int,
@@ -167,10 +197,13 @@ pub pure fn taut_rt_core_sysmon_action(
     requires 0 <= elapsed_ns
     requires 0 < preempt_ns && preempt_ns < passive_ns
     requires 0 < active_ns
-    ensures 0 <= result && result <= 3
     ensures (status == 0 || status == 1 || status == 4) => result == 0
     ensures (status == 3 && elapsed_ns >= active_ns) => result == 2
+    ensures (status == 3 && elapsed_ns < active_ns) => result == 0
+    ensures (status == 2 && same_epoch == 0) => result == 0
     ensures (status == 2 && same_epoch != 0 && elapsed_ns >= passive_ns) => result == 3
+    ensures (status == 2 && same_epoch != 0 && preempt_ns <= elapsed_ns && elapsed_ns < passive_ns) => result == 1
+    ensures (status == 2 && same_epoch != 0 && elapsed_ns < preempt_ns) => result == 0
 {
     if status == 3 {
         if elapsed_ns >= active_ns { 2 } else { 0 }
@@ -191,15 +224,17 @@ pub pure fn taut_rt_core_sysmon_action(
     }
 }
 
-/// Wire-compatible 64-bit `TN_WAIT_*` hint packer (`tag` in bits 62..56, `payload` in bits 55..0).
-/// Proves zero bitfield overlap and exact bit-level invertibility via L0Fast `pack_bits`!
+/// Wire-compatible 64-bit `TN_WAIT_*` hint packer (`tag` in bits 62..56, `payload` in bits 55..0, bit 63 = 0).
+/// Proves zero bitfield overlap, non-negativity (unmasked arithmetic `result >> 56 == tag >= 0` pins bit 63 = 0),
+/// and exact bit-level invertibility via L0Fast + Lean 4 `tautPack_shr_hi_lo`!
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
     requires 0 <= tag && tag <= 127
     requires 0 <= payload && payload <= 72057594037927935
-    ensures ((result >> 56) & 127) == tag
+    ensures (result >> 56) == tag
     ensures (result & 72057594037927935) == payload
 {
     (tag << 56) | payload
@@ -207,10 +242,11 @@ pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
 
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_unpack_wait_tag(hint Int) Int
     requires 0 <= hint
-    ensures 0 <= result && result <= 127
+    ensures result == ((hint >> 56) & 127)
 {
     (hint >> 56) & 127
 }
