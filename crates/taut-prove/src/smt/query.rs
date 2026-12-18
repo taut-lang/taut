@@ -307,6 +307,11 @@ impl SmtQuery {
                 | "__smt_const_array"
                 | "__smt_store"
                 | "__smt_list_get"
+                | "__smt_const_set"
+                | "__smt_set_store"
+                | "__smt_set_contains"
+                | "__smt_map_get"
+                | "__smt_map_get_or"
                 | "__smt_bytes_read_u16_le"
                 | "__smt_bytes_read_u16_be"
                 | "__smt_bytes_read_u32_le"
@@ -594,12 +599,14 @@ impl SmtQuery {
                 with_active_adt_vars(&self.adt_vars, || {
                     with_active_bound_vars(&bound_vars, || {
                         with_active_bool_vars(&bool_vars, || {
-                            with_active_const_int_kinds(&self.const_int_kinds, || {
-                                with_active_int_var_kinds(&self.int_var_kinds, || {
-                                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                        encode_expr_with_float_env_and_aliases(
-                                            expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                        )
+                            with_active_map_vars(&self.map_vars, || {
+                                with_active_const_int_kinds(&self.const_int_kinds, || {
+                                    with_active_int_var_kinds(&self.int_var_kinds, || {
+                                        with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                            encode_expr_with_float_env_and_aliases(
+                                                expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                            )
+                                        })
                                     })
                                 })
                             })
@@ -674,12 +681,14 @@ impl SmtQuery {
             with_active_adt_vars(&self.adt_vars, || {
                 with_active_bound_vars(&bound_vars, || {
                     with_active_bool_vars(&bool_vars, || {
-                        with_active_const_int_kinds(&self.const_int_kinds, || {
-                            with_active_int_var_kinds(&self.int_var_kinds, || {
-                                with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                    encode_block_with_float_env_and_aliases(
-                                        blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                    )
+                        with_active_map_vars(&self.map_vars, || {
+                            with_active_const_int_kinds(&self.const_int_kinds, || {
+                                with_active_int_var_kinds(&self.int_var_kinds, || {
+                                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                        encode_block_with_float_env_and_aliases(
+                                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                        )
+                                    })
                                 })
                             })
                         })
@@ -780,6 +789,15 @@ impl SmtQuery {
                         ok = false;
                     }
                     break;
+                }
+                Stmt::Assign { target, value, .. } => {
+                    if !matches!(&target.kind, ExprKind::Ident(_))
+                        || !self.expr_vars_declared(target, subst, bound)
+                        || !self.expr_vars_declared(value, subst, bound)
+                    {
+                        ok = false;
+                        break;
+                    }
                 }
                 Stmt::Expr { expr, .. } => {
                     if !self.expr_vars_declared(expr, subst, bound) {
@@ -971,6 +989,13 @@ impl SmtQuery {
                     }
                     return false;
                 }
+                if let ExprKind::Index { target: arr_t, index } = &target.kind {
+                    let arr_ok = flatten_smt_field_path(arr_t, subst).is_some()
+                        || matches!(&arr_t.kind, ExprKind::Old(inner) if flatten_smt_field_path(inner, subst).is_some());
+                    if arr_ok {
+                        return self.expr_vars_declared(index, subst, bound);
+                    }
+                }
                 if let Some((full, is_raw)) = resolve_smt_field_path(
                     &Expr {
                         kind: ExprKind::Field {
@@ -1115,11 +1140,22 @@ impl SmtQuery {
                     if is_ghost_view_ctor_target(target, field, args.len()) {
                         return true;
                     }
-                    if is_ghost_view_method_name(field, args.len()) {
-                        return self.expr_vars_declared(target, subst, bound)
-                            && args
-                                .iter()
-                                .all(|a| self.expr_vars_declared(&a.value, subst, bound));
+                    if is_ghost_view_method_name(field, args.len())
+                        && self.expr_vars_declared(target, subst, bound)
+                    {
+                        return args
+                            .iter()
+                            .all(|a| self.expr_vars_declared(&a.value, subst, bound));
+                    }
+                    if let Some(flat) = flatten_smt_field_path(target, subst)
+                        && self.map_vars.contains(&flat)
+                        && ((matches!(field.as_str(), "contains_key" | "has" | "get")
+                            && args.len() == 1)
+                            || (field == "get_or" && args.len() == 2))
+                    {
+                        return args
+                            .iter()
+                            .all(|a| self.expr_vars_declared(&a.value, subst, bound));
                     }
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
@@ -1247,6 +1283,11 @@ impl SmtQuery {
                             | "__smt_const_array"
                             | "__smt_store"
                             | "__smt_list_get"
+                            | "__smt_const_set"
+                            | "__smt_set_store"
+                            | "__smt_set_contains"
+                            | "__smt_map_get"
+                            | "__smt_map_get_or"
                             | "__smt_bytes_read_u16_le"
                             | "__smt_bytes_read_u16_be"
                             | "__smt_bytes_read_u32_le"
@@ -2072,6 +2113,15 @@ impl<'ast> AstVisitor<'ast> for UndefinedCalleeFinder<'_> {
                             self.visit_expr(target);
                             return;
                         }
+                    }
+                    if ((matches!(field.as_str(), "contains_key" | "has") && args.len() == 1)
+                        || (field == "get_or" && args.len() == 2))
+                        && matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
+                    {
+                        for a in args {
+                            self.visit_expr(&a.value);
+                        }
+                        return;
                     }
                     if matches!(
                         field.as_str(),

@@ -18,23 +18,40 @@ impl L0Verifier {
     }
 
     pure fn seed_const_lengths(self, arena syntax.AstArena, inout env L0Env) {
-        var i = 0
-        while i < len(self.const_inits) {
-            let ce = self.const_inits[i]
-            match arena_get_expr(arena, ce.expr) {
-                Some(in_e) => {
-                    if in_e.kind.tag() == syntax.ExprKind.ExList.tag() {
-                        env.set_len(ce.name, Interval.point(len(in_e.args)))
-                    } else if in_e.kind.tag() == syntax.ExprKind.ExInt.tag() {
-                        match parse_int_lit(in_e.text) {
-                            Some(v) => { env.set(ce.name, Interval.point(v)) }
-                            None => {}
+        var pass = 0
+        while pass < 4 {
+            var changed = false
+            var i = 0
+            while i < len(self.const_inits) {
+                let ce = self.const_inits[i]
+                match arena_get_expr(arena, ce.expr) {
+                    Some(in_e) => {
+                        if in_e.kind.tag() == syntax.ExprKind.ExList.tag() {
+                            if pass == 0 {
+                                env.set_len(ce.name, Interval.point(len(in_e.args)))
+                            }
+                        } else {
+                            let cur = env.get(ce.name)
+                            if !cur.is_point() {
+                                match eval_const_int_in_env(arena, ce.expr, env, 0) {
+                                    Some(v) => {
+                                        env.set(ce.name, Interval.point(v))
+                                        env.set_sym_lin(ce.name, LinExpr.constant(v))
+                                        changed = true
+                                    }
+                                    None => {}
+                                }
+                            }
                         }
                     }
+                    None => {}
                 }
-                None => {}
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            if !changed {
+                break
+            }
+            pass = v_inc(pass)
         }
     }
 

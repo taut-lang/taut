@@ -350,6 +350,11 @@ impl CheckerCtx {
                 q.set_elem_int_kind(ev.clone(), esk);
             }
         }
+        for mv in &self.fn_state.cur_map_vars {
+            if mv != "_" {
+                q.map_vars.insert(mv.clone());
+            }
+        }
         for (fv, &sort) in &self.fn_state.cur_float_sorts {
             if fv == "_" {
                 continue;
@@ -536,6 +541,27 @@ impl CheckerCtx {
         }
     }
 
+    pub(crate) fn is_std_int_map_ty(&self, ty: &TypeExpr) -> bool {
+        let base = self.resolve_base_type(ty);
+        let TypeExpr::Named { name, args, .. } = base else {
+            return false;
+        };
+        if args.len() != 2 || !(name == "Map" || name.ends_with(".Map")) {
+            return false;
+        }
+        if !self.is_repr_int_ty(&args[0]) || !self.is_repr_int_ty(&args[1]) {
+            return false;
+        }
+        self.defs.records.get(&name).is_some_and(|rec| {
+            rec.type_params.len() == 2
+                && rec.fields.iter().any(|f| f.name == "ctrl")
+                && rec.fields.iter().any(|f| f.name == "buckets")
+                && rec.fields.iter().any(|f| f.name == "keys")
+                && rec.fields.iter().any(|f| f.name == "vals")
+                && rec.fields.iter().any(|f| f.name == "count")
+        })
+    }
+
     pub(crate) fn expr_smt_encodable(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Int(_)
@@ -544,9 +570,17 @@ impl CheckerCtx {
             | ExprKind::Bool(_)
             | ExprKind::Ident(_) => true,
             ExprKind::Old(inner) => self.expr_smt_encodable(inner),
-            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            ExprKind::Field { target, .. } => {
                 expr_simple_path(target).is_some()
+                    || matches!(
+                        &target.kind,
+                        ExprKind::Index { target: arr_t, index }
+                            if (expr_simple_path(arr_t).is_some()
+                                || matches!(&arr_t.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some()))
+                                && self.expr_smt_encodable(index)
+                    )
             }
+            ExprKind::TupleIndex { target, .. } => expr_simple_path(target).is_some(),
             ExprKind::Index { target, index } => {
                 (expr_simple_path(target).is_some()
                     || matches!(&target.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some()))
@@ -622,6 +656,13 @@ impl CheckerCtx {
                             || matches!(&target.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some())
                             || matches!(&target.kind, ExprKind::List(_) | ExprKind::Str(_))
                             || self.bytes_expr_smt_encodable(target))
+                    {
+                        return true;
+                    }
+                    if ((matches!(field.as_str(), "contains_key" | "has") && args.len() == 1)
+                        || (field == "get_or" && args.len() == 2))
+                        && expr_simple_path(target).is_some()
+                        && args.iter().all(|a| self.expr_smt_encodable(&a.value))
                     {
                         return true;
                     }

@@ -109,6 +109,42 @@ pub(super) fn rename_ident_in_block_checked(blk: &mut Block, old_name: &str, new
 }
 
 pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_name: &str) -> bool {
+    if matches!(&expr.kind, ExprKind::Field { .. })
+        && expr_simple_path(expr).as_deref() == Some(old_name)
+    {
+        expr.kind = ExprKind::Ident(new_name.to_string());
+        return true;
+    }
+    if let ExprKind::Field { target, field } = &mut expr.kind
+        && let ExprKind::Index { target: arr_t, index } = &mut target.kind
+        && let Some(lpath) = expr_simple_path(arr_t)
+    {
+        let flat = lpath.replace('.', "__");
+        let fak = format!("__arr__{}__f_{}", flat, field);
+        let lk = format!("__len__{}", flat);
+        if fak == old_name || lk == old_name {
+            if !rename_ident_in_expr_checked(index, old_name, new_name) {
+                return false;
+            }
+            let idx_val = (**index).clone();
+            let sp = expr.span;
+            let arr_sym = if fak == old_name { new_name.to_string() } else { fak };
+            let len_sym = if lk == old_name { new_name.to_string() } else { lk };
+            expr.kind = ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("__smt_list_get".into()),
+                    span: sp,
+                    id: Default::default(),
+                }),
+                args: vec![
+                    CallArg { name: None, value: Expr { kind: ExprKind::Ident(arr_sym), span: sp, id: Default::default() } },
+                    CallArg { name: None, value: Expr { kind: ExprKind::Ident(len_sym), span: sp, id: Default::default() } },
+                    CallArg { name: None, value: idx_val },
+                ],
+            };
+            return true;
+        }
+    }
     match &mut expr.kind {
         ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -131,13 +167,7 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
             }
             true
         }
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(base) = &target.kind {
-                if format!("{}.{}", base, field) == old_name {
-                    expr.kind = ExprKind::Ident(new_name.to_string());
-                    return true;
-                }
-            }
+        ExprKind::Field { target, .. } => {
             rename_ident_in_expr_checked(target, old_name, new_name)
         }
         ExprKind::Binary { left, right, .. }
@@ -182,6 +212,34 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
                             return true;
                         }
                     }
+                } else if fname == "bytes_get" && args.len() == 2
+                    && let Some(lpath) = expr_simple_path(&args[0].value)
+                {
+                    let flat = lpath.replace('.', "__");
+                    let ak = format!("__arr__{}", flat);
+                    let lk = format!("__len__{}", flat);
+                    if ak == old_name || lk == old_name {
+                        if !rename_ident_in_expr_checked(&mut args[1].value, old_name, new_name) {
+                            return false;
+                        }
+                        let idx_val = args[1].value.clone();
+                        let sp = expr.span;
+                        let arr_sym = if ak == old_name { new_name.to_string() } else { ak };
+                        let len_sym = if lk == old_name { new_name.to_string() } else { lk };
+                        expr.kind = ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("__smt_list_get".into()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(arr_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(len_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: idx_val },
+                            ],
+                        };
+                        return true;
+                    }
                 }
             } else if let ExprKind::Field { target, field } = &callee.kind {
                 if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() {
@@ -191,7 +249,94 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
                             return true;
                         }
                     }
+                } else if matches!(field.as_str(), "contains_key" | "has")
+                    && args.len() == 1
+                    && let Some(lpath) = expr_simple_path(target)
+                {
+                    let sk = format!("__set__{}", lpath.replace('.', "__"));
+                    if sk == old_name {
+                        if !rename_ident_in_expr_checked(&mut args[0].value, old_name, new_name) {
+                            return false;
+                        }
+                        let k_val = args[0].value.clone();
+                        let sp = expr.span;
+                        expr.kind = ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("__smt_set_contains".into()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(new_name.to_string()), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: k_val },
+                            ],
+                        };
+                        return true;
+                    }
+                } else if field == "get"
+                    && args.len() == 1
+                    && let Some(lpath) = expr_simple_path(target)
+                    && (format!("__set__{}", lpath.replace('.', "__")) == old_name
+                        || format!("__arr__map__{}", lpath.replace('.', "__")) == old_name)
+                {
+                    let flat = lpath.replace('.', "__");
+                    let sk = format!("__set__{}", flat);
+                    let ak = format!("__arr__map__{}", flat);
+                    if !rename_ident_in_expr_checked(&mut args[0].value, old_name, new_name) {
+                        return false;
+                    }
+                    let k_val = args[0].value.clone();
+                    let sp = expr.span;
+                    let set_sym = if sk == old_name { new_name.to_string() } else { sk };
+                    let arr_sym = if ak == old_name { new_name.to_string() } else { ak };
+                    expr.kind = ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("__smt_map_get".into()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: Expr { kind: ExprKind::Ident(set_sym), span: sp, id: Default::default() } },
+                            CallArg { name: None, value: Expr { kind: ExprKind::Ident(arr_sym), span: sp, id: Default::default() } },
+                            CallArg { name: None, value: k_val },
+                        ],
+                    };
+                    return true;
+                } else if field == "get_or"
+                    && args.len() == 2
+                    && let Some(lpath) = expr_simple_path(target)
+                {
+                    let flat = lpath.replace('.', "__");
+                    let sk = format!("__set__{}", flat);
+                    let ak = format!("__arr__map__{}", flat);
+                    if sk == old_name || ak == old_name {
+                        if !rename_ident_in_expr_checked(&mut args[0].value, old_name, new_name)
+                            || !rename_ident_in_expr_checked(&mut args[1].value, old_name, new_name)
+                        {
+                            return false;
+                        }
+                        let k_val = args[0].value.clone();
+                        let def_val = args[1].value.clone();
+                        let sp = expr.span;
+                        let set_sym = if sk == old_name { new_name.to_string() } else { sk };
+                        let arr_sym = if ak == old_name { new_name.to_string() } else { ak };
+                        expr.kind = ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("__smt_map_get_or".into()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(set_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(arr_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: k_val },
+                                CallArg { name: None, value: def_val },
+                            ],
+                        };
+                        return true;
+                    }
                 } else if let Some(helper) = match field.as_str() {
+                    "get" => Some("__smt_list_get"),
                     "read_u16_le" => Some("__smt_bytes_read_u16_le"),
                     "read_u16_be" => Some("__smt_bytes_read_u16_be"),
                     "read_u32_le" => Some("__smt_bytes_read_u32_le"),
@@ -227,7 +372,8 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
                         };
                         return true;
                     }
-                } else if !rename_ident_in_expr_checked(callee, old_name, new_name) {
+                }
+                if !rename_ident_in_expr_checked(callee, old_name, new_name) {
                     return false;
                 }
             } else if !rename_ident_in_expr_checked(callee, old_name, new_name) {

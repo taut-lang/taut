@@ -56,6 +56,8 @@ pub(crate) struct TypeDefsState {
     pub(crate) method_lowered_syms: Arc<BTreeMap<(String, String, (u32, usize, usize)), String>>,
     /// Private module-local functions inferred pure via call-graph fixed-point analysis.
     pub(crate) inferred_pure_fns: Arc<BTreeSet<String>>,
+    /// Private module-local inherent `impl` methods inferred pure via fixed-point analysis.
+    pub(crate) inferred_pure_methods: Arc<BTreeSet<(String, String)>>,
     /// Functions automatically classified as ghost-only (0-byte erased at runtime).
     pub(crate) inferred_ghost_fns: Arc<BTreeSet<String>>,
     /// Unique `(file_id, start, end)` spans of Layer-3 `proof fn`s whose De Bruijn LCF proof scripts succeeded.
@@ -128,6 +130,7 @@ impl TypeDefsState {
             fn_lowered_syms: Arc::clone(&self.fn_lowered_syms),
             method_lowered_syms: Arc::clone(&self.method_lowered_syms),
             inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
+            inferred_pure_methods: Arc::clone(&self.inferred_pure_methods),
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
             verified_layer3_proof_spans: Arc::clone(&self.verified_layer3_proof_spans),
             erased_layer3_proof_spans: Arc::clone(&self.erased_layer3_proof_spans),
@@ -185,6 +188,7 @@ impl TypeDefsState {
         self.fn_lowered_syms = Arc::new(BTreeMap::new());
         self.method_lowered_syms = Arc::new(BTreeMap::new());
         self.inferred_pure_fns = Arc::new(BTreeSet::new());
+        self.inferred_pure_methods = Arc::new(BTreeSet::new());
         self.inferred_ghost_fns = Arc::new(BTreeSet::new());
         self.verified_layer3_proof_spans = Arc::new(BTreeSet::new());
         self.erased_layer3_proof_spans = Arc::new(BTreeSet::new());
@@ -327,6 +331,7 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_uint64_vars: BTreeSet<String>,
     pub(crate) cur_int_var_kinds: BTreeMap<String, ScalarKind>,
     pub(crate) cur_elem_int_kinds: BTreeMap<String, ScalarKind>,
+    pub(crate) cur_map_vars: BTreeSet<String>,
     pub(crate) cur_shadowed_consts: BTreeSet<String>,
     pub(crate) cur_used_idents: BTreeSet<String>,
     pub(crate) cur_call_ret_syms: BTreeMap<(usize, usize), String>,
@@ -429,6 +434,7 @@ impl FnCheckState {
         self.cur_uint64_vars = BTreeSet::new();
         self.cur_int_var_kinds = BTreeMap::new();
         self.cur_elem_int_kinds = BTreeMap::new();
+        self.cur_map_vars = BTreeSet::new();
         self.in_wrapping = false;
         self.cur_shadowed_consts = BTreeSet::new();
         self.cur_used_idents = BTreeSet::new();

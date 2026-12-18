@@ -29,6 +29,7 @@ impl CheckerCtx {
                 TypeExpr::Named { name, .. } => {
                     self.is_int_type_name(&name)
                         || matches!(name.as_str(), "List" | "Text" | "Bytes" | "Span" | "MutSpan")
+                        || self.defs.records.contains_key(&name)
                 }
                 _ => false,
             }
@@ -892,6 +893,7 @@ impl CheckerCtx {
             let sem_env = crate::db::FnEnvSemantics {
                 all_fns: &self.defs.all_fns,
                 fn_modifies: Some(&self.defs.fn_modifies),
+                inferred_pure_methods: Some(&self.defs.inferred_pure_methods),
                 non_total_fns: Some(&self.defs.non_total_fns),
                 inferred_ghost_fns: Some(&self.defs.inferred_ghost_fns),
                 recursive_sccs: Some(&self.defs.recursive_sccs),

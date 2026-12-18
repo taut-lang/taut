@@ -452,6 +452,7 @@ fn is_pure_param_affine_expr(
     e: &Expr,
     int_params: &BTreeSet<&str>,
     seq_params: &BTreeSet<&str>,
+    rec_int_fields: &BTreeSet<(String, String)>,
     depth: usize,
 ) -> bool {
     if depth > 12 {
@@ -460,17 +461,20 @@ fn is_pure_param_affine_expr(
     match &e.kind {
         ExprKind::Int(_) => true,
         ExprKind::Ident(name) => int_params.contains(name.as_str()),
+        ExprKind::Field { target, field } => {
+            matches!(&target.kind, ExprKind::Ident(p) if rec_int_fields.contains(&(p.clone(), field.clone())))
+        }
         ExprKind::Unary {
             op: UnOp::Neg,
             expr: inner,
-        } => is_pure_param_affine_expr(inner, int_params, seq_params, depth + 1),
+        } => is_pure_param_affine_expr(inner, int_params, seq_params, rec_int_fields, depth + 1),
         ExprKind::Binary {
             op: BinOp::Add | BinOp::Sub | BinOp::Mul,
             left,
             right,
         } => {
-            is_pure_param_affine_expr(left, int_params, seq_params, depth + 1)
-                && is_pure_param_affine_expr(right, int_params, seq_params, depth + 1)
+            is_pure_param_affine_expr(left, int_params, seq_params, rec_int_fields, depth + 1)
+                && is_pure_param_affine_expr(right, int_params, seq_params, rec_int_fields, depth + 1)
         }
         ExprKind::Call { callee, args } if args.len() == 1 => {
             if let ExprKind::Ident(cname) = &callee.kind {
@@ -494,6 +498,324 @@ fn is_pure_param_affine_expr(
         }
         _ => false,
     }
+}
+
+fn inline_block_immutable_lets_to_tail(blk: &Block) -> Option<Expr> {
+    let tail = blk.tail.as_ref()?;
+    if expr_has_escaping_control_flow(tail) {
+        return None;
+    }
+    let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut nc: BTreeSet<String> = BTreeSet::new();
+    for stmt in &blk.stmts {
+        match stmt {
+            Stmt::Let {
+                name,
+                ty,
+                is_mut: false,
+                value,
+                ..
+            } => {
+                if env_map.contains_key(name) || expr_has_escaping_control_flow(value) {
+                    return None;
+                }
+                let inlined = if env_map.is_empty() {
+                    value.clone()
+                } else {
+                    substitute_expr_idents_with_non_callable(value, &env_map, &nc)
+                };
+                if ty
+                    .as_ref()
+                    .is_some_and(type_expr_is_definitely_non_callable)
+                    || expr_is_definitely_non_callable_in_scope(value, &nc)
+                    || expr_is_definitely_non_callable_in_scope(&inlined, &nc)
+                {
+                    nc.insert(name.clone());
+                }
+                env_map.insert(name.clone(), inlined);
+            }
+            _ => return None,
+        }
+    }
+    if env_map.is_empty() {
+        Some((**tail).clone())
+    } else {
+        Some(substitute_expr_idents_with_non_callable(tail, &env_map, &nc))
+    }
+}
+
+/// Recursively projects scalar/bool field `field_name` from a pure record-constructing expression
+/// (`RecordLit`, `Block` of immutable `let`s, or 2-arm `If` branches).
+pub(super) fn project_record_field_expr(
+    e: &Expr,
+    field_name: &str,
+    rec: &RecordDecl,
+    depth: usize,
+) -> Option<Expr> {
+    if depth > 12 {
+        return None;
+    }
+    match &e.kind {
+        ExprKind::RecordLit { fields, .. } => {
+            let fe = fields
+                .iter()
+                .find_map(|(fnm, fval)| (fnm == field_name).then_some(fval))
+                .or_else(|| {
+                    rec.fields
+                        .iter()
+                        .find(|f| f.name == field_name)
+                        .and_then(|f| f.default.as_ref())
+                })?;
+            if expr_has_escaping_control_flow(fe) {
+                return None;
+            }
+            Some(fe.clone())
+        }
+        ExprKind::Block(blk) => {
+            let tail = inline_block_immutable_lets_to_tail(blk)?;
+            project_record_field_expr(&tail, field_name, rec, depth + 1)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch: Some(eb),
+        } => {
+            if expr_has_escaping_control_flow(cond) {
+                return None;
+            }
+            let then_tail = inline_block_immutable_lets_to_tail(then_block)?;
+            let then_fe = project_record_field_expr(&then_tail, field_name, rec, depth + 1)?;
+            let else_fe = project_record_field_expr(eb, field_name, rec, depth + 1)?;
+            Some(Expr {
+                kind: ExprKind::If {
+                    cond: cond.clone(),
+                    then_block: Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(then_fe)),
+                        span: then_block.span,
+                    },
+                    else_branch: Some(Box::new(else_fe)),
+                },
+                span: e.span,
+                id: Default::default(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Checks that `e` is a strictly total, non-recursive, call-safe pure scalar expression
+/// over `params`, scalar record fields `p.field`, constants, and SMT-known pure functions.
+fn is_pure_definitional_scalar_expr(
+    e: &Expr,
+    params: &BTreeSet<&str>,
+    rec_scalar_fields: &BTreeSet<(String, String)>,
+    consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
+    smt_pure_fns: &BTreeMap<String, FnDecl>,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) => true,
+        ExprKind::Ident(n) => params.contains(n.as_str()) || consts.contains_key(n),
+        ExprKind::Field { target, field } => {
+            matches!(&target.kind, ExprKind::Ident(p) if rec_scalar_fields.contains(&(p.clone(), field.clone())))
+        }
+        ExprKind::Unary {
+            op: UnOp::Neg | UnOp::Not,
+            expr: inner,
+        } => is_pure_definitional_scalar_expr(
+            inner,
+            params,
+            rec_scalar_fields,
+            consts,
+            smt_pure_fns,
+            depth + 1,
+        ),
+        ExprKind::Binary { op, left, right }
+            if !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Concat) =>
+        {
+            is_pure_definitional_scalar_expr(
+                left,
+                params,
+                rec_scalar_fields,
+                consts,
+                smt_pure_fns,
+                depth + 1,
+            ) && is_pure_definitional_scalar_expr(
+                right,
+                params,
+                rec_scalar_fields,
+                consts,
+                smt_pure_fns,
+                depth + 1,
+            )
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch: Some(eb),
+        } if then_block.stmts.is_empty() && then_block.tail.is_some() => {
+            is_pure_definitional_scalar_expr(
+                cond,
+                params,
+                rec_scalar_fields,
+                consts,
+                smt_pure_fns,
+                depth + 1,
+            ) && is_pure_definitional_scalar_expr(
+                then_block.tail.as_deref().unwrap(),
+                params,
+                rec_scalar_fields,
+                consts,
+                smt_pure_fns,
+                depth + 1,
+            ) && is_pure_definitional_scalar_expr(
+                eb,
+                params,
+                rec_scalar_fields,
+                consts,
+                smt_pure_fns,
+                depth + 1,
+            )
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fnm) = &callee.kind
+                && smt_pure_fns.contains_key(fnm)
+            {
+                return args.iter().all(|a| {
+                    is_pure_definitional_scalar_expr(
+                        &a.value,
+                        params,
+                        rec_scalar_fields,
+                        consts,
+                        smt_pure_fns,
+                        depth + 1,
+                    )
+                });
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Synthesizes sound-by-construction definitional `ensures` for simple, strictly total,
+/// non-recursive pure inherent methods with empty `ensures` (e.g., `impl SpanRange { fn width(self) Int { self.hi - self.lo } }`).
+pub(super) fn infer_definitional_pure_method_ensures(
+    m: &FnDecl,
+    records: &BTreeMap<String, RecordDecl>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
+    smt_pure_fns: &BTreeMap<String, FnDecl>,
+) -> Vec<Expr> {
+    if !m.is_pure
+        || !m.ensures.is_empty()
+        || !m.type_params.is_empty()
+        || m.params.iter().any(|p| p.is_inout || p.name == "result")
+        || m.attrs.iter().any(|a| {
+            let n = a.name.as_str();
+            n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+        })
+    {
+        return Vec::new();
+    }
+    let Some(ret_ty) = m.ret_ty.as_ref() else {
+        return Vec::new();
+    };
+    let resolve_name = |ty: &TypeExpr| -> Option<String> {
+        let mut cur = ty;
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = cur {
+                if !args.is_empty() {
+                    return None;
+                }
+                if let Some(ta) = type_aliases.get(name) {
+                    cur = &ta.base;
+                    continue;
+                }
+                return Some(name.clone());
+            }
+            return None;
+        }
+        None
+    };
+    let is_int_or_bool_ty = |ty: &TypeExpr| -> bool {
+        resolve_name(ty).is_some_and(|n| {
+            n == "Bool" || ScalarKind::from_name(&n).is_some_and(|sk| sk.is_int())
+        })
+    };
+    let norm = match inline_simple_pure_tail(m).or_else(|| normalize_guard_returns_to_expr(m, &m.body)) {
+        Some(e) => e,
+        None => return Vec::new(),
+    };
+    let params: BTreeSet<&str> = m.params.iter().map(|p| p.name.as_str()).collect();
+    let mut rec_scalar_fields: BTreeSet<(String, String)> = BTreeSet::new();
+    for p in &m.params {
+        if let Some(rn) = resolve_name(&p.ty)
+            && let Some(rec) = records.get(&rn)
+        {
+            for f in &rec.fields {
+                if is_int_or_bool_ty(&f.ty) {
+                    rec_scalar_fields.insert((p.name.clone(), f.name.clone()));
+                }
+            }
+        }
+    }
+    let sp = m.span;
+    let res_id = Expr {
+        kind: ExprKind::Ident("result".into()),
+        span: sp,
+        id: Default::default(),
+    };
+    if is_int_or_bool_ty(ret_ty) {
+        if is_pure_definitional_scalar_expr(&norm, &params, &rec_scalar_fields, consts, smt_pure_fns, 0) {
+            return vec![Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(res_id),
+                    right: Box::new(norm),
+                },
+                span: sp,
+                id: Default::default(),
+            }];
+        }
+        return Vec::new();
+    }
+    if let Some(rn) = resolve_name(ret_ty)
+        && let Some(rec) = records.get(&rn)
+    {
+        let mut out = Vec::new();
+        for fld in &rec.fields {
+            if !is_int_or_bool_ty(&fld.ty) {
+                continue;
+            }
+            if let Some(proj) = project_record_field_expr(&norm, &fld.name, rec, 0)
+                && is_pure_definitional_scalar_expr(&proj, &params, &rec_scalar_fields, consts, smt_pure_fns, 0)
+            {
+                out.push(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(res_id.clone()),
+                                field: fld.name.clone(),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(proj),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                });
+            }
+        }
+        return out;
+    }
+    Vec::new()
 }
 
 fn expr_contains_branch(e: &Expr) -> bool {
@@ -723,6 +1045,7 @@ impl CheckerCtx {
 
         let mut int_params: BTreeSet<&str> = BTreeSet::new();
         let mut seq_params: BTreeSet<&str> = BTreeSet::new();
+        let mut rec_int_fields: BTreeSet<(String, String)> = BTreeSet::new();
         for p in &f.params {
             let pb = self.resolve_base_type(&p.ty);
             match pb {
@@ -734,6 +1057,12 @@ impl CheckerCtx {
                         "List" | "Text" | "Bytes" | "BytesSlice" | "Span" | "MutSpan"
                     ) {
                         seq_params.insert(p.name.as_str());
+                    } else if let Some(rec) = self.defs.records.get(&name) {
+                        for fld in &rec.fields {
+                            if self.is_repr_int_ty(&fld.ty) {
+                                rec_int_fields.insert((p.name.clone(), fld.name.clone()));
+                            }
+                        }
                     }
                 }
                 TypeExpr::Array { .. } => {
@@ -755,7 +1084,7 @@ impl CheckerCtx {
             if let Some(inlined) = inline_simple_pure_tail(f) {
                 // 1a. Exact affine / length expression (`i + 1`, `a - b`, `len(xs)`, `2 * x + 1`)
                 if !matches!(inlined.kind, ExprKind::Int(_))
-                    && is_pure_param_affine_expr(&inlined, &int_params, &seq_params, 0)
+                    && is_pure_param_affine_expr(&inlined, &int_params, &seq_params, &rec_int_fields, 0)
                 {
                     let eq_cand = Expr {
                         kind: ExprKind::Binary {
@@ -917,8 +1246,10 @@ impl CheckerCtx {
             return out;
         }
 
-        // Case 2: Collection (`List[T]` / `Text` / `Bytes` / `Span` / `MutSpan`) length summaries
-        let Some(inlined) = inline_simple_pure_tail(f) else {
+        // Case 2 & Case 3: Collection length & Record-returning pure helpers
+        let Some(inlined) = inline_simple_pure_tail(f)
+            .or_else(|| normalize_guard_returns_to_expr(f_canon, &f_canon.body))
+        else {
             return out;
         };
         let res_len = mk_len_call_expr(res_id, sp);
@@ -971,7 +1302,7 @@ impl CheckerCtx {
                             _ => false,
                         };
                     if is_builtin_list_filled
-                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0)
+                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, &rec_int_fields, 0)
                     {
                         out.push(Expr {
                             kind: ExprKind::Binary {
@@ -1090,7 +1421,7 @@ impl CheckerCtx {
                             _ => false,
                         };
                     if is_builtin_bytes_sized
-                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0)
+                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, &rec_int_fields, 0)
                     {
                         out.push(Expr {
                             kind: ExprKind::Binary {
@@ -1141,6 +1472,55 @@ impl CheckerCtx {
                     });
                 }
                 _ => {}
+            }
+        } else if let Some(rec) = self.defs.records.get(ret_name).cloned() {
+            // Case 3: Pure record-returning helpers (`fn make_range(...) SpanRange { ... }`,
+            // `if a <= b { SpanRange { ... } } else { SpanRange { ... } }`) — project exact
+            // scalar/bool field definitions onto `result.<field>` for zero-annotation callers!
+            let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+            let norm_e = inline_simple_pure_tail(f)
+                .or_else(|| normalize_guard_returns_to_expr(f_canon, &f_canon.body))
+                .unwrap_or_else(|| inlined.clone());
+            for fld in &rec.fields {
+                if !(self.is_repr_int_ty(&fld.ty) || self.is_bool_ty(&fld.ty)) {
+                    continue;
+                }
+                let Some(proj) = project_record_field_expr(&norm_e, &fld.name, &rec, 0) else {
+                    continue;
+                };
+                if expr_has_escaping_control_flow(&proj) || !self.expr_smt_encodable(&proj) {
+                    continue;
+                }
+                let mut free = BTreeSet::new();
+                collect_free_idents_expr(&proj, &BTreeSet::new(), &mut free);
+                let all_known = free.iter().all(|id| {
+                    param_names.contains(id.as_str())
+                        || self.defs.consts.contains_key(id)
+                        || self.smt.smt_pure_fns.contains_key(id)
+                });
+                if !all_known {
+                    continue;
+                }
+                out.push(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(Expr {
+                                    kind: ExprKind::Ident("result".into()),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                field: fld.name.clone(),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(proj),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                });
             }
         }
         out

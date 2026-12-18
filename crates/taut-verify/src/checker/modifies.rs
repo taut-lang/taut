@@ -1,4 +1,9 @@
 //! Interprocedural conservative `modifies` frame summary inference for `inout` parameters.
+//!
+//! Tracks exact dotted relative field paths (e.g., `"count"`, `"inner.pos"`, `"items"`)
+//! across direct assignments, nested record mutations, free-function `inout` calls, and
+//! typed method calls (`self.limit()`, `self.bump_count()`, `self.inner.advance()`,
+//! `self.items.len()`), failing closed conservatively whenever a target or callee is unknown.
 
 use super::type_head_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +12,8 @@ use taut_syntax::*;
 /// Inferred precise `modifies` frame summary for an `inout` parameter of a function/method.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ParamModifies {
-    /// Only the named record fields of this `inout` parameter may be mutated.
+    /// Only the named dotted relative record field paths (e.g. `"count"`, `"inner.pos"`, `"inner"`)
+    /// of this `inout` parameter may be mutated.
     Fields(BTreeSet<String>),
     /// Whole parameter (or unknown/nested paths) may be mutated.
     All,
@@ -25,9 +31,102 @@ impl ParamModifies {
     }
 }
 
+/// Returns `true` iff a field at relative path `field_path` (e.g. `"cap"` or `"inner.max_len"`)
+/// may be modified by `mod_paths` under sound prefix-conflict semantics:
+/// - Exact match (`m == field_path`),
+/// - Ancestor overwritten (`field_path` starts with `"{m}."`), or
+/// - Descendant mutated (`m` starts with `"{field_path}."`).
+pub(crate) fn field_path_is_modified(mod_paths: &BTreeSet<String>, field_path: &str) -> bool {
+    mod_paths.iter().any(|m| {
+        m == field_path
+            || field_path
+                .strip_prefix(m.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+            || m.strip_prefix(field_path)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+fn is_builtin_readonly_method(ty_head: &str, method: &str) -> bool {
+    match ty_head {
+        "List" => matches!(
+            method,
+            "len"
+                | "is_empty"
+                | "get"
+                | "first"
+                | "last"
+                | "contains"
+                | "index_of"
+                | "clone"
+                | "slice"
+                | "as_ptr"
+        ),
+        "Bytes" | "BytesSlice" => matches!(
+            method,
+            "len"
+                | "byte_len"
+                | "is_empty"
+                | "get"
+                | "slice"
+                | "as_ptr"
+                | "to_hex"
+                | "to_text"
+                | "equals"
+                | "find_byte"
+                | "read_u16_le"
+                | "read_u16_be"
+                | "read_u32_le"
+                | "read_u32_be"
+                | "read_u64_le"
+                | "read_u64_be"
+        ),
+        "Text" | "ByteStr" | "Span" | "MutSpan" => matches!(
+            method,
+            "len"
+                | "byte_len"
+                | "is_empty"
+                | "byte_at"
+                | "contains"
+                | "starts_with"
+                | "ends_with"
+                | "index_of"
+                | "slice"
+                | "as_ptr"
+                | "to_bytes"
+        ),
+        "Map" | "OrderedMap" | "Set" | "OrderedSet" => matches!(
+            method,
+            "len"
+                | "is_empty"
+                | "capacity"
+                | "get"
+                | "get_or"
+                | "has"
+                | "contains_key"
+                | "contains"
+                | "keys"
+                | "values"
+        ),
+        _ => false,
+    }
+}
+
+fn resolve_field_path_type(
+    root_ty: &str,
+    rel_path: &str,
+    record_field_types: &BTreeMap<(String, String), String>,
+) -> Option<String> {
+    let mut cur = root_ty.to_string();
+    for seg in rel_path.split('.') {
+        cur = record_field_types.get(&(cur, seg.to_string()))?.clone();
+    }
+    Some(cur)
+}
+
 /// Conservatively computes precise `modifies` field summaries for every `inout` parameter of
 /// every function and impl method in `program` via fixed-point propagation over direct assignments
-/// and `inout` calls.
+/// and `inout` calls (including typed method calls and nested record field paths).
 pub(crate) fn compute_program_fn_modifies(
     program: &Program,
 ) -> BTreeMap<String, BTreeMap<String, ParamModifies>> {
@@ -41,21 +140,128 @@ pub(crate) fn compute_program_fn_modifies(
         }
     }
 
+    /// Extracts `(root_ident, relative_dotted_field_path)` for pure field chains (`self.inner.pos`)
+    /// or indexed field targets (`self.items[i]`, `self.inner.items[i]`).
+    fn extract_relative_field_path(
+        e: &Expr,
+        inout_params: &BTreeSet<String>,
+    ) -> Option<(String, String)> {
+        match &e.kind {
+            ExprKind::Field { target, field } => match &target.kind {
+                ExprKind::Ident(v) if inout_params.contains(v) => Some((v.clone(), field.clone())),
+                ExprKind::Field { .. } => {
+                    let (root, prefix) = extract_relative_field_path(target, inout_params)?;
+                    Some((root, format!("{}.{}", prefix, field)))
+                }
+                _ => None,
+            },
+            ExprKind::Index { target, .. } => extract_relative_field_path(target, inout_params),
+            _ => None,
+        }
+    }
+
+    // Index record field types `(RecordName, field_name) -> field_type_head`
+    let mut record_field_types: BTreeMap<(String, String), String> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Record(r) = item {
+            for f in &r.fields {
+                record_field_types.insert((r.name.clone(), f.name.clone()), type_head_name(&f.ty));
+            }
+        }
+    }
+
+    // Collect all function/method entries with parameter `(name, is_inout, type_head)` metadata.
+    // Note: overloaded functions/methods get unique internal keys while `key_to_cands` maps
+    // logical lookup keys (`"foo"` or `"Worker.bump"`) to ALL matching candidates conservatively.
+    let mut all_entries: Vec<(String, String, Vec<(String, bool, String)>, &Block)> = Vec::new();
+    let mut key_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                let base_key = f.name.clone();
+                let idx = {
+                    let c = key_counts.entry(base_key.clone()).or_insert(0);
+                    let cur = *c;
+                    *c += 1;
+                    cur
+                };
+                let uniq_key = if idx == 0 {
+                    base_key.clone()
+                } else {
+                    format!("{}#{}", base_key, idx)
+                };
+                let ps: Vec<(String, bool, String)> = f
+                    .params
+                    .iter()
+                    .map(|p| (p.name.clone(), p.is_inout, type_head_name(&p.ty)))
+                    .collect();
+                all_entries.push((uniq_key, base_key, ps, &f.body));
+            }
+            Item::Impl(imp) => {
+                let tname = type_head_name(&imp.target_ty);
+                for m in &imp.methods {
+                    let base_key = format!("{}.{}", tname, m.name);
+                    let idx = {
+                        let c = key_counts.entry(base_key.clone()).or_insert(0);
+                        let cur = *c;
+                        *c += 1;
+                        cur
+                    };
+                    let uniq_key = if idx == 0 {
+                        base_key.clone()
+                    } else {
+                        format!("{}#{}", base_key, idx)
+                    };
+                    let ps: Vec<(String, bool, String)> = m
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let ty_head = if p.name == "self" {
+                                tname.clone()
+                            } else {
+                                type_head_name(&p.ty)
+                            };
+                            (p.name.clone(), p.is_inout, ty_head)
+                        })
+                        .collect();
+                    all_entries.push((uniq_key, base_key, ps, &m.body));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut param_meta: BTreeMap<String, Vec<(String, bool, String)>> = BTreeMap::new();
+    let mut logical_to_uniq: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (uniq_key, base_key, ps, _) in &all_entries {
+        param_meta.insert(uniq_key.clone(), ps.clone());
+        logical_to_uniq
+            .entry(base_key.clone())
+            .or_default()
+            .push(uniq_key.clone());
+    }
+
+    // Call edge: `(caller_param, prefix_rel_path, callee_logical_key, arg_idx, is_method_call)`
+    type CallEdge = (String, String, String, usize, bool);
+
     struct ModifiesCollector<'a> {
         inout_params: &'a BTreeSet<String>,
+        inout_param_types: &'a BTreeMap<String, String>,
+        record_field_types: &'a BTreeMap<(String, String), String>,
+        logical_to_uniq: &'a BTreeMap<String, Vec<String>>,
         direct: &'a mut BTreeMap<String, ParamModifies>,
-        inout_calls: &'a mut Vec<(String, String, usize)>, // (caller_param, callee_key, arg_idx)
+        inout_calls: &'a mut Vec<CallEdge>,
     }
 
     impl ModifiesCollector<'_> {
-        fn mark_field(&mut self, param: &str, field: &str) {
+        fn mark_field(&mut self, param: &str, field_path: &str) {
             match self
                 .direct
                 .entry(param.to_string())
                 .or_insert_with(|| ParamModifies::Fields(BTreeSet::new()))
             {
                 ParamModifies::Fields(fs) => {
-                    fs.insert(field.to_string());
+                    fs.insert(field_path.to_string());
                 }
                 ParamModifies::All => {}
             }
@@ -73,25 +279,12 @@ pub(crate) fn compute_program_fn_modifies(
                         ExprKind::Ident(v) if self.inout_params.contains(v) => {
                             self.direct.insert(v.clone(), ParamModifies::All);
                         }
-                        ExprKind::Field { target: obj, field } => {
-                            if let ExprKind::Ident(v) = &obj.kind {
-                                if self.inout_params.contains(v) {
-                                    self.mark_field(v, field);
-                                }
-                            } else if let Some(root) = root_ident_of_expr(obj)
-                                && self.inout_params.contains(&root)
+                        ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                            if let Some((root, rel)) =
+                                extract_relative_field_path(target, self.inout_params)
                             {
-                                self.direct.insert(root, ParamModifies::All);
-                            }
-                        }
-                        ExprKind::Index { target: obj, .. } => {
-                            if let ExprKind::Field { target: r, field } = &obj.kind {
-                                if let ExprKind::Ident(v) = &r.kind
-                                    && self.inout_params.contains(v)
-                                {
-                                    self.mark_field(v, field);
-                                }
-                            } else if let Some(root) = root_ident_of_expr(obj)
+                                self.mark_field(&root, &rel);
+                            } else if let Some(root) = root_ident_of_expr(target)
                                 && self.inout_params.contains(&root)
                             {
                                 self.direct.insert(root, ParamModifies::All);
@@ -134,31 +327,113 @@ pub(crate) fn compute_program_fn_modifies(
                             for (idx, a) in args.iter().enumerate() {
                                 if let ExprKind::Ident(v) = &a.value.kind {
                                     if self.inout_params.contains(v) {
-                                        self.inout_calls.push((v.clone(), cname.clone(), idx));
+                                        self.inout_calls.push((
+                                            v.clone(),
+                                            String::new(),
+                                            cname.clone(),
+                                            idx,
+                                            false,
+                                        ));
                                     }
-                                } else if let ExprKind::Field { target, field } = &a.value.kind
-                                    && let ExprKind::Ident(v) = &target.kind
-                                    && self.inout_params.contains(v)
+                                } else if let Some((root, rel)) =
+                                    extract_relative_field_path(&a.value, self.inout_params)
                                 {
-                                    // Conservatively mark field as potentially modified if passed to a call
-                                    self.mark_field(v, field);
+                                    if self.logical_to_uniq.contains_key(cname) {
+                                        self.inout_calls.push((
+                                            root,
+                                            rel,
+                                            cname.clone(),
+                                            idx,
+                                            false,
+                                        ));
+                                    } else if !taut_syntax::builtins::lookup_builtin_decl(cname)
+                                        .is_some_and(|b| b.is_pure)
+                                    {
+                                        self.mark_field(&root, &rel);
+                                    }
                                 }
                             }
                         }
                         ExprKind::Field { target, field } => {
+                            // Also check non-receiver arguments passed to a method call!
+                            let mut method_key_opt: Option<String> = None;
                             if let ExprKind::Ident(v) = &target.kind {
                                 if self.inout_params.contains(v) {
-                                    self.inout_calls
-                                        .push((v.clone(), format!("*.{}", field), 0));
+                                    if let Some(v_ty) = self.inout_param_types.get(v) {
+                                        if !is_builtin_readonly_method(v_ty, field) {
+                                            let mk = format!("{}.{}", v_ty, field);
+                                            method_key_opt = Some(mk.clone());
+                                            self.inout_calls.push((
+                                                v.clone(),
+                                                String::new(),
+                                                mk,
+                                                0,
+                                                true,
+                                            ));
+                                        }
+                                    } else {
+                                        self.inout_calls.push((
+                                            v.clone(),
+                                            String::new(),
+                                            format!("*.{}", field),
+                                            0,
+                                            true,
+                                        ));
+                                    }
                                 }
-                            } else if let ExprKind::Field {
-                                target: obj,
-                                field: f0,
-                            } = &target.kind
-                                && let ExprKind::Ident(v) = &obj.kind
-                                && self.inout_params.contains(v)
+                            } else if let Some((root, rel)) =
+                                extract_relative_field_path(target, self.inout_params)
                             {
-                                self.mark_field(v, f0);
+                                let recv_ty = self
+                                    .inout_param_types
+                                    .get(&root)
+                                    .and_then(|rt| {
+                                        resolve_field_path_type(rt, &rel, self.record_field_types)
+                                    });
+                                if let Some(rt) = recv_ty {
+                                    if is_builtin_readonly_method(&rt, field) {
+                                        // Read-only method on a field (e.g. `self.items.len()`) -> does NOT mutate!
+                                    } else {
+                                        let mk = format!("{}.{}", rt, field);
+                                        if self.logical_to_uniq.contains_key(&mk) {
+                                            method_key_opt = Some(mk.clone());
+                                            self.inout_calls.push((root, rel, mk, 0, true));
+                                        } else {
+                                            self.mark_field(&root, &rel);
+                                        }
+                                    }
+                                } else {
+                                    self.mark_field(&root, &rel);
+                                }
+                            }
+                            // Check if any `inout` parameter or field is passed as an explicit argument to this method call
+                            for (aidx, a) in args.iter().enumerate() {
+                                let param_pos = aidx + 1;
+                                if let ExprKind::Ident(v) = &a.value.kind
+                                    && self.inout_params.contains(v)
+                                {
+                                    if let Some(ref mk) = method_key_opt {
+                                        self.inout_calls.push((
+                                            v.clone(),
+                                            String::new(),
+                                            mk.clone(),
+                                            param_pos,
+                                            true,
+                                        ));
+                                    }
+                                } else if let Some((root, rel)) =
+                                    extract_relative_field_path(&a.value, self.inout_params)
+                                {
+                                    if let Some(ref mk) = method_key_opt {
+                                        self.inout_calls.push((
+                                            root,
+                                            rel,
+                                            mk.clone(),
+                                            param_pos,
+                                            true,
+                                        ));
+                                    }
+                                }
                             }
                         }
                         _ => {}
@@ -170,36 +445,18 @@ pub(crate) fn compute_program_fn_modifies(
         }
     }
 
-    let mut all_entries: Vec<(String, Vec<(String, bool)>, &Block)> = Vec::new();
-    for item in &program.items {
-        match item {
-            Item::Fn(f) => {
-                let ps: Vec<(String, bool)> =
-                    f.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect();
-                all_entries.push((f.name.clone(), ps, &f.body));
-            }
-            Item::Impl(imp) => {
-                let tname = type_head_name(&imp.target_ty);
-                for m in &imp.methods {
-                    let ps: Vec<(String, bool)> =
-                        m.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect();
-                    all_entries.push((format!("{}.{}", tname, m.name), ps, &m.body));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut param_meta: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     let mut result: BTreeMap<String, BTreeMap<String, ParamModifies>> = BTreeMap::new();
-    let mut call_edges: BTreeMap<String, Vec<(String, String, usize)>> = BTreeMap::new();
+    let mut call_edges: BTreeMap<String, Vec<CallEdge>> = BTreeMap::new();
 
-    for (key, ps, body) in &all_entries {
+    for (uniq_key, _base_key, ps, body) in &all_entries {
         let inout_set: BTreeSet<String> = ps
             .iter()
-            .filter_map(|(n, io)| if *io { Some(n.clone()) } else { None })
+            .filter_map(|(n, io, _)| if *io { Some(n.clone()) } else { None })
             .collect();
-        param_meta.insert(key.clone(), ps.clone());
+        let inout_param_types: BTreeMap<String, String> = ps
+            .iter()
+            .filter_map(|(n, io, ty)| if *io { Some((n.clone(), ty.clone())) } else { None })
+            .collect();
         let mut direct: BTreeMap<String, ParamModifies> = BTreeMap::new();
         for p in &inout_set {
             direct.insert(p.clone(), ParamModifies::Fields(BTreeSet::new()));
@@ -208,41 +465,75 @@ pub(crate) fn compute_program_fn_modifies(
         if !inout_set.is_empty() {
             ModifiesCollector {
                 inout_params: &inout_set,
+                inout_param_types: &inout_param_types,
+                record_field_types: &record_field_types,
+                logical_to_uniq: &logical_to_uniq,
                 direct: &mut direct,
                 inout_calls: &mut edges,
             }
             .visit_block(body);
         }
-        result.insert(key.clone(), direct);
+        result.insert(uniq_key.clone(), direct);
         if !edges.is_empty() {
-            call_edges.insert(key.clone(), edges);
+            call_edges.insert(uniq_key.clone(), edges);
         }
     }
 
     // Fixed-point propagation across `inout` call edges (conservative over-approximation).
-    for _ in 0..8 {
+    for _ in 0..12 {
         let mut changed = false;
         let snapshot = result.clone();
         for (caller_key, edges) in &call_edges {
-            for (caller_param, callee_key, arg_idx) in edges {
-                let propagated = if let Some(cparams) = param_meta.get(callee_key) {
-                    if let Some((cp_name, is_io)) = cparams.get(*arg_idx) {
-                        if !*is_io {
-                            continue; // Passed by value (immutable) -> does not modify caller_param!
+            for (caller_param, prefix_path, callee_logical_key, arg_idx, is_method_call) in edges {
+                let propagated = if let Some(cand_keys) = logical_to_uniq.get(callee_logical_key) {
+                    let mut acc = ParamModifies::Fields(BTreeSet::new());
+                    for ck in cand_keys {
+                        let cand_mod = if let Some(cparams) = param_meta.get(ck) {
+                            if let Some((cp_name, is_io, _)) = cparams.get(*arg_idx) {
+                                if !*is_io {
+                                    continue; // Passed by value (immutable) -> does not modify!
+                                }
+                                snapshot
+                                    .get(ck)
+                                    .and_then(|m| m.get(cp_name))
+                                    .cloned()
+                                    .unwrap_or(ParamModifies::All)
+                            } else {
+                                ParamModifies::All
+                            }
+                        } else {
+                            ParamModifies::All
+                        };
+                        if prefix_path.is_empty() {
+                            acc.union_with(&cand_mod);
+                        } else {
+                            match cand_mod {
+                                ParamModifies::All => {
+                                    let mut fs = BTreeSet::new();
+                                    fs.insert(prefix_path.clone());
+                                    acc.union_with(&ParamModifies::Fields(fs));
+                                }
+                                ParamModifies::Fields(sub_fs) => {
+                                    let prefixed: BTreeSet<String> = sub_fs
+                                        .into_iter()
+                                        .map(|sf| format!("{}.{}", prefix_path, sf))
+                                        .collect();
+                                    acc.union_with(&ParamModifies::Fields(prefixed));
+                                }
+                            }
                         }
-                        snapshot
-                            .get(callee_key)
-                            .and_then(|m| m.get(cp_name))
-                            .cloned()
-                            .unwrap_or(ParamModifies::All)
-                    } else {
-                        ParamModifies::All
                     }
-                } else if callee_key.starts_with("*.") {
-                    // Method call on inout param: conservative unless pure/known non-mutating
-                    ParamModifies::All
+                    acc
+                } else if *is_method_call {
+                    if prefix_path.is_empty() {
+                        ParamModifies::All
+                    } else {
+                        let mut fs = BTreeSet::new();
+                        fs.insert(prefix_path.clone());
+                        ParamModifies::Fields(fs)
+                    }
                 } else {
-                    // Unknown external/builtin callee -> conservative if it could be inout
+                    // Unknown external/builtin free function: builtins don't mutate `inout` params.
                     continue;
                 };
                 if let Some(entry) = result
@@ -262,7 +553,25 @@ pub(crate) fn compute_program_fn_modifies(
         }
     }
 
-    result
+    // Merge overloaded candidate keys back into their canonical logical keys conservatively so
+    // `fn_modifies.get("Type.method")` always reflects the union over all overloads.
+    let mut final_out: BTreeMap<String, BTreeMap<String, ParamModifies>> = BTreeMap::new();
+    for (base_key, uniq_keys) in &logical_to_uniq {
+        let mut merged: BTreeMap<String, ParamModifies> = BTreeMap::new();
+        for uk in uniq_keys {
+            if let Some(pmap) = result.get(uk) {
+                for (pname, pmod) in pmap {
+                    merged
+                        .entry(pname.clone())
+                        .and_modify(|cur| cur.union_with(pmod))
+                        .or_insert_with(|| pmod.clone());
+                }
+            }
+        }
+        final_out.insert(base_key.clone(), merged);
+    }
+
+    final_out
 }
 
 #[cfg(test)]
@@ -323,5 +632,45 @@ fn via_while_cond(inout s S) Int {
                 "expected `{fname}` modifies(s) to include field `a` only"
             );
         }
+    }
+
+    #[test]
+    fn resolves_typed_methods_readonly_field_methods_and_nested_dotted_paths() {
+        let src = r#"
+record Inner { pos Int, max_len Int }
+impl Inner {
+    fn advance(inout self) { self.pos = self.pos + 1 }
+}
+record Outer { inner Inner, items List[Int], count Int, cap Int }
+impl Outer {
+    pure fn limit(self) Int { self.cap }
+    fn bump_count(inout self) { self.count = self.count + 1 }
+    fn step(inout self) {
+        let lim = self.limit()
+        if self.count < lim { self.bump_count() }
+    }
+    fn bump_inner_direct(inout self) { self.inner.pos = self.inner.pos + 1 }
+    fn bump_inner_method(inout self) { self.inner.advance() }
+    fn sync_len(inout self) { self.count = self.items.len() }
+}
+"#;
+        let prog = parse(src).expect("parse nested modifies test");
+        let mods = compute_program_fn_modifies(&prog);
+        assert_eq!(
+            mods.get("Outer.step").and_then(|m| m.get("self")),
+            Some(&ParamModifies::Fields(BTreeSet::from(["count".to_string()])))
+        );
+        assert_eq!(
+            mods.get("Outer.bump_inner_direct").and_then(|m| m.get("self")),
+            Some(&ParamModifies::Fields(BTreeSet::from(["inner.pos".to_string()])))
+        );
+        assert_eq!(
+            mods.get("Outer.bump_inner_method").and_then(|m| m.get("self")),
+            Some(&ParamModifies::Fields(BTreeSet::from(["inner.pos".to_string()])))
+        );
+        assert_eq!(
+            mods.get("Outer.sync_len").and_then(|m| m.get("self")),
+            Some(&ParamModifies::Fields(BTreeSet::from(["count".to_string()])))
+        );
     }
 }

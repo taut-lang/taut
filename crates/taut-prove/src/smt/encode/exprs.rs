@@ -329,6 +329,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
             }
         }
         ExprKind::Field { target, field } => {
+            if let Some(res) = try_encode_soa_index_field(
+                target, field, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
+            ) {
+                return res;
+            }
             if let ExprKind::Ident(base) = &target.kind {
                 let full = format!("{}.{}", base, field);
                 if let Some(rep) = subst.get(&full) {
@@ -1280,6 +1285,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     )?;
                     return Ok(encode_list_get_guarded(&a_s, &l_s, &i_s));
                 }
+                if let Some(res) = try_encode_map_builtin_call(
+                    fname, args, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
+                ) {
+                    return res;
+                }
                 if let Some((width, is_le)) = parse_smt_bytes_read_helper(fname)
                     && args.len() == 3
                 {
@@ -1656,6 +1666,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         &args[0].value, subst, float_vars, float_fns, fn_param_sorts, type_aliases, None,
                     )?;
                     return Ok(encode_bytes_read_smt(&a_s, &l_s, &off_s, width, is_le));
+                }
+                if let Some(res) = try_encode_map_method_call(
+                    target, field, args, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
+                ) {
+                    return res;
                 }
                 if field == "get" && args.len() == 1
                     && let Ok((a_s, l_s)) = encode_bytes_expr_arr_len(

@@ -722,6 +722,10 @@ pub struct SmtQuery {
     /// kept separate from scalar `int_var_kinds`/`uint64_vars` so container indexing (`arr[i] & 63`)
     /// uses exact element width without ever affecting scalar declarations.
     pub elem_int_kinds: BTreeMap<String, taut_syntax::ScalarKind>,
+    /// Flattened variable/field paths known to be stdlib `Map[K, V]` with Int-repr `K`/`V`,
+    /// encoded algebraically via `__set__<flat>` (`(Array Int Bool)`) and `__arr__map__<flat>`
+    /// (`(Array Int Int)`).
+    pub map_vars: BTreeSet<String>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
     /// Exact integer scalar width & signedness for compile-time integer constants.
@@ -864,6 +868,7 @@ impl SmtQuery {
             uint64_vars: BTreeSet::new(),
             int_var_kinds: BTreeMap::new(),
             elem_int_kinds: BTreeMap::new(),
+            map_vars: BTreeSet::new(),
             const_ints: Arc::new(BTreeMap::new()),
             const_int_kinds: Arc::new(BTreeMap::new()),
             bitfields: Arc::new(BTreeMap::new()),

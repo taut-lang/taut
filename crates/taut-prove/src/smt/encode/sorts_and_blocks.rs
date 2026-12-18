@@ -86,6 +86,430 @@ pub(in crate::smt) fn fresh_smt_binder(prefix: &str, used: &BTreeSet<String>) ->
     }
 }
 
+fn desugar_pure_assign_rhs(
+    target_name: &str,
+    op: AssignOp,
+    value: &Expr,
+    span: Span,
+) -> Result<Expr, String> {
+    let bin = match op {
+        AssignOp::Set => return Ok(value.clone()),
+        AssignOp::AddSet => BinOp::Add,
+        AssignOp::SubSet => BinOp::Sub,
+        AssignOp::MulSet => BinOp::Mul,
+        _ => return Err("unsupported compound assignment operator in pure SMT function".into()),
+    };
+    Ok(Expr {
+        kind: ExprKind::Binary {
+            op: bin,
+            left: Box::new(Expr {
+                kind: ExprKind::Ident(target_name.to_string()),
+                span,
+                id: Default::default(),
+            }),
+            right: Box::new(value.clone()),
+        },
+        span,
+        id: Default::default(),
+    })
+}
+
+fn stmt_list_always_returns_for_smt(stmts: &[Stmt], tail: Option<&Expr>) -> bool {
+    for s in stmts {
+        match s {
+            Stmt::Return { .. } => return true,
+            Stmt::Expr { expr, .. } if expr_always_returns_for_smt(expr) => return true,
+            _ => {}
+        }
+    }
+    tail.is_some_and(expr_always_returns_for_smt)
+}
+
+fn expr_always_returns_for_smt(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block(b) => stmt_list_always_returns_for_smt(&b.stmts, b.tail.as_deref()),
+        ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } => {
+            stmt_list_always_returns_for_smt(&then_block.stmts, then_block.tail.as_deref())
+                && expr_always_returns_for_smt(eb)
+        }
+        _ => false,
+    }
+}
+
+fn collect_pure_branch_assigned_outer_stmts(
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    shadowed: &mut BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err("nested mutating branch depth exceeded in pure SMT function".into());
+    }
+    for s in stmts {
+        match s {
+            Stmt::Let { name, .. } => {
+                if name != "_" {
+                    shadowed.insert(name.clone());
+                }
+            }
+            Stmt::LetRecord { fields, .. } => {
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        shadowed.insert(b.clone());
+                    }
+                }
+            }
+            Stmt::Assign { target, op, .. } => {
+                let ExprKind::Ident(v) = &target.kind else {
+                    return Err("non-ident assignment target in pure SMT branch".into());
+                };
+                if !matches!(
+                    op,
+                    AssignOp::Set | AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet
+                ) {
+                    return Err("unsupported compound assign in pure SMT branch".into());
+                }
+                if !shadowed.contains(v) {
+                    out.insert(v.clone());
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                collect_pure_branch_assigned_outer_expr(expr, shadowed, out, depth + 1)?;
+            }
+            _ => return Err("unsupported statement in pure SMT mutating branch".into()),
+        }
+    }
+    if let Some(t) = tail {
+        collect_pure_branch_assigned_outer_expr(t, shadowed, out, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn collect_pure_branch_assigned_outer_expr(
+    expr: &Expr,
+    shadowed: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err("nested mutating branch depth exceeded in pure SMT function".into());
+    }
+    match &expr.kind {
+        ExprKind::Block(b) => {
+            let mut inner = shadowed.clone();
+            collect_pure_branch_assigned_outer_stmts(
+                &b.stmts,
+                b.tail.as_deref(),
+                &mut inner,
+                out,
+                depth + 1,
+            )
+        }
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            let mut then_sh = shadowed.clone();
+            collect_pure_branch_assigned_outer_stmts(
+                &then_block.stmts,
+                then_block.tail.as_deref(),
+                &mut then_sh,
+                out,
+                depth + 1,
+            )?;
+            if let Some(eb) = else_branch {
+                collect_pure_branch_assigned_outer_expr(eb, shadowed, out, depth + 1)?;
+            }
+            Ok(())
+        }
+        ExprKind::Try(_) | ExprKind::Unsafe(_) | ExprKind::Wrapping(_) => {
+            Err("effectful/wrapping expr in pure SMT mutating branch".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Evaluates a pure, loop-free, return-free statement sequence inside a branch and returns, for each
+/// `v` in `tracked_outer`, a self-contained SMT term representing `v`'s post-branch value.
+/// Strictly respects lexical shadowing (`DEF-231` write-then-shadow safety).
+#[allow(clippy::too_many_arguments)]
+fn encode_pure_branch_outer_updates(
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    tracked_outer: &[String],
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    default_fp: Option<SmtSort>,
+    depth: usize,
+) -> Result<BTreeMap<String, String>, String> {
+    if depth > 8 {
+        return Err("pure SMT branch update depth exceeded".into());
+    }
+    let mut local_subst = subst.clone();
+    let mut local_floats = float_vars.clone();
+    let mut shadowed: BTreeSet<String> = BTreeSet::new();
+    let mut lets: Vec<(String, String)> = Vec::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    collect_smt_idents_stmts(stmts, tail, &mut used);
+    for (k, v) in subst {
+        used.insert(k.clone());
+        used.insert(smt_ident(k));
+        collect_smt_tokens(&subst_val_to_smt(v), &mut used);
+    }
+    let mut outer_vals: BTreeMap<String, String> = BTreeMap::new();
+    for v in tracked_outer {
+        let cur = local_subst
+            .get(v)
+            .map(|s| subst_val_to_smt(s))
+            .unwrap_or_else(|| smt_ident(v));
+        outer_vals.insert(v.clone(), cur);
+    }
+
+    let apply_stmt_expr = |expr: &Expr,
+                           local_subst: &mut BTreeMap<String, String>,
+                           local_floats: &mut BTreeMap<String, SmtSort>,
+                           shadowed: &BTreeSet<String>,
+                           lets: &mut Vec<(String, String)>,
+                           used: &mut BTreeSet<String>,
+                           outer_vals: &mut BTreeMap<String, String>|
+     -> Result<(), String> {
+        match &expr.kind {
+            ExprKind::Block(b) => {
+                let mut inner_tracked: Vec<String> = Vec::new();
+                for v in tracked_outer {
+                    if !shadowed.contains(v) {
+                        inner_tracked.push(v.clone());
+                    }
+                }
+                let sub = encode_pure_branch_outer_updates(
+                    &b.stmts,
+                    b.tail.as_deref(),
+                    &inner_tracked,
+                    local_subst,
+                    local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    depth + 1,
+                )?;
+                for v in inner_tracked {
+                    if let Some(val_smt) = sub.get(&v) {
+                        let fresh = fresh_smt_binder("__tn_bu", used);
+                        used.insert(fresh.clone());
+                        lets.push((fresh.clone(), val_smt.clone()));
+                        local_subst.insert(v.clone(), fresh.clone());
+                        outer_vals.insert(v, fresh);
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let c_raw = encode_expr_with_mode(
+                    cond,
+                    local_subst,
+                    local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?;
+                let c_smt = coerce_smt_term_to_bool(cond, c_raw);
+                let c_bind = fresh_smt_binder("__tn_bc", used);
+                used.insert(c_bind.clone());
+                lets.push((c_bind.clone(), c_smt));
+
+                let mut inner_tracked: Vec<String> = Vec::new();
+                for v in tracked_outer {
+                    if !shadowed.contains(v) {
+                        inner_tracked.push(v.clone());
+                    }
+                }
+                let then_sub = encode_pure_branch_outer_updates(
+                    &then_block.stmts,
+                    then_block.tail.as_deref(),
+                    &inner_tracked,
+                    local_subst,
+                    local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    depth + 1,
+                )?;
+                let else_sub = if let Some(eb) = else_branch {
+                    encode_pure_branch_outer_updates(
+                        &[],
+                        Some(eb.as_ref()),
+                        &inner_tracked,
+                        local_subst,
+                        local_floats,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        depth + 1,
+                    )?
+                } else {
+                    let mut unchanged = BTreeMap::new();
+                    for v in &inner_tracked {
+                        let cur = local_subst
+                            .get(v)
+                            .map(|s| subst_val_to_smt(s))
+                            .unwrap_or_else(|| smt_ident(v));
+                        unchanged.insert(v.clone(), cur);
+                    }
+                    unchanged
+                };
+                for v in inner_tracked {
+                    let t_s = then_sub
+                        .get(&v)
+                        .cloned()
+                        .unwrap_or_else(|| smt_ident(&v));
+                    let e_s = else_sub
+                        .get(&v)
+                        .cloned()
+                        .unwrap_or_else(|| smt_ident(&v));
+                    let fresh = fresh_smt_binder("__tn_bphi", used);
+                    used.insert(fresh.clone());
+                    lets.push((fresh.clone(), format!("(ite {} {} {})", c_bind, t_s, e_s)));
+                    local_subst.insert(v.clone(), fresh.clone());
+                    outer_vals.insert(v, fresh);
+                }
+                Ok(())
+            }
+            _ => {
+                // Pure value expression in statement/tail position without mutations: verify encodable.
+                let _ = encode_expr_with_mode(
+                    expr,
+                    local_subst,
+                    local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?;
+                Ok(())
+            }
+        }
+    };
+
+    for s in stmts {
+        match s {
+            Stmt::Let { name, value, .. } => {
+                let v_smt = encode_expr_with_mode(
+                    value,
+                    &local_subst,
+                    &local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?;
+                if name != "_" {
+                    let fresh = fresh_smt_binder("__tn_bl", &used);
+                    used.insert(fresh.clone());
+                    lets.push((fresh.clone(), v_smt));
+                    shadowed.insert(name.clone());
+                    local_subst.insert(name.clone(), fresh.clone());
+                    local_floats.retain(|k, _| !smt_key_matches_var(k, &fresh));
+                    if let Some(fs) = expr_float_sort_with_aliases(
+                        value,
+                        &local_subst,
+                        &local_floats,
+                        float_fns,
+                        type_aliases,
+                        default_fp,
+                    ) {
+                        local_floats.insert(fresh, fs);
+                    }
+                }
+            }
+            Stmt::Assign {
+                target,
+                op,
+                value,
+                span,
+                ..
+            } => {
+                let ExprKind::Ident(name) = &target.kind else {
+                    return Err("non-ident assign target in pure SMT branch".into());
+                };
+                let rhs = desugar_pure_assign_rhs(name, *op, value, *span)?;
+                let v_smt = encode_expr_with_mode(
+                    &rhs,
+                    &local_subst,
+                    &local_floats,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::ValueExpr,
+                )?;
+                let fresh = fresh_smt_binder("__tn_ba", &used);
+                used.insert(fresh.clone());
+                lets.push((fresh.clone(), v_smt));
+                local_subst.insert(name.clone(), fresh.clone());
+                if !shadowed.contains(name) && outer_vals.contains_key(name) {
+                    outer_vals.insert(name.clone(), fresh.clone());
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                apply_stmt_expr(
+                    expr,
+                    &mut local_subst,
+                    &mut local_floats,
+                    &shadowed,
+                    &mut lets,
+                    &mut used,
+                    &mut outer_vals,
+                )?;
+            }
+            _ => return Err("unsupported statement in pure SMT branch".into()),
+        }
+    }
+    if let Some(t) = tail {
+        apply_stmt_expr(
+            t,
+            &mut local_subst,
+            &mut local_floats,
+            &shadowed,
+            &mut lets,
+            &mut used,
+            &mut outer_vals,
+        )?;
+    }
+
+    let mut result = BTreeMap::new();
+    for v in tracked_outer {
+        let mut term = outer_vals
+            .get(v)
+            .cloned()
+            .unwrap_or_else(|| smt_ident(v));
+        for (bname, bval) in lets.iter().rev() {
+            term = format!("(let (({} {})) {})", bname, bval, term);
+        }
+        result.insert(v.clone(), term);
+    }
+    Ok(result)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::smt) fn encode_stmts(
     stmts: &[Stmt],
@@ -288,6 +712,38 @@ pub(in crate::smt) fn encode_stmts(
                 mode,
             )
         }
+        Stmt::Assign {
+            target,
+            op,
+            value,
+            span,
+            ..
+        } => {
+            let ExprKind::Ident(name) = &target.kind else {
+                return Err("non-ident assignment target in pure SMT function".into());
+            };
+            let rhs = desugar_pure_assign_rhs(name, *op, value, *span)?;
+            let mut desugared = Vec::with_capacity(1 + rest.len());
+            desugared.push(Stmt::Let {
+                name: name.clone(),
+                ty: None,
+                value: rhs,
+                is_mut: false,
+                span: *span,
+            });
+            desugared.extend_from_slice(rest);
+            encode_stmts(
+                &desugared,
+                tail,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                mode,
+            )
+        }
         Stmt::Return { value: Some(e), .. } => {
             if mode == BlockMode::ValueExpr {
                 return Err("early return inside value-position expression in SMT".into());
@@ -302,6 +758,113 @@ pub(in crate::smt) fn encode_stmts(
                 default_fp,
                 BlockMode::ValueExpr,
             )
+        }
+        Stmt::Expr {
+            expr:
+                Expr {
+                    kind: ExprKind::Block(blk),
+                    ..
+                },
+            ..
+        } => {
+            if mode != BlockMode::ValueExpr
+                && stmt_list_always_returns_for_smt(&blk.stmts, blk.tail.as_deref())
+            {
+                return encode_stmts(
+                    &blk.stmts,
+                    blk.tail.as_deref(),
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    BlockMode::MustReturn,
+                );
+            }
+            let mut assigned = BTreeSet::new();
+            let mut sh = BTreeSet::new();
+            collect_pure_branch_assigned_outer_stmts(
+                &blk.stmts,
+                blk.tail.as_deref(),
+                &mut sh,
+                &mut assigned,
+                0,
+            )?;
+            if assigned.len() > 6 {
+                return Err("too many assigned variables in pure SMT block".into());
+            }
+            let tracked: Vec<String> = assigned.into_iter().collect();
+            let updates = encode_pure_branch_outer_updates(
+                &blk.stmts,
+                blk.tail.as_deref(),
+                &tracked,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                0,
+            )?;
+            let mut used = BTreeSet::new();
+            collect_smt_idents_stmts(rest, tail, &mut used);
+            for (k, val) in subst {
+                used.insert(k.clone());
+                used.insert(smt_ident(k));
+                collect_smt_tokens(&subst_val_to_smt(val), &mut used);
+            }
+            let mut next_subst = subst.clone();
+            let mut next_floats = float_vars.clone();
+            let mut next_int_kinds = clone_active_int_var_kinds();
+            let mut bindings: Vec<(String, String)> = Vec::new();
+            let mut local_binders: Vec<String> = Vec::new();
+            for v in &tracked {
+                let fresh = fresh_smt_binder("__tn_blk", &used);
+                used.insert(fresh.clone());
+                let val_s = updates
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_else(|| smt_ident(v));
+                bindings.push((fresh.clone(), val_s));
+                local_binders.push(fresh.clone());
+                if let Some(&fs) = float_vars.get(v).or_else(|| {
+                    subst.get(v).and_then(|sv| float_vars.get(sv))
+                }) {
+                    next_floats.insert(fresh.clone(), fs);
+                }
+                if let Some(&sk) = next_int_kinds.get(v).or_else(|| {
+                    subst.get(v).and_then(|sv| next_int_kinds.get(sv))
+                }) {
+                    next_int_kinds.insert(fresh.clone(), sk);
+                }
+                next_subst.insert(v.clone(), fresh);
+            }
+            let body = with_active_local_binders(&local_binders, || {
+                with_active_int_var_kinds(&next_int_kinds, || {
+                    encode_stmts(
+                        rest,
+                        tail,
+                        &next_subst,
+                        &next_floats,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    )
+                })
+            })?;
+            if bindings.is_empty() {
+                Ok(body)
+            } else {
+                let binds_s = bindings
+                    .into_iter()
+                    .map(|(k, v)| format!("({} {})", k, v))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Ok(format!("(let ({}) {})", binds_s, body))
+            }
         }
         Stmt::Expr {
             expr:
@@ -332,33 +895,16 @@ pub(in crate::smt) fn encode_stmts(
                     BlockMode::ValueExpr,
                 )?,
             );
-            // A statement-position `if` can only short-circuit the enclosing function when
-            // `then_block` explicitly returns on EVERY path (`BlockMode::MustReturn`).
-            let t = encode_stmts(
-                &then_block.stmts,
-                then_block.tail.as_deref(),
-                subst,
-                float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-                BlockMode::MustReturn,
-            )?;
-            let e = match else_branch {
-                None => encode_stmts(
-                    rest,
-                    tail,
-                    subst,
-                    float_vars,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                    mode,
-                )?,
-                Some(eb) => encode_expr_with_mode(
-                    eb,
+            let then_always_ret =
+                stmt_list_always_returns_for_smt(&then_block.stmts, then_block.tail.as_deref());
+            let else_always_ret = else_branch
+                .as_deref()
+                .is_some_and(expr_always_returns_for_smt);
+            if then_always_ret && (else_branch.is_none() || else_always_ret) {
+                // Early-return guard or full-returning if/else: both branches return directly.
+                let t = encode_stmts(
+                    &then_block.stmts,
+                    then_block.tail.as_deref(),
                     subst,
                     float_vars,
                     float_fns,
@@ -366,9 +912,150 @@ pub(in crate::smt) fn encode_stmts(
                     type_aliases,
                     default_fp,
                     BlockMode::MustReturn,
-                )?,
+                )?;
+                let e = match else_branch {
+                    None => encode_stmts(
+                        rest,
+                        tail,
+                        subst,
+                        float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    )?,
+                    Some(eb) => encode_expr_with_mode(
+                        eb,
+                        subst,
+                        float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        BlockMode::MustReturn,
+                    )?,
+                };
+                return Ok(format!("(ite {} {} {})", c, t, e));
+            }
+            // Non-returning pure local-variable-mutating `if`: lower via parallel SSA phi bindings!
+            let mut assigned = BTreeSet::new();
+            let mut then_sh = BTreeSet::new();
+            collect_pure_branch_assigned_outer_stmts(
+                &then_block.stmts,
+                then_block.tail.as_deref(),
+                &mut then_sh,
+                &mut assigned,
+                0,
+            )?;
+            if let Some(eb) = else_branch {
+                let else_sh = BTreeSet::new();
+                collect_pure_branch_assigned_outer_expr(eb, &else_sh, &mut assigned, 0)?;
+            }
+            if assigned.len() > 6 {
+                return Err("too many assigned variables in pure SMT if-statement".into());
+            }
+            let tracked: Vec<String> = assigned.into_iter().collect();
+            let then_sub = encode_pure_branch_outer_updates(
+                &then_block.stmts,
+                then_block.tail.as_deref(),
+                &tracked,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                0,
+            )?;
+            let else_sub = if let Some(eb) = else_branch {
+                encode_pure_branch_outer_updates(
+                    &[],
+                    Some(eb.as_ref()),
+                    &tracked,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    0,
+                )?
+            } else {
+                let mut unchanged = BTreeMap::new();
+                for v in &tracked {
+                    let cur = subst
+                        .get(v)
+                        .map(|s| subst_val_to_smt(s))
+                        .unwrap_or_else(|| smt_ident(v));
+                    unchanged.insert(v.clone(), cur);
+                }
+                unchanged
             };
-            Ok(format!("(ite {} {} {})", c, t, e))
+            let mut used = BTreeSet::new();
+            collect_smt_idents_stmts(rest, tail, &mut used);
+            for (k, val) in subst {
+                used.insert(k.clone());
+                used.insert(smt_ident(k));
+                collect_smt_tokens(&subst_val_to_smt(val), &mut used);
+            }
+            let c_bind = fresh_smt_binder("__tn_ifc", &used);
+            used.insert(c_bind.clone());
+            let mut next_subst = subst.clone();
+            let mut next_floats = float_vars.clone();
+            let mut next_int_kinds = clone_active_int_var_kinds();
+            let mut phi_binds: Vec<(String, String)> = Vec::new();
+            let mut local_binders: Vec<String> = vec![c_bind.clone()];
+            for v in &tracked {
+                let fresh = fresh_smt_binder("__tn_phi", &used);
+                used.insert(fresh.clone());
+                let t_s = then_sub
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_else(|| smt_ident(v));
+                let e_s = else_sub
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_else(|| smt_ident(v));
+                phi_binds.push((fresh.clone(), format!("(ite {} {} {})", c_bind, t_s, e_s)));
+                local_binders.push(fresh.clone());
+                if let Some(&fs) = float_vars.get(v).or_else(|| {
+                    subst.get(v).and_then(|sv| float_vars.get(sv))
+                }) {
+                    next_floats.insert(fresh.clone(), fs);
+                }
+                if let Some(&sk) = next_int_kinds.get(v).or_else(|| {
+                    subst.get(v).and_then(|sv| next_int_kinds.get(sv))
+                }) {
+                    next_int_kinds.insert(fresh.clone(), sk);
+                }
+                next_subst.insert(v.clone(), fresh);
+            }
+            let body = with_active_local_binders(&local_binders, || {
+                with_active_int_var_kinds(&next_int_kinds, || {
+                    encode_stmts(
+                        rest,
+                        tail,
+                        &next_subst,
+                        &next_floats,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    )
+                })
+            })?;
+            if phi_binds.is_empty() {
+                Ok(body)
+            } else {
+                let binds_s = phi_binds
+                    .into_iter()
+                    .map(|(k, v)| format!("({} {})", k, v))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Ok(format!("(let (({} {})) (let ({}) {}))", c_bind, c, binds_s, body))
+            }
         }
         _ => Err("unsupported statement in pure SMT function".into()),
     }
@@ -939,6 +1626,42 @@ pub fn expr_is_real_in(
 std::thread_local! {
     static ACTIVE_SMT_BOOL_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_MAP_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `map_vars` installed as the active set of flattened stdlib `Map[Int-repr, Int-repr]`
+/// variable/field paths so `.contains_key`, `.has`, `.get`, and `.get_or` encode via
+/// `__set__<flat>` (`(Array Int Bool)`) and `__arr__map__<flat>` (`(Array Int Int)`).
+pub(in crate::smt) fn with_active_map_vars<R>(
+    map_vars: &BTreeSet<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeSet<String> = map_vars;
+    ACTIVE_SMT_MAP_VARS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeSet<String>>>,
+            Option<*const BTreeSet<String>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(super) fn is_active_map_var(flat: &str) -> bool {
+    ACTIVE_SMT_MAP_VARS.with(|cell| {
+        cell.borrow().is_some_and(|ptr| {
+            // SAFETY: `with_active_map_vars` restores the previous pointer via RAII guard before returning.
+            let set = unsafe { &*ptr };
+            set.contains(flat)
+        })
+    })
 }
 
 /// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,
@@ -1072,6 +1795,16 @@ pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
                     .as_deref()
                     .is_some_and(expr_encodes_as_bool_term)
         }
+        ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Ident(f) => {
+                matches!(f.as_str(), "__smt_set_contains" | "set_contains" | "map_contains")
+                    && args.len() == 2
+            }
+            ExprKind::Field { field, .. } => {
+                matches!(field.as_str(), "contains_key" | "has") && args.len() == 1
+            }
+            _ => false,
+        },
         _ => false,
     }
 }

@@ -152,6 +152,16 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                 insert_var_and_root(name, self.out);
             }
             ExprKind::Field { target, field } => {
+                if let ExprKind::Index { target: arr_t, index } = &target.kind {
+                    if let Some(lp) = expr_simple_path(arr_t) {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__arr__{}__f_{}", flat, field));
+                        self.out.insert(format!("__len__{}", flat));
+                    }
+                    self.visit_expr(arr_t);
+                    self.visit_expr(index);
+                    return;
+                }
                 if let Some(full) = expr_simple_path(expr)
                     && let Some((root, rest)) = full.split_once('.')
                 {
@@ -228,6 +238,23 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                         let flat = lp.replace('.', "__");
                         self.out.insert(format!("__arr__{}", flat));
                         self.out.insert(format!("__len__{}", flat));
+                        if field == "get" {
+                            self.out.insert(format!("__set__{}", flat));
+                            self.out.insert(format!("__arr__map__{}", flat));
+                        }
+                    } else if matches!(field.as_str(), "contains_key" | "has")
+                        && args.len() == 1
+                        && let Some(lp) = expr_simple_path(target)
+                    {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__set__{}", flat));
+                    } else if field == "get_or"
+                        && args.len() == 2
+                        && let Some(lp) = expr_simple_path(target)
+                    {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__set__{}", flat));
+                        self.out.insert(format!("__arr__map__{}", flat));
                     }
                     self.visit_expr(callee);
                 } else if !matches!(&callee.kind, ExprKind::Ident(_)) {
