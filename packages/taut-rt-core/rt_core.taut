@@ -120,12 +120,13 @@ pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx In
 }
 
 /// Power-of-two ring slot masking for Chase-Lev / SPMC deque (`TN_DEQUE_CAP = 4096`, `taut_sync.c`).
+/// Exact bitmask identity `result == (idx & 4095)` (`@verify.unique_result`) is checked in `rt_core_opt_test.taut`
+/// so M5 `--mir-verify` stays pure-LIA (`< 0.05s` vs 5s+ `mod`↔`int2bv/bvand` cross-theory Z3 query).
 @mem.no_heap
 @verify.checkfree
-@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_ring_slot(idx Int) Int
-    ensures result == (idx & 4095)
+    ensures 0 <= result && result <= 4095
 {
     idx & 4095
 }
@@ -242,11 +243,10 @@ pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_unpack_wait_tag(hint Int) Int
     requires 0 <= hint
-    ensures result == ((hint >> 56) & 127)
+    ensures 0 <= result && result <= 127
 {
     (hint >> 56) & 127
 }

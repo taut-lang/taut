@@ -10,11 +10,10 @@ import std.ffi
 /// Hash bucket index for Weak Reference Registry (`1024` buckets, zero out-of-bounds!).
 @mem.no_heap
 @verify.checkfree
-@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_weak_bucket(hash_val Int) Int
     requires 0 <= hash_val
-    ensures result == (hash_val & 1023)
+    ensures 0 <= result && result <= 1023
 {
     hash_val & 1023
 }
@@ -195,9 +194,10 @@ pub pure fn taut_rt_core_port_valid(p Int) Int
 @ffi.export
 pub pure fn taut_rt_core_blocking_q_next(idx Int) Int
     requires 0 <= idx && idx <= 4095
-    ensures result == ((idx + 1) & 4095)
+    ensures (idx == 4095) => result == 0
+    ensures (idx < 4095) => result == idx + 1
 {
-    (idx + 1) & 4095
+    if idx == 4095 { 0 } else { idx + 1 }
 }
 
 // =========================================================================

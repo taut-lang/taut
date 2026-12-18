@@ -95,6 +95,8 @@ FORBIDDEN_IR_CALLS = (
 def compute_pkg_sha256() -> str:
     h = hashlib.sha256()
     for p in sorted(RT_CORE_DIR.glob("*.taut")):
+        if p.name.endswith("_test.taut"):
+            continue
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
         h.update(p.read_bytes())
@@ -392,7 +394,7 @@ static inline int64_t taut_rt_core_f32_bits_to_bf16(int64_t bits) {{
 }}
 
 static inline int64_t taut_rt_core_bf16_bits_to_f32(int64_t h) {{
-    return ((h & 65535LL) << 16) & 4294967295LL;
+    return h * 65536LL;
 }}
 
 static inline int64_t taut_rt_core_f64_is_finite(int64_t bits) {{

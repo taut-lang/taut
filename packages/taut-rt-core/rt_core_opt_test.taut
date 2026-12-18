@@ -202,6 +202,15 @@ pure fn prove_next_list_cap_equiv(cur_cap Int, min_needed Int) Bool
     taut_rt_core_next_list_cap(cur_cap, min_needed) == ref_orig_next_list_cap(cur_cap, min_needed)
 }
 
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+pure fn prove_ring_slot_exact(idx Int) Int
+    ensures result == (idx & 4095)
+{
+    taut_rt_core_ring_slot(idx)
+}
+
 // =========================================================================
 // 3. Runtime Unit, Boundary & Negative-Control Witness Tests
 // =========================================================================
@@ -417,4 +426,10 @@ fn test_shrink_alloc_cap_and_pack_wait_hint_equiv() {
     testing.assert_true(h0 >= 0 && hmax >= 0, "pack_wait_hint bit 63 == 0 (non-negative)")
     testing.assert_eq_int(hmax >> 56, 127, "pack_wait_hint unmasked arithmetic shr == tag")
     testing.assert_eq_int(taut_rt_core_unpack_wait_tag(hmax), 127, "unpack_wait_tag(hmax)")
+    // ring_slot exact bitmask identity (positive and negative wraparound) & blocking_q_next wrap
+    testing.assert_eq_int(prove_ring_slot_exact(4099), 3, "ring_slot(4099) == 3")
+    testing.assert_eq_int(prove_ring_slot_exact(-1), 4095, "ring_slot(-1) == 4095")
+    testing.assert_eq_int(taut_rt_core_blocking_q_next(0), 1, "blocking_q_next(0) == 1")
+    testing.assert_eq_int(taut_rt_core_blocking_q_next(4095), 0, "blocking_q_next(4095) == 0")
+    testing.assert_eq_int(taut_rt_core_bf16_bits_to_f32(16256), 1065353216, "bf16(1.0) -> f32")
 }

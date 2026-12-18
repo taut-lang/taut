@@ -145,9 +145,9 @@ pub pure fn taut_rt_core_f32_bits_to_bf16(bits Int) Int
 @ffi.export
 pub pure fn taut_rt_core_bf16_bits_to_f32(h Int) Int
     requires 0 <= h && h <= 65535
-    ensures result == (((h & 65535) << 16) & 4294967295)
+    ensures result == h * 65536
 {
-    ((h & 65535) << 16) & 4294967295
+    h * 65536
 }
 
 /// IEEE-754 Float64 finite classifier (`exp != 0x7FF`, zero FP exceptions).

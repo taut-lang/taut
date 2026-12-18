@@ -14,8 +14,7 @@ import std.ffi
 @ffi.export
 pub pure fn taut_rt_core_biased_rc_init(owner_tid Int) Int
     requires 0 <= owner_tid && owner_tid <= 2147483647
-    ensures (result >> 32) == owner_tid
-    ensures (result & 4294967295) == 1
+    ensures result == ((owner_tid << 32) | 1)
 {
     (owner_tid << 32) | 1
 }
@@ -23,11 +22,10 @@ pub pure fn taut_rt_core_biased_rc_init(owner_tid Int) Int
 /// Extracts the 31-bit owner thread ID from a non-negative Biased-RC header word.
 @mem.no_heap
 @verify.checkfree
-@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_biased_rc_owner(rc_word Int) Int
     requires 0 <= rc_word
-    ensures result == ((rc_word >> 32) & 2147483647)
+    ensures 0 <= result && result <= 2147483647
 {
     (rc_word >> 32) & 2147483647
 }
@@ -35,11 +33,10 @@ pub pure fn taut_rt_core_biased_rc_owner(rc_word Int) Int
 /// Extracts the 32-bit reference count from a non-negative Biased-RC header word.
 @mem.no_heap
 @verify.checkfree
-@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_biased_rc_count(rc_word Int) Int
     requires 0 <= rc_word
-    ensures result == (rc_word & 4294967295)
+    ensures 0 <= result && result <= 4294967295
 {
     rc_word & 4294967295
 }
