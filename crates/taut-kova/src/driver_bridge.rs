@@ -9,10 +9,12 @@ use super::ffi_bridge::try_compile_file_ex_in_process;
 use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use taut_mir::MirProgram;
 
@@ -52,6 +54,7 @@ int64_t kova_taut_rt_live_objects(void) {
     return taut_total_live();
 }
 
+#ifdef TAUT_USE_SYNC
 // Channel receive bridges unpacking `TautObj` Option into Kova's raw-word Option layout.
 static void* kova_taut_unwrap_taut_option(int64_t raw_opt) {
     int64_t* box = (int64_t*)kova_taut_alloc_words(2);
@@ -76,14 +79,23 @@ void* kova_taut_chan_recv(int64_t ch_ptr) {
 void* kova_taut_chan_try_recv(int64_t ch_ptr) {
     return kova_taut_unwrap_taut_option(taut_chan_try_recv(ch_ptr));
 }
+#endif
 
-// Atomically decrement a `TautObj` RC unless the caller exclusively holds the final reference
-// (`rc32 <= 1`). Returns 1 iff caller exclusively owns the final ref (with acquire fence so
-// caller can safely drain custom elements before calling `taut_rc_dec`); returns 0 otherwise.
+// Decrement a `TautObj` RC unless the caller exclusively holds the final reference
+// (`rc32 <= 1`). Returns 1 iff caller exclusively owns the final ref (with acquire fence on
+// shared MT objects so caller can safely drain custom elements before calling `taut_rc_dec`);
+// returns 0 otherwise. Uses biased-RC fast path in MT mode and pure non-atomic ops in ST mode.
 int64_t kova_taut_rc_dec_unless_last(void* p) {
     if (!p) return 0;
     TautObj* obj = (TautObj*)p;
-    int64_t r = TAUT_ATOMIC_LOAD64(&obj->rc);
+#ifdef TAUT_THREAD_SAFE
+    int64_t r = TAUT_ATOMIC_LOAD64_RLX(&obj->rc);
+    if (TAUT_LIKELY(r > 0 && ((uint32_t)((uint64_t)r >> 32)) == taut_tls_owner_tid)) {
+        if (((uint32_t)r) <= 1u) return 1;
+        TAUT_ATOMIC_STORE64_RLX(&obj->rc, r - 1);
+        return 0;
+    }
+    r = TAUT_ATOMIC_LOAD64(&obj->rc);
     for (;;) {
         if (r <= 0) return 0;
         if (((uint32_t)r) <= 1u) {
@@ -95,8 +107,16 @@ int64_t kova_taut_rc_dec_unless_last(void* p) {
         int64_t next = r - 1;
         if (TAUT_ATOMIC_CAS64_REL(&obj->rc, &r, next)) return 0;
     }
+#else
+    int64_t r = obj->rc;
+    if (r <= 0) return 0;
+    if (((uint32_t)r) <= 1u) return 1;
+    obj->rc = r - 1;
+    return 0;
+#endif
 }
 
+#ifdef TAUT_USE_SYNC
 // Pop one unread raw message payload from a channel during last-ref teardown without allocating
 // a Kova Option wrapper. Returns 1 and writes `*out_val` if an item was popped, or 0 if empty.
 int64_t kova_taut_chan_drain_next(void* ch_ptr, int64_t* out_val) {
@@ -109,6 +129,7 @@ int64_t kova_taut_chan_drain_next(void* ch_ptr, int64_t* out_val) {
     taut_rc_dec(raw_opt);
     return has ? 1 : 0;
 }
+#endif
 
 // Variable-width flat POD/enum memcpy helpers
 void* kova_taut_flat_pod_set(void* obj_ptr, int64_t idx, int64_t elem_bytes, const void* val_ptr) {
@@ -752,17 +773,336 @@ fn compile_single_test_kir_to_obj(
     Ok(tmp_obj)
 }
 
-pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), String> {
-    let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
-    let mut pure_objs: Vec<PathBuf> = Vec::new();
-    let mut use_pure_taut = false;
-    if want_pure_taut {
-        if let Some(objs) = crate::rt_compile::ensure_kova_pure_taut_rt_objs()? {
-            pure_objs = objs;
-            use_pure_taut = true;
+/// Fail-closed runtime link profile for Kova native builds (`M5.3e`).
+///
+/// Only verified single-threaded standalone executables with strictly allowlisted external
+/// symbols opt into `CoreSingleThread` or `PalSingleThread` (eliminating `SyncAbi` cold
+/// compiles, TLS `_tlv_get_addr` lookups, and atomic RMWs in `taut_rc_inc`/`taut_rc_dec`).
+/// Any concurrency primitive, C source, library target, HTTP usage, or unrecognized `extern "C"`
+/// symbol fails closed to `FullMultiThread`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum KovaRtProfile {
+    CoreSingleThread,
+    PalSingleThread,
+    FullMultiThread,
+}
+
+impl KovaRtProfile {
+    pub(crate) fn is_thread_safe(self) -> bool {
+        matches!(self, Self::FullMultiThread)
+    }
+
+    pub(crate) fn pure_rt_units(self) -> &'static [crate::rt_compile::KovaPureRtUnit] {
+        use crate::rt_compile::KovaPureRtUnit;
+        match self {
+            Self::CoreSingleThread => &[KovaPureRtUnit::CoreAbi],
+            Self::PalSingleThread => &[KovaPureRtUnit::CoreAbi, KovaPureRtUnit::PalHost],
+            Self::FullMultiThread => &[
+                KovaPureRtUnit::CoreAbi,
+                KovaPureRtUnit::SyncAbi,
+                KovaPureRtUnit::PalHost,
+            ],
         }
     }
 
+    /// Cache bucket tag for the C bridge object. In Pure-Taut mode, `CoreSingleThread` and
+    /// `PalSingleThread` compile the exact same C bridge source and share one cached `.o`!
+    fn bridge_bucket_tag(self, use_pure_taut: bool) -> &'static str {
+        if use_pure_taut {
+            match self {
+                Self::CoreSingleThread | Self::PalSingleThread => "st_pure",
+                Self::FullMultiThread => "mt_pure",
+            }
+        } else {
+            match self {
+                Self::CoreSingleThread => "core_st_legc",
+                Self::PalSingleThread => "pal_st_legc",
+                Self::FullMultiThread => "full_mt_legc",
+            }
+        }
+    }
+}
+
+fn is_concurrency_or_hazard_symbol(sym: &str) -> bool {
+    const HAZARD_PREFIXES: &[&str] = &[
+        "taut_thread_",
+        "taut_sched_",
+        "taut_chan_",
+        "taut_mutex_",
+        "taut_condvar_",
+        "taut_atomic_",
+        "taut_raw_atomic_",
+        "taut_os_mu_",
+        "taut_os_cv_",
+        "taut_os_spawn_",
+        "taut_os_thread_",
+        "taut_os_yield_",
+        "taut_os_sleep_",
+        "taut_os_deadline_",
+        "taut_async_",
+        "taut_blocking_",
+        "taut_net_dns_async_",
+        "taut_reactor_",
+        "taut_sys_http_",
+        "kova_taut_chan_",
+        "kova_taut_c_call_",
+        "pthread_",
+    ];
+    if HAZARD_PREFIXES.iter().any(|p| sym.starts_with(p)) {
+        return true;
+    }
+    taut_rt_src::RT_SYNC_ABI_EXPORTS.contains(&sym)
+}
+
+fn is_core_bridge_c_symbol(sym: &str) -> bool {
+    matches!(
+        sym,
+        "taut_rc_inc"
+            | "taut_rc_dec"
+            | "taut_rc_alloc_raw_abi"
+            | "taut_rc_is_unique_abi"
+            | "taut_rt_live_sub_abi"
+            | "taut_arena_state_ptr_abi"
+            | "taut_alloc_aligned64_abi"
+            | "taut_drops_lock_abi"
+            | "taut_drops_unlock_abi"
+            | "taut_weak_lock_abi"
+            | "taut_weak_unlock_abi"
+            | "taut_rt_stderr_abi"
+            | "taut_rt_trace_buf_abi"
+            | "taut_float_fmt_large_abi"
+            | "taut_ct_barrier_int"
+            | "taut_cov_hit"
+            | "taut_cov_reset"
+            | "taut_cov_max_site"
+            | "taut_cov_get"
+            | "kova_taut_alloc_words"
+            | "kova_taut_libc_free"
+            | "kova_taut_rt_total_allocs"
+            | "kova_taut_rt_live_objects"
+            | "kova_taut_rc_dec_unless_last"
+            | "kova_taut_flat_pod_set"
+            | "kova_taut_flat_enum_push"
+            | "kova_taut_flat_enum_set"
+            | "kova_taut_flat_enum_load"
+            | "kova_taut_bytes_append"
+            | "kova_taut_bytes_append_range"
+            | "kova_taut_text_to_bytes"
+            | "kova_taut_text_from_cstr"
+            | "kova_taut_text_cstr_ptr"
+            | "kova_taut_slice"
+            | "kova_taut_println_text"
+            | "kova_taut_print_text"
+            | "kova_taut_eprintln_text"
+            | "kova_taut_eprint_text"
+            | "kova_taut_panic"
+            | "kova_taut_println_i64"
+            | "kova_taut_print_i64"
+            | "kova_taut_println_f64"
+            | "kova_taut_println_bool"
+            | "kova_taut_print_bool"
+    )
+}
+
+fn is_pure_libc_or_libm_symbol(sym: &str) -> bool {
+    matches!(
+        sym,
+        "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "strlen"
+            | "strcmp"
+            | "strncmp"
+            | "malloc"
+            | "calloc"
+            | "realloc"
+            | "free"
+            | "abort"
+            | "exit"
+            | "puts"
+            | "printf"
+            | "fprintf"
+            | "fflush"
+            | "snprintf"
+            | "strtod"
+            | "strtof"
+            | "strtoll"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "atan2"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "exp"
+            | "exp2"
+            | "log"
+            | "log2"
+            | "log10"
+            | "pow"
+            | "sqrt"
+            | "cbrt"
+            | "hypot"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "trunc"
+            | "fabs"
+            | "fmod"
+            | "fma"
+            | "sinf"
+            | "cosf"
+            | "tanf"
+            | "expf"
+            | "logf"
+            | "powf"
+            | "sqrtf"
+            | "floorf"
+            | "ceilf"
+            | "roundf"
+            | "truncf"
+            | "fabsf"
+            | "fmodf"
+            | "fmaf"
+    )
+}
+
+/// Fail-closed runtime profile selector using an explicit symbol allowlist.
+pub(crate) fn select_kova_rt_profile(
+    wants_exec: bool,
+    has_c_sources: bool,
+    uses_http: bool,
+    module_uses_concurrency: bool,
+    debug_info: bool,
+    extern_fns: &BTreeSet<String>,
+) -> KovaRtProfile {
+    let force_mt = env::var("TAUT_RT_FORCE_MT").as_deref() == Ok("1");
+    select_kova_rt_profile_with_force(
+        wants_exec,
+        has_c_sources,
+        uses_http,
+        module_uses_concurrency,
+        debug_info,
+        force_mt,
+        extern_fns,
+    )
+}
+
+pub(crate) fn select_kova_rt_profile_with_force(
+    wants_exec: bool,
+    has_c_sources: bool,
+    uses_http: bool,
+    module_uses_concurrency: bool,
+    debug_info: bool,
+    force_mt: bool,
+    extern_fns: &BTreeSet<String>,
+) -> KovaRtProfile {
+    if force_mt
+        || !wants_exec
+        || has_c_sources
+        || uses_http
+        || module_uses_concurrency
+        || debug_info
+    {
+        return KovaRtProfile::FullMultiThread;
+    }
+
+    let mut needs_pal = false;
+    for sym in extern_fns {
+        let s = sym.as_str();
+        if is_concurrency_or_hazard_symbol(s) {
+            return KovaRtProfile::FullMultiThread;
+        }
+        if s.starts_with("kova_rt_")
+            || is_core_bridge_c_symbol(s)
+            || is_pure_libc_or_libm_symbol(s)
+            || taut_rt_src::RT_CORE_ABI_EXPORTS.contains(&s)
+        {
+            continue;
+        }
+        if taut_rt_src::RT_PAL_EXPORTS.contains(&s) {
+            needs_pal = true;
+            continue;
+        }
+        // Any unrecognized `extern "C"` symbol fails closed to `FullMultiThread`.
+        return KovaRtProfile::FullMultiThread;
+    }
+
+    if needs_pal {
+        KovaRtProfile::PalSingleThread
+    } else {
+        KovaRtProfile::CoreSingleThread
+    }
+}
+
+fn host_cc_fingerprint() -> String {
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let cc = host_c_compiler();
+            let resolved = if let Ok(path_var) = env::var("PATH") {
+                let exe_name = if cfg!(windows) && !cc.ends_with(".exe") {
+                    format!("{cc}.exe")
+                } else {
+                    cc.to_string()
+                };
+                env::split_paths(&path_var)
+                    .map(|d| d.join(&exe_name))
+                    .find(|p| p.is_file())
+            } else {
+                None
+            };
+            if let Some(p) = resolved {
+                let canon = fs::canonicalize(&p).unwrap_or(p);
+                if let Ok(m) = fs::metadata(&canon) {
+                    let (secs, nanos) = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| (d.as_secs(), d.subsec_nanos()))
+                        .unwrap_or((0, 0));
+                    return format!("{}:{}:{}.{}", canon.display(), m.len(), secs, nanos);
+                }
+            }
+            format!("cc:{cc}")
+        })
+        .clone()
+}
+
+fn bridge_cc_flags() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        // `-O3 -mno-outline` eliminates Apple Clang's machine-outliner trampoline overhead
+        // (`bl _OUTLINED_FUNCTION_*`) in hot Perceus RC paths (`taut_rc_inc`/`taut_rc_dec`).
+        &[
+            "-O3",
+            "-mno-outline",
+            "-c",
+            "-Wno-unused-function",
+            "-Wno-unused-parameter",
+            "-fPIC",
+            "-ffunction-sections",
+            "-fdata-sections",
+        ]
+    } else if cfg!(windows) {
+        &["-O3", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]
+    } else {
+        &[
+            "-O3",
+            "-c",
+            "-Wno-unused-function",
+            "-Wno-unused-parameter",
+            "-fPIC",
+            "-ffunction-sections",
+            "-fdata-sections",
+        ]
+    }
+}
+
+fn assemble_rt_bridge_c_source(profile: KovaRtProfile, use_pure_taut: bool) -> String {
     let base_rt = taut_rt_src::taut_aot_runtime_c();
     let sys_core = taut_rt_src::taut_aot_systems_core_c();
     let sync_c = taut_rt_src::SYNC_C_SRC;
@@ -771,88 +1111,214 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
     let simd_c = taut_rt_src::SIMD_RT_C_SRC;
     let cov_c = taut_rt_src::COV_C_SRC;
 
-    let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v18\0");
-    bh.update(if use_pure_taut { b"pure\0" } else { b"legc\0" });
-    bh.update(base_rt.as_bytes());
-    bh.update(sys_core.as_bytes());
-    bh.update(sync_c.as_bytes());
-    bh.update(net_c.as_bytes());
-    bh.update(os_c.as_bytes());
-    bh.update(simd_c.as_bytes());
-    bh.update(cov_c.as_bytes());
-    bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
-    let bdig = bh.finalize();
-    let btag: String = bdig[..8].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v18_{}.o", btag));
-    if !cache_obj.is_file() {
-        let tmp_c = unique_temp_path("kova_rt_bridge", "c");
-        let tmp_o = unique_temp_path("kova_rt_bridge", "o");
-        let mut full_c = String::with_capacity(
-            base_rt.len()
-                + sys_core.len()
-                + sync_c.len()
-                + net_c.len()
-                + os_c.len()
-                + simd_c.len()
-                + cov_c.len()
-                + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
-                + 512,
-        );
-        if use_pure_taut {
-            full_c.push_str(
-                "#define TAUT_RT_PURE_TAUT_CORE 1\n#define TAUT_RT_PURE_TAUT_SYNC 1\n#define TAUT_RT_PURE_TAUT_PAL 1\n",
-            );
-        }
-        full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
-        full_c.push_str(base_rt);
-        full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n");
-        full_c.push_str(sys_core);
-        full_c.push_str(sync_c);
-        full_c.push_str(net_c);
-        full_c.push_str(os_c);
-        full_c.push_str(simd_c);
-        full_c.push_str(cov_c);
-        full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
-        fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
-        let mut cc_cmd = Command::new(host_c_compiler());
-        cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
-        if !cfg!(windows) {
-            cc_cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
-        }
-        let out = cc_cmd
-            .arg(&tmp_c)
-            .arg("-o")
-            .arg(&tmp_o)
-            .output()
-            .map_err(|e| format!("failed to compile Kova Perceus RT bridge: {e}"))?;
-        let _ = fs::remove_file(&tmp_c);
-        if !out.status.success() {
-            let _ = fs::remove_file(&tmp_o);
-            return Err(format!(
-                "compiling Kova Perceus RT bridge failed:\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-        let _ = fs::rename(&tmp_o, &cache_obj);
-        if !cache_obj.is_file() {
-            let mut objs = vec![tmp_o];
-            objs.extend(pure_objs);
-            return Ok((objs, use_pure_taut));
+    let include_pal_c = !use_pure_taut && !matches!(profile, KovaRtProfile::CoreSingleThread);
+    let include_sync_c = profile.is_thread_safe();
+    let mut full_c = String::with_capacity(
+        base_rt.len()
+            + simd_c.len()
+            + cov_c.len()
+            + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
+            + if include_pal_c {
+                sys_core.len() + net_c.len() + os_c.len()
+            } else {
+                0
+            }
+            + if include_sync_c { sync_c.len() } else { 0 }
+            + 512,
+    );
+    if use_pure_taut {
+        full_c.push_str("#define TAUT_RT_PURE_TAUT_CORE 1\n#define TAUT_RT_PURE_TAUT_PAL 1\n");
+        if include_sync_c {
+            full_c.push_str("#define TAUT_RT_PURE_TAUT_SYNC 1\n");
         }
     }
-    let mut objs = vec![cache_obj];
+    if include_sync_c {
+        full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
+    } else {
+        // Match Kova's inline `rc == 0x00000001_00000001` (`4294967297`) fast-path uniqueness
+        // check with zero TLS/atomics in single-threaded executables.
+        full_c.push_str("#define TAUT_ST_RC_INIT 0x0000000100000001LL\n");
+    }
+    full_c.push_str(base_rt);
+    if include_pal_c || include_sync_c {
+        full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n");
+    }
+    if include_pal_c {
+        full_c.push_str(sys_core);
+    }
+    if include_sync_c {
+        full_c.push_str(sync_c);
+    }
+    if include_pal_c {
+        full_c.push_str(net_c);
+        full_c.push_str(os_c);
+    }
+    full_c.push_str(simd_c);
+    full_c.push_str(cov_c);
+    full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
+    full_c
+}
+
+fn compute_rt_bridge_cache_digest(
+    bucket_tag: &str,
+    target_arch: &str,
+    target_os: &str,
+    cc_fp: &str,
+    cc_flags: &[&str],
+    c_source: &str,
+) -> String {
+    let mut bh = Sha256::new();
+    bh.update(b"kova_taut_perceus_bridge_v19_m53e\0");
+    bh.update(bucket_tag.as_bytes());
+    bh.update(b"\0");
+    bh.update(target_arch.as_bytes());
+    bh.update(b"\0");
+    bh.update(target_os.as_bytes());
+    bh.update(b"\0");
+    bh.update(cc_fp.as_bytes());
+    bh.update(b"\0");
+    for f in cc_flags {
+        bh.update(f.as_bytes());
+        bh.update(b"\0");
+    }
+    bh.update(c_source.as_bytes());
+    let dig = bh.finalize();
+    dig.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn compute_http_bridge_cache_digest(
+    target_arch: &str,
+    target_os: &str,
+    cc_fp: &str,
+    cc_flags: &[&str],
+    c_source: &str,
+) -> String {
+    let mut bh = Sha256::new();
+    bh.update(b"kova_taut_http_bridge_v10_m53e\0");
+    bh.update(target_arch.as_bytes());
+    bh.update(b"\0");
+    bh.update(target_os.as_bytes());
+    bh.update(b"\0");
+    bh.update(cc_fp.as_bytes());
+    bh.update(b"\0");
+    for f in cc_flags {
+        bh.update(f.as_bytes());
+        bh.update(b"\0");
+    }
+    bh.update(c_source.as_bytes());
+    let dig = bh.finalize();
+    dig.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn unique_cache_tmp_obj(cache_dir: &Path, stem: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cache_dir.join(format!(".tmp_{}_{}_{}.o", stem, std::process::id(), n))
+}
+
+pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), String> {
+    ensure_kova_taut_rt_bridge_objs_for_profile(KovaRtProfile::FullMultiThread)
+}
+
+pub(crate) fn ensure_kova_taut_rt_bridge_objs_for_profile(
+    profile: KovaRtProfile,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
+    let mut pure_objs: Vec<PathBuf> = Vec::new();
+    let mut use_pure_taut = false;
+    if want_pure_taut {
+        if let Some(objs) =
+            crate::rt_compile::ensure_kova_pure_taut_rt_objs_for_units(profile.pure_rt_units())?
+        {
+            pure_objs = objs;
+            use_pure_taut = true;
+        }
+    }
+
+    let bucket_tag = profile.bridge_bucket_tag(use_pure_taut);
+    let cache_dir = crate::rt_compile::kova_rt_cache_dir();
+    let cc_fp = host_cc_fingerprint();
+    let cc_flags = bridge_cc_flags();
+
+    static INPROC_BRIDGE_CACHE: OnceLock<Mutex<HashMap<(PathBuf, &'static str, String), PathBuf>>> =
+        OnceLock::new();
+    let mem_cache = INPROC_BRIDGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mem_key = (cache_dir.clone(), bucket_tag, cc_fp.clone());
+    if let Some(hit) = mem_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&mem_key)
+        .cloned()
+        && hit.is_file()
+    {
+        let mut objs = vec![hit];
+        objs.extend(pure_objs);
+        return Ok((objs, use_pure_taut));
+    }
+
+    let full_c = assemble_rt_bridge_c_source(profile, use_pure_taut);
+    let digest = compute_rt_bridge_cache_digest(
+        bucket_tag,
+        env::consts::ARCH,
+        env::consts::OS,
+        &cc_fp,
+        cc_flags,
+        &full_c,
+    );
+    let cache_obj = cache_dir.join(format!(
+        "kova_bridge_{}_{}_{}__{}.o",
+        bucket_tag,
+        env::consts::ARCH,
+        env::consts::OS,
+        &digest[..20]
+    ));
+
+    if cache_obj.is_file() {
+        taut_syntax::cache::touch_if_stale(&cache_obj);
+        mem_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(mem_key, cache_obj.clone());
+        let mut objs = vec![cache_obj];
+        objs.extend(pure_objs);
+        return Ok((objs, use_pure_taut));
+    }
+
+    let tmp_c = unique_temp_path("kova_rt_bridge", "c");
+    let tmp_o = unique_cache_tmp_obj(&cache_dir, "kova_rt_bridge");
+    fs::write(&tmp_c, &full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
+    let mut cc_cmd = Command::new(host_c_compiler());
+    cc_cmd.args(cc_flags);
+    let out = cc_cmd
+        .arg(&tmp_c)
+        .arg("-o")
+        .arg(&tmp_o)
+        .output()
+        .map_err(|e| format!("failed to compile Kova Perceus RT bridge: {e}"))?;
+    let _ = fs::remove_file(&tmp_c);
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_o);
+        return Err(format!(
+            "compiling Kova Perceus RT bridge failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let final_obj = if fs::rename(&tmp_o, &cache_obj).is_ok() || cache_obj.is_file() {
+        let _ = fs::remove_file(&tmp_o);
+        cache_obj
+    } else {
+        tmp_o
+    };
+    mem_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(mem_key, final_obj.clone());
+    let mut objs = vec![final_obj];
     objs.extend(pure_objs);
     Ok((objs, use_pure_taut))
 }
 
-pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v9.o");
-    if cache_obj.is_file() {
-        return Ok(cache_obj);
-    }
-    let tmp_c = unique_temp_path("kova_http_bridge", "c");
-    let tmp_o = unique_temp_path("kova_http_bridge", "o");
+fn assemble_http_bridge_c_source() -> String {
     let mut full_c = String::with_capacity(taut_rt_src::HTTP_C_SRC.len() + 1024);
     full_c.push_str(
         "#ifdef _WIN32\n#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS\n#endif\n#include <windows.h>\n#endif\n\
@@ -869,12 +1335,36 @@ pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
          #define TAUT_EXIT_BLOCKING() taut_sched_exit_blocking()\n",
     );
     full_c.push_str(taut_rt_src::HTTP_C_SRC);
-    fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova HTTP bridge C: {e}"))?;
-    let mut cc_cmd = Command::new(host_c_compiler());
-    cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
-    if !cfg!(windows) {
-        cc_cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
+    full_c
+}
+
+pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
+    let cache_dir = crate::rt_compile::kova_rt_cache_dir();
+    let cc_fp = host_cc_fingerprint();
+    let cc_flags = bridge_cc_flags();
+    let full_c = assemble_http_bridge_c_source();
+    let digest = compute_http_bridge_cache_digest(
+        env::consts::ARCH,
+        env::consts::OS,
+        &cc_fp,
+        cc_flags,
+        &full_c,
+    );
+    let cache_obj = cache_dir.join(format!(
+        "kova_http_bridge_{}_{}__{}.o",
+        env::consts::ARCH,
+        env::consts::OS,
+        &digest[..20]
+    ));
+    if cache_obj.is_file() {
+        taut_syntax::cache::touch_if_stale(&cache_obj);
+        return Ok(cache_obj);
     }
+    let tmp_c = unique_temp_path("kova_http_bridge", "c");
+    let tmp_o = unique_cache_tmp_obj(&cache_dir, "kova_http_bridge");
+    fs::write(&tmp_c, &full_c).map_err(|e| format!("failed to write Kova HTTP bridge C: {e}"))?;
+    let mut cc_cmd = Command::new(host_c_compiler());
+    cc_cmd.args(cc_flags);
     let out = cc_cmd
         .arg(&tmp_c)
         .arg("-o")
@@ -889,10 +1379,155 @@ pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    let _ = fs::rename(&tmp_o, &cache_obj);
-    if cache_obj.is_file() {
+    if fs::rename(&tmp_o, &cache_obj).is_ok() || cache_obj.is_file() {
+        let _ = fs::remove_file(&tmp_o);
         Ok(cache_obj)
     } else {
         Ok(tmp_o)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn syms(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn m53e_rt_profile_selects_core_st_and_pal_st_for_allowlisted_st_programs() {
+        let core_syms = syms(&[
+            "taut_rc_alloc",
+            "taut_rc_inc",
+            "taut_rc_dec",
+            "taut_list_push",
+            "taut_text_new",
+            "kova_taut_println_i64",
+            "kova_taut_rc_dec_unless_last",
+            "memcpy",
+            "malloc",
+        ]);
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, false, false, false, false, &core_syms),
+            KovaRtProfile::CoreSingleThread
+        );
+
+        let mut pal_syms = core_syms.clone();
+        pal_syms.insert("taut_sys_read_file".to_string());
+        pal_syms.insert("taut_sys_args".to_string());
+        pal_syms.insert("taut_time_now_ns".to_string());
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, false, false, false, false, &pal_syms),
+            KovaRtProfile::PalSingleThread
+        );
+    }
+
+    #[test]
+    fn m53e_rt_profile_fails_closed_to_full_mt_on_concurrency_ffi_or_overrides() {
+        let core_syms = syms(&["taut_rc_alloc", "taut_rc_dec"]);
+        // Global fail-closed overrides
+        assert_eq!(
+            select_kova_rt_profile_with_force(false, false, false, false, false, false, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "non-executable targets (static/shared lib) must fail closed to FullMultiThread"
+        );
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, true, false, false, false, false, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "extra C sources must fail closed to FullMultiThread"
+        );
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, true, false, false, false, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "HTTP usage must fail closed to FullMultiThread"
+        );
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, false, true, false, false, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "module_uses_concurrency must fail closed to FullMultiThread"
+        );
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, false, false, true, false, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "debug_info must fail closed to FullMultiThread"
+        );
+        assert_eq!(
+            select_kova_rt_profile_with_force(true, false, false, false, false, true, &core_syms),
+            KovaRtProfile::FullMultiThread,
+            "TAUT_RT_FORCE_MT=1 must fail closed to FullMultiThread"
+        );
+
+        // Symbol-level fail-closed negative controls
+        for hazard in [
+            "taut_thread_spawn",
+            "taut_chan_new",
+            "taut_mutex_new",
+            "taut_atomic_new",
+            "taut_raw_atomic_load",
+            "taut_async_block_on",
+            "taut_reactor_new",
+            "taut_os_mu_alloc",
+            "taut_sys_http_open",
+            "kova_taut_chan_recv",
+            "kova_taut_c_call_ptr_pair_2",
+            "pthread_create",
+            "unknown_third_party_c_fn",
+        ] {
+            let mut s = core_syms.clone();
+            s.insert(hazard.to_string());
+            assert_eq!(
+                select_kova_rt_profile_with_force(true, false, false, false, false, false, &s),
+                KovaRtProfile::FullMultiThread,
+                "hazard/unknown extern `{hazard}` MUST fail closed to FullMultiThread"
+            );
+        }
+    }
+
+    #[test]
+    fn m53e_bridge_cache_digests_invalidate_fail_closed_on_any_input_change() {
+        let src_st = assemble_rt_bridge_c_source(KovaRtProfile::CoreSingleThread, true);
+        let src_pal = assemble_rt_bridge_c_source(KovaRtProfile::PalSingleThread, true);
+        let src_mt = assemble_rt_bridge_c_source(KovaRtProfile::FullMultiThread, true);
+        // CoreST and PalST share identical pure-Taut C bridge source (zero redundant compile!).
+        assert_eq!(src_st, src_pal);
+        assert_ne!(src_st, src_mt);
+        assert!(!src_st.contains("#define TAUT_THREAD_SAFE 1"));
+        assert!(src_mt.contains("#define TAUT_THREAD_SAFE 1"));
+
+        let flags = bridge_cc_flags();
+        let d0 = compute_rt_bridge_cache_digest("st_pure", "aarch64", "macos", "cc1", flags, &src_st);
+        let d_same = compute_rt_bridge_cache_digest("st_pure", "aarch64", "macos", "cc1", flags, &src_st);
+        assert_eq!(d0, d_same);
+        // Changing profile tag, arch, os, compiler fingerprint, opt flags, or C source MUST invalidate!
+        assert_ne!(d0, compute_rt_bridge_cache_digest("mt_pure", "aarch64", "macos", "cc1", flags, &src_st));
+        assert_ne!(d0, compute_rt_bridge_cache_digest("st_pure", "x86_64", "macos", "cc1", flags, &src_st));
+        assert_ne!(d0, compute_rt_bridge_cache_digest("st_pure", "aarch64", "linux", "cc1", flags, &src_st));
+        assert_ne!(d0, compute_rt_bridge_cache_digest("st_pure", "aarch64", "macos", "cc2", flags, &src_st));
+        assert_ne!(d0, compute_rt_bridge_cache_digest("st_pure", "aarch64", "macos", "cc1", &["-O2"], &src_st));
+        assert_ne!(
+            d0,
+            compute_rt_bridge_cache_digest(
+                "st_pure",
+                "aarch64",
+                "macos",
+                "cc1",
+                flags,
+                &format!("{src_st}\n/* changed */")
+            )
+        );
+
+        let http_src = assemble_http_bridge_c_source();
+        let h0 = compute_http_bridge_cache_digest("aarch64", "macos", "cc1", flags, &http_src);
+        assert_ne!(
+            h0,
+            compute_http_bridge_cache_digest(
+                "aarch64",
+                "macos",
+                "cc1",
+                flags,
+                &format!("{http_src}\n/* changed */")
+            )
+        );
     }
 }

@@ -1,8 +1,10 @@
-//! Zero-Z3 Certified LIA/BV/UFLIA SMT Fast-Path via Persistent `taut-lean worker` (`M5.3c`).
+//! Zero-Z3 Certified LIA/BV/UFLIA/AUFLIA SMT Fast-Path via Persistent `taut-lean worker` (`M5.3c`/`M5.3e`).
 //!
-//! Routes eligible single-`check-sat` SMT-LIB2 scripts (`QF_LIA`, `QF_BV`, `QF_UFLIA`, `QF_IDL`,
-//! `QF_UF`, `QF_UFBV`, or quantifier-/float-/array-/ADT-free `ALL`) to `taut-lean`'s
-//! self-certifying `formal_core` solver BEFORE touching Z3.
+//! Routes eligible single-`check-sat` SMT-LIB2 scripts (`QF_LIA`, `QF_BV`, `QF_UFLIA`, `QF_AUFLIA`,
+//! `QF_ALIA`, `QF_IDL`, `QF_UF`, `QF_UFBV`, or quantifier-/float-/ADT-/unsupported-array-free `ALL`,
+//! including `(Array Int Int)` / `(Array Int Bool)` `select`/`store`/`as const`/`ite`, pow2/const
+//! `bvudiv`/`bvurem`, `rotate_left`/`rotate_right`, and `abs`) to `taut-lean`'s self-certifying
+//! `formal_core` solver BEFORE touching Z3.
 //!
 //! ## Engine Selection (`TAUT_SMT_ENGINE`)
 //! - `auto` (**default**): try persistent `taut-lean worker` `solve_smt2` first when discoverable
@@ -215,7 +217,6 @@ fn is_unsupported_logic(logic: &str) -> bool {
             | "QF_NRA"
             | "QF_NIA"
             | "QF_UFNIA"
-            | "QF_AUFLIA"
             | "QF_AUFNIA"
             | "QF_ABV"
             | "QF_S"
@@ -226,11 +227,24 @@ fn is_unsupported_logic(logic: &str) -> bool {
             | "NRA"
             | "LRA"
             | "FP"
+            | "HORN"
     )
 }
 
+/// Returns `true` if `s` references any `(Array ...)` sort outside `taut-lean`'s certified
+/// `(Array Int Int)` and `(Array Int Bool)` fragment (e.g. BV-indexed, Real, or nested arrays).
+fn has_unsupported_array_sort(s: &str) -> bool {
+    for (idx, _) in s.match_indices("(Array ") {
+        let rest = &s[idx..];
+        if !rest.starts_with("(Array Int Int)") && !rest.starts_with("(Array Int Bool)") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Cheap O(n) substring pre-filter rejecting SMT-LIB2 theories/commands outside `taut-lean`'s
-/// certified `QF_LIA`/`QF_BV`/`QF_UFLIA` fragment so unsupported queries skip IPC immediately.
+/// certified `QF_LIA`/`QF_BV`/`QF_UFLIA`/`QF_AUFLIA` fragment so unsupported queries skip IPC immediately.
 fn has_unsupported_smt2_markers(s: &str) -> bool {
     s.contains("(forall ")
         || s.contains("(forall(")
@@ -248,16 +262,17 @@ fn has_unsupported_smt2_markers(s: &str) -> bool {
         || s.contains("(fp ")
         || s.contains("to_fp")
         || s.contains("to_real")
-        || s.contains("(Array ")
+        || has_unsupported_array_sort(s)
         || s.contains("(Seq ")
         || s.contains(" String)")
         || s.contains("(str.")
         || s.contains("(seq.")
-        || s.contains("(select ")
-        || s.contains("(store ")
         || s.contains("int2bv")
         || s.contains("bv2int")
         || s.contains("bv2nat")
+        || s.contains("(bvsdiv ")
+        || s.contains("(bvsrem ")
+        || s.contains("(bvsmod ")
         || s.contains("get-unsat-core")
         || s.contains("(push ")
         || s.contains("(push)")
@@ -279,28 +294,37 @@ pub(super) fn is_goal_eligible_for_taut_lean(goal: &str) -> bool {
 }
 
 /// Upper bound for automatic fast-path routing under `TAUT_SMT_ENGINE=auto`: keeps `taut-lean`
-/// in its sub-millisecond sweet spot and routes giant multi-hundred-assertion / wide-BV / heavy
-/// disjunctive scripts directly to Z3 (never applied in strict `TAUT_SMT_ENGINE=taut-lean` or
-/// dual-oracle `both` mode!).
-const AUTO_FASTPATH_MAX_SCRIPT_BYTES: usize = 4_096;
-const AUTO_FASTPATH_MAX_DECLS: usize = 36;
-const AUTO_FASTPATH_MAX_BV_DECLS: usize = 8;
-const AUTO_FASTPATH_MAX_ASSERTS: usize = 36;
-const AUTO_FASTPATH_MAX_BRANCHES: usize = 2;
+/// in its sub-millisecond sweet spot (widened in `M5.3e` for `taut-lean` M6 certified arrays +
+/// CDCL(T) improvements) and routes giant multi-hundred-assertion / wide-BV / heavy disjunctive
+/// scripts directly to Z3 (never applied in strict `TAUT_SMT_ENGINE=taut-lean` or dual-oracle `both` mode!).
+const AUTO_FASTPATH_MAX_SCRIPT_BYTES: usize = 16_384;
+const AUTO_FASTPATH_MAX_DECLS: usize = 96;
+const AUTO_FASTPATH_MAX_BV_DECLS: usize = 16;
+const AUTO_FASTPATH_MAX_ASSERTS: usize = 96;
+const AUTO_FASTPATH_MAX_BRANCHES: usize = 24;
 
-/// Fuel cap for strictly speculative opt-only queries under `TAUT_SMT_ENGINE=auto` (`T4`),
-/// preventing fallback-heavy speculative scripts from burning full solver fuel while preserving
-/// `taut-lean`'s fast-path wins on normal linear/BV speculative queries and leaving mandatory
-/// obligations, `TautLean`, and `Both` modes at full fuel (`DEFAULT_SMT2_FUEL = 10_000`).
-#[cfg(not(target_arch = "wasm32"))]
+/// Fuel caps under `TAUT_SMT_ENGINE=auto` (`T4` / `M5.3e`), preventing fallback-heavy scripts
+/// from burning full `10_000` solver fuel before falling back to Z3 while preserving `taut-lean`'s
+/// sub-millisecond fast-path wins (>80% Z3 elimination on `std`, `taut-lean`, `wasmvm`) and leaving
+/// strict `TautLean`, dual-oracle `Both`, and explicit `TAUT_LEAN_SMT_FUEL` overrides uncapped.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 const AUTO_SPECULATIVE_TAUT_LEAN_FUEL: u32 = 2_000;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const AUTO_MANDATORY_TAUT_LEAN_FUEL: u32 = 2_500;
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
-fn auto_taut_lean_fuel(speculative: bool, env_fuel_override: bool) -> Option<u32> {
-    if speculative && !env_fuel_override {
-        Some(2_000)
+fn auto_taut_lean_fuel(
+    mode: SmtEngineMode,
+    speculative: bool,
+    env_fuel_override: bool,
+) -> Option<u32> {
+    if mode != SmtEngineMode::Auto || env_fuel_override {
+        return None;
+    }
+    if speculative {
+        Some(AUTO_SPECULATIVE_TAUT_LEAN_FUEL)
     } else {
-        None
+        Some(AUTO_MANDATORY_TAUT_LEAN_FUEL)
     }
 }
 
@@ -654,8 +678,11 @@ pub(super) fn try_solve_script_with_taut_lean_only(
         TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
         return None;
     };
-    let fuel = auto_taut_lean_fuel(speculative, std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some())
-        .map(|_| AUTO_SPECULATIVE_TAUT_LEAN_FUEL);
+    let fuel = auto_taut_lean_fuel(
+        mode,
+        speculative,
+        std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some(),
+    );
     match crate::lean4::run_taut_lean_solve_smt2(&bin, script, fuel) {
         TautLeanSmtOutcome::Unsat { .. } => {
             TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
@@ -783,9 +810,7 @@ pub(super) fn solve_smt_script(
                             .to_string(),
                     );
                 };
-                let fuel = auto_taut_lean_fuel(speculative, std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some())
-        .map(|_| AUTO_SPECULATIVE_TAUT_LEAN_FUEL);
-    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, fuel) {
+                match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
                     TautLeanSmtOutcome::Unsat { .. } => {
                         TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
                         SmtOutcome::Proved
@@ -878,7 +903,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefilter_accepts_lia_bv_uflia_and_rejects_unsupported_theories() {
+    fn prefilter_accepts_lia_bv_uflia_auflia_and_rejects_unsupported_theories() {
         assert!(is_script_eligible_for_taut_lean(
             "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= x 0))\n(check-sat)\n"
         ));
@@ -888,11 +913,34 @@ mod tests {
         assert!(is_script_eligible_for_taut_lean(
             "(set-logic QF_UFLIA)\n(declare-fun f (Int) Int)\n(declare-const x Int)\n(assert (= (f x) 1))\n(check-sat)\n"
         ));
+        // M5.3e widened routing: certified (Array Int Int) & (Array Int Bool), select/store/const/ite
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_AUFLIA)\n(declare-const a (Array Int Int))\n(declare-const i Int)\n(assert (= (select (store a i 7) i) 7))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_ALIA)\n(declare-const s (Array Int Bool))\n(declare-const k Int)\n(assert (select (store s k true) k))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const i Int)\n(assert (= (select ((as const (Array Int Int)) 0) i) 0))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const i Int)\n(assert (not (select ((as const (Array Int Bool)) false) i)))\n(check-sat)\n"
+        ));
+        // M5.3e widened routing: pow2/const bvudiv/bvurem, rotate_left/rotate_right, abs
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_BV)\n(declare-const x (_ BitVec 64))\n(assert (= (bvudiv x #x0000000000000008) (bvlshr x #x0000000000000003)))\n(assert (= (bvurem x #x0000000000000008) (bvand x #x0000000000000007)))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_BV)\n(declare-const x (_ BitVec 32))\n(assert (= ((_ rotate_right 5) ((_ rotate_left 5) x)) x))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= (abs x) 0))\n(check-sat)\n"
+        ));
         // Pure function named `push_item` must NOT be falsely rejected as `(push)`!
         assert!(is_script_eligible_for_taut_lean(
             "(set-logic QF_LIA)\n(define-fun push_item ((x Int)) Int (+ x 1))\n(declare-const a Int)\n(assert (= (push_item a) 1))\n(check-sat)\n"
         ));
-        // Unsupported constructs MUST be rejected cheaply
+        // Unsupported constructs MUST still route cleanly to Z3 (negative controls)
         assert!(!is_script_eligible_for_taut_lean(
             "(set-logic ALL)\n(assert (forall ((x Int)) (>= x 0)))\n(check-sat)\n"
         ));
@@ -903,7 +951,22 @@ mod tests {
             "(set-logic QF_FP)\n(declare-const f Float64)\n(check-sat)\n"
         ));
         assert!(!is_script_eligible_for_taut_lean(
-            "(set-logic QF_AUFLIA)\n(declare-const a (Array Int Int))\n(check-sat)\n"
+            "(set-logic QF_ABV)\n(declare-const m (Array (_ BitVec 32) (_ BitVec 8)))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const m (Array Int (_ BitVec 64)))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const m (Array Int Real))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const m (Array Int (Array Int Int)))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const s (Array Bool Int))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_BV)\n(declare-const a (_ BitVec 64))\n(declare-const b (_ BitVec 64))\n(assert (= (bvsdiv a b) a))\n(check-sat)\n"
         ));
         assert!(!is_script_eligible_for_taut_lean(
             "(set-logic ALL)\n(declare-datatypes ((Opt 0)) (((None) (Some (v Int)))))\n(check-sat)\n"
@@ -920,13 +983,51 @@ mod tests {
         assert!(!is_script_eligible_for_taut_lean(
             "(set-logic QF_NIA)\n(declare-const x Int)\n(assert (= (* x x) 4))\n(check-sat)\n"
         ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic HORN)\n(assert true)\n(check-sat)\n"
+        ));
+    }
+
+    #[test]
+    fn auto_fastpath_widened_budget_accepts_branched_array_queries_and_caps_oversized() {
+        // Multi-branch `(ite ...)` array-bounds query (6 branches) is now eligible in Auto mode.
+        let branched_arr = "(set-logic QF_AUFLIA)\n\
+            (declare-const a (Array Int Int))\n\
+            (declare-const n Int)\n\
+            (declare-const i Int)\n\
+            (assert (and (>= i 0) (< i n)))\n\
+            (assert (or (= (ite (< i n) (select a i) 0) 1) (= (ite (< i n) (select a i) 0) 2)))\n\
+            (assert (or (= (ite (>= i 0) (select a i) 0) 1) (= (ite (>= i 0) (select a i) 0) 2)))\n\
+            (check-sat)\n";
+        assert!(is_script_eligible_for_mode(branched_arr, SmtEngineMode::Auto, false));
+        assert!(is_script_eligible_for_mode(branched_arr, SmtEngineMode::Both, false));
+
+        // Oversized branch explosion (> AUTO_FASTPATH_MAX_BRANCHES) still routes to Z3 in Auto,
+        // while staying eligible in strict TautLean / dual-oracle Both modes.
+        let mut huge = String::from("(set-logic QF_LIA)\n(declare-const x Int)\n");
+        for k in 0..=AUTO_FASTPATH_MAX_BRANCHES {
+            huge.push_str(&format!("(assert (or (= x {}) (= x {})))\n", k, k + 1));
+        }
+        huge.push_str("(check-sat)\n");
+        assert!(!is_script_eligible_for_mode(&huge, SmtEngineMode::Auto, false));
+        assert!(is_script_eligible_for_mode(&huge, SmtEngineMode::TautLean, false));
+        assert!(is_script_eligible_for_mode(&huge, SmtEngineMode::Both, false));
     }
 
     #[test]
     fn speculative_auto_fastpath_caps_fuel_while_preserving_mandatory_and_env_override() {
-        assert_eq!(auto_taut_lean_fuel(true, false), Some(2_000));
-        assert_eq!(auto_taut_lean_fuel(false, false), None);
-        assert_eq!(auto_taut_lean_fuel(true, true), None);
+        assert_eq!(
+            auto_taut_lean_fuel(SmtEngineMode::Auto, true, false),
+            Some(AUTO_SPECULATIVE_TAUT_LEAN_FUEL)
+        );
+        assert_eq!(
+            auto_taut_lean_fuel(SmtEngineMode::Auto, false, false),
+            Some(AUTO_MANDATORY_TAUT_LEAN_FUEL)
+        );
+        assert_eq!(auto_taut_lean_fuel(SmtEngineMode::TautLean, false, false), None);
+        assert_eq!(auto_taut_lean_fuel(SmtEngineMode::Both, false, false), None);
+        assert_eq!(auto_taut_lean_fuel(SmtEngineMode::Auto, true, true), None);
+        assert_eq!(auto_taut_lean_fuel(SmtEngineMode::Auto, false, true), None);
 
         // Speculative linear/branched scripts within the Auto budget stay eligible so `taut-lean`
         // keeps its fast-path wins, while scripts exceeding the budget route cleanly to Z3.

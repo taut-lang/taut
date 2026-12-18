@@ -1095,9 +1095,11 @@ pub(crate) enum IncrementalBuildOutcome<'a> {
         entry_returns_bool: bool,
         entry_returns_float: bool,
         uses_taut_rt: bool,
+        uses_concurrency: bool,
         uses_http: bool,
         uses_os: bool,
         has_non_kova_extern: bool,
+        extern_fns: BTreeSet<String>,
         kir_emit_ms: f64,
         kova_compile_ms: f64,
         fastbin_cache_path: Option<PathBuf>,
@@ -1158,7 +1160,7 @@ pub(crate) fn try_compile_incremental_mir_units<'a>(
     // Compute MIR-level whole-build fastbin path (`fastbin_v2_kova_*`).
     let fastbin_cache_path = {
         let mut fh = Sha256::new();
-        fh.update(b"kova-fastbin-v2-mir-units-def215-t3-r1\0");
+        fh.update(b"kova-fastbin-v2-mir-units-m53e-r2\0");
         fh.update(&global_digest);
         fh.update(fastbin_link_salt);
         for u in &planned_units {
@@ -1310,6 +1312,14 @@ pub(crate) fn try_compile_incremental_mir_units<'a>(
         kir_bytes += hu.kir_text.len();
         uses_http |= hu.kir_text.contains("taut_sys_http");
         uses_os |= hu.kir_text.contains("@taut_sys_");
+        for line in hu.kir_text.lines() {
+            let t = line.trim_start();
+            if let Some(rest) = t.strip_prefix("extern fn @")
+                && let Some(lp) = rest.find('(')
+            {
+                all_externs.insert(rest[..lp].to_string());
+            }
+        }
     }
 
     // Compile ONLY dirty user units + shared helper unit (shared helper hits `pkg_*.o` on Edit-1L!).
@@ -1364,7 +1374,24 @@ pub(crate) fn try_compile_incremental_mir_units<'a>(
         compiled_objs.push((h_obj, h_tmp));
     }
 
-    let has_non_kova_extern = all_externs.iter().any(|s| !s.starts_with("kova_rt_"));
+    let defined_user_syms: BTreeSet<&str> = prep
+        .sigs
+        .values()
+        .map(|s| s.kir_name.as_str())
+        .collect();
+    let external_extern_fns: BTreeSet<String> = all_externs
+        .into_iter()
+        .filter(|s| {
+            !defined_user_syms.contains(s.as_str())
+                && !s.starts_with("__kova_drop_")
+                && !s.starts_with("__kova_freeze_")
+                && !s.starts_with("__kova_cow_clone_")
+                && !s.starts_with("__kova_static_addr_")
+        })
+        .collect();
+    let has_non_kova_extern = external_extern_fns
+        .iter()
+        .any(|s| !s.starts_with("kova_rt_"));
 
     Ok(IncrementalBuildOutcome::Compiled {
         compiled_objs,
@@ -1379,9 +1406,11 @@ pub(crate) fn try_compile_incremental_mir_units<'a>(
         entry_returns_bool: prep.entry_returns_bool,
         entry_returns_float: prep.entry_returns_float,
         uses_taut_rt: prep.uses_taut_rt,
+        uses_concurrency: prep.module_uses_concurrency,
         uses_http,
         uses_os,
         has_non_kova_extern,
+        extern_fns: external_extern_fns,
         kir_emit_ms,
         kova_compile_ms,
         fastbin_cache_path: Some(fastbin_cache_path),

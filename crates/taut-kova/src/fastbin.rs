@@ -46,13 +46,7 @@ fn file_mtime_len_fingerprint(path: &Path) -> String {
 }
 
 fn current_exe_fingerprint() -> String {
-    env::current_exe()
-        .ok()
-        .map(|p| {
-            let canon = fs::canonicalize(&p).unwrap_or(p);
-            file_mtime_len_fingerprint(&canon)
-        })
-        .unwrap_or_else(|| "exe:unknown".to_string())
+    super::rt_compile::current_compiler_exe_fingerprint()
 }
 
 fn libkova_runtime_fingerprint(kova_bin: Option<&Path>) -> String {
@@ -121,10 +115,11 @@ pub fn resolve_pre_mir_fastbin_entry(
     let no_split_env = env::var("TAUT_KOVA_NO_SPLIT").unwrap_or_default();
     let inline_leaf_max = resolve_kova_inline_leaf_max_insts(&opts.opt_level);
     let legacy_pal = env::var("TAUT_RT_LEGACY_C_PAL").unwrap_or_default();
+    let force_mt_env = env::var("TAUT_RT_FORCE_MT").unwrap_or_default();
     let min_abi_env = env::var("TAUT_KOVA_MIN_ABI_VERSION").unwrap_or_default();
 
     let mut h = Sha256::new();
-    h.update(b"kova-pre-mir-fastbin-v3-def149-perceus-live0-r12\0");
+    h.update(b"kova-pre-mir-fastbin-v4-m53e-rt-profile\0");
     h.update(taut_verify::program_full_hash(prog).as_bytes());
     h.update(b"\0");
     h.update((report.proofs.len() as u64).to_le_bytes());
@@ -135,7 +130,7 @@ pub fn resolve_pre_mir_fastbin_entry(
     h.update(b"\0");
 
     let cfg_sig = format!(
-        "mod={}|tgt={}|opt={}|ovf={}|dbg={}|nort={}|kind={}|soname={}|pr={}|rs={}|san={}|noffi={}|finp={}|nospl={}|inl={}|pal={}|mabi={}|exe={}|kova={}|libkova={}",
+        "mod={}|tgt={}|opt={}|ovf={}|dbg={}|nort={}|kind={}|soname={}|pr={}|rs={}|san={}|noffi={}|finp={}|nospl={}|inl={}|pal={}|fmt={}|mabi={}|exe={}|kova={}|libkova={}",
         opts.module_name,
         target.kova_name,
         opts.opt_level,
@@ -152,6 +147,7 @@ pub fn resolve_pre_mir_fastbin_entry(
         no_split_env,
         inline_leaf_max,
         legacy_pal,
+        force_mt_env,
         min_abi_env,
         exe_fp,
         kova_fp,
@@ -347,6 +343,7 @@ mod tests {
             no_cache: Option<std::ffi::OsString>,
             no_disk: Option<std::ffi::OsString>,
             save_temps: Option<std::ffi::OsString>,
+            force_mt: Option<std::ffi::OsString>,
         }
         impl Drop for CacheEnvGuard {
             fn drop(&mut self) {
@@ -363,6 +360,10 @@ mod tests {
                         Some(v) => env::set_var("TAUT_SAVE_TEMPS", v),
                         None => env::remove_var("TAUT_SAVE_TEMPS"),
                     }
+                    match &self.force_mt {
+                        Some(v) => env::set_var("TAUT_RT_FORCE_MT", v),
+                        None => env::remove_var("TAUT_RT_FORCE_MT"),
+                    }
                 }
             }
         }
@@ -370,11 +371,13 @@ mod tests {
             no_cache: env::var_os("TAUT_NO_CACHE"),
             no_disk: env::var_os("TAUT_NO_DISK_CACHE"),
             save_temps: env::var_os("TAUT_SAVE_TEMPS"),
+            force_mt: env::var_os("TAUT_RT_FORCE_MT"),
         };
         unsafe {
             env::remove_var("TAUT_NO_CACHE");
             env::remove_var("TAUT_NO_DISK_CACHE");
             env::remove_var("TAUT_SAVE_TEMPS");
+            env::remove_var("TAUT_RT_FORCE_MT");
         }
 
         let dir = env::temp_dir().join(format!("taut_kova_fastbin_unit_{}", std::process::id()));
@@ -419,6 +422,21 @@ mod tests {
             .expect("resolve no_runtime")
             .expect("cache enabled");
         assert_ne!(e_o3.cache_path, e_nort.cache_path, "no_runtime change must invalidate key");
+
+        opts.no_runtime = false;
+        unsafe {
+            env::set_var("TAUT_RT_FORCE_MT", "1");
+        }
+        let e_fmt = resolve_pre_mir_fastbin_entry(&p1, &r1, &opts, &out_bin)
+            .expect("resolve force_mt")
+            .expect("cache enabled");
+        unsafe {
+            env::remove_var("TAUT_RT_FORCE_MT");
+        }
+        assert_ne!(
+            e_o3.cache_path, e_fmt.cache_path,
+            "TAUT_RT_FORCE_MT=1 must invalidate pre-MIR fastbin key fail-closed"
+        );
 
         opts.emit_kir_path = Some(dir.join("dump.kir"));
         assert!(

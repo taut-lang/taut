@@ -12,7 +12,9 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use taut_verify::pure_rt::{
     build_def124_priv_renames, collect_at_refs, compute_pure_rt_contract_digest,
     compute_reachable_ir_globals, compute_reachable_ir_syms, extract_at_ident_after,
@@ -23,7 +25,13 @@ use crate::driver::{
     find_kova_binary, invoke_kova_compile_wire, kova_bin_fingerprint, map_target_to_kova,
     prepare_ssa_mir_and_meta_for_kova, unique_temp_path, write_kir_or_kbc_wire_owned,
 };
-use crate::ffi_bridge::{check_static_libkova_abi, find_libkova_path};
+use crate::driver_split::{KovaSplitExecMode, resolve_kova_split_workers};
+use crate::ffi_bridge::{
+    MAX_KOVA_KBC_MEM_INPUT_BYTES, can_use_kbc_mem_in_process,
+    can_use_kbc_mem_reentrant_in_process, check_static_libkova_abi, explicit_kova_lib_override,
+    find_libkova_path, try_compile_kbc_mem_in_process, try_compile_kbc_mem_reentrant_in_process,
+};
+use crate::kbc::encode_kir_text_to_kbc;
 use crate::lower::{KirEmitOptions, emit_kir_from_mir};
 use crate::types::max_tailcall_args_for_kova_target;
 
@@ -92,28 +100,156 @@ fn host_taut_target_str() -> &'static str {
     }
 }
 
-const KOVA_PURE_RT_CACHE_VERSION: &str = "kova-pure-rt-v11-content-hash-def179a";
+const KOVA_PURE_RT_CACHE_VERSION: &str = "kova-pure-rt-v12-buildid-m53e";
 const KOVA_PURE_RT_OPT_LEVEL: &str = "O3";
 
-fn current_compiler_exe_fingerprint() -> String {
-    env::current_exe()
-        .ok()
-        .map(|p| {
-            let canon = fs::canonicalize(&p).unwrap_or(p);
-            if let Ok(m) = fs::metadata(&canon) {
-                let len = m.len();
-                let (secs, nanos) = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| (d.as_secs(), d.subsec_nanos()))
-                    .unwrap_or((0, 0));
-                format!("{}:{}:{}.{}", canon.display(), len, secs, nanos)
-            } else {
-                format!("{}:missing", canon.display())
+/// Shared persistent cache directory for Kova Pure-Taut & C bridge runtime objects (`kova_rt_v2/`).
+/// Shared across projects/worktrees via `TAUT_CACHE_DIR` / OS cache dir, falling back to
+/// `<temp_dir>/taut_kova_rt_v2` only when disk caching is explicitly disabled.
+pub(crate) fn kova_rt_cache_dir() -> PathBuf {
+    let dir = if taut_syntax::cache::disk_cache_disabled() {
+        env::temp_dir().join("taut_kova_rt_v2")
+    } else {
+        taut_syntax::cache::build_cache_dir().join("kova_rt_v2")
+    };
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Extracts a 16-byte Mach-O 64-bit `LC_UUID` (0x1b) from the header prefix of a linked macOS
+/// executable so identical binaries copied across paths/worktrees share one `kova_rt_v2` cache
+/// while ANY rebuild of ANY crate produces a brand-new UUID (fail-closed `DEF-179a`).
+fn extract_macho64_uuid(header: &[u8]) -> Option<String> {
+    if header.len() < 32 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(header[0..4].try_into().ok()?);
+    if magic != 0xfeed_facf {
+        return None;
+    }
+    let ncmds = u32::from_le_bytes(header[16..20].try_into().ok()?) as usize;
+    let sizeofcmds = u32::from_le_bytes(header[20..24].try_into().ok()?) as usize;
+    let end_limit = 32usize.checked_add(sizeofcmds)?.min(header.len());
+    let mut off = 32usize;
+    for _ in 0..ncmds.min(4096) {
+        if off.checked_add(8)? > end_limit {
+            return None;
+        }
+        let cmd = u32::from_le_bytes(header[off..off + 4].try_into().ok()?);
+        let cmdsize = u32::from_le_bytes(header[off + 4..off + 8].try_into().ok()?) as usize;
+        if cmdsize < 8 || off.checked_add(cmdsize)? > end_limit {
+            return None;
+        }
+        if cmd == 0x1b && cmdsize == 24 {
+            let uuid = &header[off + 8..off + 24];
+            let hex: String = uuid.iter().map(|b| format!("{:02x}", b)).collect();
+            return Some(hex);
+        }
+        off += cmdsize;
+    }
+    None
+}
+
+/// Extracts an ELF64 little-endian `.note.gnu.build-id` (`PT_NOTE` + `"GNU\0"` + `NT_GNU_BUILD_ID = 3`).
+fn extract_elf64_gnu_build_id(file: &mut fs::File, header: &[u8]) -> Option<String> {
+    if header.len() < 64 || &header[0..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+        return None;
+    }
+    let e_phoff = u64::from_le_bytes(header[32..40].try_into().ok()?);
+    let e_phentsize = u16::from_le_bytes(header[54..56].try_into().ok()?) as usize;
+    let e_phnum = u16::from_le_bytes(header[56..58].try_into().ok()?) as usize;
+    if e_phentsize < 56 || e_phnum == 0 || e_phnum > 128 {
+        return None;
+    }
+    let ph_bytes_len = e_phentsize.checked_mul(e_phnum)?;
+    if ph_bytes_len > 65_536 {
+        return None;
+    }
+    let mut ph_buf = vec![0u8; ph_bytes_len];
+    file.seek(SeekFrom::Start(e_phoff)).ok()?;
+    file.read_exact(&mut ph_buf).ok()?;
+    for i in 0..e_phnum {
+        let base = i * e_phentsize;
+        let p_type = u32::from_le_bytes(ph_buf[base..base + 4].try_into().ok()?);
+        if p_type != 4 {
+            // PT_NOTE
+            continue;
+        }
+        let p_offset = u64::from_le_bytes(ph_buf[base + 8..base + 16].try_into().ok()?);
+        let p_filesz = u64::from_le_bytes(ph_buf[base + 32..base + 40].try_into().ok()?) as usize;
+        if p_filesz < 16 || p_filesz > 16_384 {
+            continue;
+        }
+        let mut note = vec![0u8; p_filesz];
+        if file.seek(SeekFrom::Start(p_offset)).is_err() || file.read_exact(&mut note).is_err() {
+            continue;
+        }
+        let mut off = 0usize;
+        while off.checked_add(12).is_some_and(|e| e <= note.len()) {
+            let namesz = u32::from_le_bytes(note[off..off + 4].try_into().ok()?) as usize;
+            let descsz = u32::from_le_bytes(note[off + 4..off + 8].try_into().ok()?) as usize;
+            let ntype = u32::from_le_bytes(note[off + 8..off + 12].try_into().ok()?) as usize;
+            let name_start = off + 12;
+            let name_end = name_start.checked_add(namesz)?;
+            let desc_start = name_start.checked_add((namesz + 3) & !3)?;
+            let desc_end = desc_start.checked_add(descsz)?;
+            if desc_end > note.len() {
+                break;
             }
+            if ntype == 3 && namesz == 4 && &note[name_start..name_end] == b"GNU\0" && (8..=64).contains(&descsz) {
+                let hex: String = note[desc_start..desc_end]
+                    .iter()
+                    .map(|b| format!("{:02x}", b))
+                    .collect();
+                return Some(hex);
+            }
+            off = desc_start.checked_add((descsz + 3) & !3)?;
+        }
+    }
+    None
+}
+
+fn extract_exe_binary_fingerprint(canon: &Path, len: u64) -> Option<String> {
+    let mut f = fs::File::open(canon).ok()?;
+    let mut header = vec![0u8; 65_536];
+    let n = f.read(&mut header).ok()?;
+    header.truncate(n);
+    if let Some(uuid) = extract_macho64_uuid(&header) {
+        return Some(format!("macho_uuid:{}:{}", uuid, len));
+    }
+    if let Some(bid) = extract_elf64_gnu_build_id(&mut f, &header) {
+        return Some(format!("elf_build_id:{}:{}", bid, len));
+    }
+    None
+}
+
+pub(crate) fn current_compiler_exe_fingerprint() -> String {
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            env::current_exe()
+                .ok()
+                .map(|p| {
+                    let canon = fs::canonicalize(&p).unwrap_or(p);
+                    if let Ok(m) = fs::metadata(&canon) {
+                        let len = m.len();
+                        if let Some(bid) = extract_exe_binary_fingerprint(&canon, len) {
+                            return bid;
+                        }
+                        let (secs, nanos) = m
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| (d.as_secs(), d.subsec_nanos()))
+                            .unwrap_or((0, 0));
+                        format!("{}:{}:{}.{}", canon.display(), len, secs, nanos)
+                    } else {
+                        format!("{}:missing", canon.display())
+                    }
+                })
+                .unwrap_or_else(|| "exe:unknown".to_string())
         })
-        .unwrap_or_else(|| "exe:unknown".to_string())
+        .clone()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -152,18 +288,32 @@ fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str)
 }
 
 fn obj_cache_path(unit: KovaPureRtUnit, kova_target: &str, digest: &str) -> PathBuf {
-    let dir = if taut_syntax::cache::disk_cache_disabled() {
-        env::temp_dir().join("taut_kova_rt_v2")
-    } else {
-        taut_syntax::cache::build_cache_dir().join("kova_rt_v2")
-    };
-    let _ = fs::create_dir_all(&dir);
+    let dir = kova_rt_cache_dir();
     dir.join(format!(
-        "kova_rt_{}_{}_{}.o",
+        "kova_rt_{}_{}__{}.o",
         unit.tag(),
         kova_target.replace('-', "_"),
         &digest[..20]
     ))
+}
+
+fn detect_rt_exec_mode(kova_bin: Option<&Path>) -> KovaSplitExecMode {
+    let has_explicit = env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && explicit_kova_lib_override().is_some();
+    let has_static = env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && !has_explicit
+        && check_static_libkova_abi().is_some_and(|r| r.is_ok());
+    let has_inproc = has_explicit || has_static || find_libkova_path(kova_bin).is_some();
+    let force_subproc = env::var("TAUT_KOVA_SUBPROC").ok().as_deref() == Some("1");
+    if force_subproc || (!has_inproc && kova_bin.is_some()) {
+        KovaSplitExecMode::IsolatedSubproc
+    } else if has_inproc && can_use_kbc_mem_reentrant_in_process(kova_bin) {
+        KovaSplitExecMode::InProcReentrant
+    } else if has_static {
+        KovaSplitExecMode::InProcStaticLegacy
+    } else {
+        KovaSplitExecMode::InProcDynamicLegacy
+    }
 }
 
 fn has_kova_compiler(kova_bin: Option<&Path>) -> bool {
@@ -172,10 +322,15 @@ fn has_kova_compiler(kova_bin: Option<&Path>) -> bool {
     has_static || find_libkova_path(kova_bin).is_some() || kova_bin.is_some()
 }
 
-/// Compiles (or hits persistent cache for) all 3 Pure-Taut runtime objects (`core_abi`, `sync_abi`,
-/// host `pal_*`) natively through Kova KIR -> KBC -> `.o`. Returns `Ok(None)` when Kova is not
-/// available on the host or cannot compile a unit (allowing clean C11 fallback).
-pub(crate) fn ensure_kova_pure_taut_rt_objs() -> Result<Option<Vec<PathBuf>>, String> {
+/// Compiles (or hits persistent content-addressed cache for) the requested subset of Pure-Taut
+/// runtime units (`[CoreAbi]`, `[CoreAbi, PalHost]`, or `[CoreAbi, SyncAbi, PalHost]`) natively
+/// through Kova KIR -> KBC -> `.o`. Returns `Ok(None)` when Kova is not available on the host or
+/// cannot compile a unit (allowing clean C11 fallback). Missing units compile in parallel when
+/// `libkova` supports lock-free reentrant compilation (or isolated subprocesses) and
+/// `TAUT_KOVA_JOBS` allows (`FPD-009`).
+pub(crate) fn ensure_kova_pure_taut_rt_objs_for_units(
+    units: &[KovaPureRtUnit],
+) -> Result<Option<Vec<PathBuf>>, String> {
     let kova_bin = find_kova_binary().ok();
     if !has_kova_compiler(kova_bin.as_deref()) {
         return Ok(None);
@@ -186,29 +341,109 @@ pub(crate) fn ensure_kova_pure_taut_rt_objs() -> Result<Option<Vec<PathBuf>>, St
         Err(_) => return Ok(None),
     };
     let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
+    let cache_dir = kova_rt_cache_dir();
 
-    let mut objs = Vec::with_capacity(3);
-    for unit in [
-        KovaPureRtUnit::CoreAbi,
-        KovaPureRtUnit::SyncAbi,
-        KovaPureRtUnit::PalHost,
-    ] {
+    static INPROC_RT_OBJ_CACHE: OnceLock<Mutex<HashMap<(PathBuf, KovaPureRtUnit, String), PathBuf>>> =
+        OnceLock::new();
+    let mem_cache = INPROC_RT_OBJ_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let mut slots: Vec<Option<PathBuf>> = vec![None; units.len()];
+    let mut missing: Vec<(usize, KovaPureRtUnit, String, PathBuf)> = Vec::new();
+    for (idx, &unit) in units.iter().enumerate() {
+        let mem_key = (cache_dir.clone(), unit, format!("{}:{}", target.kova_name, kova_fp));
+        if let Some(hit) = mem_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&mem_key)
+            .cloned()
+            && hit.is_file()
+        {
+            slots[idx] = Some(hit);
+            continue;
+        }
         let digest = unit_obj_cache_digest(unit, target.kova_name, &kova_fp);
         let cache_obj = obj_cache_path(unit, target.kova_name, &digest);
         if cache_obj.is_file() {
             taut_syntax::cache::touch_if_stale(&cache_obj);
-            objs.push(cache_obj);
+            mem_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(mem_key, cache_obj.clone());
+            slots[idx] = Some(cache_obj);
             continue;
         }
-        match compile_unit_to_obj(unit, kova_bin.as_deref(), &target, &cache_obj) {
-            Ok(path) => objs.push(path),
-            Err(err) => {
-                if env::var("TAUT_KOVA_RT_STRICT").as_deref() == Ok("1") {
-                    return Err(err);
+        missing.push((idx, unit, mem_key.2, cache_obj));
+    }
+
+    if !missing.is_empty() {
+        let exec_mode = detect_rt_exec_mode(kova_bin.as_deref());
+        let workers = if matches!(
+            exec_mode,
+            KovaSplitExecMode::InProcReentrant | KovaSplitExecMode::IsolatedSubproc
+        ) {
+            resolve_kova_split_workers(exec_mode, missing.len())
+        } else {
+            1
+        };
+
+        let compiled: Vec<(usize, KovaPureRtUnit, String, Result<PathBuf, String>)> = if workers <= 1
+            || missing.len() <= 1
+        {
+            missing
+                .into_iter()
+                .map(|(idx, unit, key_tail, cache_obj)| {
+                    let res = compile_unit_to_obj(unit, kova_bin.as_deref(), &target, &cache_obj);
+                    (idx, unit, key_tail, res)
+                })
+                .collect()
+        } else {
+            let results: Mutex<Vec<(usize, KovaPureRtUnit, String, Result<PathBuf, String>)>> =
+                Mutex::new(Vec::with_capacity(missing.len()));
+            std::thread::scope(|s| {
+                let target_ref = &target;
+                let kova_bin_ref = kova_bin.as_deref();
+                let res_ref = &results;
+                for (idx, unit, key_tail, cache_obj) in missing {
+                    let _ = std::thread::Builder::new()
+                        .name(format!("taut-kova-rt-build-{}", unit.tag()))
+                        .stack_size(16 * 1024 * 1024)
+                        .spawn_scoped(s, move || {
+                            let res = compile_unit_to_obj(unit, kova_bin_ref, target_ref, &cache_obj);
+                            res_ref
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((idx, unit, key_tail, res));
+                        });
                 }
-                // Clean fallback to C11 bridge when a host target lacks Kova runtime lowering parity.
-                return Ok(None);
+            });
+            results.into_inner().unwrap_or_else(|e| e.into_inner())
+        };
+
+        for (idx, unit, key_tail, res) in compiled {
+            match res {
+                Ok(path) => {
+                    mem_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert((cache_dir.clone(), unit, key_tail), path.clone());
+                    slots[idx] = Some(path);
+                }
+                Err(err) => {
+                    if env::var("TAUT_KOVA_RT_STRICT").as_deref() == Ok("1") {
+                        return Err(err);
+                    }
+                    // Clean fallback to C11 bridge when a host target lacks Kova runtime lowering parity.
+                    return Ok(None);
+                }
             }
+        }
+    }
+
+    let mut objs = Vec::with_capacity(units.len());
+    for slot in slots {
+        match slot {
+            Some(p) => objs.push(p),
+            None => return Ok(None),
         }
     }
     Ok(Some(objs))
@@ -235,25 +470,129 @@ fn compile_unit_to_obj(
     cache_obj: &Path,
 ) -> Result<PathBuf, String> {
     let kir_text = compile_pure_rt_unit_to_kir(unit)?;
-    let (wire_path, rm_wire) =
-        write_kir_or_kbc_wire_owned(kir_text, &format!("kova_rt_{}", unit.tag()), None)?;
-    let tmp_obj = unique_temp_path(&format!("kova_rt_{}", unit.tag()), "o");
-    let compile_res = invoke_kova_compile_wire(
-        kova_bin,
-        &wire_path,
-        target,
-        KOVA_PURE_RT_OPT_LEVEL,
-        false,
-        None,
-        false,
-        false,
-        &tmp_obj,
-    );
-    if rm_wire {
-        let _ = fs::remove_file(&wire_path);
+    let tmp_obj = match cache_obj.parent() {
+        Some(parent) => {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            parent.join(format!(
+                "kova_rt_{}_tmp_{}_{}.o",
+                unit.tag(),
+                std::process::id(),
+                n
+            ))
+        }
+        None => unique_temp_path(&format!("kova_rt_{}", unit.tag()), "o"),
+    };
+
+    let exec_mode = detect_rt_exec_mode(kova_bin);
+    let can_inproc_mem = matches!(
+        exec_mode,
+        KovaSplitExecMode::InProcReentrant
+            | KovaSplitExecMode::InProcStaticLegacy
+            | KovaSplitExecMode::InProcDynamicLegacy
+    ) && (exec_mode == KovaSplitExecMode::InProcReentrant
+        || can_use_kbc_mem_in_process(kova_bin));
+
+    let compile_res: Result<(), String> = if can_inproc_mem {
+        match encode_kir_text_to_kbc(&kir_text) {
+            Ok(kbc_bytes) if kbc_bytes.len() <= MAX_KOVA_KBC_MEM_INPUT_BYTES => {
+                drop(kir_text);
+                let mem_res = if exec_mode == KovaSplitExecMode::InProcReentrant {
+                    try_compile_kbc_mem_reentrant_in_process(
+                        kova_bin,
+                        &kbc_bytes,
+                        target.kova_name,
+                        KOVA_PURE_RT_OPT_LEVEL,
+                        false,
+                        None,
+                    )
+                } else {
+                    try_compile_kbc_mem_in_process(
+                        kova_bin,
+                        &kbc_bytes,
+                        target.kova_name,
+                        KOVA_PURE_RT_OPT_LEVEL,
+                        false,
+                        None,
+                    )
+                };
+                match mem_res {
+                    Some(Ok(obj_bytes)) => {
+                        drop(kbc_bytes);
+                        fs::write(&tmp_obj, &obj_bytes).map_err(|e| {
+                            format!("failed to write in-memory Kova RT `{}`: {e}", unit.tag())
+                        })
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => {
+                        let wp = unique_temp_path(&format!("kova_rt_{}", unit.tag()), "kbc");
+                        fs::write(&wp, &kbc_bytes)
+                            .map_err(|e| format!("failed to write temp KBC: {e}"))?;
+                        drop(kbc_bytes);
+                        let r = invoke_kova_compile_wire(
+                            kova_bin,
+                            &wp,
+                            target,
+                            KOVA_PURE_RT_OPT_LEVEL,
+                            false,
+                            None,
+                            false,
+                            false,
+                            &tmp_obj,
+                        );
+                        let _ = fs::remove_file(&wp);
+                        r
+                    }
+                }
+            }
+            _ => {
+                let (wire_path, rm_wire) =
+                    write_kir_or_kbc_wire_owned(kir_text, &format!("kova_rt_{}", unit.tag()), None)?;
+                let r = invoke_kova_compile_wire(
+                    kova_bin,
+                    &wire_path,
+                    target,
+                    KOVA_PURE_RT_OPT_LEVEL,
+                    false,
+                    None,
+                    false,
+                    false,
+                    &tmp_obj,
+                );
+                if rm_wire {
+                    let _ = fs::remove_file(&wire_path);
+                }
+                r
+            }
+        }
+    } else {
+        let (wire_path, rm_wire) =
+            write_kir_or_kbc_wire_owned(kir_text, &format!("kova_rt_{}", unit.tag()), None)?;
+        let r = invoke_kova_compile_wire(
+            kova_bin,
+            &wire_path,
+            target,
+            KOVA_PURE_RT_OPT_LEVEL,
+            false,
+            None,
+            false,
+            false,
+            &tmp_obj,
+        );
+        if rm_wire {
+            let _ = fs::remove_file(&wire_path);
+        }
+        r
+    };
+
+    if let Err(e) = compile_res {
+        let _ = fs::remove_file(&tmp_obj);
+        return Err(format!("Kova compile failed for Pure-Taut RT `{}`: {e}", unit.tag()));
     }
-    compile_res.map_err(|e| format!("Kova compile failed for Pure-Taut RT `{}`: {e}", unit.tag()))?;
     if fs::rename(&tmp_obj, cache_obj).is_ok() && cache_obj.is_file() {
+        Ok(cache_obj.to_path_buf())
+    } else if cache_obj.is_file() {
+        let _ = fs::remove_file(&tmp_obj);
         Ok(cache_obj.to_path_buf())
     } else {
         Ok(tmp_obj)
@@ -613,6 +952,46 @@ mod tests {
         assert_ne!(d_a1, d_opt, "DEF-179a: opt_level change must invalidate cache key");
         assert_ne!(d_a1, d_tgt, "DEF-179a: target change must invalidate cache key");
         assert_ne!(d_a1, d_exe, "DEF-179a: compiler binary fingerprint change must invalidate cache key");
+    }
+
+    #[test]
+    fn m53e_macho_uuid_extractor_is_deterministic_and_fail_closed() {
+        // Synthetic minimal Mach-O 64 header + LC_UUID (cmd=0x1b, cmdsize=24)
+        let mut hdr = vec![0u8; 32 + 24];
+        hdr[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        hdr[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds = 1
+        hdr[20..24].copy_from_slice(&24u32.to_le_bytes()); // sizeofcmds = 24
+        hdr[32..36].copy_from_slice(&0x1bu32.to_le_bytes()); // LC_UUID
+        hdr[36..40].copy_from_slice(&24u32.to_le_bytes());
+        let uuid_a: [u8; 16] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+        hdr[40..56].copy_from_slice(&uuid_a);
+        assert_eq!(
+            extract_macho64_uuid(&hdr).as_deref(),
+            Some("0123456789abcdef1020304050607080")
+        );
+
+        // Mutating 1 byte of UUID must produce a distinct fingerprint!
+        let mut hdr_b = hdr.clone();
+        hdr_b[55] ^= 0x01;
+        assert_ne!(extract_macho64_uuid(&hdr), extract_macho64_uuid(&hdr_b));
+
+        // Truncated or non-Mach-O headers fail closed to None (caller falls back to path:len:mtime).
+        assert_eq!(extract_macho64_uuid(&hdr[..16]), None);
+        assert_eq!(extract_macho64_uuid(b"NOT_A_MACHO_HEADER_AT_ALL_00000000000000"), None);
+    }
+
+    #[test]
+    fn m53e_obj_cache_filename_uses_double_underscore_gc_bucket() {
+        let p = obj_cache_path(
+            KovaPureRtUnit::CoreAbi,
+            "aarch64",
+            "0123456789abcdef0123456789abcdef",
+        );
+        let name = p.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with("kova_rt_core_abi_aarch64__") && name.ends_with(".o"),
+            "expected double-underscore GC bucket filename, got `{name}`"
+        );
     }
 
     #[test]

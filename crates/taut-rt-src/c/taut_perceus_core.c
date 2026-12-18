@@ -240,6 +240,9 @@ typedef struct {
 
 #define TAUT_RC_MASK_OVERFLOW (UINT64_MAX - 1ULL)
 #define TAUT_RC_IMMORTAL      (-3LL)
+#ifndef TAUT_ST_RC_INIT
+#  define TAUT_ST_RC_INIT     1LL
+#endif
 
 #define TAUT_FOR_EACH_RC_CHILD(OBJ_, CH_VAR_, BODY_) do { \
     const TautObj* tn_o_ = (OBJ_); \
@@ -415,7 +418,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
         if (g_fl[cap]) { obj = g_fl[cap]; g_fl[cap] = *(TautObj**)obj; }
         else obj = (TautObj*)wasm_alloc(sizeof(TautObj) + (size_t)cap * sizeof(int64_t));
     } else obj = (TautObj*)wasm_big_alloc(sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t));
-    obj->rc = 1; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
+    obj->rc = TAUT_ST_RC_INIT; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
     g_live++; g_allocs++; return obj;
 }
 
@@ -462,7 +465,7 @@ static inline int64_t taut_total_live(void) { return g_live; }
 void taut_rc_mark_shared(int64_t ptr) { (void)ptr; }
 static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
     TautObj* obj = (TautObj*)tn_fs_alloc(sizeof(TautObj) + (size_t)(cap + taut_flat_pad_words(tag)) * sizeof(int64_t));
-    obj->rc = 1; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
+    obj->rc = TAUT_ST_RC_INIT; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
     g_live++; g_allocs++; return obj;
 }
 
@@ -794,7 +797,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
     } else if (TAUT_LIKELY(cap >= 1 && cap <= TAUT_FREELIST_MAX_CAP && g_freelist[cap] != NULL)) {
         obj = g_freelist[cap]; g_freelist[cap] = *(TautObj**)obj; g_freelist_len[cap]--;
     } else { obj = (TautObj*)malloc(sizeof(TautObj) + (size_t)cap * sizeof(int64_t)); if (!obj) abort(); }
-    obj->rc = 1; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
+    obj->rc = TAUT_ST_RC_INIT; obj->tag = tag; obj->len = lu; obj->cap = cap; obj->rc_mask = 0;
     g_live++; g_allocs++; return obj;
 #endif
 }
@@ -923,7 +926,7 @@ static inline int taut_obj_is_unique(TautObj* obj) {
 #ifdef TAUT_THREAD_SAFE
     return taut_rc_is_unique_mt(obj);
 #else
-    return obj->rc == 1;
+    return obj->rc > 0 && ((uint32_t)obj->rc) == 1u;
 #endif
 }
 
@@ -1227,7 +1230,7 @@ static TAUT_NOINLINE void taut_rc_dec_in_drain(TautDropWorklist* wl, int64_t ptr
         else { TAUT_ATOMIC_STORE64_RLX(&child->rc, r - 1); return; }
     } else if (TAUT_LIKELY(r > 0) && TAUT_UNLIKELY(((uint32_t)TAUT_ATOMIC_FETCH_SUB64(&child->rc, 1)) <= 1u)) hit_zero = 1;
 #else
-    if (TAUT_LIKELY(child->rc > 0) && TAUT_UNLIKELY(--child->rc <= 0)) hit_zero = 1;
+    int64_t r = child->rc; if (TAUT_LIKELY(r > 0)) { if (TAUT_UNLIKELY(((uint32_t)r) <= 1u)) hit_zero = 1; else child->rc = r - 1; }
 #endif
     if (hit_zero && TAUT_LIKELY(!(g_dropping_depth > 0 && taut_is_currently_dropping(ptr)))) {
 #if defined(TAUT_TARGET_FREESTANDING)
@@ -1272,7 +1275,7 @@ static void taut_rc_free_slow(TautObj* obj) {
 #ifdef TAUT_THREAD_SAFE
                 TAUT_ATOMIC_STORE64(&cur->rc, taut_rt_core_biased_rc_init((int64_t)taut_mt_get_cache()->owner_tid));
 #else
-                cur->rc = 1;
+                cur->rc = TAUT_ST_RC_INIT;
 #endif
                 int64_t (*drop_fn)(int64_t) = (int64_t (*)(int64_t))(uintptr_t)drop_fn_ptr;
                 if (inout_flag) {
@@ -1284,7 +1287,7 @@ static void taut_rc_free_slow(TautObj* obj) {
                 if (((uint32_t)TAUT_ATOMIC_LOAD64(&cur->rc)) > 1u) { TAUT_ATOMIC_FETCH_SUB64(&cur->rc, 1); resurrected = 1; }
                 else TAUT_ATOMIC_STORE64(&cur->rc, 0);
 #else
-                if (cur->rc > 1) { cur->rc--; resurrected = 1; } else cur->rc = 0;
+                if (((uint32_t)cur->rc) > 1u) { cur->rc--; resurrected = 1; } else cur->rc = 0;
 #endif
             }
             if (TAUT_LIKELY(!resurrected)) {
@@ -1435,7 +1438,7 @@ void taut_rc_dec(int64_t ptr) {
     }
     if (TAUT_LIKELY(r > 0) && TAUT_UNLIKELY(((uint32_t)TAUT_ATOMIC_FETCH_SUB64(&obj->rc, 1)) <= 1u)) taut_rc_free_slow(obj);
 #else
-    if (TAUT_LIKELY(obj->rc > 0) && TAUT_UNLIKELY(--obj->rc <= 0)) taut_rc_free_slow(obj);
+    int64_t r = obj->rc; if (TAUT_LIKELY(r > 0)) { if (TAUT_UNLIKELY(((uint32_t)r) <= 1u)) taut_rc_free_slow(obj); else obj->rc = r - 1; }
 #endif
 }
 
