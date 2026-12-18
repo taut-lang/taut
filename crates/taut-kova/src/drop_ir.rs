@@ -1528,6 +1528,12 @@ impl ExitDropLiveness {
 /// Emits a drop call for a managed slot (`CowContainer` -> `@kova_taut_rc_dec`; `OwnedRecord` ->
 /// `@__kova_drop_rec_<Rec>(old_s, keep_reg)`), registering the needed helper in
 /// `needed_rec_drop_helpers`.
+///
+/// When `null_guard_cold` is `true` (bounded `StoreLocal` overwrite drops), wraps the drop call
+/// behind an inline `icmp.ne.i1` + `br.cold` null check to avoid calling into drop helpers on
+/// uninitialized/moved-out slots. Function exit epilogues MUST pass `null_guard_cold = false`
+/// (every drop callee is already NULL-safe) to prevent `O(exit_sites * managed_locals)` CFG
+/// explosion and Kova 16-bit `OP_JMP` block-ID overflow (`> 65535` blocks).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_drop_managed_slot(
     body_out: &mut String,
@@ -1535,6 +1541,7 @@ pub(crate) fn emit_drop_managed_slot(
     used_bcast: &mut bool,
     split_counter: &mut usize,
     bb_id: u32,
+    null_guard_cold: bool,
     extern_decls: &mut BTreeMap<String, String>,
     needed_rec_drop_helpers: &mut BTreeSet<String>,
     record_drop_graph: &RecordDropGraph,
@@ -1547,22 +1554,27 @@ pub(crate) fn emit_drop_managed_slot(
     let _ = (used_bcast, keep_reg);
     match kind {
         MirOwnKind::CowContainer => {
-            let sid = *split_counter;
-            *split_counter += 1;
-            let drop_lbl = format!("sdrop_{}_{}", bb_id, sid);
-            let done_lbl = format!("sdrop_done_{}_{}", bb_id, sid);
-            let old_i = next_tmp("oldi");
-            let old_z = next_tmp("oldz");
-            let old_nz = next_tmp("oldnz");
-            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", old_i, sreg);
-            let _ = writeln!(body_out, "    {} = const.i64 0", old_z);
-            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", old_nz, old_i, old_z);
-            let _ = writeln!(
-                body_out,
-                "    br.cold {}, {}(), {}()",
-                old_nz, drop_lbl, done_lbl
-            );
-            let _ = writeln!(body_out, "{}():", drop_lbl);
+            let done_lbl = if null_guard_cold {
+                let sid = *split_counter;
+                *split_counter += 1;
+                let drop_lbl = format!("sdrop_{}_{}", bb_id, sid);
+                let done_lbl = format!("sdrop_done_{}_{}", bb_id, sid);
+                let old_i = next_tmp("oldi");
+                let old_z = next_tmp("oldz");
+                let old_nz = next_tmp("oldnz");
+                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", old_i, sreg);
+                let _ = writeln!(body_out, "    {} = const.i64 0", old_z);
+                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", old_nz, old_i, old_z);
+                let _ = writeln!(
+                    body_out,
+                    "    br.cold {}, {}(), {}()",
+                    old_nz, drop_lbl, done_lbl
+                );
+                let _ = writeln!(body_out, "{}():", drop_lbl);
+                Some(done_lbl)
+            } else {
+                None
+            };
             let old_s = next_tmp("olds");
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", old_s, sreg);
             if let Some(elem_key) = record_drop_graph.list_elem_rec_key(slot_ty_name, flat_pod_enabled) {
@@ -1580,8 +1592,10 @@ pub(crate) fn emit_drop_managed_slot(
                 );
                 let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec({})", old_s);
             }
-            let _ = writeln!(body_out, "    jmp {}()", done_lbl);
-            let _ = writeln!(body_out, "{}():", done_lbl);
+            if let Some(done_lbl) = done_lbl {
+                let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+                let _ = writeln!(body_out, "{}():", done_lbl);
+            }
         }
         MirOwnKind::OwnedRecord(rec_name) => {
             let helper_name = if let Some(desc) = record_drop_graph.descriptors.get(rec_name) {
@@ -1592,27 +1606,34 @@ pub(crate) fn emit_drop_managed_slot(
                 return;
             };
             needed_rec_drop_helpers.insert(rec_name.clone());
-            let sid = *split_counter;
-            *split_counter += 1;
-            let drop_lbl = format!("sdrop_{}_{}", bb_id, sid);
-            let done_lbl = format!("sdrop_done_{}_{}", bb_id, sid);
-            let old_i = next_tmp("oldi");
-            let old_z = next_tmp("oldz");
-            let old_nz = next_tmp("oldnz");
-            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", old_i, sreg);
-            let _ = writeln!(body_out, "    {} = const.i64 0", old_z);
-            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", old_nz, old_i, old_z);
-            let _ = writeln!(
-                body_out,
-                "    br.cold {}, {}(), {}()",
-                old_nz, drop_lbl, done_lbl
-            );
-            let _ = writeln!(body_out, "{}():", drop_lbl);
+            let done_lbl = if null_guard_cold {
+                let sid = *split_counter;
+                *split_counter += 1;
+                let drop_lbl = format!("sdrop_{}_{}", bb_id, sid);
+                let done_lbl = format!("sdrop_done_{}_{}", bb_id, sid);
+                let old_i = next_tmp("oldi");
+                let old_z = next_tmp("oldz");
+                let old_nz = next_tmp("oldnz");
+                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", old_i, sreg);
+                let _ = writeln!(body_out, "    {} = const.i64 0", old_z);
+                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", old_nz, old_i, old_z);
+                let _ = writeln!(
+                    body_out,
+                    "    br.cold {}, {}(), {}()",
+                    old_nz, drop_lbl, done_lbl
+                );
+                let _ = writeln!(body_out, "{}():", drop_lbl);
+                Some(done_lbl)
+            } else {
+                None
+            };
             let old_s = next_tmp("oldr");
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", old_s, sreg);
             let _ = writeln!(body_out, "    call.void @{}({})", helper_name, old_s);
-            let _ = writeln!(body_out, "    jmp {}()", done_lbl);
-            let _ = writeln!(body_out, "{}():", done_lbl);
+            if let Some(done_lbl) = done_lbl {
+                let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+                let _ = writeln!(body_out, "{}():", done_lbl);
+            }
         }
     }
 }

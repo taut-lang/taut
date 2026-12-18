@@ -1688,6 +1688,7 @@ pub(crate) fn emit_chain_terminator(
                                 ub,
                                 sc,
                                 tail_blk.id.0,
+                                false,
                                 ext,
                                 needed_drops,
                                 record_drop_graph,
