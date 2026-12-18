@@ -333,4 +333,74 @@ pub fn run_test() Int {
             );
         }
     }
+
+    #[test]
+    fn def227_unannotated_generic_channel_alias_and_fail_closed_mono() {
+        // 1. Exact DEF-227 shape: unannotated `let ch1 = Channel[Text].bounded(64); let c1_rx = ch1;`
+        //    must preserve `Channel[Text]` through lowering (even without VerifiedHir) and
+        //    monomorphize `c1_rx.recv()` to `__m__Channel__recv__mono__Text`, NEVER `__mono__Int`.
+        let src = r#"
+impl[T] Channel[T] {
+    pub fn recv(self) Option[T] {
+        chan_recv(self)
+    }
+}
+
+pub fn run_test() Int {
+    let ch1 = Channel[Text].bounded(64)
+    let c1_rx = ch1
+    match c1_rx.recv() {
+        Some(s) => len(s)
+        None => 0
+    }
+}
+"#;
+        let mut prog = taut_syntax::parse(src).expect("parse def227");
+        taut_syntax::assign_node_ids(&mut prog);
+        let prep = lower_interfaces::prepare_program_for_codegen(&prog)
+            .expect("lowering def227 repro must succeed");
+        let fn_names: Vec<&str> = prep
+            .program
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                taut_syntax::Item::Fn(f) => Some(f.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            fn_names.contains(&"__m__Channel__recv__mono__Text"),
+            "expected `__m__Channel__recv__mono__Text`, got: {:?}",
+            fn_names
+        );
+        assert!(
+            !fn_names.contains(&"__m__Channel__recv__mono__Int"),
+            "DEF-227 regression: generic arg silently defaulted to Int: {:?}",
+            fn_names
+        );
+
+        // 2. Fail-closed guard: calling a generic function whose return type parameter `T`
+        //    cannot be inferred from any argument or VerifiedHir MUST fail closed with an error
+        //    rather than silently monomorphizing to `__mono__Int`.
+        let bad_src = r#"
+pub fn phantom_make[T]() Option[T] {
+    None
+}
+
+pub fn run_bad() Int {
+    match phantom_make() {
+        Some(_) => 1
+        None => 0
+    }
+}
+"#;
+        let mut bad_prog = taut_syntax::parse(bad_src).expect("parse bad_src");
+        taut_syntax::assign_node_ids(&mut bad_prog);
+        let err = lower_interfaces::prepare_program_for_codegen(&bad_prog)
+            .expect_err("unresolved generic return type parameter must fail closed");
+        assert!(
+            err.contains("DEF-227 fail-closed"),
+            "expected DEF-227 fail-closed diagnostic, got: {err}"
+        );
+    }
 }

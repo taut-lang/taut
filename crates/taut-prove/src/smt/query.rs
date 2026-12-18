@@ -1847,6 +1847,11 @@ impl SmtQuery {
                 if fast_out == SmtOutcome::Proved {
                     return SmtOutcome::Proved;
                 }
+                if taut_lean_smt::is_stage1_weakened_sat_outcome(&fast_out)
+                    && !coi.lossy_connected
+                {
+                    return fast_out;
+                }
                 // For optimization-only speculative queries (e.g. bounds-check elision),
                 // if the complete transitive COI already hit Unknown or Counterexample
                 // without dropping/abstracting any symbol-connected FP premise, adding
@@ -1935,13 +1940,17 @@ impl SmtQuery {
         }
 
         let shrink = fetch_model;
-        let initial_outcome = taut_lean_smt::solve_smt_script(
+        let initial_outcome = taut_lean_smt::solve_smt_script_with_opts(
             &script,
             &self.vars,
             fetch_model,
             shrink,
             self.speculative,
+            self.skip_z3_on_weakened_sat,
         );
+        if taut_lean_smt::is_stage1_weakened_sat_outcome(&initial_outcome) {
+            return initial_outcome;
+        }
         if matches!(initial_outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))

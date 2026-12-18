@@ -756,6 +756,12 @@ pub struct SmtQuery {
     /// Set to `true` whenever any premise in `add_premise_expr` failed to encode and was dropped.
     /// Guarantees the concrete counterexample probe NEVER fires on incomplete premise sets.
     pub dropped_premise: bool,
+    /// Internal Stage-1 `auto_opaque` hint: when `true` (ONLY set on Stage-1 contract-summary
+    /// queries whose Stage-2 exact body unfolding is strictly stronger and guaranteed to run
+    /// next), a `Sat` result from `taut-lean` on a weakened ground-instantiated/abstracted script
+    /// skips the redundant Stage-1 Z3 call in `Auto` mode and lets `auto_opaque` advance directly
+    /// to exact Stage-2 verification (NEVER used in `Both`/`Z3`, NEVER returns `Counterexample`).
+    pub(super) skip_z3_on_weakened_sat: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -872,6 +878,7 @@ impl SmtQuery {
             allow_concrete_probe: true,
             need_model: true,
             dropped_premise: false,
+            skip_z3_on_weakened_sat: false,
         }
     }
 
@@ -1005,6 +1012,7 @@ mod real_abs;
 mod shrink;
 mod slice;
 pub mod spacer_chc;
+mod taut_lean_ground;
 mod taut_lean_smt;
 mod vacuity;
 mod z3_driver;

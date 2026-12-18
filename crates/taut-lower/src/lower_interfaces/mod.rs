@@ -262,6 +262,8 @@ struct LowerCtx {
     in_wrapping: bool,
     in_async_fn: bool,
     in_gpu_kernel: bool,
+    /// Fail-closed lowering diagnostics (e.g. DEF-227 unresolved generic type parameters).
+    lowering_errors: Vec<String>,
 }
 
 
@@ -446,6 +448,7 @@ where
         in_wrapping: false,
         in_async_fn: false,
         in_gpu_kernel: false,
+        lowering_errors: Vec::new(),
     };
 
     // Pre-pass: collect type aliases & non-ghost top-level fn counts so overload sig keys see all aliases
@@ -1322,6 +1325,10 @@ where
     // so JIT, LLVM AOT, and Wasm get zero-alloc scalar ops, compact 1B/2B/4B/8B flat POD lists,
     // and direct `switch i64` jump tables.
     taut_syntax::layout::lower_repr_int_enum_items(&mut final_items);
+
+    if !ctx.lowering_errors.is_empty() {
+        return Err(ctx.lowering_errors.join("\n"));
+    }
 
     Ok(PreparedProgram {
         program: Program {

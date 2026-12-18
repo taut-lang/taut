@@ -164,6 +164,7 @@ impl LowerCtx {
                                 .unwrap_or_else(|| fname.clone());
                             if self.generic_templates.contains_key(&resolved_gen_fn) {
                                 return self.lower_resolved_method_call(
+                                    expr_id,
                                     resolved_gen_fn,
                                     type_args,
                                     None,
@@ -181,6 +182,7 @@ impl LowerCtx {
                                     expr_id, fname, "new", false, type_args, args, var_types,
                                 ) {
                                     return self.lower_resolved_method_call(
+                                        expr_id,
                                         mname,
                                         type_args,
                                         None,
@@ -203,6 +205,7 @@ impl LowerCtx {
                                         expr_id, tname, field, false, type_args, args, var_types,
                                     ) {
                                         return self.lower_resolved_method_call(
+                                            expr_id,
                                             mname,
                                             type_args,
                                             None,
@@ -217,7 +220,7 @@ impl LowerCtx {
                                         );
                                     }
                                     if let Some(bi) = self.lower_builtin_assoc_method(
-                                        tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                        expr_id, tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
                                     ) {
                                         return bi;
                                     }
@@ -229,8 +232,25 @@ impl LowerCtx {
                                 }
                             }
                             // 1b. Receiver generic method `ctx.json_body[T](args)`
+                            let hir_recv_ty = expr_id
+                                .is_valid()
+                                .then(|| self.hir.method_calls.get(&expr_id))
+                                .flatten()
+                                .filter(|mc| mc.method_name == *field && mc.has_self)
+                                .map(|mc| self.instantiate_hir_ty(&mc.receiver_ty))
+                                .filter(|t| self.ty_is_hir_usable(t) && !self.ty_is_incomplete(t));
+                            let pre_recv_ty = self.infer_pre_lower_ty(target, None, var_types);
                             let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
-                            let recv_ty = self.infer_expr_ty(target, var_types);
+                            let post_recv_ty = self.infer_expr_ty(&lowered_target, var_types);
+                            let recv_ty = if let Some(pre) = pre_recv_ty.as_ref()
+                                && self.distinct_type_name(pre).is_some()
+                            {
+                                pre.clone()
+                            } else if let Some(ht) = hir_recv_ty {
+                                ht
+                            } else {
+                                self.choose_more_specific_ty(pre_recv_ty, post_recv_ty)
+                            };
                             let recv_base = self.resolve_alias(&recv_ty);
                             if let TypeExpr::Named { name, args: rargs, .. } = &recv_base {
                                 let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
@@ -244,6 +264,7 @@ impl LowerCtx {
                                     var_types,
                                 ) {
                                     return self.lower_resolved_method_call(
+                                        expr_id,
                                         mname,
                                         rargs,
                                         Some(&recv_base),
@@ -337,8 +358,12 @@ impl LowerCtx {
                              id: Default::default() };
                         }
                         if fname == "mutex_new" && args.len() == 1 {
+                            let pre_vty = self.infer_pre_lower_ty(&args[0].value, None, var_types);
                             let lv = self.lower_expr(&args[0].value, var_types, ret_ty, None);
-                            let vty = self.infer_expr_ty(&lv, var_types);
+                            let vty = self.choose_more_specific_ty(
+                                pre_vty,
+                                self.infer_expr_ty(&lv, var_types),
+                            );
                             let is_rc = if self.type_is_rc(&vty) { 1 } else { 0 };
                             return Expr {
                                 kind: ExprKind::Call {
@@ -358,7 +383,14 @@ impl LowerCtx {
                              id: Default::default() };
                         }
                         if fname == "chan_new" && args.is_empty() {
-                            let is_rc = match expected_ty.map(|t| self.resolve_alias(t)) {
+                            let hir_chan = expr_id
+                                .is_valid()
+                                .then(|| self.hir.expr_type(expr_id).map(|t| self.instantiate_hir_ty(t)))
+                                .flatten();
+                            let chan_ty = expected_ty
+                                .map(|t| self.resolve_alias(t))
+                                .or_else(|| hir_chan.map(|t| self.resolve_alias(&t)));
+                            let is_rc = match chan_ty {
                                 Some(TypeExpr::Named { name, args: ca, .. })
                                     if name == "Channel" && !ca.is_empty() =>
                                 {
@@ -381,7 +413,14 @@ impl LowerCtx {
                              id: Default::default() };
                         }
                         if fname == "chan_bounded" && args.len() == 1 {
-                            let is_rc = match expected_ty.map(|t| self.resolve_alias(t)) {
+                            let hir_chan = expr_id
+                                .is_valid()
+                                .then(|| self.hir.expr_type(expr_id).map(|t| self.instantiate_hir_ty(t)))
+                                .flatten();
+                            let chan_ty = expected_ty
+                                .map(|t| self.resolve_alias(t))
+                                .or_else(|| hir_chan.map(|t| self.resolve_alias(&t)));
+                            let is_rc = match chan_ty {
                                 Some(TypeExpr::Named { name, args: ca, .. })
                                     if name == "Channel" && !ca.is_empty() =>
                                 {
@@ -567,6 +606,7 @@ impl LowerCtx {
                         // 2b. Generic function call `apply(x, |v| v + 1)`
                         if self.generic_templates.contains_key(target_fn_name) {
                             return self.lower_resolved_method_call(
+                                expr_id,
                                 target_fn_name.to_string(),
                                 &[],
                                 None,
@@ -592,6 +632,7 @@ impl LowerCtx {
                                 expr_id, fname, "new", false, &[], args, var_types,
                             ) {
                                 return self.lower_resolved_method_call(
+                                    expr_id,
                                     mname,
                                     &[],
                                     None,
@@ -758,6 +799,7 @@ impl LowerCtx {
                                         expr_id, tname, field, false, type_args, args, var_types,
                                     ) {
                                         return self.lower_resolved_method_call(
+                                            expr_id,
                                             mname,
                                             type_args,
                                             None,
@@ -772,7 +814,7 @@ impl LowerCtx {
                                         );
                                     }
                                     if let Some(bi) = self.lower_builtin_assoc_method(
-                                        tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                        expr_id, tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
                                     ) {
                                         return bi;
                                     }
@@ -839,6 +881,7 @@ impl LowerCtx {
                                     expr_id, ename, field, false, &[], args, var_types,
                                 ) {
                                     return self.lower_resolved_method_call(
+                                        expr_id,
                                         mname,
                                         &[],
                                         None,
@@ -853,7 +896,7 @@ impl LowerCtx {
                                     );
                                 }
                                 if let Some(bi) = self.lower_builtin_assoc_method(
-                                    ename, field, &[], args, var_types, ret_ty, expected_ty, callee.span, sp,
+                                    expr_id, ename, field, &[], args, var_types, ret_ty, expected_ty, callee.span, sp,
                                 ) {
                                     return bi;
                                 }
@@ -888,17 +931,24 @@ impl LowerCtx {
                         {
                             return raw_cast;
                         }
-                        let pre_recv_ty = self.infer_expr_ty(target, var_types);
+                        let hir_recv_ty = expr_id
+                            .is_valid()
+                            .then(|| self.hir.method_calls.get(&expr_id))
+                            .flatten()
+                            .filter(|mc| mc.method_name == *field && mc.has_self)
+                            .map(|mc| self.instantiate_hir_ty(&mc.receiver_ty))
+                            .filter(|t| self.ty_is_hir_usable(t) && !self.ty_is_incomplete(t));
+                        let pre_recv_ty = self.infer_pre_lower_ty(target, None, var_types);
                         let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
                         let post_recv_ty = self.infer_expr_ty(&lowered_target, var_types);
-                        let recv_ty = if self.distinct_type_name(&pre_recv_ty).is_some()
-                            || (pre_recv_ty.display_name() != "Any"
-                                && (post_recv_ty.display_name() == "Any"
-                                    || self.distinct_type_name(&post_recv_ty).is_some()))
+                        let recv_ty = if let Some(pre) = pre_recv_ty.as_ref()
+                            && self.distinct_type_name(pre).is_some()
                         {
-                            pre_recv_ty
+                            pre.clone()
+                        } else if let Some(ht) = hir_recv_ty {
+                            ht
                         } else {
-                            post_recv_ty
+                            self.choose_more_specific_ty(pre_recv_ty, post_recv_ty)
                         };
                         let recv_base = self.resolve_alias(&recv_ty);
 
@@ -1098,6 +1148,7 @@ impl LowerCtx {
                                 }
                                 if let Some(mname) = resolved_target {
                                     return self.lower_resolved_method_call(
+                                        expr_id,
                                         mname,
                                         rargs,
                                         Some(&recv_base),

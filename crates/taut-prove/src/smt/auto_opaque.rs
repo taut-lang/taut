@@ -722,18 +722,33 @@ impl SmtQuery {
         }
 
         // Stage 1: Contract-summary-only discharge (0 body unfolding).
+        let stage2_plan = if !direct_unfoldable.is_empty() {
+            self.stage2_auto_opaque_plan()
+        } else {
+            None
+        };
+        let stage2_is_exact = stage2_plan
+            .as_ref()
+            .is_some_and(|(_, rem)| rem.is_empty());
+
         let mut summary_q = self.clone();
         summary_q.auto_opaque_fns = summary_opaque.clone();
         summary_q.allow_concrete_probe = false;
         summary_q.need_model = false;
         summary_q.rlimit = self.rlimit.min(SUMMARY_STAGE_RLIMIT);
+        // Only bypass Stage-1 Z3 on weakened `Sat` when exact Stage-2 unfolding is guaranteed
+        // next AND the caller did not set an explicit micro-rlimit (e.g. `rlimit = 1` timeout tests).
+        summary_q.skip_z3_on_weakened_sat = stage2_is_exact && self.rlimit >= 10_000;
         let s1 = summary_q.solve_direct();
         if s1 == SmtOutcome::Proved {
             AUTO_SUMMARY_PROVED.fetch_add(1, Ordering::Relaxed);
             return SmtOutcome::Proved;
         }
-        // DEF-196: Never pay Stage-2 body unfolding after a speculative solver timeout/Unknown.
-        if self.speculative && matches!(s1, SmtOutcome::Unknown(_)) {
+        let s1_weakened_sat = taut_lean_smt::is_stage1_weakened_sat_outcome(&s1);
+        // DEF-196: Never pay Stage-2 body unfolding after a speculative solver timeout/Unknown
+        // (except when `taut-lean` cleanly returned `Sat` on a weakened Stage-1 summary whose
+        // exact Stage-2 body is small/acyclic and strictly stronger).
+        if self.speculative && matches!(s1, SmtOutcome::Unknown(_)) && !s1_weakened_sat {
             return s1;
         }
 
@@ -741,9 +756,8 @@ impl SmtQuery {
         // If `f` and `g` are both in `direct_unfoldable` and `f` calls `g`, keep `g` in
         // `remaining_opaque` so no path unfolds more than 1 level in Stage 2.
         if !direct_unfoldable.is_empty() {
-            let (_, remaining_opaque) = self
-                .stage2_auto_opaque_plan()
-                .unwrap_or_else(|| (BTreeSet::new(), BTreeSet::new()));
+            let (_, remaining_opaque) =
+                stage2_plan.unwrap_or_else(|| (BTreeSet::new(), BTreeSet::new()));
 
             if remaining_opaque.is_empty() {
                 let s2 = self.solve_direct();

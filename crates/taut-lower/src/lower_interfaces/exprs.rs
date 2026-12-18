@@ -381,8 +381,9 @@ impl LowerCtx {
                     .copied()
                     .or(f.default.as_ref())
                 {
+                    let pre_aty = self.infer_pre_lower_ty(fval, Some(&f.ty), var_types);
                     let mut lv = self.lower_expr(fval, var_types, ret_ty, Some(&f.ty));
-                    let aty = self.infer_expr_ty(&lv, var_types);
+                    let aty = self.choose_more_specific_ty(pre_aty, self.infer_expr_ty(&lv, var_types));
                     lv = self.maybe_box_dyn(lv, &f.ty, &aty);
                     new_fields.push((f.name.clone(), lv));
                 }
@@ -1554,9 +1555,15 @@ impl LowerCtx {
                                     u.fields.iter().find(|f| f.name == *k).map(|fd| fd.ty.clone())
                                 })
                             });
+                        let pre_aty = f_expected
+                            .as_ref()
+                            .and_then(|fty| self.infer_pre_lower_ty(v, Some(fty), var_types));
                         let mut lv = self.lower_expr(v, var_types, ret_ty, f_expected.as_ref());
                         if let Some(fty) = &f_expected {
-                            let aty = self.infer_expr_ty(&lv, var_types);
+                            let aty = self.choose_more_specific_ty(
+                                pre_aty,
+                                self.infer_expr_ty(&lv, var_types),
+                            );
                             lv = self.maybe_box_dyn(lv, fty, &aty);
                         }
                         (k.clone(), lv)
@@ -1611,8 +1618,9 @@ impl LowerCtx {
         expr_id: NodeId,
     ) -> Expr {
         let kind = {
+                let pre_st = self.infer_pre_lower_ty(scrutinee, None, var_types);
                 let ls = self.lower_expr(scrutinee, var_types, ret_ty, None);
-                let st = self.infer_expr_ty(&ls, var_types);
+                let st = self.choose_more_specific_ty(pre_st, self.infer_expr_ty(&ls, var_types));
                 let mut sibling_arm_ty: Option<TypeExpr> = None;
                 if expected_ty.is_none() {
                     for arm in arms {

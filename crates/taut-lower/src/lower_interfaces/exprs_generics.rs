@@ -385,6 +385,27 @@ impl LowerCtx {
                         *t = self.rewrite_generic_record_ty(t);
                     }
                 }
+                Stmt::LetTuple { names, ty, value, .. } => {
+                    self.rewrite_expr_generic_records(value, var_types, ty.as_ref());
+                    let eff = ty
+                        .clone()
+                        .unwrap_or_else(|| self.infer_expr_ty(value, var_types));
+                    if let TypeExpr::Tuple(elems, _) = self.resolve_alias(&eff) {
+                        for (idx, n) in names.iter().enumerate() {
+                            if n != "_"
+                                && let Some(et) = elems.get(idx)
+                            {
+                                var_types.insert(n.clone(), et.clone());
+                            }
+                        }
+                    }
+                    if let Some(t) = ty {
+                        *t = self.rewrite_generic_record_ty(t);
+                    }
+                }
+                Stmt::Break { value: Some(v), .. } => {
+                    self.rewrite_expr_generic_records(v, var_types, None);
+                }
                 Stmt::Assign { target, value, .. } => {
                     self.rewrite_expr_generic_records(target, var_types, None);
                     let tty = self.infer_expr_ty(target, var_types);
@@ -426,6 +447,28 @@ impl LowerCtx {
             ExprKind::RecordLit { name, fields, .. } => {
                 if let Some(tmpl) = self.generic_records.get(name.as_str()).cloned() {
                     let mut subst = BTreeMap::new();
+                    if let Some(hir_ty) = self
+                        .hir
+                        .expr_type(expr.id)
+                        .map(|t| self.instantiate_hir_ty(t))
+                    {
+                        let resolved_hir = self.resolve_alias(&hir_ty);
+                        if let TypeExpr::Named { name: hn, args: ha, .. } = &resolved_hir
+                            && hn == name
+                        {
+                            let (hb, _) = resolve_type_args(
+                                &tmpl.type_params,
+                                &tmpl.type_param_defaults,
+                                None,
+                                ha,
+                            );
+                            for (k, v) in hb {
+                                if !self.ty_is_incomplete(&v) {
+                                    subst.insert(k, v);
+                                }
+                            }
+                        }
+                    }
                     if let Some(exp) = expected_ty {
                         let resolved_exp = self.resolve_alias(exp);
                         if let TypeExpr::Named { name: en, args: ea, .. } = &resolved_exp {
@@ -438,7 +481,7 @@ impl LowerCtx {
                                 );
                                 for (k, v) in eb {
                                     if v.display_name() != "Any" {
-                                        subst.insert(k, v);
+                                        subst.entry(k).or_insert(v);
                                     }
                                 }
                             }
@@ -454,11 +497,25 @@ impl LowerCtx {
                         .type_params
                         .iter()
                         .map(|tp| {
-                            subst
+                            if let Some(t) = subst
                                 .get(tp)
                                 .cloned()
                                 .or_else(|| tmpl.type_param_defaults.get(tp).cloned())
-                                .unwrap_or_else(|| named_ty("Int"))
+                            {
+                                t
+                            } else {
+                                if !self.hir.is_empty()
+                                    && tmpl.fields.iter().any(|fd| {
+                                        Self::type_contains_tparam(&fd.ty, &BTreeSet::from([tp.as_str()]))
+                                    })
+                                {
+                                    self.lowering_errors.push(format!(
+                                        "internal compiler error (DEF-227 fail-closed): cannot monomorphize generic record `{}` — type parameter `{}` is unresolved",
+                                        name, tp
+                                    ));
+                                }
+                                named_ty("Int")
+                            }
                         })
                         .collect();
                     for (fname, fval) in fields.iter_mut() {
@@ -586,13 +643,29 @@ impl LowerCtx {
                     if let Some(tmpl) = self.generic_enums.get(&ename).cloned() {
                         let vdecl = tmpl.variants.iter().find(|v| v.name == vname).cloned();
                         let mut subst = BTreeMap::new();
+                        if let Some(hir_ty) = self
+                            .hir
+                            .expr_type(expr.id)
+                            .map(|t| self.instantiate_hir_ty(t))
+                        {
+                            let hb = self.resolve_alias(&hir_ty);
+                            if let TypeExpr::Named { name: hn, args: ha, .. } = &hb
+                                && hn == &ename
+                            {
+                                for (tp, ta) in tmpl.type_params.iter().zip(ha.iter()) {
+                                    if !self.ty_is_incomplete(ta) {
+                                        subst.insert(tp.clone(), ta.clone());
+                                    }
+                                }
+                            }
+                        }
                         if let Some(exp) = expected_ty {
                             let eb = self.resolve_alias(exp);
                             if let TypeExpr::Named { name: en, args: ea, .. } = &eb {
                                 if en == &ename {
                                     for (tp, ta) in tmpl.type_params.iter().zip(ea.iter()) {
                                         if ta.display_name() != "Any" {
-                                            subst.insert(tp.clone(), ta.clone());
+                                            subst.entry(tp.clone()).or_insert_with(|| ta.clone());
                                         }
                                     }
                                 }
@@ -607,7 +680,13 @@ impl LowerCtx {
                         let concrete_args: Vec<TypeExpr> = tmpl
                             .type_params
                             .iter()
-                            .map(|tp| subst.get(tp).cloned().unwrap_or_else(|| named_ty("Int")))
+                            .map(|tp| {
+                                subst
+                                    .get(tp)
+                                    .cloned()
+                                    .or_else(|| tmpl.type_param_defaults.get(tp).cloned())
+                                    .unwrap_or_else(|| named_ty("Int"))
+                            })
                             .collect();
                         let mono_ename = self.ensure_enum_monomorphized(&ename, &concrete_args);
                         if let Some(vd) = &vdecl {
@@ -638,9 +717,25 @@ impl LowerCtx {
                     self.rewrite_expr_generic_records(&mut a.value, var_types, pexp);
                 }
             }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
+            ExprKind::Tuple(es) => {
+                let exp_elems = expected_ty.and_then(|t| match self.resolve_alias(t) {
+                    TypeExpr::Tuple(ts, _) => Some(ts),
+                    _ => None,
+                });
+                for (i, e) in es.iter_mut().enumerate() {
+                    let e_exp = exp_elems.as_ref().and_then(|ts| ts.get(i));
+                    self.rewrite_expr_generic_records(e, var_types, e_exp);
+                }
+            }
+            ExprKind::List(es) => {
+                let exp_elem = expected_ty.and_then(|t| match self.resolve_alias(t) {
+                    TypeExpr::Named { name, args, .. } if name == "List" && !args.is_empty() => {
+                        Some(args[0].clone())
+                    }
+                    _ => None,
+                });
                 for e in es {
-                    self.rewrite_expr_generic_records(e, var_types, None);
+                    self.rewrite_expr_generic_records(e, var_types, exp_elem.as_ref());
                 }
             }
             ExprKind::If {
