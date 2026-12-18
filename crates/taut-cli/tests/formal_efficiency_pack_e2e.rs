@@ -41,7 +41,7 @@ fn bundled_std_meta_prewarm_hits_on_empty_user_cache_and_matches_cold() {
 
     // Minimal self-contained `std/` copy (`std/core`, `std/time`) so prewarm completes in <1s.
     let std_copy = tmp.join("std");
-    for sub in ["verify", "mem", "core", "random"] {
+    for sub in ["prelude", "verify", "mem", "core", "random"] {
         copy_dir_recursive(&repo_root.join("std").join(sub), &std_copy.join(sub));
     }
     let std_meta_dir = tmp.join("std_meta");
@@ -164,7 +164,7 @@ fn bundled_std_meta_fails_closed_on_tampered_meta_and_modified_std_source() {
     fs::create_dir_all(&tmp).unwrap();
 
     let std_copy = tmp.join("std");
-    for sub in ["verify", "mem", "core", "random"] {
+    for sub in ["prelude", "verify", "mem", "core", "random"] {
         copy_dir_recursive(&repo_root.join("std").join(sub), &std_copy.join(sub));
     }
     let std_meta_dir = tmp.join("std_meta");
@@ -267,7 +267,7 @@ fn bundled_std_meta_fails_closed_on_mismatched_or_missing_target_manifest() {
     fs::create_dir_all(&tmp).unwrap();
 
     let std_copy = tmp.join("std");
-    for sub in ["verify", "mem", "core", "random"] {
+    for sub in ["prelude", "verify", "mem", "core", "random"] {
         copy_dir_recursive(&repo_root.join("std").join(sub), &std_copy.join(sub));
     }
     let std_meta_dir = tmp.join("std_meta");
