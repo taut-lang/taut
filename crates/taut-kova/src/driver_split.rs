@@ -839,7 +839,7 @@ pub(crate) fn resolve_kova_split_workers_with_override(
     resolve_kova_split_workers_for_mode(mode, num_jobs, env_override, available_cpus)
 }
 
-fn resolve_kova_split_workers(mode: KovaSplitExecMode, num_jobs: usize) -> usize {
+pub(crate) fn resolve_kova_split_workers(mode: KovaSplitExecMode, num_jobs: usize) -> usize {
     let env_override = env::var("TAUT_KOVA_JOBS")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())

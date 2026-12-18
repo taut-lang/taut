@@ -423,7 +423,7 @@ jobs:
           python3 scripts/audit_rt_core_bootstrap.py
           python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
-      - name: Run live taut-lean proof verification & dual-oracle SMT soundness gate (M5.3d)
+      - name: Run live taut-lean proof verification & dual-oracle SMT soundness gate (M5.3d/M5.3e)
         shell: bash
         run: |
           set -euo pipefail
@@ -431,6 +431,24 @@ jobs:
           ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_loop" --solver taut-lean
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean_ci_dma" examples/embedded/esp32_linear_dma.taut
           ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_dma" --solver taut-lean
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean_ci_percent" examples/refinements/percent.taut
+          ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_percent" --solver taut-lean
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean_ci_date" examples/refinements/date_and_odd.taut
+          ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_date" --solver taut-lean
+          cp -r "$RUNNER_TEMP/taut_lean_ci_date" "$RUNNER_TEMP/taut_lean_ci_date_tampered"
+          python3 -c '
+          import pathlib
+          p = pathlib.Path(r"'"$RUNNER_TEMP"'/taut_lean_ci_date_tampered/TautSpec.lean")
+          src = p.read_text()
+          lines = [l for l in src.splitlines(True) if not l.startswith("  repeat")]
+          out = "".join(lines).replace("  dsimp only [days_in_month] at *", "  trivial")
+          assert out != src, "expected tamper script to modify TautSpec.lean"
+          p.write_text(out)
+          '
+          if ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_date_tampered" --solver taut-lean; then
+            echo "ERROR: taut-lean accepted tampered proof!" >&2
+            exit 1
+          fi
           TAUT_SMT_ENGINE=both TAUT_NO_CACHE=1 TAUT_SMT_STATS=1 ./target/release/taut check std/math std/encoding/json
 
   stdlib-and-bootstrap-linux:

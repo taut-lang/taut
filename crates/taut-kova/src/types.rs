@@ -86,6 +86,7 @@ pub struct KirModuleOutput {
     pub entry_returns_float: bool,
     pub has_rodata: bool,
     pub uses_taut_rt: bool,
+    pub uses_concurrency: bool,
     pub emitted_fns: Vec<String>,
     pub extern_fns: Vec<String>,
     pub nsw_ops: usize,

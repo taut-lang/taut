@@ -1902,6 +1902,7 @@ pub(crate) fn finish_monolithic_kir_from_prepared(
         entry_returns_float: prep.entry_returns_float,
         has_rodata,
         uses_taut_rt: prep.uses_taut_rt,
+        uses_concurrency: prep.module_uses_concurrency,
         emitted_fns,
         extern_fns,
         nsw_ops,

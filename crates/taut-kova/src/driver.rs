@@ -4,6 +4,7 @@
 pub use super::driver_bridge::{build_owned_test_harness_with_kova, build_test_harness_with_kova};
 pub(crate) use super::driver_bridge::{
     build_c_entry_stub, ensure_kova_taut_http_bridge_obj, ensure_kova_taut_rt_bridge_objs,
+    ensure_kova_taut_rt_bridge_objs_for_profile, select_kova_rt_profile,
 };
 pub(crate) use super::driver_split::{
     SplitCompileOutcome, compile_split_kir_units_to_objs,
@@ -758,6 +759,8 @@ pub fn compile_owned_mir_with_kova(
             opts.force_run_stats_main as u8,
             opts.output_kind as u8,
             opts.no_runtime as u8,
+            (env::var("TAUT_RT_FORCE_MT").as_deref() == Ok("1")) as u8,
+            (env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1")) as u8,
         ]);
         for p in &meta_c_sources {
             sh.update(p.to_string_lossy().as_bytes());
@@ -854,13 +857,24 @@ pub fn compile_owned_mir_with_kova(
                 entry_returns_bool,
                 entry_returns_float,
                 uses_taut_rt,
+                uses_concurrency,
                 uses_http,
                 uses_os,
                 has_non_kova_extern,
+                extern_fns,
                 kir_emit_ms,
                 kova_compile_ms,
                 fastbin_cache_path,
             } => {
+                let rt_profile = select_kova_rt_profile(
+                    wants_exec,
+                    has_c_sources,
+                    uses_http,
+                    uses_concurrency,
+                    opts.debug_info,
+                    &extern_fns,
+                );
+                drop(extern_fns);
                 incremental_ready = Some((
                     compiled_objs,
                     cache_hits,
@@ -877,6 +891,7 @@ pub fn compile_owned_mir_with_kova(
                     uses_http,
                     uses_os,
                     has_non_kova_extern,
+                    rt_profile,
                     kir_emit_ms,
                     kova_compile_ms,
                     fastbin_cache_path,
@@ -904,6 +919,7 @@ pub fn compile_owned_mir_with_kova(
         uses_http,
         uses_os,
         needs_rt_link,
+        rt_profile,
         kir_emit_ms,
         tv_ms,
         tv_proved,
@@ -927,6 +943,7 @@ pub fn compile_owned_mir_with_kova(
         uses_http,
         uses_os,
         has_non_kova_extern,
+        rt_profile,
         kir_emit_ms,
         kova_compile_ms,
         fastbin_cache_path,
@@ -957,6 +974,7 @@ pub fn compile_owned_mir_with_kova(
             uses_http,
             uses_os,
             needs_rt_link,
+            rt_profile,
             kir_emit_ms,
             0.0f64,
             0usize,
@@ -1038,6 +1056,17 @@ pub fn compile_owned_mir_with_kova(
         || kir.kir_text.contains("\nfn @__kova_freeze_")
         || kir.kir_text.contains("\nfn @__kova_cow_clone_");
     let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
+    let rt_profile = {
+        let ext_set: BTreeSet<String> = kir.extern_fns.iter().cloned().collect();
+        select_kova_rt_profile(
+            wants_exec,
+            has_c_sources,
+            uses_http,
+            kir.uses_concurrency,
+            opts.debug_info,
+            &ext_set,
+        )
+    };
     let needs_rt_link =
         wants_exec && (uses_taut_rt || has_c_sources || has_non_kova_extern || opts.debug_info);
     let direct_exe = wants_exec && !needs_rt_link;
@@ -1075,7 +1104,7 @@ pub fn compile_owned_mir_with_kova(
         } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v11-def149-perceus-live0-r12\0");
+            h.update(b"kova-fastbin-v12-m53e-rt-profile\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -1092,6 +1121,8 @@ pub fn compile_owned_mir_with_kova(
                 opts.output_kind as u8,
                 opts.no_runtime as u8,
                 can_split as u8,
+                (env::var("TAUT_RT_FORCE_MT").as_deref() == Ok("1")) as u8,
+                (env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1")) as u8,
             ]);
             h.update((inline_leaf_max_insts as u64).to_le_bytes());
             h.update(kir.kir_text.as_bytes());
@@ -1396,6 +1427,7 @@ pub fn compile_owned_mir_with_kova(
         uses_http,
         uses_os,
         needs_rt_link,
+        rt_profile,
         kir_emit_ms,
         tv_ms,
         tv_proved,
@@ -1418,7 +1450,8 @@ pub fn compile_owned_mir_with_kova(
     if !compiled_objs.is_empty() {
         let t_link = Instant::now();
         if needs_rt_link {
-            let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
+            let (rt_objs, use_pure_taut_pal) =
+                ensure_kova_taut_rt_bridge_objs_for_profile(rt_profile)?;
             let http_obj = if uses_http && !use_pure_taut_pal {
                 Some(ensure_kova_taut_http_bridge_obj()?)
             } else {
