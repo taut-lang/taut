@@ -598,6 +598,32 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+      - name: Incremental Style Lint PR Gate (`lint_style` S001–S048)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          CHANGED_FILES=$(git diff --name-only --diff-filter=AMCR "origin/${BASE_REF}" -- '*.taut' '.github/workflows/ci.yml' || true)
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No added/modified .taut files since origin/${BASE_REF}; skipping lint_style."
+            exit 0
+          fi
+          TAUT_KIT_SHA="5aa97b80ccbbc931171ee71cf3cf9244e173972d"
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && TAUT_STD_DIR="$GITHUB_WORKSPACE/std" TAUT_CACHE_DIR="$GITHUB_WORKSPACE/.taut-cache" "$GITHUB_WORKSPACE/target/release/taut" build tools/lint_style/main.taut --backend llvm --opt O2 -o "$LINT_BIN")
+          fi
+          "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings .
       - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
         run: |
           set -euo pipefail
