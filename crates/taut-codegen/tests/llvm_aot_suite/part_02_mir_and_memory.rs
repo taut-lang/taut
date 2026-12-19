@@ -222,8 +222,9 @@ pub fn main() Int {
     algo.sort_by(rev_xs, |x Int, y Int| y.cmp(x))
     assert rev_xs[0] == 299 && rev_xs[299] == 0
 
-    // Float sort with NaN values via IEEE-754 total_cmp (NaN orders cleanly at the end without corrupting partition)
-    var flts List[Float] = [3.5, 0.0 / 0.0, -2.0, 1.0, 0.0 / 0.0, 0.0]
+    // Float sort with explicit +qNaN values via IEEE-754 total_cmp (+qNaN orders cleanly at the end on all arches)
+    let pos_nan = Float.from_bits(9221120237041090560)
+    var flts List[Float] = [3.5, pos_nan, -2.0, 1.0, pos_nan, 0.0]
     var fi = 0
     while fi < 150 {
         flts = push(flts, (((fi * 37) % 19) - 9).as(Float))
