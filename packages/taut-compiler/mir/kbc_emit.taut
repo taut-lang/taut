@@ -131,10 +131,11 @@ impl KbcEmitter {
         }
         var fb = KbcFnBuf.new_defined(mf.name, ptys, rtys)
         let vcap = mir_inc(mf.next_val)
-        var m2k = List.filled(if vcap > 0 { vcap } else { 1 }, 0)
-        var m2k_ty = List.filled(if vcap > 0 { vcap } else { 1 }, K_TY_I64)
+        let m2k_len = if vcap > 0 { vcap } else { 1 }
+        var m2k = List.filled(m2k_len, 0)
+        var m2k_ty = List.filled(m2k_len, K_TY_I64)
         pi = 0
-        while pi < len(mf.params) {
+        while pi < len(mf.params) && pi < len(ptys) {
             let mv = mf.params[pi].val.raw()
             if mv >= 0 && mv < len(m2k) {
                 m2k[mv] = pi

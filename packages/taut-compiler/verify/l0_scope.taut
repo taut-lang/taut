@@ -354,6 +354,7 @@ impl L0Env {
     pub pure fn reset_local_binding(inout self, name Text) {
         self.set(name, Interval.top())
         self.clear_var_len_bounds(name)
+        self.invalidate_dotted_under(name)
         self.set_len(name, Interval.non_neg())
         var kept_sym List[SymLinBinding] = []
         var i = 0
@@ -414,23 +415,32 @@ impl L0Env {
             }
             wi = v_inc(wi)
         }
-        // 2. Commit updated intervals for non-shadowed outer bindings
+        // 2. Commit updated intervals for non-shadowed outer bindings (including dotted places)
         var bi = 0
         while bi < len(self.bindings) {
             let nm = self.bindings[bi].name
-            if !list_has_text(local_decls, nm) {
+            if !list_has_text(local_decls, key_root_ident(nm)) {
                 self.bindings[bi] = EnvBinding { name = nm, iv = child.get(nm) }
             }
             bi = v_inc(bi)
         }
-        // 3. Commit updated container lengths for non-shadowed outer entries
+        // 3. Commit updated container lengths for non-shadowed outer entries (including newly refined dotted lengths)
         var li = 0
         while li < len(self.len_map) {
             let nm = self.len_map[li].name
-            if !list_has_text(local_decls, nm) {
+            if !list_has_text(local_decls, key_root_ident(nm)) {
                 self.len_map[li] = EnvBinding { name = nm, iv = child.get_len(nm) }
             }
             li = v_inc(li)
+        }
+        var cli = 0
+        while cli < len(child.len_map) {
+            let cnm = child.len_map[cli].name
+            let croot = key_root_ident(cnm)
+            if cnm != croot && !list_has_text(local_decls, croot) && !list_has_text(outer_written, croot) {
+                self.set_len(cnm, child.len_map[cli].iv)
+            }
+            cli = v_inc(cli)
         }
         // 4. Rebuild symbolic length bounds (`lt_len` / `le_len`): preserve outer shadowed bounds,
         //    replace non-shadowed bounds with `child`'s updated bounds
@@ -438,8 +448,10 @@ impl L0Env {
         var k1 = 0
         while k1 < len(self.lt_len) {
             let b = self.lt_len[k1]
-            if list_has_text(local_decls, b.idx_var) || list_has_text(local_decls, b.arr_var) {
-                if !list_has_text(outer_written, b.idx_var) && !list_has_text(outer_written, b.arr_var) {
+            let ir = key_root_ident(b.idx_var)
+            let ar = key_root_ident(b.arr_var)
+            if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
+                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
                     next_lt.push(b)
                 }
             }
@@ -448,7 +460,8 @@ impl L0Env {
         var k2 = 0
         while k2 < len(child.lt_len) {
             let b = child.lt_len[k2]
-            if !list_has_text(local_decls, b.idx_var) && !list_has_text(local_decls, b.arr_var) {
+            if !list_has_text(local_decls, key_root_ident(b.idx_var))
+                && !list_has_text(local_decls, key_root_ident(b.arr_var)) {
                 next_lt.push(b)
             }
             k2 = v_inc(k2)
@@ -459,8 +472,10 @@ impl L0Env {
         var m1 = 0
         while m1 < len(self.le_len) {
             let b = self.le_len[m1]
-            if list_has_text(local_decls, b.idx_var) || list_has_text(local_decls, b.arr_var) {
-                if !list_has_text(outer_written, b.idx_var) && !list_has_text(outer_written, b.arr_var) {
+            let ir = key_root_ident(b.idx_var)
+            let ar = key_root_ident(b.arr_var)
+            if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
+                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
                     next_le.push(b)
                 }
             }
@@ -469,12 +484,37 @@ impl L0Env {
         var m2 = 0
         while m2 < len(child.le_len) {
             let b = child.le_len[m2]
-            if !list_has_text(local_decls, b.idx_var) && !list_has_text(local_decls, b.arr_var) {
+            if !list_has_text(local_decls, key_root_ident(b.idx_var))
+                && !list_has_text(local_decls, key_root_ident(b.arr_var)) {
                 next_le.push(b)
             }
             m2 = v_inc(m2)
         }
         self.le_len = next_le
+
+        var next_eq List[SymLenBound] = []
+        var e1 = 0
+        while e1 < len(self.eq_len) {
+            let b = self.eq_len[e1]
+            let ir = key_root_ident(b.idx_var)
+            let ar = key_root_ident(b.arr_var)
+            if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
+                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
+                    next_eq.push(b)
+                }
+            }
+            e1 = v_inc(e1)
+        }
+        var e2 = 0
+        while e2 < len(child.eq_len) {
+            let b = child.eq_len[e2]
+            if !list_has_text(local_decls, key_root_ident(b.idx_var))
+                && !list_has_text(local_decls, key_root_ident(b.arr_var)) {
+                next_eq.push(b)
+            }
+            e2 = v_inc(e2)
+        }
+        self.eq_len = next_eq
 
         // 5. Commit symbolic affine bindings for non-shadowed outer variables (never leaking locals!)
         var si = 0

@@ -663,7 +663,7 @@ impl AstLowerer {
 
     pure fn begin_coro_fn(inout self, fn_name Text) Result[Int, Text] {
         let fidx = self.module.find_func(fn_name)
-        if fidx < 0 {
+        if fidx < 0 || fidx >= len(self.module.funcs) {
             return Err("internal error: unregistered coroutine function `" ++ fn_name ++ "`")
         }
         self.cur_fn = self.module.funcs[fidx]
@@ -760,15 +760,24 @@ impl AstLowerer {
         ains.args = alloc_args
         self.emit_inst(ains)
         self.emit_term(MirTerm.ret(fptr))
-        self.module.funcs[fidx] = self.cur_fn
+        self.finish_coro_fn(fidx)
         discard d
         Ok(true)
+    }
+
+    pure fn finish_coro_fn(inout self, fidx Int) {
+        if fidx >= 0 && fidx < len(self.module.funcs) {
+            self.module.funcs[fidx] = self.cur_fn
+        }
     }
 
     pure fn emit_coro_poll(inout self, plan CoroLowerPlan, split CoroBodySplit) Result[Bool, Text] {
         let fidx = match self.begin_coro_fn(plan.poll_name) {
             Ok(i) => i
             Err(e) => { return Err(e) }
+        }
+        if len(self.cur_fn.params) == 0 {
+            return Err("internal error: coroutine poll missing frame param")
         }
         let frame_val = self.cur_fn.params[0].val
         let st_val = self.fresh_val(MirType.int64())
@@ -796,7 +805,7 @@ impl AstLowerer {
         self.cur_bb = bb_active
         self.load_frame_slots_to_locals(frame_val, plan.slots)
 
-        if plan.obs_compressed {
+        if plan.obs_compressed && len(split.segments) >= 2 && len(split.suspends) >= 1 {
             // 3-state compressed observable quotient dispatch:
             //   `ENTRY_FALSE (3) -> PENDING_FALSE (1)` (suspend, return -1)
             //   `ENTRY_TRUE  (4) -> PENDING_TRUE  (2)` (suspend, return -1)
@@ -928,14 +937,14 @@ impl AstLowerer {
                 self.emit_const_int(0)
             }
             self.emit_term(MirTerm.ret(final_v))
-            self.module.funcs[fidx] = self.cur_fn
+            self.finish_coro_fn(fidx)
             return Ok(true)
         }
 
         // General `k`-suspend state machine: states `1..=k` suspend, state `k+1` completes!
         let k = len(split.suspends)
         var si = 0
-        while si < k {
+        while si < k && si < len(split.segments) {
             let st_num = mir_inc(si)
             let c_st = self.emit_const_int(st_num)
             let is_st = self.fresh_val(MirType.bool_ty())
@@ -983,6 +992,9 @@ impl AstLowerer {
         }
 
         // Final segment (`state == k + 1`): compute final result, close frame, run `defer` ONCE!
+        if k >= len(split.segments) {
+            return Err("internal error: coroutine missing trailing segment")
+        }
         let tail_v = match self.lower_block_stmts_val(split.segments[k]) {
             Ok(v) => v
             Err(e) => { return Err(e) }
@@ -1003,7 +1015,7 @@ impl AstLowerer {
             self.emit_const_int(0)
         }
         self.emit_term(MirTerm.ret(rv))
-        self.module.funcs[fidx] = self.cur_fn
+        self.finish_coro_fn(fidx)
         Ok(true)
     }
 
@@ -1011,6 +1023,9 @@ impl AstLowerer {
         let fidx = match self.begin_coro_fn(plan.cancel_name) {
             Ok(i) => i
             Err(e) => { return Err(e) }
+        }
+        if len(self.cur_fn.params) == 0 {
+            return Err("internal error: coroutine cancel missing frame param")
         }
         let frame_val = self.cur_fn.params[0].val
         let st_val = self.fresh_val(MirType.int64())
@@ -1050,7 +1065,7 @@ impl AstLowerer {
         }
         let r1 = self.emit_const_int(1)
         self.emit_term(MirTerm.ret(r1))
-        self.module.funcs[fidx] = self.cur_fn
+        self.finish_coro_fn(fidx)
         Ok(true)
     }
 
@@ -1059,13 +1074,16 @@ impl AstLowerer {
             Ok(i) => i
             Err(e) => { return Err(e) }
         }
+        if len(self.cur_fn.params) == 0 {
+            return Err("internal error: coroutine drop missing frame param")
+        }
         let frame_val = self.cur_fn.params[0].val
         let rv = match self.emit_direct_call(plan.cancel_name, [frame_val]) {
             Ok(v) => v
             Err(e) => { return Err(e) }
         }
         self.emit_term(MirTerm.ret(rv))
-        self.module.funcs[fidx] = self.cur_fn
+        self.finish_coro_fn(fidx)
         Ok(true)
     }
 
@@ -1112,7 +1130,7 @@ impl AstLowerer {
         } else {
             self.emit_term(MirTerm.ret(done_val))
         }
-        self.module.funcs[fidx] = self.cur_fn
+        self.finish_coro_fn(fidx)
         discard d
         Ok(true)
     }

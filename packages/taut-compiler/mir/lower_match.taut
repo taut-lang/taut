@@ -231,14 +231,13 @@ impl AstLowerer {
                 (res_p, "", false)
             }
             syntax.PatKind.PatVariant => {
-                // Split optional `Enum.Var` -> variant name
+                // Split optional `mod.Enum.Var` / `Enum.Var` -> last segment (variant name)
                 var vname = p.name
                 var dot = -1
                 var di = 0
                 while di < vname.len() {
                     if vname.byte_at(di) == b'.' {
                         dot = di
-                        break
                     }
                     di = mir_inc(di)
                 }
@@ -247,7 +246,7 @@ impl AstLowerer {
                 }
                 let (ei, vi) = self.find_enum_variant(if is_enum { sty.name } else { "" }, vname)
                 var tag_num = 0
-                if ei >= 0 && vi >= 0 {
+                if ei >= 0 && ei < len(self.module.enums) && vi >= 0 && vi < len(self.module.enums[ei].variant_tags) {
                     tag_num = self.module.enums[ei].variant_tags[vi]
                 }
                 let tv = self.emit_const_int(tag_num)
@@ -296,7 +295,6 @@ impl AstLowerer {
                 while di < vname.len() {
                     if vname.byte_at(di) == b'.' {
                         dot = di
-                        break
                     }
                     di = mir_inc(di)
                 }
@@ -304,7 +302,7 @@ impl AstLowerer {
                     vname = vname[mir_inc(dot)..vname.len()]
                 }
                 let (ei, vi) = self.find_enum_variant(sty.name, vname)
-                if ei >= 0 && vi >= 0 && vi < len(self.module.enums[ei].payload_tys) {
+                if ei >= 0 && ei < len(self.module.enums) && vi >= 0 && vi < len(self.module.enums[ei].payload_tys) {
                     return self.module.enums[ei].payload_tys[vi]
                 }
             }

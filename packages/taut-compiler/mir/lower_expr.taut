@@ -111,7 +111,7 @@ impl AstLowerer {
 
     pure fn lower_ident_expr(inout self, name Text) Result[MirValId, Text] {
         let loc_i = self.find_local(name)
-        if loc_i >= 0 {
+        if loc_i >= 0 && loc_i < len(self.cur_fn.locals) {
             let lty = self.cur_fn.locals[loc_i].ty
             let dst = self.fresh_val(lty)
             var ld = MirInst.make(dst, MirOpKind.OpLocalLoad, lty)
@@ -120,20 +120,22 @@ impl AstLowerer {
             return Ok(dst)
         }
         let cidx = self.find_const(name)
-        if cidx >= 0 {
+        if cidx >= 0 && cidx < len(self.consts) {
             return Ok(self.emit_const_int(self.consts[cidx].val))
         }
         // Check unqualified unit enum variant (e.g. `Red`, `None`)
         let (ei, vi) = self.find_enum_variant("", name)
-        if ei >= 0 && vi >= 0 {
+        if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
             let ed = self.module.enums[ei]
-            let ety = MirType.enum_ty(ed.name, 2)
-            let dst = self.fresh_val(ety)
-            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-            ins.imm_int = ed.variant_tags[vi]
-            ins.imm_str = ed.name
-            self.emit_inst(ins)
-            return Ok(dst)
+            if vi < len(ed.variant_tags) {
+                let ety = MirType.enum_ty(ed.name, 2)
+                let dst = self.fresh_val(ety)
+                var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                ins.imm_int = ed.variant_tags[vi]
+                ins.imm_str = ed.name
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
         }
         Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
     }
@@ -374,7 +376,17 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
-        let tty = MirType.tuple_ty(len(vals))
+        let tb = text.TextBuilder.new()
+        var ti = 0
+        while ti < len(vals) {
+            if ti > 0 {
+                tb.push(";")
+            }
+            tb.push(AstLowerer.mir_type_key(self.val_type(vals[ti])))
+            ti = mir_inc(ti)
+        }
+        var tty = MirType.tuple_ty(len(vals))
+        tty.elem_name = tb.finish()
         let dst = self.fresh_val(tty)
         var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, tty)
         ins.imm_str = "Tuple"
@@ -390,10 +402,12 @@ impl AstLowerer {
             Err(err) => { return Err(err) }
         }
         let foff = AstLowerer.parse_int_literal(e.text)
-        let dst = self.fresh_val(MirType.int64())
-        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, MirType.int64())
+        let idx = if foff < 0 { 0 } else { foff }
+        let ety = self.tuple_elem_type(self.val_type(base_v), idx)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, ety)
         ins.a0 = base_v
-        ins.imm_int = if foff < 0 { 0 } else { foff }
+        ins.imm_int = idx
         ins.imm_str = e.text
         self.emit_inst(ins)
         Ok(dst)
@@ -407,33 +421,37 @@ impl AstLowerer {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && vi >= 0 {
+                    if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
-                        let ety = MirType.enum_ty(ed.name, 2)
-                        let dst = self.fresh_val(ety)
-                        var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                        ins.imm_int = ed.variant_tags[vi]
-                        ins.imm_str = ed.name
-                        self.emit_inst(ins)
-                        return Ok(dst)
+                        if vi < len(ed.variant_tags) {
+                            let ety = MirType.enum_ty(ed.name, 2)
+                            let dst = self.fresh_val(ety)
+                            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                            ins.imm_int = ed.variant_tags[vi]
+                            ins.imm_str = ed.name
+                            self.emit_inst(ins)
+                            return Ok(dst)
+                        }
                     }
                     if self.find_local(ln.text) < 0 {
                         let cidx = self.find_const(e.text)
-                        if cidx >= 0 {
+                        if cidx >= 0 && cidx < len(self.consts) {
                             return Ok(self.emit_const_int(self.consts[cidx].val))
                         }
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && vi >= 0 {
+                    if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
-                        let ety = MirType.enum_ty(ed.name, 2)
-                        let dst = self.fresh_val(ety)
-                        var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                        ins.imm_int = ed.variant_tags[vi]
-                        ins.imm_str = ed.name
-                        self.emit_inst(ins)
-                        return Ok(dst)
+                        if vi < len(ed.variant_tags) {
+                            let ety = MirType.enum_ty(ed.name, 2)
+                            let dst = self.fresh_val(ety)
+                            var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                            ins.imm_int = ed.variant_tags[vi]
+                            ins.imm_str = ed.name
+                            self.emit_inst(ins)
+                            return Ok(dst)
+                        }
                     }
                 }
             }
@@ -497,24 +515,26 @@ impl AstLowerer {
             }
             // Check payload enum constructor: `Some(x)`, `Ok(x)`, `Err(e)`
             let (ei, vi) = self.find_enum_variant("", cname)
-            if ei >= 0 && vi >= 0 {
+            if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                 let ed = self.module.enums[ei]
-                let ety = if len(arg_vals) > 0 && cname == "Ok" {
-                    MirType.result_of(self.val_type(arg_vals[0]).name, "")
-                } else if len(arg_vals) > 0 && cname == "Err" {
-                    MirType.result_of("", self.val_type(arg_vals[0]).name)
-                } else if len(arg_vals) > 0 && cname == "Some" {
-                    MirType.enum_of(ed.name, self.val_type(arg_vals[0]).name)
-                } else {
-                    MirType.enum_ty(ed.name, 2)
+                if vi < len(ed.variant_tags) {
+                    let ety = if len(arg_vals) > 0 && cname == "Ok" {
+                        MirType.result_of(self.val_type(arg_vals[0]).name, "")
+                    } else if len(arg_vals) > 0 && cname == "Err" {
+                        MirType.result_of("", self.val_type(arg_vals[0]).name)
+                    } else if len(arg_vals) > 0 && cname == "Some" {
+                        MirType.enum_of(ed.name, self.val_type(arg_vals[0]).name)
+                    } else {
+                        MirType.enum_ty(ed.name, 2)
+                    }
+                    let dst = self.fresh_val(ety)
+                    var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                    eins.imm_int = ed.variant_tags[vi]
+                    eins.imm_str = ed.name
+                    eins.args = arg_vals
+                    self.emit_inst(eins)
+                    return Ok(dst)
                 }
-                let dst = self.fresh_val(ety)
-                var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                eins.imm_int = ed.variant_tags[vi]
-                eins.imm_str = ed.name
-                eins.args = arg_vals
-                self.emit_inst(eins)
-                return Ok(dst)
             }
             return self.emit_direct_call(cname, arg_vals)
         }
@@ -547,24 +567,26 @@ impl AstLowerer {
                     }
                     // Qualified payload enum constructor: `Maybe.Some(42)`
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && vi >= 0 {
+                    if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
-                        let ety = if len(arg_vals) > 0 && e.text == "Ok" {
-                            MirType.result_of(self.val_type(arg_vals[0]).name, "")
-                        } else if len(arg_vals) > 0 && e.text == "Err" {
-                            MirType.result_of("", self.val_type(arg_vals[0]).name)
-                        } else if len(arg_vals) > 0 && e.text == "Some" {
-                            MirType.enum_of(ed.name, self.val_type(arg_vals[0]).name)
-                        } else {
-                            MirType.enum_ty(ed.name, 2)
+                        if vi < len(ed.variant_tags) {
+                            let ety = if len(arg_vals) > 0 && e.text == "Ok" {
+                                MirType.result_of(self.val_type(arg_vals[0]).name, "")
+                            } else if len(arg_vals) > 0 && e.text == "Err" {
+                                MirType.result_of("", self.val_type(arg_vals[0]).name)
+                            } else if len(arg_vals) > 0 && e.text == "Some" {
+                                MirType.enum_of(ed.name, self.val_type(arg_vals[0]).name)
+                            } else {
+                                MirType.enum_ty(ed.name, 2)
+                            }
+                            let dst = self.fresh_val(ety)
+                            var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                            eins.imm_int = ed.variant_tags[vi]
+                            eins.imm_str = ed.name
+                            eins.args = arg_vals
+                            self.emit_inst(eins)
+                            return Ok(dst)
                         }
-                        let dst = self.fresh_val(ety)
-                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                        eins.imm_int = ed.variant_tags[vi]
-                        eins.imm_str = ed.name
-                        eins.args = arg_vals
-                        self.emit_inst(eins)
-                        return Ok(dst)
                     }
                     // Associated static method: `Point.new(...)`
                     let static_name = ln.text ++ "__" ++ e.text
@@ -599,16 +621,18 @@ impl AstLowerer {
                         Err(err) => { return Err(err) }
                     }
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
-                    if ei >= 0 && vi >= 0 {
+                    if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
-                        let ety = MirType.enum_ty(ed.name, 2)
-                        let dst = self.fresh_val(ety)
-                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                        eins.imm_int = ed.variant_tags[vi]
-                        eins.imm_str = ed.name
-                        eins.args = arg_vals
-                        self.emit_inst(eins)
-                        return Ok(dst)
+                        if vi < len(ed.variant_tags) {
+                            let ety = MirType.enum_ty(ed.name, 2)
+                            let dst = self.fresh_val(ety)
+                            var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                            eins.imm_int = ed.variant_tags[vi]
+                            eins.imm_str = ed.name
+                            eins.args = arg_vals
+                            self.emit_inst(eins)
+                            return Ok(dst)
+                        }
                     }
                     let static_name = ln.text ++ "__" ++ e.text
                     if self.module.find_func(static_name) >= 0 {
@@ -643,7 +667,7 @@ impl AstLowerer {
 
     pure fn emit_direct_call(inout self, fname Text, arg_vals List[MirValId]) Result[MirValId, Text] {
         let fidx = self.module.find_func(fname)
-        if fidx < 0 {
+        if fidx < 0 || fidx >= len(self.module.funcs) {
             return Err("call to unknown function `" ++ fname ++ "`")
         }
         let rty = self.module.funcs[fidx].ret_ty

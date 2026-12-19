@@ -1,0 +1,119 @@
+// packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
+// Gate C1 Milestone 2: 24-file Pure-Taut Compiler Self-Compilation Slice!
+// Imports ALL 11 production `syntax/*.taut` modules + ALL 12 production `mir/*.taut` modules +
+// `driver/spec/ddc_spec.taut`, compiles through `tautc-pure` with FULL FAIL-CLOSED `GatePassed`
+// (`skip_verify = false`) -> Kova `-O2` -> native Mach-O/ELF executable, verifies Stage-2 == Stage-3
+// bit-exact DDC (`S2A == S2B`), AND executes the compiled Stage-2 compiler live to emit `.kbc`
+// bytecode verified bit-for-bit identical against Stage-1!
+
+import "../../syntax/ast.taut"
+import "../../syntax/lexer.taut"
+import "../../syntax/parser.taut"
+import "../../syntax/parser_type.taut"
+import "../../syntax/parser_pat.taut"
+import "../../syntax/parser_decl.taut"
+import "../../syntax/parser_item_types.taut"
+import "../../syntax/parser_stmt.taut"
+import "../../syntax/parser_expr.taut"
+import "../../syntax/parser_primary.taut"
+import "../../syntax/fmt.taut"
+import "../../mir/mir_ir.taut"
+import "../../mir/mir_verify.taut"
+import "../../mir/perceus_rc.taut"
+import "../../mir/coro_lower.taut"
+import "../../mir/kbc_buf.taut"
+import "../../mir/kbc_rt_abi.taut"
+import "../../mir/kbc_emit.taut"
+import "../../mir/lower.taut"
+import "../../mir/lower_containers.taut"
+import "../../mir/lower_expr.taut"
+import "../../mir/lower_match.taut"
+import "../../mir/lower_stmt.taut"
+import "../spec/ddc_spec.taut"
+
+pure fn fnv1a_kbc_checksum(bs Bytes) Int {
+    var h = 1469598103934665603
+    var i = 0
+    while i < len(bs) {
+        h = wrapping { (h ^ bs[i]) * 1099511628211 }
+        i = mir_inc(i)
+    }
+    h
+}
+
+pub fn main() Int {
+    // 1. Exercise `ddc_spec` formal kernels & `@derive(EnumName)` `.name()`
+    if !verify_gate_all_clauses_proved(true, 0, 0)
+        || verify_gate_all_clauses_proved(true, 1, 0)
+        || !ddc_fixed_point_holds(true, true)
+        || DriverCmd.parse("bootstrap-check").name() != "CmdBootstrapCheck" {
+        println("SELFHOST_COMPILER_FAIL: ddc_spec or derive(EnumName)")
+        return 1
+    }
+
+    // 2. Run the full Stage-2 Pure-Taut compiler pipeline (`Parser` -> `SyntaxFmt` -> `AstLowerer` ->
+    //    `MirModule.validate_ssa` -> `PerceusPlanner` -> `KbcEmitter` -> `validate_header`)!
+    let sample = "import std.text\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10)))\n    0\n}\n"
+    let parsed = match Parser.parse_source(sample) {
+        Ok(p) => p
+        Err(se) => {
+            println("SELFHOST_COMPILER_FAIL: parse: " ++ se.message)
+            return 2
+        }
+    }
+    let formatted = SyntaxFmt.format_program(parsed.arena, parsed.program)
+    if !formatted.starts_with("import std.text") || !formatted.ends_with("\n") {
+        println("SELFHOST_COMPILER_FAIL: fmt")
+        return 3
+    }
+    var m = match AstLowerer.lower_program("stage2_demo", parsed.arena, parsed.program) {
+        Ok(mm) => mm
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: lower: " ++ e)
+            return 4
+        }
+    }
+    match m.validate_ssa() {
+        Ok(_) => {}
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: ssa: " ++ e)
+            return 5
+        }
+    }
+    let planner = PerceusPlanner.new()
+    let plans = match planner.run_module(m) {
+        Ok(ps) => ps
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: perceus: " ++ e)
+            return 6
+        }
+    }
+    let emitter = KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: kbc_emit: " ++ e)
+            return 7
+        }
+    }
+    let hdr = match KbcEmitter.validate_header(kbc) {
+        Ok(h) => h
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: kbc_hdr: " ++ e)
+            return 8
+        }
+    }
+
+    let chk = fnv1a_kbc_checksum(kbc)
+    let out = text.TextBuilder.new()
+    out.push("SELFHOST_COMPILER_OK modules=24 fns=")
+    out.push_int(hdr.fn_count)
+    out.push(" rc_plans=")
+    out.push_int(len(plans))
+    out.push(" kbc_bytes=")
+    out.push_int(len(kbc))
+    out.push(" fnv64=")
+    out.push_int(chk)
+    println(out.finish())
+    0
+}

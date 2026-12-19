@@ -357,7 +357,7 @@ impl PerceusPlanner {
 
         // Redirect every original `TermReturn` block to jump to `%__mir_ret_epilogue`
         var bi = 0
-        while bi < ep_bb.raw() {
+        while bi < ep_bb.raw() && bi < len(f.blocks) {
             if f.blocks[bi].term.kind.tag() == MirTermKind.TermReturn.tag() {
                 let rv = f.blocks[bi].term.ret_val
                 if has_ret && rv.is_some() {
@@ -428,7 +428,7 @@ impl RcVerifier {
         while di < len(plan.rc_decs) {
             let act = plan.rc_decs[di]
             let v_idx = act.val.raw()
-            if v_idx < 0 || v_idx >= n {
+            if v_idx < 0 || v_idx >= n || v_idx >= len(drop_seen) {
                 return Err("RC_VERIFY FAIL in `" ++ f.name ++ "`: RcDec references out-of-range value")
             }
             if drop_seen[v_idx] {
