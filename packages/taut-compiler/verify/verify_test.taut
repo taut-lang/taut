@@ -720,4 +720,13 @@ pub fn test_d80_formal_typeclasses_and_reflexivity_soundness() {
     let bad_pod_drop = "pub record OwnedFd { fd Int }\nimpl Drop for OwnedFd { fn drop(inout self) {} }\nimpl Pod for OwnedFd {}\n"
     let r_pod_drop = PureVerifier.check_source(bad_pod_drop, false)
     testing.assert_true(!r_pod_drop.ok && r_pod_drop.has_code(DiagCode.E0205), "Drop-implementing record must be rejected for impl Pod")
+
+    // 7. inout self field mutation + old(...) postcondition: valid proves, mutated bug refutes (E0414)
+    let ok_inv = "pub record Inventory {\n    avail Int\n    reserved Int\n    total Int\n}\nimpl Inventory {\n    pub fn reserve(inout self, qty Int)\n        requires qty > 0 && qty <= self.avail\n        ensures self.reserved == old(self.reserved) + qty\n        ensures self.avail == old(self.avail) - qty\n    {\n        self.avail -= qty\n        self.reserved += qty\n    }\n}\n"
+    let r_inv_ok = PureVerifier.check_source(ok_inv, false)
+    testing.assert_true(r_inv_ok.ok && r_inv_ok.all_clauses_proved(), "valid inout self field mutation must prove old(...) ensures")
+
+    let bad_inv = "pub record Inventory {\n    avail Int\n    reserved Int\n    total Int\n}\nimpl Inventory {\n    pub fn reserve(inout self, qty Int)\n        requires qty > 0 && qty <= self.avail\n        ensures self.reserved == old(self.reserved) + qty\n        ensures self.avail == old(self.avail) - qty\n    {\n        self.avail -= qty\n        self.reserved += qty + 1\n    }\n}\n"
+    let r_inv_bad = PureVerifier.check_source(bad_inv, false)
+    testing.assert_true(!r_inv_bad.ok && r_inv_bad.clauses_refuted >= 1 && r_inv_bad.has_code(DiagCode.E0414), "broken inout self field mutation must be refuted with E0414")
 }

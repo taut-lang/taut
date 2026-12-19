@@ -321,11 +321,12 @@ impl L0Env {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
         }
+        let field_prefix = name ++ "."
         var kept_sym List[SymLinBinding] = []
         var i = 0
         while i < len(self.sym_lin) {
             let b = self.sym_lin[i]
-            if b.name != name && !b.lin.mentions(name) {
+            if b.name != name && !b.name.starts_with(field_prefix) && !b.lin.mentions(name) {
                 kept_sym.push(b)
             }
             i = v_inc(i)
@@ -657,6 +658,26 @@ pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprI
     }
 }
 
+/// Extracts `(base_ident, "base.field")` for a simple field access expression `base.field`.
+pub pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text)] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExField.tag() && !en.text.is_empty() {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(base) => {
+                        if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && !base.text.is_empty() {
+                            return Some((base.text, base.text ++ "." ++ en.text))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    None
+}
+
 /// Converts a pure affine integer expression into `LinExpr` under `env`.
 /// Strictly fails closed (`None`) on `wrapping { ... }`, calls, indexing, nonlinear ops, or mutated opaques.
 pub pure fn expr_to_lin(
@@ -698,6 +719,24 @@ pub pure fn expr_to_lin(
             return None
         }
         return Some(LinExpr.var_term(en.text))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match extract_field_path_key(arena, eid) {
+            Some((base, fkey)) => {
+                match env.get_sym_lin(fkey) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+                if env.is_mutated(fkey) || env.is_mutated(base) {
+                    return None
+                }
+                return Some(LinExpr.var_term("old(" ++ fkey ++ ")"))
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return expr_to_lin(arena, en.args[0], L0Env.new(), None, false, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
         return expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))

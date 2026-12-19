@@ -694,6 +694,39 @@ impl L0Verifier {
                                         env.clear_var_len_bounds(ln.text)
                                         env.set(ln.text, Interval.top())
                                     }
+                                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                    match extract_field_path_key(arena, st.lhs) {
+                                        Some((_, fkey)) => {
+                                            var next_sym_lin Option[LinExpr] = None
+                                            if !self.in_wrapping {
+                                                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                    next_sym_lin = expr_to_lin(arena, st.expr, env, None, false, 0)
+                                                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                                    match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                        Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                            Some(rl) => { next_sym_lin = cl.add(rl) }
+                                                            None => {}
+                                                        }
+                                                        None => {}
+                                                    }
+                                                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                                    match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                        Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                            Some(rl) => { next_sym_lin = cl.sub(rl) }
+                                                            None => {}
+                                                        }
+                                                        None => {}
+                                                    }
+                                                }
+                                            }
+                                            env.mark_mutated(fkey)
+                                            match next_sym_lin {
+                                                Some(nl) => { env.set_sym_lin(fkey, nl) }
+                                                None => {}
+                                            }
+                                        }
+                                        None => {}
+                                    }
                                 }
                             }
                             None => {}
