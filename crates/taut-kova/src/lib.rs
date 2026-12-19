@@ -46,6 +46,7 @@ pub mod stack_arrays;
 pub mod translation_validation;
 pub mod tv_bytes_mk;
 pub mod tv_loop_cutpoint;
+pub mod tv_slice_inout;
 pub mod tv_trap;
 pub mod types;
 pub mod types_infer;

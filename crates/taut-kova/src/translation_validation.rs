@@ -1903,6 +1903,25 @@ pub fn validate_mir_vs_kir_with_metadata(
             || !(is_scalar_tv_mir_ty(mfn.ret_mir_ty) || mfn.ret_mir_ty == MirType::Unit)
             || kfn.params.len() != mfn.params.len()
         {
+            if let Some(slice_status) =
+                super::tv_slice_inout::try_validate_single_inout_slice_fn(mfn, kfn, opts)?
+            {
+                match &slice_status {
+                    KirTvStatus::ProvedEquivalent => proved += 1,
+                    KirTvStatus::SkippedUnsupported { .. } => {
+                        skipped += 1;
+                        skip_breakdown.unsupported_ir += 1;
+                    }
+                    KirTvStatus::Mismatch { .. } => failed += 1,
+                    KirTvStatus::Unknown { .. } => unknown += 1,
+                }
+                results.push(KirTvFnResult {
+                    fn_name: mfn.name.clone(),
+                    kir_symbol: ksym,
+                    status: slice_status,
+                });
+                continue;
+            }
             skipped += 1;
             skip_breakdown.non_scalar_sig += 1;
             results.push(KirTvFnResult {

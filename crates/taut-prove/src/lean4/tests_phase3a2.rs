@@ -409,3 +409,148 @@ fn phase3a2_receipt_per_theorem_axioms_seal_and_fail_closed() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn wave1_p0_replace_words_inout_slice_lean4_export_and_negative_controls() {
+    let src = r#"
+pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
+    requires 0 <= place && place < other && other < len(words)
+    ensures len(words) == old(len(words))
+    ensures result == old(words[place])
+    ensures words[other] == value
+    ensures forall watch in 0..len(words): watch == other || words[watch] == old(words[watch])
+{
+    let prev = words[place]
+    words[other] = value
+    prev
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse replace_words");
+    assert!(
+        check_single_inout_lean_eligibility(&prog, "replace_words").is_ok(),
+        "replace_words must be eligible for single-inout Lean 4 projection"
+    );
+    let out = export_program_to_lean4(&prog, "ReplaceWordsUnit");
+    assert_eq!(
+        out.manifest.obligations.len(),
+        4,
+        "expected 4 individually named ensures obligations, got: {:?}",
+        out.manifest.obligations
+    );
+    for idx in 0..4 {
+        assert_eq!(
+            out.manifest.obligations[idx].lean_theorem_name,
+            format!("taut_obl_replace_words_ensures_{}", idx)
+        );
+    }
+    assert!(
+        out.lean_source.contains("def tautSet ")
+            && out.lean_source.contains("theorem tautSet_length ")
+            && out.lean_source.contains("theorem tautIdx_tautSet_eq ")
+            && out.lean_source.contains("theorem tautIdx_tautSet_ne ")
+            && out.lean_source.contains("def replace_words ")
+            && !out.lean_source.contains("sorry"),
+        "unexpected generated Lean 4 spec:\n{}",
+        out.lean_source
+    );
+
+    // If official Lean 4.36.0 is installed, compile positive & verify all 3 adversarial mutations fail.
+    let lean_bin = std::env::var_os("HOME")
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".elan/toolchains/leanprover--lean4---v4.36.0/bin/lean")
+        })
+        .filter(|p| p.exists());
+    let Some(lean_bin) = lean_bin else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_wave1_replace_words_lean_unit_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let pos_path = tmp.join("Positive.lean");
+    fs::write(&pos_path, &out.lean_source).unwrap();
+    let pos_res = std::process::Command::new(&lean_bin)
+        .arg(&pos_path)
+        .output()
+        .expect("run lean 4.36.0");
+    assert!(
+        pos_res.status.success(),
+        "Lean 4.36.0 failed on positive replace_words:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&pos_res.stdout),
+        String::from_utf8_lossy(&pos_res.stderr)
+    );
+
+    let bad_variants: [(&str, &str); 3] = [
+        (
+            "wrong_write_target",
+            r#"
+pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
+    requires 0 <= place && place < other && other < len(words)
+    ensures len(words) == old(len(words))
+    ensures result == old(words[place])
+    ensures words[other] == value
+    ensures forall watch in 0..len(words): watch == other || words[watch] == old(words[watch])
+{
+    let prev = words[place]
+    words[place] = value
+    prev
+}
+"#,
+        ),
+        (
+            "wrong_return_val",
+            r#"
+pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
+    requires 0 <= place && place < other && other < len(words)
+    ensures len(words) == old(len(words))
+    ensures result == old(words[place])
+    ensures words[other] == value
+    ensures forall watch in 0..len(words): watch == other || words[watch] == old(words[watch])
+{
+    let prev = words[other]
+    words[other] = value
+    prev
+}
+"#,
+        ),
+        (
+            "extra_overwrite_frame",
+            r#"
+pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
+    requires 0 <= place && place < other && other < len(words)
+    ensures len(words) == old(len(words))
+    ensures result == old(words[place])
+    ensures words[other] == value
+    ensures forall watch in 0..len(words): watch == other || words[watch] == old(words[watch])
+{
+    let prev = words[place]
+    words[place] = value
+    words[other] = value
+    prev
+}
+"#,
+        ),
+    ];
+    for (tag, bad_src) in bad_variants {
+        let bad_prog = taut_syntax::parse(bad_src).expect("parse bad variant");
+        let bad_out = export_program_to_lean4(&bad_prog, "BadReplaceWords");
+        assert_eq!(bad_out.manifest.obligations.len(), 4);
+        let bad_path = tmp.join(format!("{}.lean", tag));
+        fs::write(&bad_path, &bad_out.lean_source).unwrap();
+        let bad_res = std::process::Command::new(&lean_bin)
+            .arg(&bad_path)
+            .output()
+            .expect("run lean 4.36.0 on bad variant");
+        assert!(
+            !bad_res.status.success(),
+            "adversarial variant `{}` MUST FAIL Lean 4.36.0 verification!",
+            tag
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
