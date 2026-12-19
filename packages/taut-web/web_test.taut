@@ -259,7 +259,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     // Multiplex 32 concurrent streams (interleaved HEADERS + DATA + flow-control WINDOW_UPDATE + responses)
     var s_idx = 0
     while s_idx < 32 {
-        let sid types.Positive = 1 + s_idx * 2
+        let sid types.Positive[Int] = 1 + s_idx * 2
         let he = http2.hpack_encode_headers(cli_hpack, [
                 http2.H2Header { name = ":method", value = "GET" },
                 http2.H2Header { name = ":path", value = "/health" }

@@ -890,15 +890,18 @@ impl CheckerCtx {
                                 TypeExpr::Tuple(_, _) => true,
                                 _ => false,
                             };
-                            if need_eq && !self.type_implements(&lt, "Eq") {
+                            if need_eq
+                                && !self.type_implements(&lt, "PartialEq")
+                                && !self.type_implements(&lt, "Eq")
+                            {
                                 self.acc.diagnostics.push(Diagnostic {
                                     code: "E0505".into(),
                                     message: format!(
-                                        "cannot compare `{}` with `==`/`!=`: type does not implement `Eq`",
+                                        "cannot compare `{}` with `==`/`!=`: type does not implement `PartialEq`",
                                         lt.display_name()
                                     ),
                                     span: expr.span,
-                                    notes: vec![format!("add `@derive(Eq)` or `impl Eq for {} {{ ... }}`", lt.display_name())],
+                                    notes: vec![format!("add `@derive(PartialEq)` / `@derive(Eq)` or `impl PartialEq for {} {{ ... }}`", lt.display_name())],
                                     counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             } else if let Some(eq_m) = self.resolve_op_method(&raw_lt, "eq") {

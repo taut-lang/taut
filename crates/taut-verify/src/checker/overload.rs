@@ -14,7 +14,7 @@ impl CheckerCtx {
                 .iter()
                 .any(|b| b == iface_name),
             TypeExpr::Tuple(elems, _) => {
-                matches!(iface_name, "Eq" | "Hash" | "Display")
+                matches!(iface_name, "PartialEq" | "Eq" | "Hash" | "Display" | "Pod")
                     && elems.iter().all(|e| self.type_implements(e, iface_name))
             }
             TypeExpr::Named { name, args, .. } => {
@@ -36,17 +36,16 @@ impl CheckerCtx {
                     }
                 }
                 if let Some((ta, _)) = self.distinct_type_info(&base) {
-                    return ta.has_distinct_derive(iface_name);
-                }
-                if matches!(iface_name, "Eq" | "Hash" | "Display") {
-                    if name == "Bool"
-                        || name == "Text"
-                        || name == "Bytes"
-                        || self.is_int_type_name(name)
-                        || self.is_float_type_name(name)
-                    {
+                    if ta.has_distinct_derive(iface_name) {
                         return true;
                     }
+                    let derives = ta.distinct_derives();
+                    return self
+                        .expand_supertraits(&derives)
+                        .iter()
+                        .any(|b| b == iface_name);
+                }
+                if matches!(iface_name, "PartialEq" | "Eq" | "Hash" | "Display") {
                     if name == "Option" || name == "List" {
                         return args.first().map_or(true, |a| self.type_implements(a, iface_name));
                     }
@@ -55,8 +54,19 @@ impl CheckerCtx {
                         let err_ok = args.get(1).map_or(true, |a| self.type_implements(a, iface_name));
                         return ok_ok && err_ok;
                     }
-                    if iface_name == "Eq" && self.defs.enums.contains_key(name) {
-                        return true;
+                    if matches!(iface_name, "PartialEq" | "Eq")
+                        && let Some(en) = self.defs.enums.get(name)
+                    {
+                        if iface_name == "PartialEq" {
+                            return true;
+                        }
+                        // For `Eq`, enums without float payloads satisfy total equivalence.
+                        let has_float_payload = en.variants.iter().any(|v| {
+                            v.fields.iter().any(|ft| self.is_float_ty(&ft.ty))
+                        });
+                        if !has_float_payload {
+                            return true;
+                        }
                     }
                 }
                 false
@@ -115,7 +125,7 @@ impl CheckerCtx {
                     Some(named_ty("Text"))
                 }
                 ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
-                ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+                ("eq" | "ne", 1) if self.type_implements(recv_ty, "PartialEq") || self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
                 ("cmp", 1) if self.type_implements(recv_ty, "Ord") => Some(named_ty("Int")),
                 _ => None,
             };
@@ -142,7 +152,7 @@ impl CheckerCtx {
                 Some(named_ty("Text"))
             }
             ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
-            ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+            ("eq" | "ne", 1) if self.type_implements(recv_ty, "PartialEq") || self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
             ("cmp", 1) if self.type_implements(recv_ty, "Ord") => Some(named_ty("Int")),
             _ => None,
         }

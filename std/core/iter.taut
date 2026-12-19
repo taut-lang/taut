@@ -31,7 +31,7 @@ pub pure fn range_iter(start Int, end Int) RangeIter {
     RangeIter { cur = start, end, step = 1 }
 }
 
-pub pure fn range_step_iter(start Int, end Int, step NonZero) RangeIter {
+pub pure fn range_step_iter(start Int, end Int, step NonZero[Int]) RangeIter {
     RangeIter { cur = start, end, step }
 }
 
@@ -66,7 +66,7 @@ impl Iterator for RangeIter {
 /// Zero-copy index-cursor iterator over a `List[T]` (borrows via COW handle; zero element copies).
 pub record ListIter[T] {
     data List[T]
-    idx  NonNegative
+    idx  NonNegative[Int]
 }
 
 pub pure fn list_iter[T](xs List[T]) ListIter[T] {
@@ -97,7 +97,7 @@ impl[T] Iterator for ListIter[T] {
 /// Zero-copy byte iterator over a `Bytes` buffer yielding `0..=255` without allocating a `List[Int]`.
 pub record BytesIter {
     data Bytes
-    idx  NonNegative
+    idx  NonNegative[Int]
 }
 
 pub pure fn bytes_iter(data Bytes) BytesIter {
@@ -125,10 +125,10 @@ impl Iterator for BytesIter {
 /// Yields at most `remaining` items from `inner`.
 pub record TakeIter[I Iterator] {
     inner     I
-    remaining NonNegative
+    remaining NonNegative[Int]
 }
 
-pub pure fn take_iter[I Iterator](inner I, n NonNegative) TakeIter[I] {
+pub pure fn take_iter[I Iterator](inner I, n NonNegative[Int]) TakeIter[I] {
     TakeIter { inner, remaining = n }
 }
 
@@ -156,10 +156,10 @@ impl[I Iterator] Iterator for TakeIter[I] {
 /// Skips the first `to_skip` items from `inner`, then yields all subsequent items.
 pub record SkipIter[I Iterator] {
     inner   I
-    to_skip NonNegative
+    to_skip NonNegative[Int]
 }
 
-pub pure fn skip_iter[I Iterator](inner I, n NonNegative) SkipIter[I] {
+pub pure fn skip_iter[I Iterator](inner I, n NonNegative[Int]) SkipIter[I] {
     SkipIter { inner, to_skip = n }
 }
 
@@ -267,7 +267,7 @@ impl[A Iterator, B Iterator] Iterator for ZipIter[A, B] {
 /// Lazily pairs each item with its 0-based index `(index, item)`.
 pub record EnumerateIter[I Iterator] {
     inner I
-    idx   NonNegative
+    idx   NonNegative[Int]
 }
 
 pub pure fn enumerate_iter[I Iterator](inner I) EnumerateIter[I] {
@@ -323,7 +323,7 @@ pub pure fn iter_collect[I Iterator](inout it I) List[I.Item] {
 }
 
 /// Counts remaining items in `it` without allocating.
-pub pure fn iter_count[I Iterator](inout it I) NonNegative {
+pub pure fn iter_count[I Iterator](inout it I) NonNegative[Int] {
     var n = 0
     while true {
         match it.next() {
@@ -384,7 +384,7 @@ pub pure fn iter_find[I Iterator](inout it I, pred fn(I.Item) Bool) Option[I.Ite
 }
 
 /// Advances `it` and returns the 0-based `n`-th item, or `None`.
-pub pure fn iter_nth[I Iterator](inout it I, n NonNegative) Option[I.Item] {
+pub pure fn iter_nth[I Iterator](inout it I, n NonNegative[Int]) Option[I.Item] {
     var i = 0
     while true {
         match it.next() {

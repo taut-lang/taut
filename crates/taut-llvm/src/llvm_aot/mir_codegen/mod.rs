@@ -1645,13 +1645,14 @@ enum CustomEqTag {
     C2 = 2
 }
 
-impl Eq for CustomEqTag {
+impl PartialEq for CustomEqTag {
     pub pure fn eq(self, other CustomEqTag) Bool {
         let a = match self { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
         let b = match other { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
         a == b
     }
 }
+impl Eq for CustomEqTag {}
 
 @derive(Eq)
 record TagPair {

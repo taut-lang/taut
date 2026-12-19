@@ -265,13 +265,29 @@ pub(crate) fn strip_type_generics(raw: &str) -> String {
 }
 
 pub(crate) fn ty_name_to_kir_scalar(raw: &str) -> KirScalar {
-    match strip_type_generics(raw).as_str() {
+    let short = strip_type_generics(raw);
+    if matches!(
+        short.as_str(),
+        "NonNegative" | "NonZero" | "Positive" | "Finite" | "UnitInterval"
+    ) {
+        if let Some(open) = raw.find('[')
+            && let Some(close) = raw.rfind(']')
+            && close > open + 1
+        {
+            return ty_name_to_kir_scalar(&raw[open + 1..close]);
+        }
+        if matches!(short.as_str(), "Finite" | "UnitInterval") {
+            return KirScalar::F64;
+        }
+        return KirScalar::I64;
+    }
+    match short.as_str() {
         "Bool" => KirScalar::I1,
         "Float" | "Float32" | "Float64" => KirScalar::F64,
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
         | "Byte" | "ISize" | "USize" | "CSize" | "CChar" | "CSChar" | "CUChar" | "CShort"
         | "CUShort" | "CInt" | "CUInt" | "CLong" | "CULong" | "CLongLong" | "CULongLong"
-        | "NonNegative" | "NonZero" | "Positive" | "Unit" => KirScalar::I64,
+        | "Unit" => KirScalar::I64,
         _ => KirScalar::Ptr,
     }
 }
@@ -487,7 +503,7 @@ pub(crate) fn is_plain_primitive_scalar_ty(raw: &str, meta: Option<&KovaProgramM
             | "ISize" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Char"
             | "Unit" | "()" | "CSize" | "CChar" | "CSChar" | "CUChar" | "CShort" | "CUShort"
             | "CInt" | "CUInt" | "CLong" | "CULong" | "CLongLong" | "CULongLong" | "NonNegative"
-            | "NonZero" | "Positive"
+            | "NonZero" | "Positive" | "Finite" | "UnitInterval"
     ) || meta.is_some_and(|m| m.int_scalar_types.contains(t) || m.int_scalar_types.contains(&short))
 }
 

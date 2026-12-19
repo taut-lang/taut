@@ -316,7 +316,7 @@ pub pure fn parse_toml(src Text) Result[TomlDoc, Text] {
 }
 
 impl TomlDoc {
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.entries.len()
     }
 

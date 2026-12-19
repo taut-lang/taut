@@ -422,7 +422,7 @@ pure fn sample_exp_approx(x Float) Float {
 }
 
 impl LLM {
-    pub fn load(path Text, max_ctx types.Positive = 2048) Result[LLM, Text] {
+    pub fn load(path Text, max_ctx types.Positive[Int] = 2048) Result[LLM, Text] {
         let pipes = hal.ai_compile_llm_pipelines()?
         let mmap_buf = hal.ai_mmap_file(path)
         if mmap_buf == 0 {
@@ -552,7 +552,7 @@ impl LLM {
         })
     }
 
-    pub fn new(path Text, max_ctx types.Positive = 2048) LLM {
+    pub fn new(path Text, max_ctx types.Positive[Int] = 2048) LLM {
         match LLM.load(path, max_ctx=max_ctx) {
             Ok(m) => m
             Err(e) => failed_llm(e)
@@ -633,7 +633,7 @@ impl LLM {
     pub fn sample(
         self,
         temperature types.NonNegFloat = 0.0,
-        top_k types.NonNegative = 40,
+        top_k types.NonNegative[Int] = 40,
         top_p types.UnitFloat = 0.9,
         seed Int = 42,
     ) Int {
@@ -688,9 +688,9 @@ impl LLM {
     pub fn generate(
         self,
         prompt Text,
-        max_tokens types.Positive = 64,
+        max_tokens types.Positive[Int] = 64,
         temperature types.NonNegFloat = 0.0,
-        top_k types.NonNegative = 40,
+        top_k types.NonNegative[Int] = 40,
         top_p types.UnitFloat = 0.9,
     ) GenerateResult {
         if !self.ready {
@@ -771,22 +771,22 @@ impl LLM {
 // =========================================================================
 
 pub record MoECache {
-    pub n_slots         types.Positive
-    pub slot_bytes      types.Positive
-    pub expert_stride   types.Positive
+    pub n_slots         types.Positive[Int]
+    pub slot_bytes      types.Positive[Int]
+    pub expert_stride   types.Positive[Int]
     pub gpu_slab        Int
     pub ssd_fd          Int
     pub slot_eids       List[Int]
     pub slot_stamp      List[Int]
-    pub clock           types.NonNegative
-    pub hits            types.NonNegative
-    pub misses          types.NonNegative
-    pub evictions       types.NonNegative
-    pub ssd_bytes_read  types.NonNegative
+    pub clock           types.NonNegative[Int]
+    pub hits            types.NonNegative[Int]
+    pub misses          types.NonNegative[Int]
+    pub evictions       types.NonNegative[Int]
+    pub ssd_bytes_read  types.NonNegative[Int]
 }
 
 impl MoECache {
-    pub fn new(n_slots types.Positive, expert_bytes types.Positive, ssd_path Text) MoECache {
+    pub fn new(n_slots types.Positive[Int], expert_bytes types.Positive[Int], ssd_path Text) MoECache {
         let stride = ((expert_bytes + 255) / 256) * 256
         MoECache {
             n_slots,
@@ -804,7 +804,7 @@ impl MoECache {
         }
     }
 
-    pub fn acquire(inout self, eid types.NonNegative) types.NonNegative
+    pub fn acquire(inout self, eid types.NonNegative[Int]) types.NonNegative[Int]
         ensures result >= 0 && result < self.n_slots
     {
         let next_clk = self.clock + 1

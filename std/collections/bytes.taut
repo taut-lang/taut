@@ -4,15 +4,15 @@ import std.core as types
 import std.mem
 
 impl Bytes {
-    pub pure fn new(cap types.NonNegative) Bytes {
+    pub pure fn new(cap types.NonNegative[Int]) Bytes {
         bytes_new(cap)
     }
 
-    pub pure fn with_capacity(cap types.NonNegative) Bytes {
+    pub pure fn with_capacity(cap types.NonNegative[Int]) Bytes {
         bytes_new(cap)
     }
 
-    pub pure fn zeroed(n types.NonNegative) Bytes {
+    pub pure fn zeroed(n types.NonNegative[Int]) Bytes {
         bytes_filled(n, 0)
     }
 
@@ -74,7 +74,7 @@ impl Bytes {
     }
 
     @mem.no_cow
-    pub pure fn find_byte(self, target UInt8) Option[types.NonNegative] {
+    pub pure fn find_byte(self, target UInt8) Option[types.NonNegative[Int]] {
         let n = bytes_len(self)
         var i = 0
         while i < n

@@ -2,9 +2,9 @@ use super::*;
 
 impl CheckerCtx {
     pub(super) fn find_must_use_type_reason(&self, ty: &TypeExpr) -> Option<(String, Option<String>)> {
-        let mut cur = ty;
+        let mut cur = ty.clone();
         for _ in 0..8 {
-            if let TypeExpr::Named { name, .. } = cur {
+            if let TypeExpr::Named { ref name, ref args, .. } = cur {
                 if self.defs.linear_records.contains(name) {
                     // `@linear` already enforces stricter E0821 consumption rules.
                     return None;
@@ -13,7 +13,7 @@ impl CheckerCtx {
                     return Some((name.clone(), reason.clone()));
                 }
                 if let Some(alias) = self.defs.type_aliases.get(name) {
-                    cur = &alias.base;
+                    cur = instantiate_alias_base(alias, args);
                     continue;
                 }
             }

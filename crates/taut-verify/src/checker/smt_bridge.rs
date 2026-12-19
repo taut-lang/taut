@@ -513,6 +513,11 @@ impl CheckerCtx {
                 q.map_vars.insert(mv.clone());
             }
         }
+        for nrv in &self.fn_state.cur_non_reflexive_eq_vars {
+            if nrv != "_" {
+                q.non_reflexive_eq_vars.insert(nrv.clone());
+            }
+        }
         for (fv, &sort) in &self.fn_state.cur_float_sorts {
             if fv == "_" {
                 continue;

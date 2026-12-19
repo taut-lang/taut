@@ -1892,6 +1892,81 @@ impl CheckerCtx {
                     subst.insert("self".into(), var_name.to_string());
                     smt_premises.push((pred, subst));
                 }
+            } else if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name).cloned() {
+                let all_bounds = self.expand_supertraits(&bounds);
+                if all_bounds.iter().any(|b| b == "UnsignedInt") {
+                    env.set_int(
+                        var_name,
+                        AbsInt::from_interval(Interval {
+                            min: 0,
+                            max: u64::MAX as i128,
+                        }),
+                    );
+                    if var_name != "_" {
+                        smt_int_vars.insert(var_name.to_string());
+                        let ge0 = Expr::new(
+                            ExprKind::Binary {
+                                op: BinOp::Ge,
+                                left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                                right: Box::new(Expr::new(ExprKind::Int(0), *span)),
+                            },
+                            *span,
+                        );
+                        smt_premises.push((ge0, BTreeMap::new()));
+                    }
+                } else if all_bounds.iter().any(|b| b == "Floating") {
+                    if var_name != "_" {
+                        env.float_precisions.insert(var_name.to_string(), ScalarKind::F64);
+                        self.fn_state
+                            .cur_float_sorts
+                            .insert(var_name.to_string(), crate::smt::SmtSort::Float64);
+                    }
+                }
+                if var_name != "_" && all_bounds.iter().any(|b| b == "Bounded") {
+                    smt_int_vars.insert(var_name.to_string());
+                    let mk_bound = |field: &str| {
+                        Expr::new(
+                            ExprKind::Call {
+                                callee: Box::new(Expr::new(
+                                    ExprKind::Field {
+                                        target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
+                                        field: field.into(),
+                                    },
+                                    *span,
+                                )),
+                                args: Vec::new(),
+                            },
+                            *span,
+                        )
+                    };
+                    let ge_min = Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                            right: Box::new(mk_bound("min_value")),
+                        },
+                        *span,
+                    );
+                    let le_max = Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::Le,
+                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                            right: Box::new(mk_bound("max_value")),
+                        },
+                        *span,
+                    );
+                    env.assume_expr(&ge_min, None);
+                    env.assume_expr(&le_max, None);
+                    smt_premises.push((ge_min, BTreeMap::new()));
+                    smt_premises.push((le_max, BTreeMap::new()));
+                }
+                if var_name != "_" && !all_bounds.iter().any(|b| b == "Eq") {
+                    env.non_reflexive_eq_vars.insert(var_name.to_string());
+                    self.fn_state.cur_non_reflexive_eq_vars.insert(var_name.to_string());
+                }
+            } else if var_name != "_" && self.fn_state.cur_type_params.contains(name) {
+                env.non_reflexive_eq_vars.insert(var_name.to_string());
+                self.fn_state.cur_non_reflexive_eq_vars.insert(var_name.to_string());
             } else if let Some(rec) = self.defs.records.get(name).cloned() {
                 if var_name != "_" && self.is_std_int_map_ty(ty) {
                     self.fn_state

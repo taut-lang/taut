@@ -51,12 +51,12 @@ pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) 
 }
 
 pub record PbrFrameOutput {
-    width          types.Positive
-    height         types.Positive
+    width          types.Positive[Int]
+    height         types.Positive[Int]
     rgb_pixels     List[Float]
-    lit_pixels     types.NonNegative
-    render_passes  types.NonNegative
-    entities_step  types.NonNegative
+    lit_pixels     types.NonNegative[Int]
+    render_passes  types.NonNegative[Int]
+    entities_step  types.NonNegative[Int]
 }
 
 /// Executes a complete verified 3D PBR frame:
@@ -64,8 +64,8 @@ pub record PbrFrameOutput {
 /// 2. Steps the SoA 3D physics archetype table and resolves ground-plane contact impulses,
 /// 3. Ray-sphere intersects the primary dynamic body and shades every pixel with Cook-Torrance PBR + ACES.
 pub pure fn render_verified_pbr_frame(
-    width types.Positive,
-    height types.Positive,
+    width types.Positive[Int],
+    height types.Positive[Int],
     mat PbrMaterialUbo,
     sun DirLightUbo,
     physics ArchetypePhysicsTable,
@@ -82,7 +82,7 @@ len(physics.px) == len(physics.radius)
         RenderGraphNode { name = "pbr_forward", reads = ["shadow_depth"], writes = ["hdr_color"] },
         RenderGraphNode { name = "aces_tonemap", reads = ["hdr_color"], writes = ["swapchain"] },
     ]
-    var passes types.NonNegative = 0
+    var passes types.NonNegative[Int] = 0
     match validate_render_graph(rg) {
         Err(e) => { return Err(e) }
         Ok(cnt) => { passes = types.clamp_non_neg(cnt) }
@@ -96,7 +96,7 @@ len(physics.px) == len(physics.radius)
 
     let total = width * height * 3
     var fb = List.filled(total, 0.0)
-    var lit types.NonNegative = 0
+    var lit types.NonNegative[Int] = 0
     let wf = (width.as(Float))
     let hf = (height.as(Float))
     let lx = sun.dir_x.as(Float)

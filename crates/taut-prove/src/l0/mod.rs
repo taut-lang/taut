@@ -136,6 +136,11 @@ pub struct L0Env {
     pub floats: BTreeMap<String, (f64, f64)>,
     /// Float variables statically proved finite (non-NaN, non-Inf) via `is_finite(x)` or bounded intervals.
     pub finite_floats: BTreeSet<String>,
+    /// Float variables statically proved non-NaN (e.g. via `!x.is_nan()`, `!float_is_nan(x)`, or `is_finite(x)`).
+    pub non_nan_floats: BTreeSet<String>,
+    /// Generic variables whose type parameter only implements `PartialEq` (without `Eq`),
+    /// so reflexivity (`x == x`) MUST NOT be assumed in L0 (`D-80`).
+    pub non_reflexive_eq_vars: BTreeSet<String>,
     /// Float variables statically proved strictly positive (`x > 0.0`) or strictly negative (`x < 0.0`).
     pub nonzero_floats: BTreeSet<String>,
     /// Known scalar float precision (`F64` / `F32` / `F16` / `BF16`) of variables and record fields.
@@ -213,15 +218,15 @@ pub enum L0Result {
 
 impl L0Env {
     fn is_bool_type(&self, ty: &TypeExpr) -> bool {
-        let mut cur = ty;
+        let mut cur = ty.clone();
         for _ in 0..8 {
-            if let TypeExpr::Named { name, args, .. } = cur {
+            if let TypeExpr::Named { ref name, ref args, .. } = cur {
+                if let Some(a) = self.type_aliases.get(name) {
+                    cur = taut_syntax::instantiate_alias_base(a, args);
+                    continue;
+                }
                 if args.is_empty() && name == "Bool" {
                     return true;
-                }
-                if let Some(a) = self.type_aliases.get(name) {
-                    cur = &a.base;
-                    continue;
                 }
             }
             break;
@@ -1268,6 +1273,7 @@ impl L0Env {
         self.bools.retain(|k, _| !key_matches_var(k, name));
         self.floats.retain(|k, _| !key_matches_var(k, name));
         self.finite_floats.retain(|k| !key_matches_var(k, name));
+        self.non_nan_floats.retain(|k| !key_matches_var(k, name));
         self.nonzero_floats.retain(|k| !key_matches_var(k, name));
         self.bit_masks.retain(|k, _| !key_matches_var(k, name));
         self.bit_pack_bindings
@@ -1308,6 +1314,7 @@ impl L0Env {
         self.bools.remove(name);
         self.floats.remove(name);
         self.finite_floats.remove(name);
+        self.non_nan_floats.remove(name);
         self.nonzero_floats.remove(name);
         self.bit_masks.remove(name);
         self.bit_pack_bindings
@@ -1344,6 +1351,7 @@ impl L0Env {
         self.widen_var_and_fields(name);
         self.float_precisions.retain(|k, _| !key_matches_var(k, name));
         self.int_kinds.retain(|k, _| !key_matches_var(k, name));
+        self.non_reflexive_eq_vars.retain(|k| !key_matches_var(k, name));
     }
 
     /// Transfers all L0 facts keyed by `old_sym` (including `old_sym.*`, `__len__<old_sym>*`,
@@ -1419,6 +1427,10 @@ impl L0Env {
             self.finite_floats.remove(&ok);
             self.finite_floats.insert(nk);
         }
+        let nn_moves: Vec<(String, String)> = self.non_nan_floats.iter().filter_map(|k| rename_key_var(k, old_sym, new_sym).map(|nk| (k.clone(), nk))).collect();
+        for (ok, nk) in nn_moves { self.non_nan_floats.remove(&ok); self.non_nan_floats.insert(nk); }
+        let nreq_moves: Vec<(String, String)> = self.non_reflexive_eq_vars.iter().filter_map(|k| rename_key_var(k, old_sym, new_sym).map(|nk| (k.clone(), nk))).collect();
+        for (ok, nk) in nreq_moves { self.non_reflexive_eq_vars.remove(&ok); self.non_reflexive_eq_vars.insert(nk); }
         let nz_moves: Vec<(String, String)> = self
             .nonzero_floats
             .iter()
@@ -1638,11 +1650,7 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args } => {
-                if matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite") && args.len() == 1 {
-                    if let Some(v) = expr_var_name(&args[0].value, self_var) {
-                        self.finite_floats.insert(v);
-                    }
-                }
+                self.assume_d80_float_call(callee, args, self_var, false);
                 if let Some(ck) = canonical_pred_call(callee, args, self_var) {
                     self.proved_calls.insert(ck);
                 }
@@ -1666,10 +1674,8 @@ impl L0Env {
                     let key = resolve_self(name, self_var);
                     self.bools.insert(key, false);
                 }
-                ExprKind::Unary {
-                    op: UnOp::Not,
-                    expr: double,
-                } => self.assume_expr(double, self_var),
+                ExprKind::Unary { op: UnOp::Not, expr: double } => self.assume_expr(double, self_var),
+                ExprKind::Call { callee, args } => self.assume_d80_float_call(callee, args, self_var, true),
                 ExprKind::Binary { op, left, right } => match op {
                     BinOp::Or => {
                         let nl = Expr {
@@ -1726,6 +1732,10 @@ impl L0Env {
             // For positive float comparisons (`a < b`, `a <= b`, `a > b`, `a >= b`, `a == b`),
             // neither operand can be `NaN` when the comparison holds, so relational ordering in
             // `self.diffs` is sound; skip integer-only `mod`/interval/product refinements.
+            if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq) {
+                if let Some(a) = expr_var_name(left, self_var) { self.non_nan_floats.insert(a); }
+                if let Some(b) = expr_var_name(right, self_var) { self.non_nan_floats.insert(b); }
+            }
             if let (Some(a), Some(b)) = (
                 expr_var_name(left, self_var),
                 expr_var_name(right, self_var),
@@ -2178,6 +2188,16 @@ pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
                 if matches!(field.as_str(), "len" | "byte_len") {
                     let t = bytes_length_preserving_root(target, self_var)?;
                     return Some(format!("__len__{}", t.replace('.', "__")));
+                }
+                if matches!(field.as_str(), "min_value" | "max_value")
+                    && let ExprKind::Ident(tname) = &target.kind
+                    && crate::IntRangeDomain::from_scalar_name(
+                        tname,
+                        crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                    )
+                    .is_none()
+                {
+                    return Some(format!("__taut_{}__{}", field, tname));
                 }
             }
             None

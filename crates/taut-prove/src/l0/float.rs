@@ -132,16 +132,16 @@ impl<'ast> AstVisitor<'ast> for SideEffectFreeCheck<'_> {
 impl L0Env {
     /// Resolves a `TypeExpr` through `self.type_aliases` chains to its underlying `ScalarKind`.
     pub fn resolve_base_scalar(&self, ty: &TypeExpr) -> Option<ScalarKind> {
-        let mut cur = ty;
+        let mut cur = ty.clone();
         for _ in 0..16 {
             match cur {
-                TypeExpr::Named { name, .. } => {
+                TypeExpr::Named { ref name, ref args, .. } => {
+                    if let Some(alias) = self.type_aliases.get(name) {
+                        cur = taut_syntax::instantiate_alias_base(alias, args);
+                        continue;
+                    }
                     if let Some(sk) = ScalarKind::from_name(name) {
                         return Some(sk);
-                    }
-                    if let Some(alias) = self.type_aliases.get(name) {
-                        cur = &alias.base;
-                        continue;
                     }
                     return None;
                 }
@@ -447,6 +447,44 @@ impl L0Env {
             }
         }
         Some(benv)
+    }
+
+    /// Records `is_finite(...)` / `x.is_finite()` (when `!negated`) or `!float_is_nan(...)` /
+    /// `!x.is_nan()` (when `negated`) into `finite_floats` and `non_nan_floats` (`D-80`).
+    pub(super) fn assume_d80_float_call(
+        &mut self,
+        callee: &Expr,
+        args: &[CallArg],
+        self_var: Option<&str>,
+        negated: bool,
+    ) {
+        if !negated {
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite") && args.len() == 1 {
+                if let Some(v) = expr_var_name(&args[0].value, self_var) {
+                    self.finite_floats.insert(v.clone());
+                    self.non_nan_floats.insert(v);
+                }
+            } else if args.is_empty()
+                && let ExprKind::Field { target, field } = &callee.kind
+                && field == "is_finite"
+                && let Some(v) = expr_var_name(target, self_var)
+            {
+                self.finite_floats.insert(v.clone());
+                self.non_nan_floats.insert(v);
+            }
+        } else if matches!(&callee.kind, ExprKind::Ident(f) if f == "float_is_nan" || f == "is_nan")
+            && args.len() == 1
+        {
+            if let Some(v) = expr_var_name(&args[0].value, self_var) {
+                self.non_nan_floats.insert(v);
+            }
+        } else if args.is_empty()
+            && let ExprKind::Field { target, field } = &callee.kind
+            && field == "is_nan"
+            && let Some(v) = expr_var_name(target, self_var)
+        {
+            self.non_nan_floats.insert(v);
+        }
     }
 
     /// Static NaN/Inf-freedom evaluator for `is_finite(expr)` (Flexbox layout & GPU uniforms).

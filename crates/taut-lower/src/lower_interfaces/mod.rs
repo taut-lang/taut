@@ -586,6 +586,50 @@ where
                 _ => {}
             }
         }
+        // Lazily materialize ONLY referenced primitive trait `impl`s from `std/core/ops.taut`
+        // for standalone programs that omit `import std.core` (zero unused function bloat).
+        let mut ref_fields: BTreeSet<String> = BTreeSet::new();
+        struct FieldScan<'a>(&'a mut BTreeSet<String>);
+        impl<'ast> AstVisitor<'ast> for FieldScan<'_> {
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if let ExprKind::Field { field, .. } = &e.kind {
+                    self.0.insert(field.clone());
+                }
+                walk_expr(self, e);
+            }
+        }
+        let mut fscan = FieldScan(&mut ref_fields);
+        for it in &expanded.items {
+            walk_item(&mut fscan, it);
+        }
+        if !ref_fields.is_empty() {
+            let existing_impls: BTreeSet<(String, String)> = expanded
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Impl(imp) => imp
+                        .interface
+                        .as_ref()
+                        .map(|iface| (type_head_name(iface), type_head_name(&imp.target_ty))),
+                    _ => None,
+                })
+                .collect();
+            for pimp in taut_syntax::prelude::prelude_primitive_impl_decls() {
+                let Some(iface) = &pimp.interface else { continue };
+                let key = (type_head_name(iface), type_head_name(&pimp.target_ty));
+                if existing_impls.contains(&key) {
+                    continue;
+                }
+                let needed = pimp
+                    .methods
+                    .iter()
+                    .any(|m| ref_fields.contains(&m.name))
+                    || (key.0 == "PartialEq" && ref_fields.contains("ne"));
+                if needed {
+                    expanded.items.push(Item::Impl(pimp.clone()));
+                }
+            }
+        }
     }
 
     // Build canonical DynInterfaceLayout for every object-safe interface
@@ -813,7 +857,10 @@ where
                     }
                 }
                 if f.type_params.is_empty() && imp.type_params.is_empty() {
-                    if (iname == "Eq" || iname.ends_with(".Eq"))
+                    if (iname == "Eq"
+                        || iname.ends_with(".Eq")
+                        || iname == "PartialEq"
+                        || iname.ends_with(".PartialEq"))
                         && m.name == "eq"
                         && !drop_target_types.contains(&tname)
                         && let Some(edecl) = ctx.enums.get(&tname)

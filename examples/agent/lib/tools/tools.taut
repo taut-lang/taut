@@ -301,7 +301,7 @@ impl ToolRegistry {
         self.tools.push(tool)
     }
 
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.tools.len()
     }
 

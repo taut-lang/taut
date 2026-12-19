@@ -38,7 +38,7 @@ impl TextBuilder {
         buf_push_byte(self.handle, 10)
     }
 
-    pub pure fn push_str(self, s Text) types.NonNegative {
+    pub pure fn push_str(self, s Text) types.NonNegative[Int] {
         types.clamp_non_neg(buf_push_str(self.handle, s))
     }
 

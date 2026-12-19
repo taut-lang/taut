@@ -57,8 +57,8 @@ pub pure fn weighted_blend(
 @derive(Eq, Serialize, Deserialize)
 pub record Order {
     symbol Text
-    qty    types.Positive
-    price  types.Positive
+    qty    types.Positive[Int]
+    price  types.Positive[Int]
 }
 
 pub pure fn swap_ints(inout a Int, inout b Int) {
@@ -67,7 +67,7 @@ pub pure fn swap_ints(inout a Int, inout b Int) {
     b = tmp
 }
 
-pub pure fn apply_fill(inout order Order, filled types.Positive) Result[Order, Text] {
+pub pure fn apply_fill(inout order Order, filled types.Positive[Int]) Result[Order, Text] {
     if filled >= order.qty {
         return Err(f"fill {filled} exceeds order qty {order.qty}")
     }

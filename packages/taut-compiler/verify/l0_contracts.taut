@@ -420,6 +420,19 @@ impl L0Verifier {
             false
         }
         if eq_struct {
+            let non_refl_chk = if lhs_is_res && rhs_is_res {
+                self.expr_may_be_non_reflexive(arena, ret_eid, 0)
+            } else if lhs_is_res {
+                self.expr_may_be_non_reflexive(arena, en.rhs, 0)
+            } else {
+                self.expr_may_be_non_reflexive(arena, en.lhs, 0)
+            }
+            if non_refl_chk {
+                if op_tag == syntax.BinOpKind.BinEq.tag() {
+                    return AtomicCheckRes.refuted("equality `x == x` is not reflexive for IEEE-754 Float or non-Eq PartialEq type (NaN != NaN)")
+                }
+                return AtomicCheckRes.unsupported("comparison involves IEEE-754 Float or non-Eq PartialEq value")
+            }
             if op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinLe.tag()
                 || op_tag == syntax.BinOpKind.BinGe.tag() {
                 return AtomicCheckRes.proved(ProofTier.TierL0Interval, "pure structural equivalence", false)

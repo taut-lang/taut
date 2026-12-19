@@ -1,13 +1,18 @@
 // Taut Standard Library — Layer 0: std/core/ops.taut
-// Re-exports canonical prelude traits & `@derive_impl`s from `std.prelude` (zero duplication)
-// and provides primitive trait impls, `Writer`, `replay`, and O(1) OOP container methods.
+// Re-exports canonical prelude traits, generic refinements & `@derive_impl`s from `std.prelude`
+// (zero duplication) and provides complete primitive trait impls (all 12 integer primitives
+// including `ISize`/`USize`/`Byte`, all 3 IEEE-754 float primitives without unsound `Eq`/`Ord`,
+// `Bool`, `Text`, `Bytes`, `Ptr`, `MutPtr`, `CVoid`), `Writer`, `replay`, and O(1) OOP container methods.
 
 pub import std.prelude.{
-    Display, Eq, Ord, PartialOrd, Hash, Default, Zero,
+    Display, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Zero, One, Bounded,
     Add, Sub, Mul, Div, Rem, MatMul, Neg,
+    Numeric, Signed, Integer, SignedInt, UnsignedInt, Floating, Bitwise, Pod, Error,
     Index, IndexMut, From, TryFrom, Drop, StateMachine,
-    derive_eq_impl, derive_ord_impl, derive_hash_impl, derive_display_impl,
-    derive_default_impl, derive_from_repr_impl, derive_name_impl, derive_enum_name_impl,
+    NonNegative, Positive, NonZero, Finite, UnitInterval,
+    derive_partial_eq_impl, derive_eq_impl, derive_partial_ord_impl, derive_ord_impl,
+    derive_hash_impl, derive_display_impl, derive_default_impl,
+    derive_from_repr_impl, derive_name_impl, derive_enum_name_impl,
 }
 
 /// Generic deterministic state-machine replay helper over any `StateMachine` implementation.
@@ -19,28 +24,47 @@ pub pure fn replay[M StateMachine](initial M, events List[M.Event]) Result[M, M.
     Ok(state)
 }
 
-// Comptime-generated numeric `Zero`, `Default`, and `PartialOrd` impls (replaces 210 lines of copy-paste!).
+// Comptime-generated complete algebraic, ordering, bitwise, hashing, formatting, and POD trait impls
+// across ALL 12 integer primitives (`Int`, `Int8`, `Int16`, `Int32`, `Int64`, `ISize`, `UInt8`,
+// `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) and ALL 3 IEEE-754 float primitives (`Float`,
+// `Float32`, `Float64` — intentionally omitting `Eq` and `Ord` for `NaN` soundness per D-80).
 comptime {
+    // Tuple format: (ty, zero, one, min_val, max_val, shift_mask, to_int_expr, is_signed, neg_one)
     let int_tys = [
-        ("Int", "0"), ("Int8", "0i8"), ("Int16", "0i16"), ("Int32", "0i32"), ("Int64", "0i64"),
-        ("UInt8", "0u8"), ("UInt16", "0u16"), ("UInt32", "0u32"), ("UInt64", "0u64"),
+        ("Int",    "0",      "1",      "-9223372036854775808",      "9223372036854775807",       "63", "self",                 true,  "-1"),
+        ("Int8",   "0i8",    "1i8",    "-128i8",                    "127i8",                     "7",  "self.as(Int)",         true,  "-1i8"),
+        ("Int16",  "0i16",   "1i16",   "-32768i16",                 "32767i16",                  "15", "self.as(Int)",         true,  "-1i16"),
+        ("Int32",  "0i32",   "1i32",   "-2147483648i32",            "2147483647i32",             "31", "self.as(Int)",         true,  "-1i32"),
+        ("Int64",  "0i64",   "1i64",   "-9223372036854775808i64",   "9223372036854775807i64",    "63", "self.wrapping_as(Int)", true, "-1i64"),
+        ("ISize",  "0isize", "1isize", "-9223372036854775808isize", "9223372036854775807isize",  "63", "self.wrapping_as(Int)", true, "-1isize"),
+        ("UInt8",  "0u8",    "1u8",    "0u8",                       "255u8",                     "7",  "self.as(Int)",         false, "0u8"),
+        ("UInt16", "0u16",   "1u16",   "0u16",                      "65535u16",                  "15", "self.as(Int)",         false, "0u16"),
+        ("UInt32", "0u32",   "1u32",   "0u32",                      "4294967295u32",             "31", "self.as(Int)",         false, "0u32"),
+        ("UInt64", "0u64",   "1u64",   "0u64",                      "18446744073709551615u64",   "63", "self.wrapping_as(Int)", false, "0u64"),
+        ("USize",  "0usize", "1usize", "0usize",                    "18446744073709551615usize", "63", "self.wrapping_as(Int)", false, "0usize"),
+        ("Byte",   "0u8",    "1u8",    "0u8",                       "255u8",                     "7",  "self.as(Int)",         false, "0u8"),
     ]
     let float_tys = [
-        ("Float", "0.0", "self", "other"),
-        ("Float32", "0.0f32", "self.as(Float)", "other.as(Float)"),
-        ("Float64", "0.0f64", "self", "other"),
+        ("Float",   "0.0",    "1.0",    "-1.0",    "self",            "other"),
+        ("Float32", "0.0f32", "1.0f32", "-1.0f32", "self.as(Float)",  "other.as(Float)"),
+        ("Float64", "0.0f64", "1.0f64", "-1.0f64", "self",            "other"),
     ]
     let out = buf_new()
-    for pair in int_tys {
-        let ty = pair.0
-        let z = pair.1
+    for row in int_tys {
+        let ty = row.0
+        let z = row.1
+        let o = row.2
+        let lo = row.3
+        let hi = row.4
+        let smask = row.5
+        let to_i = row.6
+        let is_s = row.7
+        let neg1 = row.8
         buf_push_str(out, f"""
-impl Zero for {ty} {{
-    pub pure fn zero() {ty} {{ {z} }}
+impl PartialEq for {ty} {{
+    pub pure fn eq(self, other {ty}) Bool {{ self == other }}
 }}
-impl Default for {ty} {{
-    pub pure fn default() {ty} {{ {z} }}
-}}
+impl Eq for {ty} {{}}
 impl PartialOrd for {ty} {{
     pub pure fn partial_cmp(self, other {ty}) Option[Int] {{
         if self < other {{ return Some(-1) }}
@@ -48,19 +72,114 @@ impl PartialOrd for {ty} {{
         Some(0)
     }}
 }}
-""")
-        }
-        for triple in float_tys {
-            let ty = triple.0
-            let z = triple.1
-            let a = triple.2
-            let b = triple.3
-            buf_push_str(out, f"""
+impl Ord for {ty} {{
+    pub pure fn cmp(self, other {ty}) Int {{
+        if self < other {{ return -1 }}
+        if self > other {{ return 1 }}
+        0
+    }}
+}}
 impl Zero for {ty} {{
     pub pure fn zero() {ty} {{ {z} }}
 }}
+impl One for {ty} {{
+    pub pure fn one() {ty} {{ {o} }}
+}}
+impl Bounded for {ty} {{
+    pub pure fn min_value() {ty} {{ {lo} }}
+    pub pure fn max_value() {ty} {{ {hi} }}
+}}
 impl Default for {ty} {{
     pub pure fn default() {ty} {{ {z} }}
+}}
+impl Add for {ty} {{
+    pub pure fn add(self, other {ty}) {ty} {{ self + other }}
+}}
+impl Sub for {ty} {{
+    pub pure fn sub(self, other {ty}) {ty} {{ self - other }}
+}}
+impl Mul for {ty} {{
+    pub pure fn mul(self, other {ty}) {ty} {{ self * other }}
+}}
+impl Div for {ty} {{
+    pub pure fn div(self, other {ty}) {ty} {{
+        if other == {z} {{
+            panic("division by zero")
+        }}
+        self / other
+    }}
+}}
+impl Rem for {ty} {{
+    pub pure fn rem(self, other {ty}) {ty} {{
+        if other == {z} {{
+            panic("modulo by zero")
+        }}
+        self % other
+    }}
+}}
+impl Numeric for {ty} {{}}
+impl Integer for {ty} {{
+    pub pure fn is_even(self) Bool {{ (self & {o}) == {z} }}
+    pub pure fn is_odd(self) Bool {{ (self & {o}) != {z} }}
+}}
+impl Bitwise for {ty} {{
+    pub pure fn bit_and(self, other {ty}) {ty} {{ self & other }}
+    pub pure fn bit_or(self, other {ty}) {ty} {{ self | other }}
+    pub pure fn bit_xor(self, other {ty}) {ty} {{ self ^ other }}
+    pub pure fn bit_not(self) {ty} {{ ~self }}
+    pub pure fn shl(self, shift Int) {ty} {{ self << (shift & {smask}) }}
+    pub pure fn shr(self, shift Int) {ty} {{ self >> (shift & {smask}) }}
+}}
+impl Hash for {ty} {{
+    pub pure fn hash(self) NonNegative[Int] {{
+        var h = {to_i}
+        h = wrapping_mul(h ^ (h >> 30), 490278349)
+        h = wrapping_mul(h ^ (h >> 27), 16777619)
+        h = h ^ (h >> 31)
+        h & 9223372036854775807
+    }}
+}}
+impl Display for {ty} {{
+    pub pure fn display(self) Text {{
+        Text.from_int({to_i})
+    }}
+}}
+impl Pod for {ty} {{}}
+""")
+        if is_s {
+            buf_push_str(out, f"""
+impl Neg for {ty} {{
+    pub pure fn neg(self) {ty} {{ -self }}
+}}
+impl Signed for {ty} {{
+    pub pure fn abs(self) {ty} {{
+        if self < {z} {{ -self }} else {{ self }}
+    }}
+    pub pure fn is_negative(self) Bool {{ self < {z} }}
+    pub pure fn signum(self) {ty} {{
+        if self < {z} {{ return {neg1} }}
+        if self > {z} {{ return {o} }}
+        {z}
+    }}
+}}
+impl SignedInt for {ty} {{}}
+""")
+        } else {
+            buf_push_str(out, f"""
+impl UnsignedInt for {ty} {{}}
+""")
+        }
+    }
+    for row in float_tys {
+        let ty = row.0
+        let z = row.1
+        let o = row.2
+        let neg1 = row.3
+        let a = row.4
+        let b = row.5
+        buf_push_str(out, f"""
+impl PartialEq for {ty} {{
+    pub pure fn eq(self, other {ty}) Bool {{ self == other }}
 }}
 impl PartialOrd for {ty} {{
     pub pure fn partial_cmp(self, other {ty}) Option[Int] {{
@@ -72,679 +191,744 @@ impl PartialOrd for {ty} {{
         Some(0)
     }}
 }}
+impl Zero for {ty} {{
+    pub pure fn zero() {ty} {{ {z} }}
+}}
+impl One for {ty} {{
+    pub pure fn one() {ty} {{ {o} }}
+}}
+impl Default for {ty} {{
+    pub pure fn default() {ty} {{ {z} }}
+}}
+impl Add for {ty} {{
+    pub pure fn add(self, other {ty}) {ty} {{ self + other }}
+}}
+impl Sub for {ty} {{
+    pub pure fn sub(self, other {ty}) {ty} {{ self - other }}
+}}
+impl Mul for {ty} {{
+    pub pure fn mul(self, other {ty}) {ty} {{ self * other }}
+}}
+impl Div for {ty} {{
+    pub pure fn div(self, other {ty}) {ty} {{ self / other }}
+}}
+impl Neg for {ty} {{
+    pub pure fn neg(self) {ty} {{ -self }}
+}}
+impl Numeric for {ty} {{}}
+impl Signed for {ty} {{
+    pub pure fn abs(self) {ty} {{
+        if self < {z} {{ -self }} else {{ self }}
+    }}
+    pub pure fn is_negative(self) Bool {{ self < {z} }}
+    pub pure fn signum(self) {ty} {{
+        if float_is_nan({a}) {{ return self }}
+        if self < {z} {{ return {neg1} }}
+        if self > {z} {{ return {o} }}
+        {z}
+    }}
+}}
+impl Floating for {ty} {{
+    pub pure fn is_nan(self) Bool {{ float_is_nan({a}) }}
+    pub pure fn is_infinite(self) Bool {{ !is_finite({a}) && !float_is_nan({a}) }}
+    pub pure fn is_finite(self) Bool {{ is_finite({a}) }}
+    pub pure fn total_cmp(self, other {ty}) Int {{
+        let ba = f64_to_bits({a})
+        let bb = f64_to_bits({b})
+        let ka = if ba < 0 {{ ba ^ 9223372036854775807 }} else {{ ba }}
+        let kb = if bb < 0 {{ bb ^ 9223372036854775807 }} else {{ bb }}
+        if ka < kb {{ return -1 }}
+        if ka > kb {{ return 1 }}
+        0
+    }}
+}}
+impl Hash for {ty} {{
+    pub pure fn hash(self) NonNegative[Int] {{
+        var h = float_bits({a})
+        h = wrapping_mul(h ^ (h >> 30), 490278349)
+        h = wrapping_mul(h ^ (h >> 27), 16777619)
+        h = h ^ (h >> 31)
+        h & 9223372036854775807
+    }}
+}}
+impl Display for {ty} {{
+    pub pure fn display(self) Text {{
+        Text.from_float({a})
+    }}
+}}
+impl Pod for {ty} {{}}
 """)
-            }
-            buf_finish(out)
+    }
+    buf_finish(out)
+}
+
+impl Default for Bool {
+    pub pure fn default() Bool { false }
+}
+
+impl Default for Text {
+    pub pure fn default() Text { "" }
+}
+
+impl Default for Bytes {
+    pub pure fn default() Bytes { bytes_new(0) }
+}
+
+impl PartialEq for Bool {
+    pub pure fn eq(self, other Bool) Bool { self == other }
+}
+
+impl Eq for Bool {}
+
+impl PartialOrd for Bool {
+    pub pure fn partial_cmp(self, other Bool) Option[Int] {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Bool {
+    pub pure fn cmp(self, other Bool) Int {
+        if !self && other {
+            return -1
         }
-
-        impl Default for Bool {
-            pub pure fn default() Bool { false }
+        if self && !other {
+            return 1
         }
+        0
+    }
+}
 
-        impl Default for Text {
-            pub pure fn default() Text { "" }
+impl Display for Bool {
+    pub pure fn display(self) Text {
+        if self { "true" } else { "false" }
+    }
+}
+
+impl Pod for Bool {}
+
+impl[T] Pod for Ptr[T] {}
+impl[T] Pod for MutPtr[T] {}
+impl Pod for CVoid {}
+
+impl PartialEq for Text {
+    pub pure fn eq(self, other Text) Bool { self == other }
+}
+
+impl Eq for Text {}
+
+impl PartialOrd for Text {
+    pub pure fn partial_cmp(self, other Text) Option[Int] {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Text {
+    pub pure fn cmp(self, other Text) Int {
+        let la = len(self)
+        let lb = len(other)
+        let lim = if la < lb { la } else { lb }
+        var i = 0
+        while i < lim {
+            let a = byte_at(self, i)
+            let b = byte_at(other, i)
+            if a < b {
+                return -1
+            }
+            if a > b {
+                return 1
+            }
+            i += 1
         }
-
-        impl Default for Bytes {
-            pub pure fn default() Bytes { bytes_new(0) }
+        if la < lb {
+            return -1
         }
-
-        /// Generic non-negative refinement alias parameterized by `Zero + PartialOrd` (ADR-0004).
-        pub alias NonNegativeOf[T Zero + PartialOrd] = T where self >= 0
-
-        impl Ord for Int {
-            pub pure fn cmp(self, other Int) Int {
-                if self < other {
-                    return -1
-                }
-                if self > other {
-                    return 1
-                }
-                0
-            }
+        if la > lb {
+            return 1
         }
+        0
+    }
+}
 
-        impl Ord for Bool {
-            pub pure fn cmp(self, other Bool) Int {
-                if !self && other {
-                    return -1
-                }
-                if self && !other {
-                    return 1
-                }
-                0
-            }
+impl Display for Text {
+    pub pure fn display(self) Text { self }
+}
+
+impl PartialEq for Bytes {
+    pub pure fn eq(self, other Bytes) Bool { self == other }
+}
+
+impl Eq for Bytes {}
+
+impl Hash for Bool {
+    pub pure fn hash(self) NonNegative[Int] {
+        if self { 1 } else { 0 }
+    }
+}
+
+impl Hash for Text {
+    /// 63-bit FNV-1a + SplitMix avalanche finalizer (pure Taut, zero heap allocation).
+    pub pure fn hash(self) NonNegative[Int] {
+        let n = len(self)
+        var h = 2166136261
+        var i = 0
+        while i < n {
+            h = wrapping_mul(h ^ byte_at(self, i), 16777619)
+            i += 1
         }
+        h = wrapping_mul(h ^ (h >> 33), 490278349)
+        h = h ^ (h >> 29)
+        h & 9223372036854775807
+    }
+}
 
-        impl Ord for Float {
-            pub pure fn cmp(self, other Float) Int {
-                let a_nan = float_is_nan(self)
-                let b_nan = float_is_nan(other)
-                if a_nan && b_nan {
-                    return 0
-                }
-                if a_nan {
-                    return 1
-                }
-                if b_nan {
-                    return -1
-                }
-                if self < other {
-                    return -1
-                }
-                if self > other {
-                    return 1
-                }
-                0
-            }
+impl Float {
+    pub pure fn to_int(self) Int {
+        self.as!(Int)
+    }
+
+    pub pure fn to_text(self) Text {
+        Text.from_float(self)
+    }
+
+    pub pure fn abs(self) Float {
+        if self < 0.0 { -self } else { self }
+    }
+
+    pub pure fn is_nan(self) Bool {
+        float_is_nan(self)
+    }
+
+    pub pure fn is_infinite(self) Bool {
+        !is_finite(self) && !float_is_nan(self)
+    }
+
+    pub pure fn is_finite(self) Bool {
+        is_finite(self)
+    }
+
+    /// IEEE-754 2008 `totalOrder` comparison (`-NaN < -Inf < -0.0 < +0.0 < +Inf < +NaN`).
+    pub pure fn total_cmp(self, other Float) Int {
+        let ba = f64_to_bits(self)
+        let bb = f64_to_bits(other)
+        let ka = if ba < 0 { ba ^ 9223372036854775807 } else { ba }
+        let kb = if bb < 0 { bb ^ 9223372036854775807 } else { bb }
+        if ka < kb {
+            return -1
         }
-
-        impl Ord for Text {
-            pub pure fn cmp(self, other Text) Int {
-                let la = len(self)
-                let lb = len(other)
-                let lim = if la < lb { la } else { lb }
-                var i = 0
-                while i < lim {
-                    let a = byte_at(self, i)
-                    let b = byte_at(other, i)
-                    if a < b {
-                        return -1
-                    }
-                    if a > b {
-                        return 1
-                    }
-                    i += 1
-                }
-                if la < lb {
-                    return -1
-                }
-                if la > lb {
-                    return 1
-                }
-                0
-            }
+        if ka > kb {
+            return 1
         }
+        0
+    }
 
-        impl Eq for Int {
-            pub pure fn eq(self, other Int) Bool {
-                self == other
-            }
+    pub pure fn parse(s Text) Result[Float, Text] {
+        let v = parse_float(s)
+        if float_is_nan(v) {
+            return Err("invalid float")
         }
+        Ok(v)
+    }
 
-        impl Eq for Bool {
-            pub pure fn eq(self, other Bool) Bool {
-                self == other
-            }
+    pub pure fn trunc_as_int(self) Option[Int] {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
         }
+        Some(float_to_int(self))
+    }
 
-        impl Eq for Text {
-            pub pure fn eq(self, other Text) Bool {
-                self == other
-            }
+    pub pure fn floor_as_int(self) Option[Int] {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
         }
-
-        impl Eq for Float {
-            pub pure fn eq(self, other Float) Bool {
-                self == other
-            }
-        }
-
-        impl Hash for Int {
-            pub pure fn hash(self) NonNegative {
-                var h = self
-                h = wrapping_mul(h ^ (h >> 30), 490278349)
-                h = wrapping_mul(h ^ (h >> 27), 16777619)
-                h = h ^ (h >> 31)
-                h & 9223372036854775807
-            }
-        }
-
-        impl Hash for Bool {
-            pub pure fn hash(self) NonNegative {
-                if self { 1 } else { 0 }
-            }
-        }
-
-        impl Hash for Text {
-            /// 63-bit FNV-1a + SplitMix avalanche finalizer (pure Taut, zero heap allocation).
-            pub pure fn hash(self) NonNegative {
-                let n = len(self)
-                var h = 2166136261
-                var i = 0
-                while i < n {
-                    h = wrapping_mul(h ^ byte_at(self, i), 16777619)
-                    i += 1
-                }
-                h = wrapping_mul(h ^ (h >> 33), 490278349)
-                h = h ^ (h >> 29)
-                h & 9223372036854775807
-            }
-        }
-
-        impl Hash for Float {
-            pub pure fn hash(self) NonNegative {
-                var h = float_bits(self)
-                h = wrapping_mul(h ^ (h >> 30), 490278349)
-                h = wrapping_mul(h ^ (h >> 27), 16777619)
-                h = h ^ (h >> 31)
-                h & 9223372036854775807
-            }
-        }
-
-        impl Display for Float {
-            pub pure fn display(self) Text {
-                Text.from_float(self)
-            }
-        }
-
-        impl Float {
-            pub pure fn to_int(self) Int {
-                self.as!(Int)
-            }
-
-            pub pure fn to_text(self) Text {
-                Text.from_float(self)
-            }
-
-            pub pure fn abs(self) Float {
-                if self < 0.0 { -self } else { self }
-            }
-
-            pub pure fn is_nan(self) Bool {
-                float_is_nan(self)
-            }
-
-            pub pure fn parse(s Text) Result[Float, Text] {
-                let v = parse_float(s)
-                if float_is_nan(v) {
-                    return Err("invalid float")
-                }
-                Ok(v)
-            }
-
-            pub pure fn trunc_as_int(self) Option[Int] {
-                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
-                    return None
-                }
-                Some(float_to_int(self))
-            }
-
-            pub pure fn floor_as_int(self) Option[Int] {
-                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
-                    return None
-                }
-                let t = float_to_int(self)
-                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
-                    let tf = int_to_float(t)
-                    if self < tf {
-                        return Some(wrapping { t - 1 })
-                    }
-                }
-                Some(t)
-            }
-
-            pub pure fn ceil_as_int(self) Option[Int] {
-                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
-                    return None
-                }
-                let t = float_to_int(self)
-                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
-                    let tf = int_to_float(t)
-                    if self > tf {
-                        return Some(wrapping { t + 1 })
-                    }
-                }
-                Some(t)
-            }
-
-            pub pure fn round_as_int(self) Option[Int] {
-                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
-                    return None
-                }
-                let t = float_to_int(self)
-                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
-                    let tf = int_to_float(t)
-                    if self >= 0.0 {
-                        if (self - tf) >= 0.5 {
-                            return Some(wrapping { t + 1 })
-                        }
-                    } else if (tf - self) >= 0.5 {
-                        return Some(wrapping { t - 1 })
-                    }
-                }
-                Some(t)
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self < tf {
+                return Some(wrapping { t - 1 })
             }
         }
+        Some(t)
+    }
 
-        impl Float32 {
-            pub pure fn parse(s Text) Result[Float32, Text] {
-                let v = parse_f32(s)
-                if float_is_nan(v.as(Float)) {
-                    return Err("invalid float32")
-                }
-                Ok(v)
-            }
-
-            pub pure fn trunc_as_int(self) Option[Int] {
-                self.as(Float).trunc_as_int()
-            }
-
-            pub pure fn floor_as_int(self) Option[Int] {
-                self.as(Float).floor_as_int()
-            }
-
-            pub pure fn ceil_as_int(self) Option[Int] {
-                self.as(Float).ceil_as_int()
-            }
-
-            pub pure fn round_as_int(self) Option[Int] {
-                self.as(Float).round_as_int()
+    pub pure fn ceil_as_int(self) Option[Int] {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self > tf {
+                return Some(wrapping { t + 1 })
             }
         }
+        Some(t)
+    }
 
-        pub trait Writer {
-            fn write_str(inout self, s Text) Int
-                ensures result >= 0
-            fn write_byte(inout self, b ByteVal) Int
-                ensures result >= 0
-            fn write_line(inout self, s Text) Int {
-                let a = self.write_str(s)
-                let b = self.write_byte(10)
-                a + b
+    pub pure fn round_as_int(self) Option[Int] {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self >= 0.0 {
+                if (self - tf) >= 0.5 {
+                    return Some(wrapping { t + 1 })
+                }
+            } else if (tf - self) >= 0.5 {
+                return Some(wrapping { t - 1 })
             }
         }
+        Some(t)
+    }
+}
 
-        /// Orthogonal binary stream reader trait (`File`, `TcpStream`, `UnixStream`).
-        pub trait ByteReader {
-            fn read_bytes(self, max_bytes Int) Bytes
+impl Float32 {
+    pub pure fn is_nan(self) Bool {
+        float_is_nan(self.as(Float))
+    }
+
+    pub pure fn is_infinite(self) Bool {
+        let f = self.as(Float)
+        !is_finite(f) && !float_is_nan(f)
+    }
+
+    pub pure fn is_finite(self) Bool {
+        is_finite(self.as(Float))
+    }
+
+    /// IEEE-754 2008 `totalOrder` comparison over `Float32`.
+    pub pure fn total_cmp(self, other Float32) Int {
+        self.as(Float).total_cmp(other.as(Float))
+    }
+
+    pub pure fn parse(s Text) Result[Float32, Text] {
+        let v = parse_f32(s)
+        if float_is_nan(v.as(Float)) {
+            return Err("invalid float32")
         }
+        Ok(v)
+    }
 
-        /// Orthogonal binary stream writer trait (`File`, `TcpStream`, `UnixStream`).
-        pub trait ByteWriter {
-            fn write_bytes(self, data Bytes) Int
+    pub pure fn trunc_as_int(self) Option[Int] {
+        self.as(Float).trunc_as_int()
+    }
+
+    pub pure fn floor_as_int(self) Option[Int] {
+        self.as(Float).floor_as_int()
+    }
+
+    pub pure fn ceil_as_int(self) Option[Int] {
+        self.as(Float).ceil_as_int()
+    }
+
+    pub pure fn round_as_int(self) Option[Int] {
+        self.as(Float).round_as_int()
+    }
+}
+
+pub trait Writer {
+    fn write_str(inout self, s Text) Int
+        ensures result >= 0
+    fn write_byte(inout self, b ByteVal) Int
+        ensures result >= 0
+    fn write_line(inout self, s Text) Int {
+        let a = self.write_str(s)
+        let b = self.write_byte(10)
+        a + b
+    }
+}
+
+/// Orthogonal binary stream reader trait (`File`, `TcpStream`, `UnixStream`).
+pub trait ByteReader {
+    fn read_bytes(self, max_bytes Int) Bytes
+}
+
+/// Orthogonal binary stream writer trait (`File`, `TcpStream`, `UnixStream`).
+pub trait ByteWriter {
+    fn write_bytes(self, data Bytes) Int
+}
+
+impl[T] List[T] {
+    pub pure fn filled(count Int, init T) List[T] {
+        list_filled(count, init)
+    }
+
+    pub pure fn len(self) NonNegative[Int] {
+        len(self)
+    }
+
+    pub pure fn is_empty(self) Bool {
+        len(self) == 0
+    }
+
+    pub pure fn get(self, idx NonNegative[Int]) Option[T] {
+        if idx >= len(self) {
+            return None
         }
+        Some(self[idx])
+    }
 
-        impl[T] List[T] {
-            pub pure fn filled(count Int, init T) List[T] {
-                list_filled(count, init)
-            }
+    pub pure fn set(inout self, idx NonNegative[Int], item T) Bool {
+        if idx >= len(self) {
+            return false
+        }
+        self[idx] = item
+        true
+    }
 
-            pub pure fn len(self) NonNegative {
-                len(self)
-            }
+    pub pure fn first(self) Option[T] {
+        if len(self) == 0 {
+            return None
+        }
+        Some(self[0])
+    }
 
-            pub pure fn is_empty(self) Bool {
-                len(self) == 0
-            }
+    pub pure fn last(self) Option[T] {
+        let n = len(self)
+        if n == 0 {
+            return None
+        }
+        Some(self[n - 1])
+    }
 
-            pub pure fn get(self, idx NonNegative) Option[T] {
-                if idx >= len(self) {
-                    return None
-                }
-                Some(self[idx])
-            }
+    pub pure fn push(inout self, item T) {
+        self = push(self, item)
+    }
 
-            pub pure fn set(inout self, idx NonNegative, item T) Bool {
-                if idx >= len(self) {
-                    return false
-                }
-                self[idx] = item
-                true
-            }
+    pub pure fn pop(inout self) Option[T] {
+        let n = len(self)
+        if n == 0 {
+            return None
+        }
+        let item = self[n - 1]
+        self = list_pop_shrink(self)
+        Some(item)
+    }
 
-            pub pure fn first(self) Option[T] {
-                if len(self) == 0 {
-                    return None
-                }
-                Some(self[0])
-            }
+    pub pure fn clear(inout self) {
+        self = list_clear(self)
+    }
 
-            pub pure fn last(self) Option[T] {
-                let n = len(self)
-                if n == 0 {
-                    return None
-                }
-                Some(self[n - 1])
-            }
+    pub pure fn map[U](self, f fn(T) U) List[U] {
+        var out List[U] = []
+        for x in self {
+            out.push(f(x))
+        }
+        out
+    }
 
-            pub pure fn push(inout self, item T) {
-                self = push(self, item)
-            }
-
-            pub pure fn pop(inout self) Option[T] {
-                let n = len(self)
-                if n == 0 {
-                    return None
-                }
-                let item = self[n - 1]
-                self = list_pop_shrink(self)
-                Some(item)
-            }
-
-            pub pure fn clear(inout self) {
-                self = list_clear(self)
-            }
-
-            pub pure fn map[U](self, f fn(T) U) List[U] {
-                var out List[U] = []
-                for x in self {
-                    out.push(f(x))
-                }
-                out
-            }
-
-            pub pure fn filter(self, pred fn(T) Bool) List[T] {
-                var out List[T] = []
-                for x in self {
-                    if pred(x) {
-                        out.push(x)
-                    }
-                }
-                out
-            }
-
-            pub pure fn fold[U](self, init U, f fn(U, T) U) U {
-                var acc = init
-                for x in self {
-                    acc = f(acc, x)
-                }
-                acc
-            }
-
-            pub pure fn any(self, pred fn(T) Bool) Bool {
-                for x in self {
-                    if pred(x) {
-                        return true
-                    }
-                }
-                false
-            }
-
-            pub pure fn all(self, pred fn(T) Bool) Bool {
-                for x in self {
-                    if !pred(x) {
-                        return false
-                    }
-                }
-                true
-            }
-
-            pub pure fn find_by(self, pred fn(T) Bool) Option[T] {
-                for x in self {
-                    if pred(x) {
-                        return Some(x)
-                    }
-                }
-                None
-            }
-
-            pub pure fn find_index(self, pred fn(T) Bool) Option[NonNegative] {
-                let n = len(self)
-                var i = 0
-                while i < n {
-                    if pred(self[i]) {
-                        return Some(clamp_non_neg(i))
-                    }
-                    i += 1
-                }
-                None
-            }
-
-            pub pure fn count_by(self, pred fn(T) Bool) NonNegative {
-                let n = len(self)
-                var c = 0
-                var i = 0
-                while i < n {
-                    if pred(self[i]) && c < n {
-                        c += 1
-                    }
-                    i += 1
-                }
-                clamp_non_neg(c)
-            }
-
-            pub pure fn swap(inout self, i NonNegative, j NonNegative) Bool {
-                let n = len(self)
-                if i >= n || j >= n {
-                    return false
-                }
-                if i != j {
-                    let tmp = self[i]
-                    self[i] = self[j]
-                    self[j] = tmp
-                }
-                true
-            }
-
-            pub pure fn reverse(inout self) {
-                let n = len(self)
-                if n <= 1 {
-                    return
-                }
-                var lo = 0
-                var hi = n - 1
-                while lo < hi {
-                    let tmp = self[lo]
-                    self[lo] = self[hi]
-                    self[hi] = tmp
-                    lo += 1
-                    hi -= 1
-                }
-            }
-
-            pub pure fn reversed(self) List[T] {
-                var out List[T] = []
-                var i = len(self) - 1
-                while i >= 0 {
-                    out = push(out, self[i])
-                    i -= 1
-                }
-                out
-            }
-
-            pub pure fn slice(self, start NonNegative, end NonNegative) List[T] {
-                let n = len(self)
-                let s = if start > n { n } else { start }
-                let e = if end > n { n } else { end }
-                var out List[T] = []
-                var i = s
-                while i < e {
-                    out = push(out, self[i])
-                    i += 1
-                }
-                out
-            }
-
-            /// Creates a clamped zero-copy `Slice[T]` window `[start, end)` without copying elements.
-            pub pure fn as_slice(self, start Int, end Int) Slice[T] {
-                Slice.from_list(self, start, end)
-            }
-
-            /// Creates a zero-copy `Slice[T]` covering all elements of `self`.
-            pub pure fn as_full_slice(self) Slice[T] {
-                Slice.all(self)
-            }
-
-            pub pure fn take(self, count NonNegative) List[T] {
-                self.slice(0, count)
-            }
-
-            pub pure fn skip(self, count NonNegative) List[T] {
-                self.slice(count, len(self))
-            }
-
-            pub pure fn extend(inout self, other List[T]) {
-                self = list_extend(self, other)
-            }
-
-            pub pure fn concat(self, other List[T]) List[T] {
-                var out = self
-                out.extend(other)
-                out
-            }
-
-            pub pure fn flat_map[U](self, f fn(T) List[U]) List[U] {
-                var out List[U] = []
-                for x in self {
-                    let chunk = f(x)
-                    for y in chunk {
-                        out = push(out, y)
-                    }
-                }
-                out
-            }
-
-            pub fn each(self, f fn(T)) {
-                for x in self {
-                    f(x)
-                }
+    pub pure fn filter(self, pred fn(T) Bool) List[T] {
+        var out List[T] = []
+        for x in self {
+            if pred(x) {
+                out.push(x)
             }
         }
+        out
+    }
 
-        impl[T] Option[T] {
-            pub pure fn is_some(self) Bool {
-                match self {
-                    Some(_) => true
-                    None => false
-                }
-            }
+    pub pure fn fold[U](self, init U, f fn(U, T) U) U {
+        var acc = init
+        for x in self {
+            acc = f(acc, x)
+        }
+        acc
+    }
 
-            pub pure fn is_none(self) Bool {
-                match self {
-                    Some(_) => false
-                    None => true
-                }
-            }
-
-            pub pure fn unwrap_or(self, fallback T) T {
-                match self {
-                    Some(v) => v
-                    None => fallback
-                }
-            }
-
-            pub pure fn unwrap_or_else(self, f fn() T) T {
-                match self {
-                    Some(v) => v
-                    None => f()
-                }
-            }
-
-            pub pure fn map[U](self, f fn(T) U) Option[U] {
-                match self {
-                    Some(v) => Some(f(v))
-                    None => None
-                }
-            }
-
-            pub pure fn and_then[U](self, f fn(T) Option[U]) Option[U] {
-                match self {
-                    Some(v) => f(v)
-                    None => None
-                }
-            }
-
-            pub pure fn filter(self, pred fn(T) Bool) Option[T] {
-                match self {
-                    Some(v) => if pred(v) { Some(v) } else { None }
-                    None => None
-                }
-            }
-
-            pub pure fn or_else(self, f fn() Option[T]) Option[T] {
-                match self {
-                    Some(v) => Some(v)
-                    None => f()
-                }
-            }
-
-            pub pure fn ok_or[E](self, err E) Result[T, E] {
-                match self {
-                    Some(v) => Ok(v)
-                    None => Err(err)
-                }
+    pub pure fn any(self, pred fn(T) Bool) Bool {
+        for x in self {
+            if pred(x) {
+                return true
             }
         }
+        false
+    }
 
-        impl[T, E] Result[T, E] {
-            pub pure fn is_ok(self) Bool {
-                match self {
-                    Ok(_) => true
-                    Err(_) => false
-                }
-            }
-
-            pub pure fn is_err(self) Bool {
-                match self {
-                    Ok(_) => false
-                    Err(_) => true
-                }
-            }
-
-            pub pure fn ok(self) Option[T] {
-                match self {
-                    Ok(v) => Some(v)
-                    Err(_) => None
-                }
-            }
-
-            pub pure fn err(self) Option[E] {
-                match self {
-                    Ok(_) => None
-                    Err(e) => Some(e)
-                }
-            }
-
-            pub pure fn unwrap_or(self, fallback T) T {
-                match self {
-                    Ok(v) => v
-                    Err(_) => fallback
-                }
-            }
-
-            pub pure fn unwrap_or_else(self, f fn(E) T) T {
-                match self {
-                    Ok(v) => v
-                    Err(e) => f(e)
-                }
-            }
-
-            pub pure fn map[U](self, f fn(T) U) Result[U, E] {
-                match self {
-                    Ok(v) => Ok(f(v))
-                    Err(e) => Err(e)
-                }
-            }
-
-            pub pure fn map_err[E2](self, f fn(E) E2) Result[T, E2] {
-                match self {
-                    Ok(v) => Ok(v)
-                    Err(e) => Err(f(e))
-                }
-            }
-
-            pub pure fn and_then[U](self, f fn(T) Result[U, E]) Result[U, E] {
-                match self {
-                    Ok(v) => f(v)
-                    Err(e) => Err(e)
-                }
-            }
-
-            pub pure fn or_else[E2](self, f fn(E) Result[T, E2]) Result[T, E2] {
-                match self {
-                    Ok(v) => Ok(v)
-                    Err(e) => f(e)
-                }
+    pub pure fn all(self, pred fn(T) Bool) Bool {
+        for x in self {
+            if !pred(x) {
+                return false
             }
         }
+        true
+    }
 
-        impl[T] Weak[T] {
-            pub fn upgrade(self) Option[T] {
-                weak_upgrade(self)
-            }
-
-            pub fn is_alive(self) Bool {
-                weak_is_alive(self)
+    pub pure fn find_by(self, pred fn(T) Bool) Option[T] {
+        for x in self {
+            if pred(x) {
+                return Some(x)
             }
         }
+        None
+    }
+
+    pub pure fn find_index(self, pred fn(T) Bool) Option[NonNegative[Int]] {
+        let n = len(self)
+        var i = 0
+        while i < n {
+            if pred(self[i]) {
+                return Some(clamp_non_neg(i))
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn count_by(self, pred fn(T) Bool) NonNegative[Int] {
+        let n = len(self)
+        var c = 0
+        var i = 0
+        while i < n {
+            if pred(self[i]) && c < n {
+                c += 1
+            }
+            i += 1
+        }
+        clamp_non_neg(c)
+    }
+
+    pub pure fn swap(inout self, i NonNegative[Int], j NonNegative[Int]) Bool {
+        let n = len(self)
+        if i >= n || j >= n {
+            return false
+        }
+        if i != j {
+            let tmp = self[i]
+            self[i] = self[j]
+            self[j] = tmp
+        }
+        true
+    }
+
+    pub pure fn reverse(inout self) {
+        let n = len(self)
+        if n <= 1 {
+            return
+        }
+        var lo = 0
+        var hi = n - 1
+        while lo < hi {
+            let tmp = self[lo]
+            self[lo] = self[hi]
+            self[hi] = tmp
+            lo += 1
+            hi -= 1
+        }
+    }
+
+    pub pure fn reversed(self) List[T] {
+        var out List[T] = []
+        var i = len(self) - 1
+        while i >= 0 {
+            out = push(out, self[i])
+            i -= 1
+        }
+        out
+    }
+
+    pub pure fn slice(self, start NonNegative[Int], end NonNegative[Int]) List[T] {
+        let n = len(self)
+        let s = if start > n { n } else { start }
+        let e = if end > n { n } else { end }
+        var out List[T] = []
+        var i = s
+        while i < e {
+            out = push(out, self[i])
+            i += 1
+        }
+        out
+    }
+
+    /// Creates a clamped zero-copy `Slice[T]` window `[start, end)` without copying elements.
+    pub pure fn as_slice(self, start Int, end Int) Slice[T] {
+        Slice.from_list(self, start, end)
+    }
+
+    /// Creates a zero-copy `Slice[T]` covering all elements of `self`.
+    pub pure fn as_full_slice(self) Slice[T] {
+        Slice.all(self)
+    }
+
+    pub pure fn take(self, count NonNegative[Int]) List[T] {
+        self.slice(0, count)
+    }
+
+    pub pure fn skip(self, count NonNegative[Int]) List[T] {
+        self.slice(count, len(self))
+    }
+
+    pub pure fn extend(inout self, other List[T]) {
+        self = list_extend(self, other)
+    }
+
+    pub pure fn concat(self, other List[T]) List[T] {
+        var out = self
+        out.extend(other)
+        out
+    }
+
+    pub pure fn flat_map[U](self, f fn(T) List[U]) List[U] {
+        var out List[U] = []
+        for x in self {
+            let chunk = f(x)
+            for y in chunk {
+                out = push(out, y)
+            }
+        }
+        out
+    }
+
+    pub fn each(self, f fn(T)) {
+        for x in self {
+            f(x)
+        }
+    }
+}
+
+impl[T] Option[T] {
+    pub pure fn is_some(self) Bool {
+        match self {
+            Some(_) => true
+            None => false
+        }
+    }
+
+    pub pure fn is_none(self) Bool {
+        match self {
+            Some(_) => false
+            None => true
+        }
+    }
+
+    pub pure fn unwrap_or(self, fallback T) T {
+        match self {
+            Some(v) => v
+            None => fallback
+        }
+    }
+
+    pub pure fn unwrap_or_else(self, f fn() T) T {
+        match self {
+            Some(v) => v
+            None => f()
+        }
+    }
+
+    pub pure fn map[U](self, f fn(T) U) Option[U] {
+        match self {
+            Some(v) => Some(f(v))
+            None => None
+        }
+    }
+
+    pub pure fn and_then[U](self, f fn(T) Option[U]) Option[U] {
+        match self {
+            Some(v) => f(v)
+            None => None
+        }
+    }
+
+    pub pure fn filter(self, pred fn(T) Bool) Option[T] {
+        match self {
+            Some(v) => if pred(v) { Some(v) } else { None }
+            None => None
+        }
+    }
+
+    pub pure fn or_else(self, f fn() Option[T]) Option[T] {
+        match self {
+            Some(v) => Some(v)
+            None => f()
+        }
+    }
+
+    pub pure fn ok_or[E](self, err E) Result[T, E] {
+        match self {
+            Some(v) => Ok(v)
+            None => Err(err)
+        }
+    }
+}
+
+impl[T, E] Result[T, E] {
+    pub pure fn is_ok(self) Bool {
+        match self {
+            Ok(_) => true
+            Err(_) => false
+        }
+    }
+
+    pub pure fn is_err(self) Bool {
+        match self {
+            Ok(_) => false
+            Err(_) => true
+        }
+    }
+
+    pub pure fn ok(self) Option[T] {
+        match self {
+            Ok(v) => Some(v)
+            Err(_) => None
+        }
+    }
+
+    pub pure fn err(self) Option[E] {
+        match self {
+            Ok(_) => None
+            Err(e) => Some(e)
+        }
+    }
+
+    pub pure fn unwrap_or(self, fallback T) T {
+        match self {
+            Ok(v) => v
+            Err(_) => fallback
+        }
+    }
+
+    pub pure fn unwrap_or_else(self, f fn(E) T) T {
+        match self {
+            Ok(v) => v
+            Err(e) => f(e)
+        }
+    }
+
+    pub pure fn map[U](self, f fn(T) U) Result[U, E] {
+        match self {
+            Ok(v) => Ok(f(v))
+            Err(e) => Err(e)
+        }
+    }
+
+    pub pure fn map_err[E2](self, f fn(E) E2) Result[T, E2] {
+        match self {
+            Ok(v) => Ok(v)
+            Err(e) => Err(f(e))
+        }
+    }
+
+    pub pure fn and_then[U](self, f fn(T) Result[U, E]) Result[U, E] {
+        match self {
+            Ok(v) => f(v)
+            Err(e) => Err(e)
+        }
+    }
+
+    pub pure fn or_else[E2](self, f fn(E) Result[T, E2]) Result[T, E2] {
+        match self {
+            Ok(v) => Ok(v)
+            Err(e) => f(e)
+        }
+    }
+}
+
+impl[T] Weak[T] {
+    pub fn upgrade(self) Option[T] {
+        weak_upgrade(self)
+    }
+
+    pub fn is_alive(self) Bool {
+        weak_is_alive(self)
+    }
+}

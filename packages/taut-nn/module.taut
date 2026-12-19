@@ -418,8 +418,8 @@ pub record GradScaler {
     current_scale  PosFloat
     growth_factor  PosFloat
     backoff_factor PosFloat
-    growth_steps   types.Positive
-    steps_since    types.NonNegative
+    growth_steps   types.Positive[Int]
+    steps_since    types.NonNegative[Int]
 }
 
 fn unscale_param_list(params List[Parameter], cur_scale PosFloat) Bool {
@@ -446,7 +446,7 @@ impl GradScaler {
         init_scale PosFloat = 1024.0,
         growth_factor PosFloat = 2.0,
         backoff_factor PosFloat = 0.5,
-        growth_steps types.Positive = 8,
+        growth_steps types.Positive[Int] = 8,
     ) GradScaler {
         GradScaler {
             current_scale = init_scale,

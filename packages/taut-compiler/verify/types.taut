@@ -641,11 +641,11 @@ impl TypeTable {
         if name == "Int8" { return TypeId.from(4) }
         if name == "Int16" { return TypeId.from(5) }
         if name == "Int32" { return TypeId.from(6) }
-        if name == "Int64" { return TypeId.from(7) }
-        if name == "UInt8" { return TypeId.from(8) }
+        if name == "Int64" || name == "ISize" { return TypeId.from(7) }
+        if name == "UInt8" || name == "Byte" { return TypeId.from(8) }
         if name == "UInt16" { return TypeId.from(9) }
         if name == "UInt32" { return TypeId.from(10) }
-        if name == "UInt64" { return TypeId.from(11) }
+        if name == "UInt64" || name == "USize" { return TypeId.from(11) }
         if name == "Float" || name == "Float64" { return TypeId.from(12) }
         if name == "Float32" { return TypeId.from(13) }
         if name == "Text" { return TypeId.from(14) }
@@ -688,6 +688,32 @@ impl TypeTable {
                     let ok_t = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
                     let err_t = if len(tn.args) >= 2 { self.resolve_ast_type(arena, tn.args[1]) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
+                }
+                if tn.name == "NonNegative" || tn.name == "Positive" || tn.name == "NonZero"
+                    || tn.name == "Finite" || tn.name == "UnitInterval" {
+                    let inner_id = if len(tn.args) >= 1 { self.resolve_ast_type(arena, tn.args[0]) } else { self.ty_unknown() }
+                    let inner_ty = self.get(inner_id)
+                    let base_kind = if inner_ty.kind.tag() != TyKind.TyUnknown.tag() {
+                        inner_ty.kind
+                    } else if tn.name == "Finite" || tn.name == "UnitInterval" {
+                        TyKind.TyFloat
+                    } else {
+                        TyKind.TyInt
+                    }
+                    let has_b = tn.name == "NonNegative" || tn.name == "Positive"
+                    let blo = if tn.name == "Positive" { 1 } else { 0 }
+                    let tid = TypeId.from(len(self.types))
+                    self.types.push(Ty {
+                        id = tid
+                        kind = base_kind
+                        name = tn.name
+                        elem = inner_id
+                        extra = TypeId.from(0)
+                        has_ref = has_b
+                        ref_lo = blo
+                        ref_hi = VERIFY_I64_MAX
+                    })
+                    return tid
                 }
                 if tn.name == "GhostSeq" || tn.name == "GhostMap" || tn.name == "GhostSet"
                     || tn.name == "GhostMultiset" {

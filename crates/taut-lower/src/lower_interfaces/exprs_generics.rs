@@ -1154,7 +1154,11 @@ impl LowerCtx {
                 let tmp_name = format!("__rc_v_{}", self.fresh_id());
                 let mut combined: Option<Expr> = None;
                 for p in &preds {
-                    let substituted = subst_self_in_expr(p, &tmp_name);
+                    let substituted = normalize_refinement_pred_for_scalar(
+                        &subst_self_in_expr(p, &tmp_name),
+                        dst_sk,
+                        &dst_base,
+                    );
                     combined = Some(match combined {
                         None => substituted,
                         Some(acc) => Expr {
@@ -1242,7 +1246,11 @@ impl LowerCtx {
         let tmp_name = format!("__rc_v_{}", self.fresh_id());
         let mut combined: Option<Expr> = None;
         for p in &preds {
-            let substituted = subst_self_in_expr(p, &tmp_name);
+            let substituted = normalize_refinement_pred_for_scalar(
+                &subst_self_in_expr(p, &tmp_name),
+                dst_sk,
+                &dst_base,
+            );
             combined = Some(match combined {
                 None => substituted,
                 Some(acc) => Expr {
@@ -1371,4 +1379,87 @@ impl LowerCtx {
     }
 
 
+}
+
+/// Normalizes bare numeric literals (`0`, `0.0`, `1.0`) inside instantiated generic refinement
+/// predicates (e.g. `NonNegative[Float]`, `NonNegative[USize]`, `UnitInterval[Float32]`) to
+/// match the concrete target scalar type so runtime fallible checks (`x.as?(NonNegative[Float])`)
+/// lower with exact matching operand types across MIR/JIT/LLVM/Kova (`D-80`).
+fn normalize_refinement_pred_for_scalar(
+    expr: &Expr,
+    dst_sk: Option<ScalarKind>,
+    dst_base: &TypeExpr,
+) -> Expr {
+    let Some(sk) = dst_sk else {
+        return expr.clone();
+    };
+    let coerce_lit = |e: &Expr| -> Expr {
+        match &e.kind {
+            ExprKind::Int(n) if sk.is_float() => {
+                let f = Expr::new(ExprKind::Float(*n as f64), e.span);
+                if sk == ScalarKind::F32 {
+                    Expr::new(
+                        ExprKind::Cast {
+                            expr: Box::new(f),
+                            ty: dst_base.clone(),
+                            mode: taut_syntax::CastMode::Proved,
+                        },
+                        e.span,
+                    )
+                } else {
+                    f
+                }
+            }
+            ExprKind::Int(_) if sk.is_int() && sk != ScalarKind::I64 => Expr::new(
+                ExprKind::Cast {
+                    expr: Box::new(e.clone()),
+                    ty: dst_base.clone(),
+                    mode: taut_syntax::CastMode::Wrapping,
+                },
+                e.span,
+            ),
+            ExprKind::Float(_) if sk == ScalarKind::F32 => Expr::new(
+                ExprKind::Cast {
+                    expr: Box::new(e.clone()),
+                    ty: dst_base.clone(),
+                    mode: taut_syntax::CastMode::Proved,
+                },
+                e.span,
+            ),
+            _ => normalize_refinement_pred_for_scalar(e, dst_sk, dst_base),
+        }
+    };
+    match &expr.kind {
+        ExprKind::Binary { op, left, right }
+            if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            ) =>
+        {
+            Expr::new(
+                ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(coerce_lit(left)),
+                    right: Box::new(coerce_lit(right)),
+                },
+                expr.span,
+            )
+        }
+        ExprKind::Binary { op, left, right } => Expr::new(
+            ExprKind::Binary {
+                op: *op,
+                left: Box::new(normalize_refinement_pred_for_scalar(left, dst_sk, dst_base)),
+                right: Box::new(normalize_refinement_pred_for_scalar(right, dst_sk, dst_base)),
+            },
+            expr.span,
+        ),
+        ExprKind::Unary { op, expr: inner } => Expr::new(
+            ExprKind::Unary {
+                op: *op,
+                expr: Box::new(normalize_refinement_pred_for_scalar(inner, dst_sk, dst_base)),
+            },
+            expr.span,
+        ),
+        _ => expr.clone(),
+    }
 }

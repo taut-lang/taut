@@ -33,6 +33,8 @@ pub record L0Verifier {
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
     pub active_entry_env    L0Env
+    pub active_non_refl     List[Text]
+    pub active_finite_vars  List[Text]
     pub has_loop_break      Bool
     pub has_loop_break_lbl  Bool
     pub loop_break_env      L0Env
@@ -71,6 +73,8 @@ impl L0Verifier {
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
             active_entry_env = L0Env.new()
+            active_non_refl = []
+            active_finite_vars = []
             has_loop_break = false
             has_loop_break_lbl = false
             loop_break_env = L0Env.new()
@@ -152,14 +156,35 @@ impl L0Verifier {
         }
         var env = L0Env.new()
         self.seed_const_lengths(arena, env)
+        self.active_non_refl = []
+        self.active_finite_vars = []
         var int_params List[Text] = []
-        // 1. Seed parameter intervals from refined/scalar types
+        // 1. Seed parameter intervals from refined/scalar types & D-80 generic typeclass axioms
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            let raw_ty_name = self.ast_type_head_name(arena, p.ty)
             let pty_id = self.resolve_param_ty(arena, p.ty, types)
             let pty = types.get(pty_id)
             var piv = self.initial_interval_for_ty(pty, types)
+            if raw_ty_name == "NonNegative" {
+                piv = piv.intersect(Interval.non_neg())
+            } else if raw_ty_name == "Positive" {
+                piv = piv.intersect(Interval.range(1, VERIFY_I64_MAX))
+            } else if raw_ty_name == "Finite" || raw_ty_name == "UnitInterval" {
+                self.active_finite_vars.push(p.name)
+            } else if pty.kind.tag() == TyKind.TyFloat.tag() || pty.kind.tag() == TyKind.TyFloat32.tag() {
+                self.active_non_refl.push(p.name)
+            } else if list_has_text(d.type_params, raw_ty_name) {
+                let bounds_txt = extract_tparam_bounds_text(self.source, d.span, raw_ty_name)
+                if tparam_bounds_imply_unsigned(bounds_txt) {
+                    piv = piv.intersect(Interval.non_neg())
+                    int_params.push(p.name)
+                }
+                if !tparam_bounds_imply_eq(bounds_txt) {
+                    self.active_non_refl.push(p.name)
+                }
+            }
             env.set(p.name, piv)
             if pty.kind.tag() == TyKind.TyList.tag() || pty.kind.tag() == TyKind.TyBytes.tag() {
                 env.set_len(p.name, Interval.non_neg())
@@ -182,6 +207,7 @@ impl L0Verifier {
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
                 refine_env_from_cond(arena, cid, true, env, 0)
+                self.collect_finite_from_requires(arena, cid, 0)
             }
             ci = v_inc(ci)
         }
@@ -189,7 +215,15 @@ impl L0Verifier {
         // 3. Configure active function verification context (for early `return` & static `assert` checks)
         let ret_ty_id = self.resolve_param_ty(arena, d.ret_ty, types)
         let ret_ty = types.get(ret_ty_id)
-        let ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
+        let ret_head = self.ast_type_head_name(arena, d.ret_ty)
+        var ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
+        if ret_bounds.is_top() {
+            if ret_head == "NonNegative" {
+                ret_bounds = Interval.non_neg()
+            } else if ret_head == "Positive" {
+                ret_bounds = Interval.range(1, VERIFY_I64_MAX)
+            }
+        }
         self.active_fn_name = d.name
         self.active_in_test = attrs_has(d.attrs, "test")
         self.in_ghost = d.is_ghost
@@ -295,6 +329,86 @@ impl L0Verifier {
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""
         self.active_entry_env = L0Env.new()
+        self.active_non_refl = []
+        self.active_finite_vars = []
+    }
+
+    pure fn ast_type_head_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return ""
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+            return tn.name
+        }
+        ""
+    }
+
+    pure fn collect_finite_from_requires(inout self, arena syntax.AstArena, eid syntax.ExprId, depth Int) {
+        if depth > 8 || !eid.is_some() {
+            return
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                    self.collect_finite_from_requires(arena, en.lhs, v_inc(depth))
+                    self.collect_finite_from_requires(arena, en.rhs, v_inc(depth))
+                } else if en.kind.tag() == syntax.ExprKind.ExCall.tag()
+                    && len(en.args) == 1 {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(cal) => {
+                            if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "is_finite" {
+                                match extract_ident_or_raw(arena, en.args[0]) {
+                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                    && en.text == "is_finite" && len(en.args) == 0 {
+                    match extract_ident_or_raw(arena, en.lhs) {
+                        Some(vn) => { self.active_finite_vars.push(vn) }
+                        None => {}
+                    }
+                } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                    && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(inner) => {
+                            if inner.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && inner.text == "is_nan" && len(inner.args) == 0 {
+                                match extract_ident_or_raw(arena, inner.lhs) {
+                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    None => {}
+                                }
+                            } else if inner.kind.tag() == syntax.ExprKind.ExCall.tag()
+                                && len(inner.args) == 1 {
+                                match arena_get_expr(arena, inner.lhs) {
+                                    Some(cal) => {
+                                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                            && (cal.text == "float_is_nan" || cal.text == "is_nan") {
+                                            match extract_ident_or_raw(arena, inner.args[0]) {
+                                                Some(vn) => { self.active_finite_vars.push(vn) }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
     }
 
     pure fn check_interval_contract(
@@ -1313,4 +1427,173 @@ impl L0Verifier {
         }
         Interval.top()
     }
+
+    /// Returns true if `eid` may evaluate to an IEEE-754 float (not proved finite/non-NaN)
+    /// or a generic type parameter lacking an `Eq` bound (D-80 reflexivity soundness).
+    pure fn expr_may_be_non_reflexive(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+        if depth > 8 || !eid.is_some() {
+            return false
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return list_has_text(self.active_non_refl, en.text)
+                        && !list_has_text(self.active_finite_vars, en.text)
+                }
+                if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                    && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
+                }
+                if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+                    let op = en.bin_op.tag()
+                    if op == syntax.BinOpKind.BinAdd.tag()
+                        || op == syntax.BinOpKind.BinSub.tag()
+                        || op == syntax.BinOpKind.BinMul.tag()
+                        || op == syntax.BinOpKind.BinDiv.tag()
+                        || op == syntax.BinOpKind.BinRem.tag() {
+                        return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
+                            || self.expr_may_be_non_reflexive(arena, en.rhs, v_inc(depth))
+                    }
+                }
+            }
+            None => {}
+        }
+        false
+    }
+}
+
+/// D-80 helper: scans `src` starting at function decl span `sp` to extract the
+/// trait-bound substring for generic type parameter `tp` (e.g. `UnsignedInt`, `Eq + PartialOrd`).
+pub pure fn extract_tparam_bounds_text(src Text, sp syntax.Span, tp Text) Text {
+    let slen = src.len()
+    let st = sp.start.raw()
+    if slen <= 0 || st < 0 || st >= slen || tp.is_empty() {
+        return ""
+    }
+    let max_scan = if slen > 256 && st < slen - 256 { st + 256 } else { slen }
+    var p = st
+    var lb = -1
+    while p >= 0 && p < max_scan && p < slen {
+        let ch = src.byte_at(p)
+        if ch == b'[' {
+            lb = p
+            break
+        }
+        if ch == b'(' || ch == b'{' {
+            return ""
+        }
+        p = v_inc(p)
+    }
+    if lb < 0 {
+        return ""
+    }
+    var depth = 0
+    var rb = -1
+    var q = lb
+    while q >= 0 && q < max_scan && q < slen {
+        let ch = src.byte_at(q)
+        if ch == b'[' {
+            depth = v_inc(depth)
+        } else if ch == b']' {
+            depth = v_dec(depth)
+            if depth == 0 {
+                rb = q
+                break
+            }
+        }
+        q = v_inc(q)
+    }
+    if rb <= lb {
+        return ""
+    }
+    // Scan comma-separated entries inside [ ... ] at nesting depth 0
+    var seg_start = v_inc(lb)
+    var cur = seg_start
+    var nested = 0
+    while cur >= 0 && cur <= rb && cur <= slen {
+        let at_end = cur == rb
+        let is_comma = if !at_end && cur < slen {
+            src.byte_at(cur) == b',' && nested == 0
+        } else {
+            false
+        }
+        if !at_end && cur < slen {
+            let cch = src.byte_at(cur)
+            if cch == b'[' {
+                nested = v_inc(nested)
+            } else if cch == b']' && nested > 0 {
+                nested = v_dec(nested)
+            }
+        }
+        if at_end || is_comma {
+            // Skip leading whitespace in [seg_start, cur)
+            var ws = seg_start
+            while ws >= 0 && ws < cur && ws < slen {
+                let wch = src.byte_at(ws)
+                if wch == b' ' || wch == b'\t' || wch == b'\n' || wch == b'\r' {
+                    ws = v_inc(ws)
+                } else {
+                    break
+                }
+            }
+            var id_end = ws
+            while id_end >= 0 && id_end < cur && id_end < slen {
+                if is_ascii_ident_byte(src.byte_at(id_end)) {
+                    id_end = v_inc(id_end)
+                } else {
+                    break
+                }
+            }
+            if ws >= 0 && id_end > ws && id_end <= slen && cur <= slen && id_end <= cur {
+                if src.slice(ws, id_end) == tp {
+                    return src.slice(id_end, cur)
+                }
+            }
+            seg_start = v_inc(cur)
+        }
+        if at_end {
+            break
+        }
+        cur = v_inc(cur)
+    }
+    ""
+}
+
+/// Returns true if `word` appears as a whole ASCII identifier token inside `s`.
+pub pure fn text_contains_word(s Text, word Text) Bool {
+    let slen = s.len()
+    if slen <= 0 || word.is_empty() {
+        return false
+    }
+    var i = 0
+    while i >= 0 && i < slen {
+        if is_ascii_ident_byte(s.byte_at(i)) {
+            let start = i
+            while i >= 0 && i < slen && is_ascii_ident_byte(s.byte_at(i)) {
+                i = v_inc(i)
+            }
+            if start >= 0 && i >= start && i <= slen {
+                if s.slice(start, i) == word {
+                    return true
+                }
+            }
+        } else {
+            i = v_inc(i)
+        }
+    }
+    false
+}
+
+/// D-80: returns true if generic trait bounds imply `UnsignedInt` (`x >= 0`).
+pub pure fn tparam_bounds_imply_unsigned(bounds Text) Bool {
+    text_contains_word(bounds, "UnsignedInt")
+}
+
+/// D-80: returns true if generic trait bounds imply reflexive `Eq` (NOT merely `PartialEq`).
+pub pure fn tparam_bounds_imply_eq(bounds Text) Bool {
+    text_contains_word(bounds, "Eq")
+        || text_contains_word(bounds, "Ord")
+        || text_contains_word(bounds, "Integer")
+        || text_contains_word(bounds, "SignedInt")
+        || text_contains_word(bounds, "UnsignedInt")
 }

@@ -1569,7 +1569,7 @@ pub(in crate::smt) fn expr_float_sort_core(
                 None
             }
         }
-        ExprKind::Cast { ty, .. } => match resolve_alias_base_name(ty, type_aliases) {
+        ExprKind::Cast { ty, .. } => match resolve_alias_base_name(ty, type_aliases).as_deref() {
             Some("Float32") => Some(if ieee_fp_mode {
                 SmtSort::Float32
             } else {
@@ -1627,6 +1627,8 @@ std::thread_local! {
     static ACTIVE_SMT_BOOL_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
     static ACTIVE_SMT_MAP_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_NON_REFLEXIVE_EQ_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
     static ACTIVE_SMT_ARRAY_ELEM_SORTS: std::cell::RefCell<
         Option<*const BTreeMap<String, SmtArrayElemSort>>,
@@ -1869,6 +1871,40 @@ pub(super) fn is_active_map_var(flat: &str) -> bool {
             // SAFETY: `with_active_map_vars` restores the previous pointer via RAII guard before returning.
             let set = unsafe { &*ptr };
             set.contains(flat)
+        })
+    })
+}
+
+/// Runs `f` with `non_refl_vars` installed as the active set of generic `PartialEq`-only
+/// variables (without `Eq`), so `==`/`!=` on them encode via symmetric non-reflexive
+/// `__taut_partial_eq` (`D-80`).
+pub(in crate::smt) fn with_active_non_reflexive_eq_vars<R>(
+    non_refl_vars: &BTreeSet<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeSet<String> = non_refl_vars;
+    ACTIVE_SMT_NON_REFLEXIVE_EQ_VARS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeSet<String>>>,
+            Option<*const BTreeSet<String>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(super) fn is_active_non_reflexive_eq_var(name: &str) -> bool {
+    ACTIVE_SMT_NON_REFLEXIVE_EQ_VARS.with(|cell| {
+        cell.borrow().is_some_and(|ptr| {
+            // SAFETY: `with_active_non_reflexive_eq_vars` restores the previous pointer via RAII guard before returning.
+            let set = unsafe { &*ptr };
+            set.contains(name)
         })
     })
 }

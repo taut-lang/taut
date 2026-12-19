@@ -969,6 +969,22 @@ impl L0Env {
                     if field == "byte_at" && args.len() == 1 {
                         return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
                     }
+                    if args.is_empty()
+                        && let ExprKind::Ident(tname) = &target.kind
+                    {
+                        if let Some(ir) = crate::IntRangeDomain::from_scalar_name(
+                            tname,
+                            crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                        ) {
+                            match field.as_str() {
+                                "min_value" => return AbsInt::exact(ir.min),
+                                "max_value" => return AbsInt::exact(ir.max),
+                                "zero" => return AbsInt::exact(0),
+                                "one" => return AbsInt::exact(1),
+                                _ => {}
+                            }
+                        }
+                    }
                     if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {
                         let mut arg_abs = Vec::with_capacity(args.len());
                         let mut const_args = Vec::with_capacity(args.len());
@@ -1461,6 +1477,18 @@ impl L0Env {
                             return L0Result::Disproved("floating-point literal is NaN or Inf".into());
                         }
                     }
+                } else if args.is_empty()
+                    && let ExprKind::Field { target, field } = &callee.kind
+                    && field == "is_finite"
+                {
+                    if self.eval_is_finite(target, self_var) {
+                        return L0Result::Proved;
+                    }
+                    if let ExprKind::Float(x) = target.kind {
+                        if !x.is_finite() {
+                            return L0Result::Disproved("floating-point literal is NaN or Inf".into());
+                        }
+                    }
                 }
                 if let Some(ck) = canonical_pred_call(callee, args, self_var) {
                     if self.proved_calls.contains(&ck) {
@@ -1570,7 +1598,10 @@ impl L0Env {
         // 2. Multi-hop offset-aware difference bound check (`a + ca <op> b + cb`)
         let is_float_cmp =
             self.expr_is_float(left, self_var) || self.expr_is_float(right, self_var);
-        if !is_float_cmp {
+        let has_non_refl_eq = !self.non_reflexive_eq_vars.is_empty()
+            && (self.expr_uses_non_reflexive_eq(left, self_var)
+                || self.expr_uses_non_reflexive_eq(right, self_var));
+        if !is_float_cmp && !has_non_refl_eq {
             if let (Some((a, ca)), Some((b, cb))) = (
                 self.expr_var_offset(left, self_var),
                 self.expr_var_offset(right, self_var),
@@ -1627,7 +1658,11 @@ impl L0Env {
             expr_var_name(right, self_var),
         ) {
             if a == b {
-                let may_be_nan = !self.eval_is_finite(left, self_var);
+                let non_refl = self.non_reflexive_eq_vars.contains(&a);
+                let may_be_nan = non_refl
+                    || (is_float_cmp
+                        && !self.eval_is_finite(left, self_var)
+                        && !self.non_nan_floats.contains(&a));
                 if may_be_nan {
                     return match op {
                         BinOp::Lt | BinOp::Gt => {
@@ -1662,7 +1697,7 @@ impl L0Env {
 
         // 2b. 2D Row-Major Index In-Bounds Theorem:
         // If `0 <= row < h` and `0 <= col < w`, then `row * w + col < w * h` (and `< bound` whenever `bound >= w * h`)!
-        if !is_float_cmp {
+        if !is_float_cmp && !has_non_refl_eq {
             // 2a. Exact RREF Affine Linear Equality Prover (`avail + reserved == total`, `old(...)` conservation)
             if !self.linear_eqs.is_empty() {
                 if let (Some(lf), Some(rf)) = (
@@ -1924,21 +1959,46 @@ impl L0Env {
             return iv_res;
         }
         // 4. S3 In-Process `bv_decide` + `grind` (EUF + Rational Farkas + CutSat)
-        if let Some((bv_res, _)) = self.bv_decide_cmp(op, left, right, self_var)
-            && bv_res != L0Result::Unknown
-        {
-            return bv_res;
-        }
-        if op == BinOp::Eq && self.grind_prove_euf_eq(left, right, self_var).is_some() {
-            return L0Result::Proved;
-        }
-        if self.grind_prove_cmp_farkas_all(op, left, right, self_var).is_some() {
-            return L0Result::Proved;
-        }
-        if self.grind_prove_cmp_cutsat(op, left, right, self_var) {
-            return L0Result::Proved;
+        // Soundness (`D-80`): NEVER apply integer/EUF reflexivity to IEEE-754 floats or bare `PartialEq` generics!
+        if !is_float_cmp && !has_non_refl_eq {
+            if let Some((bv_res, _)) = self.bv_decide_cmp(op, left, right, self_var)
+                && bv_res != L0Result::Unknown
+            {
+                return bv_res;
+            }
+            if op == BinOp::Eq && self.grind_prove_euf_eq(left, right, self_var).is_some() {
+                return L0Result::Proved;
+            }
+            if self.grind_prove_cmp_farkas_all(op, left, right, self_var).is_some() {
+                return L0Result::Proved;
+            }
+            if self.grind_prove_cmp_cutsat(op, left, right, self_var) {
+                return L0Result::Proved;
+            }
         }
         L0Result::Unknown
+    }
+
+    fn expr_uses_non_reflexive_eq(&self, expr: &Expr, self_var: Option<&str>) -> bool {
+        if let Some(v) = expr_var_name(expr, self_var)
+            && self.non_reflexive_eq_vars.contains(&v)
+        {
+            return true;
+        }
+        match &expr.kind {
+            ExprKind::Unary { expr: inner, .. } | ExprKind::Old(inner) => {
+                self.expr_uses_non_reflexive_eq(inner, self_var)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_uses_non_reflexive_eq(left, self_var)
+                    || self.expr_uses_non_reflexive_eq(right, self_var)
+            }
+            ExprKind::Block(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .is_some_and(|t| self.expr_uses_non_reflexive_eq(t, self_var)),
+            _ => false,
+        }
     }
 }
 

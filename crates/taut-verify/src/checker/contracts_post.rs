@@ -1357,11 +1357,31 @@ impl CheckerCtx {
                 }
             }
             fn visit_expr_mut(&mut self, expr: &mut Expr) {
-                if let Some(crs) = self
-                    .0
-                    .fn_state
-                    .cur_call_ret_syms
-                    .get(&(expr.span.start, expr.span.end))
+                let is_d80_builtin_call = matches!(
+                    &expr.kind,
+                    ExprKind::Call { callee, args }
+                        if args.is_empty()
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Field { field, .. }
+                                    if matches!(
+                                        field.as_str(),
+                                        "min_value"
+                                            | "max_value"
+                                            | "zero"
+                                            | "one"
+                                            | "is_finite"
+                                            | "is_nan"
+                                            | "is_infinite"
+                                    )
+                            )
+                );
+                if !is_d80_builtin_call
+                    && let Some(crs) = self
+                        .0
+                        .fn_state
+                        .cur_call_ret_syms
+                        .get(&(expr.span.start, expr.span.end))
                 {
                     expr.kind = ExprKind::Ident(crs.clone());
                     return;

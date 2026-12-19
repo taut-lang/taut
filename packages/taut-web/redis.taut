@@ -16,7 +16,7 @@ pub enum RespValue {
 
 pub record RespParsed {
     value RespValue
-    next  types.NonNegative
+    next  types.NonNegative[Int]
 }
 
 /// Encodes a Redis command array in RESP wire format (`*N\r\n$len\r\narg\r\n...`).
@@ -43,11 +43,11 @@ pub pure fn resp_encode_command(args List[Text]) Text
 pub pure fn resp_cmd_ping() Text { resp_encode_command(["PING"]) }
 pub pure fn resp_cmd_get(key Text) Text { resp_encode_command(["GET", key]) }
 pub pure fn resp_cmd_set(key Text, val Text) Text { resp_encode_command(["SET", key, val]) }
-pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive) Text {
+pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive[Int]) Text {
     resp_encode_command(["EXPIRE", key, text.from_int(ttl_secs)])
 }
 
-pure fn _resp_find_crlf(src Text, pos types.NonNegative) Int {
+pure fn _resp_find_crlf(src Text, pos types.NonNegative[Int]) Int {
     let n = len(src)
     var i = pos
     while i + 1 < n {
@@ -80,7 +80,7 @@ pure fn _resp_parse_int(s Text) Result[Int, Text] {
 }
 
 /// Decodes one RESP2/RESP3 value starting at `pos` in `src`.
-pub pure fn resp_decode_at(src Text, pos types.NonNegative) Result[RespParsed, Text] {
+pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespParsed, Text] {
     let n = len(src)
     if pos >= n {
         return Err("resp: unexpected EOF")

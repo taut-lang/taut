@@ -175,7 +175,7 @@ fn scalar_field_sort(
     valid_enums: &BTreeSet<String>,
 ) -> Option<(String, Option<String>)> {
     let base = resolve_alias_base_name(ty, aliases)?;
-    match base {
+    match base.as_str() {
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32"
         | "UInt64" | "USize" | "Byte" => Some(("Int".into(), None)),
         "Bool" => Some(("Bool".into(), None)),
@@ -455,8 +455,8 @@ impl SmtAdtRegistry {
         aliases: &BTreeMap<String, TypeAliasDecl>,
     ) -> Option<String> {
         let base = resolve_alias_base_name(ty, aliases)?;
-        if self.enums.contains_key(base) {
-            Some(base.to_string())
+        if self.enums.contains_key(&base) {
+            Some(base)
         } else {
             None
         }

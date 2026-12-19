@@ -191,6 +191,198 @@ impl CheckerCtx {
         }
     }
 
+    /// Verifies `D-80` `Pod` zero-RC / no-`Drop` safety on `impl Pod for Target`:
+    /// fails closed with `E0505` if `Target` implements `Drop` or transitively contains
+    /// any managed RC heap field, `Drop` field, closure, `dyn Trait`, or non-`Pod` type parameter.
+    fn check_pod_impl_safety(&mut self, imp: &ImplDecl, tname: &str) {
+        let mut visited = BTreeSet::new();
+        if let Err(reason) = self.validate_pod_type(&imp.target_ty, &mut visited, 0) {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0505".into(),
+                message: format!(
+                    "type `{}` cannot implement `Pod`: {}",
+                    tname, reason
+                ),
+                span: imp.span,
+                notes: vec![
+                    "`Pod` requires a fixed-layout, zero-RC, no-`Drop` value type (scalars, `Bool`, `Ptr`/`MutPtr`/`CVoid`, fixed arrays, and records/enums composed exclusively of `Pod` types)".into(),
+                ],
+                counterexample: BTreeMap::new(),
+                counterexample_kind: None,
+            });
+        }
+    }
+
+    fn validate_pod_type(
+        &self,
+        ty: &TypeExpr,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 12 {
+            return Err("recursive type nesting exceeds POD verification depth".into());
+        }
+        let base = self.resolve_repr_type(ty);
+        match &base {
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "Unit"
+                        | "Bool"
+                        | "Int"
+                        | "Int8"
+                        | "Int16"
+                        | "Int32"
+                        | "Int64"
+                        | "ISize"
+                        | "UInt8"
+                        | "UInt16"
+                        | "UInt32"
+                        | "UInt64"
+                        | "USize"
+                        | "Byte"
+                        | "Char"
+                        | "CChar"
+                        | "CSChar"
+                        | "CUChar"
+                        | "CShort"
+                        | "CUShort"
+                        | "CInt"
+                        | "CUInt"
+                        | "CLong"
+                        | "CULong"
+                        | "CLongLong"
+                        | "CULongLong"
+                        | "CSize"
+                        | "CSSize"
+                        | "CVoid"
+                        | "CStr"
+                        | "CPtr"
+                        | "CCharPtr"
+                        | "RawPtr"
+                        | "Float"
+                        | "Float16"
+                        | "BFloat16"
+                        | "Float32"
+                        | "Float64"
+                        | "Ptr"
+                        | "MutPtr"
+                        | "Float16x8"
+                        | "Float32x4"
+                        | "Float32x8"
+                        | "Float64x4"
+                        | "Int32x4"
+                        | "Int64x4"
+                        | "UInt8x16"
+                ) {
+                    return Ok(());
+                }
+                if matches!(
+                    name.as_str(),
+                    "Text"
+                        | "Bytes"
+                        | "List"
+                        | "Map"
+                        | "Set"
+                        | "OrderedMap"
+                        | "OrderedSet"
+                        | "Deque"
+                        | "Channel"
+                        | "Mutex"
+                        | "Weak"
+                        | "AtomicInt"
+                        | "GhostSeq"
+                        | "GhostMap"
+                        | "GhostSet"
+                        | "GhostMultiset"
+                ) {
+                    return Err(format!("contains non-POD managed/RC type `{}`", name));
+                }
+                if self.fn_state.cur_type_params.contains(name) {
+                    if self.type_implements(&base, "Pod") {
+                        return Ok(());
+                    }
+                    return Err(format!(
+                        "generic type parameter `{}` does not carry a `Pod` bound",
+                        name
+                    ));
+                }
+                if self.type_implements(&base, "Drop") {
+                    return Err(format!("type `{}` implements `Drop`", name));
+                }
+                if self.defs.bitfields.contains_key(name) {
+                    return Ok(());
+                }
+                if !visited.insert(name.clone()) {
+                    return Err(format!("recursive type `{}` has non-fixed layout", name));
+                }
+                if let Some(rec) = self.defs.records.get(name).cloned() {
+                    let mut subst = BTreeMap::new();
+                    for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ta.clone());
+                    }
+                    for fl in &rec.fields {
+                        let fty = if subst.is_empty() {
+                            fl.ty.clone()
+                        } else {
+                            subst_type_expr(&fl.ty, &subst)
+                        };
+                        if let Err(reason) = self.validate_pod_type(&fty, visited, depth + 1) {
+                            visited.remove(name);
+                            return Err(format!("field `{}.{}` {}", name, fl.name, reason));
+                        }
+                    }
+                    visited.remove(name);
+                    return Ok(());
+                }
+                if let Some(en) = self.defs.enums.get(name).cloned() {
+                    let mut subst = BTreeMap::new();
+                    for (tp, ta) in en.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ta.clone());
+                    }
+                    for v in &en.variants {
+                        for pt in &v.fields {
+                            let fty = if subst.is_empty() {
+                                pt.ty.clone()
+                            } else {
+                                subst_type_expr(&pt.ty, &subst)
+                            };
+                            if let Err(reason) = self.validate_pod_type(&fty, visited, depth + 1) {
+                                visited.remove(name);
+                                return Err(format!("variant `{}.{}` {}", name, v.name, reason));
+                            }
+                        }
+                    }
+                    visited.remove(name);
+                    return Ok(());
+                }
+                if let Some(un) = self.defs.unions.get(name).cloned() {
+                    for fl in &un.fields {
+                        if let Err(reason) = self.validate_pod_type(&fl.ty, visited, depth + 1) {
+                            visited.remove(name);
+                            return Err(format!("union field `{}.{}` {}", name, fl.name, reason));
+                        }
+                    }
+                    visited.remove(name);
+                    return Ok(());
+                }
+                visited.remove(name);
+                Err(format!("unsupported non-POD type `{}`", name))
+            }
+            TypeExpr::Array { elem, .. } => self.validate_pod_type(elem, visited, depth + 1),
+            TypeExpr::Tuple(elems, _) => {
+                for e in elems {
+                    self.validate_pod_type(e, visited, depth + 1)?;
+                }
+                Ok(())
+            }
+            TypeExpr::Fn { .. } => Err("contains function/closure type".into()),
+            TypeExpr::Dyn { interface, .. } => {
+                Err(format!("contains dynamic trait object `dyn {}`", interface))
+            }
+        }
+    }
+
     pub(super) fn is_pod_stack_type(&self, ty: &TypeExpr, depth: usize) -> bool {
         if depth > 12 {
             return false;
@@ -1206,6 +1398,18 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
+            }
+
+            // 0b. `Pod` Zero-RC / No-`Drop` static verification (`D-80`):
+            // Reject any `impl Pod for T` when `T` implements `Drop` or transitively holds
+            // managed RC heap storage (`Text`, `Bytes`, `List`, `Map`, closures, `dyn Trait`, etc.).
+            if iname == "Pod"
+                || self
+                    .expand_supertraits(&[iname.clone()])
+                    .iter()
+                    .any(|b| b == "Pod")
+            {
+                self.check_pod_impl_safety(imp, &tname);
             }
 
             // Merge target's existing associated types (e.g. from supertrait `Index`) with this impl's bindings
