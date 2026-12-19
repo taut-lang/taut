@@ -17,9 +17,11 @@ impl SmtQuery {
         q.allow_concrete_probe = false;
         q.speculative = true;
         q.rlimit = q.rlimit.min(100_000);
+        let t_enc = telemetry::start_timer_if_enabled();
         let Ok(script) = q.render_smtlib() else {
             return false;
         };
+        let enc_us = telemetry::elapsed_us(t_enc);
         let mut hasher = Sha256::new();
         hasher.update(b"vacuity:");
         hasher.update(script.as_bytes());
@@ -32,7 +34,15 @@ impl SmtQuery {
         {
             return hit == SmtOutcome::Proved;
         }
-        let outcome = taut_lean_smt::solve_smt_script(&script, &BTreeMap::new(), false, false, true);
+        let outcome = taut_lean_smt::solve_smt_script_with_ctx(
+            &script,
+            &BTreeMap::new(),
+            false,
+            false,
+            true,
+            false,
+            telemetry::TelemetryQueryCtx::new("vacuity", true, false, enc_us),
+        );
         let is_deterministic_unknown = matches!(
             &outcome,
             SmtOutcome::Unknown(msg) if msg == "z3 returned `unknown` (Fail-Closed)"

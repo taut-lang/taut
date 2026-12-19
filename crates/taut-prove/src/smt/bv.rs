@@ -1440,7 +1440,16 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
     script.push_str("(check-sat)\n");
 
     let fetch_model = q.need_model && !q.speculative;
-    match solve_raw_smtlib_with_options(&script, &model_vars, fetch_model, fetch_model) {
+    let bv_kind = if q.speculative { "bv_exact_spec" } else { "bv_exact" };
+    match solve_raw_smtlib_with_ctx(
+        &script,
+        &model_vars,
+        fetch_model,
+        fetch_model,
+        q.speculative,
+        bv_kind,
+        0,
+    ) {
         SmtOutcome::Proved => {
             // Soundness gate: if any checked `+`/`-`/`*` or variable shift was encoded into 64-bit
             // BV, independently prove EVERY such op is overflow/range-safe under `bv_assertions`!
@@ -1453,8 +1462,15 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
                 };
                 ovf_script.push_str(&format!("(assert (not {}))\n", all_ok));
                 ovf_script.push_str("(check-sat)\n");
-                if solve_raw_smtlib_with_options(&ovf_script, &BTreeMap::new(), false, false)
-                    != SmtOutcome::Proved
+                if solve_raw_smtlib_with_ctx(
+                    &ovf_script,
+                    &BTreeMap::new(),
+                    false,
+                    false,
+                    q.speculative,
+                    "bv_ovf",
+                    0,
+                ) != SmtOutcome::Proved
                 {
                     return None;
                 }
@@ -1473,11 +1489,14 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
                 }
                 safe_ce_script.push_str(&format!("(assert (not {}))\n", goal_s));
                 safe_ce_script.push_str("(check-sat)\n");
-                return match solve_raw_smtlib_with_options(
+                return match solve_raw_smtlib_with_ctx(
                     &safe_ce_script,
                     &model_vars,
                     fetch_model,
                     fetch_model,
+                    q.speculative,
+                    "bv_ce",
+                    0,
                 ) {
                     SmtOutcome::Counterexample(safe_ce) => {
                         Some(SmtOutcome::Counterexample(format_qfbv_counterexample(

@@ -570,6 +570,16 @@ impl Drop for Z3Checkout {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub(super) fn run_z3_with_options_timed(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> (SmtOutcome, u64, u64) {
+    (run_z3_with_options(script, vars, fetch_model, shrink), 0, 0)
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(super) fn run_z3_with_options(
     _script: &str,
     _vars: &BTreeMap<String, SmtSort>,
@@ -595,6 +605,62 @@ pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutc
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
     run_z3_with_options(script, vars, true, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_z3_with_options_timed(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> (SmtOutcome, u64, u64) {
+    if !telemetry::is_telemetry_enabled() {
+        return (run_z3_with_options(script, vars, fetch_model, shrink), 0, 0);
+    }
+    let t_chk = std::time::Instant::now();
+    let mut ipc_wait_us = 0u64;
+    let mut z3_solve_us = 0u64;
+    if let Ok(mut guard) = Z3Checkout::checkout() {
+        ipc_wait_us = ipc_wait_us.saturating_add(t_chk.elapsed().as_micros() as u64);
+        let t_q = std::time::Instant::now();
+        match guard.query(script, vars, fetch_model, shrink) {
+            Ok(outcome) => {
+                z3_solve_us = z3_solve_us.saturating_add(t_q.elapsed().as_micros() as u64);
+                return (outcome, ipc_wait_us, z3_solve_us);
+            }
+            Err(_) => {
+                z3_solve_us = z3_solve_us.saturating_add(t_q.elapsed().as_micros() as u64);
+                let was_pooled = guard.from_pool;
+                guard.discard();
+                if was_pooled {
+                    let t_sp = std::time::Instant::now();
+                    if let Ok(mut fresh) = Z3Checkout::spawn_fresh() {
+                        ipc_wait_us =
+                            ipc_wait_us.saturating_add(t_sp.elapsed().as_micros() as u64);
+                        let t_q2 = std::time::Instant::now();
+                        match fresh.query(script, vars, fetch_model, shrink) {
+                            Ok(outcome) => {
+                                z3_solve_us =
+                                    z3_solve_us.saturating_add(t_q2.elapsed().as_micros() as u64);
+                                return (outcome, ipc_wait_us, z3_solve_us);
+                            }
+                            Err(_) => {
+                                z3_solve_us =
+                                    z3_solve_us.saturating_add(t_q2.elapsed().as_micros() as u64);
+                                fresh.discard();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        ipc_wait_us = ipc_wait_us.saturating_add(t_chk.elapsed().as_micros() as u64);
+    }
+    let t_one = std::time::Instant::now();
+    let out = run_z3_oneshot(script, vars);
+    z3_solve_us = z3_solve_us.saturating_add(t_one.elapsed().as_micros() as u64);
+    (out, ipc_wait_us, z3_solve_us)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -657,7 +723,9 @@ pub(super) fn run_z3_with_fallback_retries(
         && let Some(retry) = super::simplified_z3_check(script)
     {
         taut_lean_smt::record_z3_call();
-        outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
+        let (retry_out, ipc_us, z3_us) = run_z3_with_options_timed(&retry, vars, fetch_model, shrink);
+        taut_lean_smt::record_direct_z3_telemetry(&retry, "z3_retry", speculative, fetch_model, "z3_simplified_retry", 0, ipc_us, z3_us, &retry_out);
+        outcome = retry_out;
         if outcome == SmtOutcome::Proved {
             proved_script = retry;
         }
@@ -669,7 +737,9 @@ pub(super) fn run_z3_with_fallback_retries(
     {
         let all_script = format!("(set-logic ALL)\n{}", rest);
         taut_lean_smt::record_z3_call();
-        let all_out = run_z3_with_options(&all_script, vars, fetch_model, shrink);
+        let (all_out, ipc_us, z3_us) =
+            run_z3_with_options_timed(&all_script, vars, fetch_model, shrink);
+        taut_lean_smt::record_direct_z3_telemetry(&all_script, "z3_retry", speculative, fetch_model, "z3_all_logic_retry", 0, ipc_us, z3_us, &all_out);
         if all_out == SmtOutcome::Proved {
             outcome = all_out;
             proved_script = all_script;
@@ -678,7 +748,9 @@ pub(super) fn run_z3_with_fallback_retries(
             && let Some(retry_all) = super::simplified_z3_check(&all_script)
         {
             taut_lean_smt::record_z3_call();
-            let retry_out = run_z3_with_options(&retry_all, vars, fetch_model, shrink);
+            let (retry_out, ipc2_us, z3_2_us) =
+                run_z3_with_options_timed(&retry_all, vars, fetch_model, shrink);
+            taut_lean_smt::record_direct_z3_telemetry(&retry_all, "z3_retry", speculative, fetch_model, "z3_all_simplified_retry", 0, ipc2_us, z3_2_us, &retry_out);
             if retry_out == SmtOutcome::Proved {
                 outcome = retry_out;
                 proved_script = retry_all;
@@ -691,7 +763,9 @@ pub(super) fn run_z3_with_fallback_retries(
         && let Some(retry) = super::snf_z3_check(script)
     {
         taut_lean_smt::record_z3_call();
-        outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
+        let (retry_out, ipc_us, z3_us) = run_z3_with_options_timed(&retry, vars, fetch_model, shrink);
+        taut_lean_smt::record_direct_z3_telemetry(&retry, "z3_retry", speculative, fetch_model, "z3_snf_retry", 0, ipc_us, z3_us, &retry_out);
+        outcome = retry_out;
         if outcome == SmtOutcome::Proved {
             proved_script = retry;
         }
@@ -970,6 +1044,18 @@ pub(super) fn solve_raw_smtlib_with_options(
     fetch_model: bool,
     shrink: bool,
 ) -> SmtOutcome {
+    solve_raw_smtlib_with_ctx(script, vars, fetch_model, shrink, false, "raw", 0)
+}
+
+pub(super) fn solve_raw_smtlib_with_ctx(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+    speculative: bool,
+    kind: &'static str,
+    encode_us: u64,
+) -> SmtOutcome {
     let mut hasher = Sha256::new();
     hasher.update(script.as_bytes());
     let hash = format!("{:x}", hasher.finalize());
@@ -994,7 +1080,15 @@ pub(super) fn solve_raw_smtlib_with_options(
             return hit;
         }
     }
-    let outcome = taut_lean_smt::solve_smt_script(script, vars, fetch_model, shrink, false);
+    let outcome = taut_lean_smt::solve_smt_script_with_ctx(
+        script,
+        vars,
+        fetch_model,
+        shrink,
+        speculative,
+        false,
+        telemetry::TelemetryQueryCtx::new(kind, speculative, fetch_model, encode_us),
+    );
     if outcome == SmtOutcome::Proved {
         maybe_record_proved_cert(&hash, script);
     }
