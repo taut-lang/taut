@@ -245,6 +245,8 @@ impl Resolver {
             let it = self.types.get(inner)
             res = if it.kind.tag() == TyKind.TyResult.tag()
                 || it.kind.tag() == TyKind.TyOption.tag() { it.elem } else { inner }
+        } else if en.kind.tag() == syntax.ExprKind.ExAwait.tag() {
+            res = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let target_ty = self.types.resolve_ast_type(arena, en.ty)
@@ -508,6 +510,9 @@ impl Resolver {
                     }
                     if cn.text == "len" {
                         return self.types.ty_int()
+                    }
+                    if cn.text == "yield_val" || cn.text == "block_on" {
+                        return if len(arg_tys) >= 1 { arg_tys[0] } else { self.types.ty_int() }
                     }
                     match self.types.find_fn(cn.text) {
                         Some(fsig) => {

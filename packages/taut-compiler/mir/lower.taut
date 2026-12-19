@@ -21,17 +21,20 @@ pub record LocalScopeEntry {
 }
 
 pub record AstLowerer {
-    pub arena       syntax.AstArena
-    pub module      MirModule
-    pub cur_fn      MirFunc
-    pub cur_bb      MirBlockId
-    pub val_tys     List[MirType]
-    pub scope_env   List[LocalScopeEntry]
-    pub loops       List[LoopTargets]
-    pub consts      List[ConstBinding]
-    pub self_type   Text
-    pub next_blk    Int
-    pub in_wrapping Bool
+    pub arena          syntax.AstArena
+    pub module         MirModule
+    pub cur_fn         MirFunc
+    pub cur_bb         MirBlockId
+    pub val_tys        List[MirType]
+    pub scope_env      List[LocalScopeEntry]
+    pub loops          List[LoopTargets]
+    pub consts         List[ConstBinding]
+    pub self_type      Text
+    pub next_blk       Int
+    pub in_wrapping    Bool
+    pub coro_xor_lhs   Text
+    pub coro_xor_rhs   Text
+    pub coro_xor_local MirLocalId
 }
 
 impl AstLowerer {
@@ -52,6 +55,9 @@ impl AstLowerer {
             self_type = ""
             next_blk = 1
             in_wrapping = false
+            coro_xor_lhs = ""
+            coro_xor_rhs = ""
+            coro_xor_local = MirLocalId.zero()
         }
         lo.register_builtin_enums()
         match lo.register_decls(prog.decls) {
@@ -487,7 +493,11 @@ impl AstLowerer {
                     match d.kind {
                         syntax.DeclKind.DkFn => {
                             if !d.is_ghost && !d.is_proof {
-                                self.register_fn_sig(d, d.name, "", false)
+                                if d.is_async {
+                                    self.register_async_fn_sigs(d, d.name)
+                                } else {
+                                    self.register_fn_sig(d, d.name, "", false)
+                                }
                             }
                         }
                         syntax.DeclKind.DkExtern => {
@@ -563,9 +573,16 @@ impl AstLowerer {
                     match d.kind {
                         syntax.DeclKind.DkFn => {
                             if !d.is_ghost && !d.is_proof {
-                                match self.lower_fn_body(d, d.name, "") {
-                                    Ok(_) => {}
-                                    Err(e) => { return Err(e) }
+                                if d.is_async {
+                                    match self.lower_async_fn(d, d.name) {
+                                        Ok(_) => {}
+                                        Err(e) => { return Err(e) }
+                                    }
+                                } else {
+                                    match self.lower_fn_body(d, d.name, "") {
+                                        Ok(_) => {}
+                                        Err(e) => { return Err(e) }
+                                    }
                                 }
                             }
                         }

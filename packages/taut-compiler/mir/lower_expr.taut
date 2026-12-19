@@ -64,6 +64,9 @@ impl AstLowerer {
             syntax.ExprKind.ExTry => {
                 self.lower_try_expr(e)
             }
+            syntax.ExprKind.ExAwait => {
+                self.lower_expr(self.unwrap_await_yield_expr(eid))
+            }
             syntax.ExprKind.ExList => {
                 self.lower_list_lit_expr(e)
             }
@@ -153,6 +156,14 @@ impl AstLowerer {
     }
 
     pure fn lower_binary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        // Observable-state quotient substitution: `(a != b)` / `(a ^ b)` reads compressed 1-bit parity!
+        if !self.coro_xor_lhs.is_empty() && self.expr_is_xor_pair(e, self.coro_xor_lhs, self.coro_xor_rhs) {
+            let dst = self.fresh_val(MirType.bool_ty())
+            var ld = MirInst.make(dst, MirOpKind.OpLocalLoad, MirType.bool_ty())
+            ld.local_id = self.coro_xor_local
+            self.emit_inst(ld)
+            return Ok(dst)
+        }
         // True short-circuit `&&` and `||` using CFG branches + merge block parameter
         if e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
             return self.lower_short_circuit(e.lhs, e.rhs, true)
@@ -469,6 +480,9 @@ impl AstLowerer {
             if cname == "len" && len(arg_vals) == 1 {
                 return Ok(self.lower_len_builtin(arg_vals[0]))
             }
+            if (cname == "block_on" || cname == "yield_val") && len(arg_vals) == 1 {
+                return Ok(arg_vals[0])
+            }
             if cname == "print" || cname == "println" {
                 if len(arg_vals) > 0 {
                     let av = arg_vals[0]
@@ -556,6 +570,19 @@ impl AstLowerer {
                     let static_name = ln.text ++ "__" ++ e.text
                     if self.module.find_func(static_name) >= 0 {
                         return self.emit_direct_call(static_name, arg_vals)
+                    }
+                    // Module-qualified print/println (`io.println(...)` / `io.print(...)`) for Stage-0 AOT parity
+                    if self.find_local(ln.text) < 0 && (e.text == "print" || e.text == "println") {
+                        if len(arg_vals) > 0 {
+                            let av = arg_vals[0]
+                            let aty = self.val_type(av)
+                            let op = if aty.kind.tag() == MirTypeKind.MtText.tag() { MirOpKind.OpPrintStr } else { MirOpKind.OpPrintInt }
+                            var pins = MirInst.make(MirValId.none(), op, MirType.unit())
+                            pins.a0 = av
+                            pins.imm_int = if e.text == "println" { 1 } else { 0 }
+                            self.emit_inst(pins)
+                        }
+                        return Ok(self.emit_const_unit())
                     }
                     // Module-qualified free function call: `mod.fn(...)`
                     if self.find_local(ln.text) < 0 && self.module.find_func(e.text) >= 0 {

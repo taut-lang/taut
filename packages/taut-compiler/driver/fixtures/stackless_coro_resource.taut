@@ -1,0 +1,140 @@
+// packages/taut-compiler/driver/fixtures/stackless_coro_resource.taut
+// End-to-end Pure-Taut stackless coroutine fixture compiled via `tautc-pure` -> Kova `-O2` -> native!
+// Exercises:
+//   - Path A (Normal suspend -> resume -> complete): exact poll count, suspend count, XOR output,
+//     exact single resource release (`released == 1`, `live == 0`), idempotent post-close calls.
+//   - Path B (Suspend -> cancel -> repeated cancel/drop/poll): exact single resource release on
+//     cancel (`released == 1`, `live == 0`), zero double-free, and compressed 3-state frame parity
+//     against naive 2-bool frame across all 4 `(a, b)` boolean inputs!
+
+pub record ResourcePool {
+    pub live     Int
+    pub released Int
+}
+
+pub fn new_pool() ResourcePool {
+    ResourcePool { live = 1, released = 0 }
+}
+
+pub fn release_res(pool ResourcePool) Int {
+    pool.live = pool.live - 1
+    pool.released = pool.released + 1
+    pool.released
+}
+
+/// Compressed 3-state (`0=closed, 1=pending_false, 2=pending_true`) observable-quotient task:
+/// post-suspend observation depends ONLY on `a != b` -> 16B frame (vs 32B naive), `L = U = 3`.
+pub async fn xor_resource_task(a Bool, b Bool, pool ResourcePool) Int {
+    defer release_res(pool)
+    discard yield_val(1).await
+    if a != b { 1 } else { 0 }
+}
+
+/// Uncompressed naive 2-bool reference task (observes `a` and `b` individually -> 32B frame)
+/// used to assert exact native runtime parity with the compressed 3-state coroutine.
+pub async fn xor_resource_naive_ref(a Bool, b Bool, pool ResourcePool) Int {
+    defer release_res(pool)
+    discard yield_val(1).await
+    let av = if a { 1 } else { 0 }
+    let bv = if b { 1 } else { 0 }
+    if av != bv { 1 } else { 0 }
+}
+
+/// Multi-suspend (2 `.await` points) stackless coroutine driven via `block_on`.
+pub async fn fetch_two_step(seed Int) Int {
+    let first = yield_val(seed + 10).await
+    let second = yield_val(first + 5).await
+    second
+}
+
+fn check_path_a(a Bool, b Bool, expected Int) Bool {
+    // 1. Compressed 3-state coroutine: normal suspend -> resume -> complete + post-close idempotence
+    let p_comp = new_pool()
+    let f_comp = xor_resource_task__ctor(a, b, p_comp)
+    let r1 = xor_resource_task__poll(f_comp)
+    if r1 != -1 || p_comp.live != 1 || p_comp.released != 0 {
+        return false
+    }
+    let r2 = xor_resource_task__poll(f_comp)
+    if r2 != expected || p_comp.live != 0 || p_comp.released != 1 {
+        return false
+    }
+    let r3 = xor_resource_task__poll(f_comp)
+    let c_after = xor_resource_task__cancel(f_comp)
+    let d_after = xor_resource_task__drop(f_comp)
+    if r3 != -2 || c_after != 0 || d_after != 0 || p_comp.live != 0 || p_comp.released != 1 {
+        return false
+    }
+
+    // 2. Naive 2-bool reference coroutine: exact parity check
+    let p_naive = new_pool()
+    let f_naive = xor_resource_naive_ref__ctor(a, b, p_naive)
+    let n1 = xor_resource_naive_ref__poll(f_naive)
+    let n2 = xor_resource_naive_ref__poll(f_naive)
+    let n3 = xor_resource_naive_ref__poll(f_naive)
+    let nc = xor_resource_naive_ref__cancel(f_naive)
+    if n1 != r1 || n2 != r2 || n3 != r3 || nc != c_after {
+        return false
+    }
+    if p_naive.live != 0 || p_naive.released != 1 {
+        return false
+    }
+    true
+}
+
+fn check_path_b(a Bool, b Bool) Bool {
+    // 1. Compressed 3-state coroutine: suspend -> cancel -> repeated cancel/drop/poll
+    let p_comp = new_pool()
+    let f_comp = xor_resource_task__ctor(a, b, p_comp)
+    let r1 = xor_resource_task__poll(f_comp)
+    if r1 != -1 || p_comp.live != 1 || p_comp.released != 0 {
+        return false
+    }
+    let c1 = xor_resource_task__cancel(f_comp)
+    if c1 != 1 || p_comp.live != 0 || p_comp.released != 1 {
+        return false
+    }
+    let c2 = xor_resource_task__cancel(f_comp)
+    let d1 = xor_resource_task__drop(f_comp)
+    let p_after = xor_resource_task__poll(f_comp)
+    if c2 != 0 || d1 != 0 || p_after != -2 || p_comp.live != 0 || p_comp.released != 1 {
+        return false
+    }
+
+    // 2. Naive 2-bool reference coroutine: exact cancel parity check
+    let p_naive = new_pool()
+    let f_naive = xor_resource_naive_ref__ctor(a, b, p_naive)
+    let n1 = xor_resource_naive_ref__poll(f_naive)
+    let nc1 = xor_resource_naive_ref__cancel(f_naive)
+    let nc2 = xor_resource_naive_ref__cancel(f_naive)
+    let nd1 = xor_resource_naive_ref__drop(f_naive)
+    let np2 = xor_resource_naive_ref__poll(f_naive)
+    if n1 != r1 || nc1 != c1 || nc2 != c2 || nd1 != d1 || np2 != p_after {
+        return false
+    }
+    if p_naive.live != 0 || p_naive.released != 1 {
+        return false
+    }
+    true
+}
+
+pub fn main() Int {
+    let a0 = check_path_a(false, false, 0)
+    let a1 = check_path_a(false, true, 1)
+    let a2 = check_path_a(true, false, 1)
+    let a3 = check_path_a(true, true, 0)
+
+    let b0 = check_path_b(false, false)
+    let b1 = check_path_b(false, true)
+    let b2 = check_path_b(true, false)
+    let b3 = check_path_b(true, true)
+
+    let two_step = block_on(fetch_two_step(7))
+    if a0 && a1 && a2 && a3 && b0 && b1 && b2 && b3 && two_step == 22 {
+        println("STACKLESS_CORO_OK path_a=4 path_b=4 parity=8 two_step=22")
+        0
+    } else {
+        println("STACKLESS_CORO_FAIL")
+        1
+    }
+}

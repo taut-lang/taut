@@ -307,3 +307,113 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
     }
 }
+
+@test
+fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
+    let ddir = find_driver_dir_for_tests()
+    let coro_path = loader.PathUtil.join(ddir, "fixtures/stackless_coro_resource.taut")
+    assert fs.is_file(coro_path)
+
+    // 1. Inspect Pure-Taut MIR stackless coroutine plans (single-pass lowering + observable compression!)
+    let coro_src = match fs.read(coro_path) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let m = match mir.AstLowerer.lower_source("stackless_coro_resource", coro_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+
+    // Compressed 2-bool XOR-observe resource task: 32B naive -> 16B compressed, exact L=U=3!
+    let c_idx = m.find_coro_plan("xor_resource_task")
+    assert c_idx >= 0
+    let c_plan = m.coro_plans[c_idx]
+    assert c_plan.validate().is_ok()
+    assert c_plan.obs_compressed
+    assert c_plan.naive_frame_bytes == 32
+    assert c_plan.frame_bytes == 16
+    assert c_plan.naive_states == 5
+    assert c_plan.min_states_l_raw == 3
+    assert c_plan.actual_states_u == 3
+    assert c_plan.is_exact_optimal()
+    assert c_plan.verdict.label() == "optimal_within(0)"
+    assert c_plan.initial_resources == 1 && c_plan.has_normal_release && c_plan.has_cancel_release
+        && c_plan.cancel_idempotent
+    assert m.find_func("xor_resource_task__ctor") >= 0
+    assert m.find_func("xor_resource_task__poll") >= 0
+    assert m.find_func("xor_resource_task__cancel") >= 0
+    assert m.find_func("xor_resource_task__drop") >= 0
+
+    // Uncompressed naive 2-bool reference task: 32B frame (state + a + b + pool)
+    let n_idx = m.find_coro_plan("xor_resource_naive_ref")
+    assert n_idx >= 0
+    let n_plan = m.coro_plans[n_idx]
+    assert !n_plan.obs_compressed
+    assert n_plan.frame_bytes == 32 && n_plan.naive_frame_bytes == 32
+
+    // 2. Fail-closed validator negative controls: overlapping slots, missing cancel release, L > U contradiction!
+    var bad_overlap = c_plan
+    bad_overlap.slots = [
+        mir.CoroFrameSlot { name = "__coro_state", ty = mir.MirType.int64(), offset = 0, size_bytes = 8, align_bytes = 8 },
+        mir.CoroFrameSlot { name = "overlap", ty = mir.MirType.int64(), offset = 4, size_bytes = 8, align_bytes = 4 },
+    ]
+    match bad_overlap.validate() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E_CORO_SLOT_OVERLAP") }
+    }
+
+    var bad_cancel = c_plan
+    bad_cancel.has_cancel_release = false
+    match bad_cancel.validate() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E_CORO_CANCEL_LEAK") }
+    }
+
+    var bad_contra = c_plan
+    bad_contra.actual_states_u = 2
+    match bad_contra.validate() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E_CORO_OBS_CONTRADICTION") }
+    }
+
+    // 3. Live `tautc-pure` -> Kova `-O2` -> native execution + Stage-2 == Stage-3 bit-exact DDC determinism!
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    var opts = CompileOptions.default()
+    opts.opt_level = spec.OptLevel.OptO2
+    match CompilerPipeline.bootstrap_check_target(coro_path, opts) {
+        Err(_) => { assert false }
+        Ok(rep) => {
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("STACKLESS_CORO_OK path_a=4 path_b=4 parity=8 two_step=22")
+        }
+    }
+
+    // 4. Cross-backend parity fixture compiled via `tautc-pure` -> Kova `-O2` -> native!
+    let parity_path = loader.PathUtil.join(ddir, "fixtures/coro_parity/main.taut")
+    assert fs.is_file(parity_path)
+    match CompilerPipeline.bootstrap_check_target(parity_path, opts) {
+        Err(_) => { assert false }
+        Ok(rep) => {
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("STACKLESS_CORO_PARITY_OK sum=24")
+        }
+    }
+}

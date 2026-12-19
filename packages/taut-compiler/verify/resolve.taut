@@ -369,6 +369,66 @@ impl Resolver {
                 decl_id = did
                 clauses = d.clauses
         })
+        if d.is_async {
+            let unk_t = self.types.ty_unknown()
+            let int_t = self.types.ty_int()
+            self.types.fns.push(FnSigInfo {
+                    name = d.name ++ "__ctor"
+                    is_pure = false
+                    is_ghost = false
+                    is_gate = false
+                    gate_ok_tag = ""
+                    is_sink = false
+                    param_names = pnames
+                    param_tys = ptys
+                    param_inout = pinouts
+                    ret_ty = unk_t
+                    decl_id = syntax.DeclId.none()
+                    clauses = []
+            })
+            self.types.fns.push(FnSigInfo {
+                    name = d.name ++ "__poll"
+                    is_pure = false
+                    is_ghost = false
+                    is_gate = false
+                    gate_ok_tag = ""
+                    is_sink = false
+                    param_names = ["frame"]
+                    param_tys = [unk_t]
+                    param_inout = [false]
+                    ret_ty = int_t
+                    decl_id = syntax.DeclId.none()
+                    clauses = []
+            })
+            self.types.fns.push(FnSigInfo {
+                    name = d.name ++ "__cancel"
+                    is_pure = false
+                    is_ghost = false
+                    is_gate = false
+                    gate_ok_tag = ""
+                    is_sink = false
+                    param_names = ["frame"]
+                    param_tys = [unk_t]
+                    param_inout = [false]
+                    ret_ty = int_t
+                    decl_id = syntax.DeclId.none()
+                    clauses = []
+            })
+            self.types.fns.push(FnSigInfo {
+                    name = d.name ++ "__drop"
+                    is_pure = false
+                    is_ghost = false
+                    is_gate = false
+                    gate_ok_tag = ""
+                    is_sink = false
+                    param_names = ["frame"]
+                    param_tys = [unk_t]
+                    param_inout = [false]
+                    ret_ty = int_t
+                    decl_id = syntax.DeclId.none()
+                    clauses = []
+            })
+        }
     }
 
     pure fn register_impl_method(inout self, arena syntax.AstArena, owner Text, md syntax.DeclNode, did syntax.DeclId) {
@@ -628,6 +688,16 @@ impl Resolver {
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                    } else if st.kind.tag() == syntax.StmtKind.StDiscard.tag() {
+                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        last_ty = self.types.ty_unit()
+                    } else if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
+                        if len(st.body) > 0 {
+                            discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        } else if st.expr.is_some() {
+                            discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        }
+                        last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
                         if st.expr.is_some() {
                             let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))

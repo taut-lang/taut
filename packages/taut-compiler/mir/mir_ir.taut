@@ -634,12 +634,13 @@ impl MirFunc {
 }
 
 pub record MirModule {
-    pub name      Text
-    pub records   List[MirRecordDef]
-    pub enums     List[MirEnumDef]
-    pub distincts List[MirDistinctDef]
-    pub strings   List[Text]
-    pub funcs     List[MirFunc]
+    pub name       Text
+    pub records    List[MirRecordDef]
+    pub enums      List[MirEnumDef]
+    pub distincts  List[MirDistinctDef]
+    pub strings    List[Text]
+    pub funcs      List[MirFunc]
+    pub coro_plans List[CoroLowerPlan]
 }
 
 impl MirModule {
@@ -651,7 +652,19 @@ impl MirModule {
             distincts = []
             strings = []
             funcs = []
+            coro_plans = []
         }
+    }
+
+    pub pure fn find_coro_plan(self, fn_name Text) Int {
+        var i = 0
+        while i < len(self.coro_plans) {
+            if self.coro_plans[i].fn_name == fn_name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
     }
 
     pub pure fn find_distinct(self, name Text) Int {
