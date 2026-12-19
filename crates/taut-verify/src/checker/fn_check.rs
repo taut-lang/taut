@@ -36,6 +36,7 @@ impl CheckerCtx {
         let prev_elem_int_kinds = std::mem::take(&mut self.fn_state.cur_elem_int_kinds);
         let prev_array_elem_sorts = std::mem::take(&mut self.fn_state.cur_array_elem_sorts);
         let prev_map_vars = std::mem::take(&mut self.fn_state.cur_map_vars);
+        let prev_non_refl = std::mem::take(&mut self.fn_state.cur_non_reflexive_eq_vars);
         let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
         let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
@@ -1673,6 +1674,7 @@ impl CheckerCtx {
         self.fn_state.cur_elem_int_kinds = prev_elem_int_kinds;
         self.fn_state.cur_array_elem_sorts = prev_array_elem_sorts;
         self.fn_state.cur_map_vars = prev_map_vars;
+        self.fn_state.cur_non_reflexive_eq_vars = prev_non_refl;
         self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
         self.fn_state.cur_used_idents = prev_used_idents;
         self.fn_state.cur_call_ret_syms = prev_call_ret_syms;

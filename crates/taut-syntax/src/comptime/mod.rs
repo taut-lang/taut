@@ -102,12 +102,18 @@ impl ComptimeContext {
             layout,
             expansion_prov: Mutex::new((1_000_000, BTreeMap::new())),
         };
-        // Built-in primitive conformances
-        for prim in ["Int", "Int64", "Int32", "UInt8", "UInt16", "UInt32", "UInt64", "Bool", "Text", "Float", "Float32", "Float64"] {
-            ctx.impls.insert((prim.into(), "Eq".into()));
-            ctx.impls.insert((prim.into(), "Display".into()));
-            if !prim.starts_with("Float") {
-                ctx.impls.insert((prim.into(), "Hash".into()));
+        // Seed primitive conformances & prelude refinement aliases directly from
+        // canonical Pure-Taut `std/prelude/prelude.taut` + `std/core/ops.taut` (D-80).
+        if !crate::prelude::program_has_no_prelude(prog) {
+            for item in crate::prelude::prelude_items() {
+                if let Item::TypeAlias(ta) = item {
+                    ctx.aliases.insert(ta.name.clone(), ta.clone());
+                }
+            }
+            for imp in crate::prelude::prelude_primitive_impl_decls() {
+                if let Some(iface) = &imp.interface {
+                    ctx.impls.insert((imp.target_ty.display_name(), iface.display_name()));
+                }
             }
         }
         ctx.index_items(&prog.items);
@@ -335,15 +341,31 @@ impl ComptimeContext {
         }
     }
 
+    fn lookup_alias(&self, name: &str) -> Option<&TypeAliasDecl> {
+        let short = name.rsplit('.').next().unwrap_or(name);
+        self.aliases.get(name).or_else(|| self.aliases.get(short))
+    }
+
+    fn lookup_alias_predicate(&self, ty: &TypeExpr) -> Option<&Expr> {
+        let TypeExpr::Named { name, .. } = ty else {
+            return None;
+        };
+        self.lookup_alias(name).and_then(|a| a.predicate.as_ref())
+    }
+
     pub(super) fn resolve_base_ty_name(&self, ty: &TypeExpr) -> String {
-        let mut cur = ty;
+        let mut cur = ty.clone();
         for _ in 0..8 {
-            if let TypeExpr::Named { name, args, .. } = cur {
-                if args.is_empty() {
-                    if let Some(a) = self.aliases.get(name) {
-                        cur = &a.base;
-                        continue;
-                    }
+            if let TypeExpr::Named { name, args, .. } = &cur {
+                if let Some(a) = self.lookup_alias(name) {
+                    cur = if !args.is_empty() && !a.type_params.is_empty() {
+                        crate::instantiate_alias_base(a, args)
+                    } else if args.is_empty() {
+                        a.base.clone()
+                    } else {
+                        break;
+                    };
+                    continue;
                 }
             }
             break;
@@ -426,10 +448,21 @@ impl ComptimeContext {
 
     pub(super) fn type_alias_info_val(&self, tname: &str) -> CtVal {
         let mut m = BTreeMap::new();
-        if let Some(ta) = self.aliases.get(tname)
+        let (lookup_name, parsed_args) = match crate::parser::parse_type_str(tname, 0) {
+            Ok(TypeExpr::Named { name, args, .. }) if !args.is_empty() => (name, args),
+            _ => (tname.to_string(), Vec::new()),
+        };
+        if let Some(ta) = self
+            .lookup_alias(tname)
+            .or_else(|| self.lookup_alias(&lookup_name))
             && !ta.is_distinct
         {
-            let base_ty = self.resolve_base_ty_name(&ta.base);
+            let inst_base = if !parsed_args.is_empty() && !ta.type_params.is_empty() {
+                crate::instantiate_alias_base(ta, &parsed_args)
+            } else {
+                ta.base.clone()
+            };
+            let base_ty = self.resolve_base_ty_name(&inst_base);
             let ref_src = ta.predicate.as_ref().map(format_expr_src).unwrap_or_default();
             let (mn, mx) = ta
                 .predicate
@@ -479,10 +512,7 @@ impl ComptimeContext {
                     let mut m = BTreeMap::new();
                     let ty_name = f.ty.display_name();
                     let base_ty = self.resolve_base_ty_name(&f.ty);
-                    let alias_pred = self
-                        .aliases
-                        .get(&ty_name)
-                        .and_then(|a| a.predicate.as_ref());
+                    let alias_pred = self.lookup_alias_predicate(&f.ty);
                     let alias_ref_str = alias_pred.map(format_expr_src).unwrap_or_default();
                     let field_ref_str = f.predicate.as_ref().map(format_expr_src).unwrap_or_default();
                     let ref_str = match (&f.predicate, alias_pred) {
@@ -713,10 +743,7 @@ impl ComptimeContext {
                 let mut pm = BTreeMap::new();
                 let ty_name = p.ty.display_name();
                 let base_ty = self.resolve_base_ty_name(&p.ty);
-                let alias_pred = self
-                    .aliases
-                    .get(&ty_name)
-                    .and_then(|a| a.predicate.as_ref());
+                let alias_pred = self.lookup_alias_predicate(&p.ty);
                 let alias_ref_str = alias_pred.map(format_expr_src).unwrap_or_default();
                 let param_ref_str = p.predicate.as_ref().map(format_expr_src).unwrap_or_default();
                 let ref_str = match (&p.predicate, alias_pred) {

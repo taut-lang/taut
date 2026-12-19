@@ -14,7 +14,7 @@ import std.mem
 
 pub record OpRegistration {
     pub name         Text
-    pub version      types.Positive
+    pub version      types.Positive[Int]
     pub has_vjp      Bool
     pub supports_f32 Bool
     pub supports_f64 Bool
@@ -49,8 +49,8 @@ pub pure fn validate_training_ops(ops List[OpRegistration]) Result[Int, Text] {
 pub pure fn rmsnorm_forward(
     x List[Float],
     weight List[Float],
-    rows types.Positive,
-    k types.Positive,
+    rows types.Positive[Int],
+    k types.Positive[Int],
     eps PosFloat,
 ) Result[List[Float], Text] {
     if len(x) != rows * k {
@@ -95,8 +95,8 @@ pub pure fn rmsnorm_vjp(
     x List[Float],
     weight List[Float],
     dy List[Float],
-    rows types.Positive,
-    k types.Positive,
+    rows types.Positive[Int],
+    k types.Positive[Int],
     eps PosFloat,
 ) Result[RmsNormGrad, Text] {
     if len(x) != rows * k || len(dy) != rows * k || len(weight) != k {
@@ -197,23 +197,23 @@ pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitIn
 // =========================================================================
 
 pub record TrainStepReceipt {
-    pub consumed_batches types.NonNegative
-    pub committed_steps  types.NonNegative
+    pub consumed_batches types.NonNegative[Int]
+    pub committed_steps  types.NonNegative[Int]
     pub skipped_overflow Bool
     pub scale            Float
     pub loss             Float
 }
 
 pub record TrainCheckpoint {
-    pub schema_version   types.Positive
-    pub committed_steps  types.NonNegative
-    pub consumed_batches types.NonNegative
+    pub schema_version   types.Positive[Int]
+    pub committed_steps  types.NonNegative[Int]
+    pub consumed_batches types.NonNegative[Int]
     pub scale            Float
     pub rng_seed         Int
     pub weights          List[Float]
     pub adam_m           List[Float]
     pub adam_v           List[Float]
-    pub adam_step        types.NonNegative
+    pub adam_step        types.NonNegative[Int]
 }
 
 pub pure fn grads_all_finite(gs List[Float]) Bool {
@@ -234,14 +234,14 @@ pub pure fn grads_all_finite(gs List[Float]) Bool {
 pub pure fn rmsnorm_amp_train_step(
     x List[Float],
     target List[Float],
-    rows types.Positive,
-    k types.Positive,
+    rows types.Positive[Int],
+    k types.Positive[Int],
     eps PosFloat,
     inout weight List[Float],
     inout adam_st AdamWParamState,
     inout scale Float,
-    inout consumed_batches types.NonNegative,
-    inout committed_steps types.NonNegative,
+    inout consumed_batches types.NonNegative[Int],
+    inout committed_steps types.NonNegative[Int],
     root_key RngKey,
     keep_prob UnitInterval,
     lr PosFloat,
@@ -307,8 +307,8 @@ pub pure fn rmsnorm_amp_train_step(
 }
 
 pub pure fn checkpoint_save(
-    committed_steps types.NonNegative,
-    consumed_batches types.NonNegative,
+    committed_steps types.NonNegative[Int],
+    consumed_batches types.NonNegative[Int],
     scale Float,
     rng_seed Int,
     weights List[Float],
@@ -327,7 +327,7 @@ pub pure fn checkpoint_save(
     }
 }
 
-pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive) Result[TrainCheckpoint, Text] {
+pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive[Int]) Result[TrainCheckpoint, Text] {
     if ckpt.schema_version != 1 {
         return Err("unsupported checkpoint schema_version: " ++ text.from_int(ckpt.schema_version))
     }
@@ -346,8 +346,8 @@ pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params ty
 // =========================================================================
 
 pub record RankGrad {
-    pub rank          types.NonNegative
-    pub valid_samples types.NonNegative
+    pub rank          types.NonNegative[Int]
+    pub valid_samples types.NonNegative[Int]
     pub grads         List[Float]
     pub has_overflow  Bool
     pub device_lost   Bool

@@ -4,7 +4,7 @@
 import std.core as types
 import std.core as ops
 
-pub pure fn str_slice_checked(s Text, start types.NonNegative, end types.NonNegative) Text
+pub pure fn str_slice_checked(s Text, start types.NonNegative[Int], end types.NonNegative[Int]) Text
     requires start <= end
 {
     s[start..end]
@@ -140,30 +140,12 @@ impl Int {
     }
 }
 
-impl ops.Display for Int {
-    pub pure fn display(self) Text {
-        self.to_text()
-    }
-}
-
-impl ops.Display for Bool {
-    pub pure fn display(self) Text {
-        if self { "true" } else { "false" }
-    }
-}
-
-impl ops.Display for Text {
-    pub pure fn display(self) Text {
-        self
-    }
-}
-
 impl Text {
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         len(self)
     }
 
-    pub pure fn byte_len(self) types.NonNegative {
+    pub pure fn byte_len(self) types.NonNegative[Int] {
         len(self)
     }
 
@@ -175,7 +157,7 @@ impl Text {
         byte_at(self, idx)
     }
 
-    pub pure fn slice(self, start types.NonNegative, end types.NonNegative) Text
+    pub pure fn slice(self, start types.NonNegative[Int], end types.NonNegative[Int]) Text
         requires start <= end
     {
         str_slice_checked(self, start, end)
@@ -239,7 +221,7 @@ impl Text {
         str_slice_checked(self, s_ok, e_ok)
     }
 
-    pub pure fn find_byte(self, target Int) Option[types.NonNegative] {
+    pub pure fn find_byte(self, target Int) Option[types.NonNegative[Int]] {
         let slen = len(self)
         var i = 0
         while i >= 0 && slen - i >= 16 {
@@ -261,7 +243,7 @@ impl Text {
         None
     }
 
-    pub pure fn count_byte(self, target Int) types.NonNegative {
+    pub pure fn count_byte(self, target Int) types.NonNegative[Int] {
         let slen = len(self)
         var i = 0
         var total = 0
@@ -284,7 +266,7 @@ impl Text {
         types.clamp_non_neg(total)
     }
 
-    pub pure fn find_from(self, needle Text, start types.NonNegative) Option[types.NonNegative] {
+    pub pure fn find_from(self, needle Text, start types.NonNegative[Int]) Option[types.NonNegative[Int]] {
         let slen = len(self)
         let nlen = len(needle)
         if nlen == 0 {
@@ -347,7 +329,7 @@ impl Text {
         None
     }
 
-    pub pure fn find(self, needle Text) Option[types.NonNegative] {
+    pub pure fn find(self, needle Text) Option[types.NonNegative[Int]] {
         self.find_from(needle, 0)
     }
 
@@ -500,7 +482,7 @@ impl Text {
     }
 
     /// Finds the last occurrence of `needle` in `self`.
-    pub pure fn rfind(self, needle Text) Option[types.NonNegative] {
+    pub pure fn rfind(self, needle Text) Option[types.NonNegative[Int]] {
         let slen = len(self)
         let nlen = len(needle)
         if nlen == 0 {
@@ -611,7 +593,7 @@ impl Text {
         buf_finish(b)
     }
 
-    pub pure fn repeat(self, count types.NonNegative) Text {
+    pub pure fn repeat(self, count types.NonNegative[Int]) Text {
         if count == 0 || len(self) == 0 {
             return ""
         }
@@ -624,7 +606,7 @@ impl Text {
         buf_finish(b)
     }
 
-    pub pure fn pad_left(self, width types.NonNegative, ch types.ByteVal) Text {
+    pub pure fn pad_left(self, width types.NonNegative[Int], ch types.ByteVal) Text {
         let n = len(self)
         if n >= width {
             return self
@@ -640,7 +622,7 @@ impl Text {
         buf_finish(b)
     }
 
-    pub pure fn pad_right(self, width types.NonNegative, ch types.ByteVal) Text {
+    pub pure fn pad_right(self, width types.NonNegative[Int], ch types.ByteVal) Text {
         let n = len(self)
         if n >= width {
             return self

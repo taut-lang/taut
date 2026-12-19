@@ -28,7 +28,7 @@ pub record FilePatchReq {
     @doc("Workspace-relative path")
     path        path.SafeRelPath
     @doc("Line number (1-based)")
-    line_no     types.Positive
+    line_no     types.Positive[Int]
     @serde.rename("new_text")
     @doc("Replacement content")
     replacement Text

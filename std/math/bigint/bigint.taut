@@ -538,9 +538,17 @@ impl Neg for BigInt {
     }
 }
 
-impl Eq for BigInt {
+impl PartialEq for BigInt {
     pub pure fn eq(self, other BigInt) Bool {
         self.eq(other)
+    }
+}
+
+impl Eq for BigInt {}
+
+impl PartialOrd for BigInt {
+    pub pure fn partial_cmp(self, other BigInt) Option[Int] {
+        Some(self.cmp(other))
     }
 }
 

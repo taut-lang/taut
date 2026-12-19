@@ -11,7 +11,9 @@
 use super::*;
 
 const DISTINCT_ALLOWED_DERIVES: &[&str] = &[
+    "PartialEq",
     "Eq",
+    "PartialOrd",
     "Ord",
     "Hash",
     "Display",

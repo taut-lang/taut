@@ -207,7 +207,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     let dp_w0 = AdamWState { param = [0.1, -0.1, 0.2, -0.2], m = [0.0, 0.0, 0.0, 0.0], v = [0.0, 0.0, 0.0, 0.0], step = 1 }
     let dp_b0 = AdamWState { param = [0.0, 0.0], m = [0.0, 0.0], v = [0.0, 0.0], step = 1 }
     let dp_xs = [1.0, -1.0, 0.8, -1.2]
-    let dp_ts List[types.NonNegative] = [1, 1]
+    let dp_ts List[types.NonNegative[Int]] = [1, 1]
     let dp0 = dp_allreduce_train_step(dp_w0, dp_b0, 2, 2, dp_xs, dp_ts, 2, 0.2)
     assert dp0.max_skew < 0.000001
     let dpw1 = dp0.w_state

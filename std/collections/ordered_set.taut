@@ -28,7 +28,7 @@ impl[T ops.Ord] OrderedSet[T] {
         s
     }
 
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.inner.len()
     }
 

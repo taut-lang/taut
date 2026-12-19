@@ -543,7 +543,7 @@ enum CustomEqTag {
     C2 = 2
 }
 
-impl Eq for CustomEqTag {
+impl PartialEq for CustomEqTag {
     pub pure fn eq(self, other CustomEqTag) Bool {
         // Custom non-injective equality: C0 == C1!
         let a = match self { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
@@ -551,6 +551,7 @@ impl Eq for CustomEqTag {
         a == b
     }
 }
+impl Eq for CustomEqTag {}
 
 @derive(Eq)
 record TagPair {

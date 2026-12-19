@@ -14,8 +14,8 @@ pub record Set[T ops.Hash + ops.Eq] {
     buckets List[Int32]
     items   List[T]
     hashes  List[Int]
-    count   types.NonNegative
-    used    types.NonNegative
+    count   types.NonNegative[Int]
+    used    types.NonNegative[Int]
     seed    Int
 }
 
@@ -54,7 +54,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         Set[T].with_seed(map_random_seed())
     }
 
-    pub pure fn with_capacity(expected_items types.NonNegative) Set[T] {
+    pub pure fn with_capacity(expected_items types.NonNegative[Int]) Set[T] {
         let needed = if expected_items <= 461168601842738790 {
             types.clamp_non_neg((expected_items * 10) / 7 + 1)
         } else {
@@ -81,7 +81,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         s
     }
 
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.count
     }
 
@@ -89,7 +89,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         self.count == 0
     }
 
-    pub pure fn capacity(self) types.NonNegative {
+    pub pure fn capacity(self) types.NonNegative[Int] {
         len(self.buckets)
     }
 
@@ -117,7 +117,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     @cold
-    pub pure fn rehash(inout self, target_cap types.NonNegative) {
+    pub pure fn rehash(inout self, target_cap types.NonNegative[Int]) {
         let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
         var new_buckets = list_filled(cap, (-1).as(Int32))
@@ -137,7 +137,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         self.used = live_ok
     }
 
-    pub pure fn reserve(inout self, additional types.NonNegative) {
+    pub pure fn reserve(inout self, additional types.NonNegative[Int]) {
         let total = if self.count <= 9223372036854775807 - additional {
             self.count + additional
         } else {

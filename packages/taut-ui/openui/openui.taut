@@ -47,7 +47,7 @@ pub record OpenUiDoc {
     pub statements     List[OpenUiStatement]
     pub root_id        Text
     pub is_complete    Bool
-    pub skipped_lines  types.NonNegative
+    pub skipped_lines  types.NonNegative[Int]
 }
 
 pub record OpenUiComponentSchema {
@@ -275,7 +275,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
 pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
     var stmts List[OpenUiStatement] = []
     var root_id = ""
-    var skipped types.NonNegative = 0
+    var skipped types.NonNegative[Int] = 0
     let n = len(src)
     var line_start = 0
 

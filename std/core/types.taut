@@ -2,21 +2,19 @@
 // Zero-OS pure refined primitives, range invariants, and `@mem.no_heap` integer contracts.
 
 import std.mem
-pub import std.prelude.{NonNegative}
+pub import std.prelude.{NonNegative, Positive, NonZero, Finite, UnitInterval}
 
-pub alias Positive    = Int where self >= 1
-pub alias NonZero     = Int where self != 0
 pub alias ByteVal     = Int where 0 <= self && self <= 255
 pub alias HexNibble   = Int where 0 <= self && self <= 15
 pub alias MaxBytes    = Int where self >= 64
-pub alias FiniteFloat   = Float where is_finite(self)
+pub alias FiniteFloat   = Finite[Float]
 pub alias NonNegFloat   = Float where is_finite(self) && self >= 0.0
 pub alias PositiveFloat = Float where is_finite(self) && self > 0.0
-pub alias UnitFloat     = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias UnitFloat     = UnitInterval[Float]
 
 pub record SliceRange {
-    pub start NonNegative
-    pub end   NonNegative
+    pub start NonNegative[Int]
+    pub end   NonNegative[Int]
     where start <= end
 }
 
@@ -69,7 +67,7 @@ pub pure fn signum_int(n Int) Int
 }
 
 @mem.no_heap
-pub pure fn clamp_non_neg(n Int) NonNegative
+pub pure fn clamp_non_neg(n Int) NonNegative[Int]
     ensures result >= 0
 {
     if n < 0 {
@@ -89,7 +87,7 @@ pub pure fn clamp_non_neg(x Float) NonNegFloat
 }
 
 @mem.no_heap
-pub pure fn div_exact(a Int, b NonZero) Int {
+pub pure fn div_exact(a Int, b NonZero[Int]) Int {
     if b == -1 {
         if a < -9223372036854775807 {
             return a

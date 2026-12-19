@@ -32,7 +32,7 @@ impl SmtQuery {
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
             with_active_adt_vars(&self.adt_vars, || {
             with_active_bound_vars(&all_bound_vars, || {
-            with_active_map_vars(&self.map_vars, || {
+            with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
             with_active_array_elem_sorts(&self.array_elem_sorts, || {
             with_active_var_type_names(&self.var_type_names, || {
             with_active_const_int_kinds(&self.const_int_kinds, || {
@@ -47,11 +47,7 @@ impl SmtQuery {
                     }
                     Ok(())
                 })
-            })
-            })
-            })
-            })
-            })
+            }) }) }) }) }))
             })
         })?;
             let mut param_vars = BTreeMap::new();
@@ -611,21 +607,17 @@ impl SmtQuery {
                 with_active_adt_vars(&self.adt_vars, || {
                     with_active_bound_vars(&bound_vars, || {
                         with_active_bool_vars(&bool_vars, || {
-                            with_active_map_vars(&self.map_vars, || {
-                                with_active_array_elem_sorts(&self.array_elem_sorts, || {
-                                    with_active_var_type_names(&self.var_type_names, || {
-                                        with_active_const_int_kinds(&self.const_int_kinds, || {
-                                            with_active_int_var_kinds(&self.int_var_kinds, || {
-                                                with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                                    encode_expr_with_float_env_and_aliases(
-                                                        expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                                    )
-                                                })
-                                            })
+                            with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
+                                with_active_array_elem_sorts(&self.array_elem_sorts, || with_active_var_type_names(&self.var_type_names, || {
+                                    with_active_const_int_kinds(&self.const_int_kinds, || with_active_int_var_kinds(&self.int_var_kinds, || {
+                                        with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                            encode_expr_with_float_env_and_aliases(
+                                                expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                            )
                                         })
-                                    })
-                                })
-                            })
+                                    }))
+                                }))
+                            }))
                         })
                     })
                 })
@@ -697,21 +689,17 @@ impl SmtQuery {
             with_active_adt_vars(&self.adt_vars, || {
                 with_active_bound_vars(&bound_vars, || {
                     with_active_bool_vars(&bool_vars, || {
-                        with_active_map_vars(&self.map_vars, || {
-                            with_active_array_elem_sorts(&self.array_elem_sorts, || {
-                                with_active_var_type_names(&self.var_type_names, || {
-                                    with_active_const_int_kinds(&self.const_int_kinds, || {
-                                        with_active_int_var_kinds(&self.int_var_kinds, || {
-                                            with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                                encode_block_with_float_env_and_aliases(
-                                                    blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                                )
-                                            })
-                                        })
+                        with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
+                            with_active_array_elem_sorts(&self.array_elem_sorts, || with_active_var_type_names(&self.var_type_names, || {
+                                with_active_const_int_kinds(&self.const_int_kinds, || with_active_int_var_kinds(&self.int_var_kinds, || {
+                                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                        encode_block_with_float_env_and_aliases(
+                                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                        )
                                     })
-                                })
-                            })
-                        })
+                                }))
+                            }))
+                        }))
                     })
                 })
             })
@@ -1150,13 +1138,13 @@ impl SmtQuery {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if (field == "raw" || field == "tag") && args.is_empty() {
+                    if args.is_empty() && matches!(field.as_str(), "raw" | "tag" | "is_finite" | "is_nan" | "is_infinite") {
                         return self.expr_vars_declared(target, subst, bound);
                     }
-                    if field == "from_raw"
-                        && args.len() == 1
-                        && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
-                    {
+                    if args.is_empty() && matches!(field.as_str(), "min_value" | "max_value" | "zero" | "one") && matches!(&target.kind, ExprKind::Ident(_)) {
+                        return true;
+                    }
+                    if field == "from_raw" && args.len() == 1 && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn)) {
                         return self.expr_vars_declared(&args[0].value, subst, bound);
                     }
                     if (field == "from" || field == "new") && args.len() == 1 {
@@ -1677,6 +1665,7 @@ impl SmtQuery {
         // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)`
         // `__set__*`, and built-in Option/Result ADTs ONLY when actually referenced.
         let mut auto_len_vars = BTreeSet::new();
+        let mut auto_bound_vars = BTreeSet::new();
         let mut auto_arr_vars = BTreeSet::new();
         let mut auto_set_vars = BTreeSet::new();
         let mut uses_opt_adt = self
@@ -1697,7 +1686,10 @@ impl SmtQuery {
             collect_prefixed_symbols(s, "__len__", &mut auto_len_vars);
             collect_prefixed_symbols(s, "__arr__", &mut auto_arr_vars);
             collect_prefixed_symbols(s, "__set__", &mut auto_set_vars);
+            collect_prefixed_symbols(s, "__taut_min_value__", &mut auto_bound_vars);
+            collect_prefixed_symbols(s, "__taut_max_value__", &mut auto_bound_vars);
         }
+        let mut uses_partial_eq = false;
         for s in self
             .premises
             .iter()
@@ -1712,6 +1704,13 @@ impl SmtQuery {
             if s.contains("TN_Ok") || s.contains("TN_Err") || s.contains("TautResultInt") {
                 uses_res_adt = true;
             }
+            if s.contains("__taut_partial_eq") {
+                uses_partial_eq = true;
+            }
+        }
+        if uses_partial_eq {
+            body.push_str("(declare-fun __taut_partial_eq (Int Int) Bool)\n");
+            body.push_str("(assert (forall ((__peq_a Int) (__peq_b Int)) (= (__taut_partial_eq __peq_a __peq_b) (__taut_partial_eq __peq_b __peq_a))))\n");
         }
         if uses_opt_adt {
             body.push_str(
@@ -1726,7 +1725,7 @@ impl SmtQuery {
         body.push_str(&pure_fn_defs);
 
         let mut all_vars = self.vars.clone();
-        for lv in &auto_len_vars {
+        for lv in auto_len_vars.iter().chain(auto_bound_vars.iter()) {
             all_vars.entry(lv.clone()).or_insert(SmtSort::Int);
         }
         for av in &auto_arr_vars {

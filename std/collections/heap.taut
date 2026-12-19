@@ -386,7 +386,7 @@ impl[T ops.Ord] MinHeap[T] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         len(self.data)
     }
 
@@ -484,7 +484,7 @@ impl[T ops.Ord] MaxHeap[T] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         len(self.data)
     }
 

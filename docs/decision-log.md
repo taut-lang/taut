@@ -522,4 +522,28 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Removing `crates/` prematurely before `tautc-pure` reaches self-compilation and ecosystem parity would jeopardize bootstrap reproducibility.
    - **Decision**: Sequence the cutover through three verifiable gates (`C1`: `tautc-pure` self-compiles via Kova to a Stage-2 == Stage-3 bit-exact DDC fixed point; `C2`: `tautc-pure` compiles all ecosystem repos; `C3`: Pure-Taut verifier wired end-to-end to `taut-lean` + `taut-kernel`), followed by physical extraction of frozen `crates/` into `taut-lang/taut-stage0`.
 
+---
+
+## 2026-12-19 · `D-80` Formal Law-Carrying Typeclasses, `ISize`/`USize` Completeness & Unified Generic Refinements
+
+### Context & Rationale
+1. **IEEE-754 `Float` `Eq`/`Ord` Soundness Defect**:
+   - Previously `std/core/ops.taut` implemented `impl Eq for Float` and `impl Ord for Float`, and `crates/taut-verify/src/checker/overload.rs` hardcoded `Float` into an `"Eq"` primitive whitelist.
+   - Because IEEE-754 `NaN != NaN` violates reflexivity, claiming `Float: Eq` and `Float: Ord` broke equivalence/total-order invariants for generic containers (`Map`, `OrderedMap`, `Set`) and masked reflexivity bugs in formal verification (where `L0Env` and L1 SMT previously treated generic `x: T` equality as reflexive even when `T` only carried `PartialEq`!).
+   - **Decision**: Split `PartialEq` (no reflexivity requirement) from law-carrying `Eq: PartialEq` (reflexive, symmetric, transitive) and `PartialOrd: PartialEq` from `Ord: Eq + PartialOrd`. Remove `impl Eq for Float` and `impl Ord for Float` (plus the hardcoded Rust primitive trait whitelist in `overload.rs`), expose `Floating.total_cmp` (`Float.total_cmp` / `Float32.total_cmp`) for explicit IEEE-754 totalOrder sorting, and reject `@derive(Eq)`/`@derive(Ord)` on float-bearing records/enums while providing `@derive(PartialEq)`/`@derive(PartialOrd)`.
+2. **Incomplete Primitive Coverage (`ISize`, `USize`, Fixed-Width Integers) & Hardcoded Trait Checks**:
+   - `std/core/ops.taut` previously omitted `ISize`, `USize`, and `Byte` from `comptime` numeric impl generation and lacked `One`, `Bounded`, `Numeric`, `Signed`, `Integer`, `SignedInt`, `UnsignedInt`, `Floating`, `Bitwise`, `Pod`, and `Error`.
+   - **Decision**: Define the complete law-carrying hierarchy in Pure Taut (`std/prelude/prelude.taut`) and generate complete primitive trait impls across all 12 integer primitives (`Int`, `Int8`, `Int16`, `Int32`, `Int64`, `ISize`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) and all 3 float primitives (`Float`, `Float32`, `Float64`) via `comptime` in `std/core/ops.taut`. Seed standalone verifier primitive trait knowledge directly from `std/core/ops.taut` (zero hardcoded Rust primitive trait whitelists).
+3. **Unified Generic Refinements Without Default Type Parameters**:
+   - Having both non-generic `NonNegative = Int where self >= 0` and `NonNegativeOf[T Zero + PartialOrd] = T where self >= 0` duplicated concepts without covering `Positive[T]`, `NonZero[T]`, `Finite[T]`, or `UnitInterval[T]`.
+   - **Decision**: Retire bare `NonNegative` and duplicate `NonNegativeOf` in favor of explicit parameterized aliases (`NonNegative[T PartialOrd + Zero]`, `Positive[T PartialOrd + Zero]`, `NonZero[T PartialEq + Zero]`, `Finite[T Floating]`, `UnitInterval[T Floating]`) with zero default type parameters on `alias` (keeping `D-78` syntax frozen) and migrate all call sites across `std/`, `packages/`, `examples/`, and tests.
+4. **Formal Verification Power Upgrades (Stage-0 + Pure-Taut Lockstep)**:
+   - Typeclass bounds now directly power formal proof obligations in both Stage-0 (`taut-verify`/`taut-prove`) and Pure-Taut (`packages/taut-compiler/verify/`): `UnsignedInt` injects `x >= 0`, `Bounded`/`Integer` injects machine/symbolic `[min_value, max_value]` bounds, `Eq` vs `PartialEq` enforces reflexivity soundness (`ensures x == x` rejected on unconstrained `Float` and bare `T: PartialEq`, proved on `T: Eq`, `Finite[Float]`, and `!x.is_nan()`), and `Pod` statically rejects any `Drop` or managed RC heap field with `E0505`.
+   - Fixed a latent generic refinement alias bug in `contracts.rs::assume_type_facts_readonly` where `alias.base` was assumed uninstantiated instead of `instantiate_alias_base(alias, ty_args)`, and normalized typed zero literals in `lower_fallible_refinement_check` so `x.as?(NonNegative[Float])` and `x.as?(NonNegative[USize])` lower cleanly across all backends.
+
+### Migration Notes
+- Replace bare `NonNegative`, `Positive`, `NonZero`, and `NonNegativeOf[T]` with explicit `NonNegative[Int]`, `Positive[Int]`, `NonZero[Int]`, `NonNegative[T]`, etc.
+- Types that manually wrote `impl Eq for T { pub pure fn eq(...) ... }` now implement `impl PartialEq for T { pub pure fn eq(...) ... }` plus `impl Eq for T {}`. Types using `@derive(Eq)` or `@derive(Eq, Ord)` continue working unchanged (derives automatically synthesize `PartialEq`/`PartialOrd` supertrait impls when absent and reject float fields under `Eq`/`Ord`).
+- Sorting `Float` values uses `Float.total_cmp` / `Float32.total_cmp` rather than `Ord`.
+
 

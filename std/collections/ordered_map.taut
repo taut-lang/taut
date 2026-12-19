@@ -64,7 +64,7 @@ pub record OrderedMap[K ops.Ord, V] {
     free_head Int
     /// Root node index (`-1` when empty)
     root      Int
-    count     types.NonNegative
+    count     types.NonNegative[Int]
 }
 
 impl[K ops.Ord, V] OrderedMap[K, V] {
@@ -86,7 +86,7 @@ impl[K ops.Ord, V] OrderedMap[K, V] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.count
     }
 

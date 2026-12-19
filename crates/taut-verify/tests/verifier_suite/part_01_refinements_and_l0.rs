@@ -932,11 +932,12 @@ pub alias NonNegative = Int where self >= 0
 pub trait Display {
     pure fn display(self) Text
 }
-pub trait Eq {
+pub trait PartialEq {
     pure fn eq(self, other Self) Bool
 }
+pub trait Eq: PartialEq {}
 pub trait Hash {
-    pure fn hash(self) NonNegative
+    pure fn hash(self) NonNegative[Int]
 }
 
 impl Display for Int {
@@ -945,17 +946,19 @@ impl Display for Int {
 impl Display for Text {
     pub pure fn display(self) Text { self }
 }
-impl Eq for Int {
+impl PartialEq for Int {
     pub pure fn eq(self, other Int) Bool { self == other }
 }
+impl Eq for Int {}
 impl Hash for Int {
-    pub pure fn hash(self) NonNegative { self & 9223372036854775807 }
+    pub pure fn hash(self) NonNegative[Int] { self & 9223372036854775807 }
 }
-impl Eq for Text {
+impl PartialEq for Text {
     pub pure fn eq(self, other Text) Bool { self == other }
 }
+impl Eq for Text {}
 impl Hash for Text {
-    pub pure fn hash(self) NonNegative { len(self) }
+    pub pure fn hash(self) NonNegative[Int] { len(self) }
 }
 
 @derive(Eq, Hash)

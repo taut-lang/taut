@@ -27,15 +27,15 @@ pub record Map[K ops.Hash + ops.Eq, V] {
     /// O(1) dense-index -> bucket-slot reverse index (4B Int32) for zero-probe swap-remove
     back    List[Int32]
     /// Number of live key/value pairs
-    count   types.NonNegative
+    count   types.NonNegative[Int]
     /// Number of occupied buckets (live + tombstones)
-    used    types.NonNegative
+    used    types.NonNegative[Int]
     /// Optional HashDoS defense seed (`0` = fast unkeyed path; non-zero = keyed SipHash/SplitMix avalanche)
     seed    Int
 }
 
 @mem.no_heap
-pub pure fn map_next_pow2_cap(min_cap types.NonNegative) types.Positive
+pub pure fn map_next_pow2_cap(min_cap types.NonNegative[Int]) types.Positive[Int]
     ensures result >= 16 && result <= 4611686018427387904
 {
     var cap = 16
@@ -146,7 +146,7 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
 }
 
 /// Non-negative 63-bit keyed SipHash-1-3 hash of `Text`.
-pub pure fn siphash13_text(s Text, k0 Int, k1 Int) types.NonNegative {
+pub pure fn siphash13_text(s Text, k0 Int, k1 Int) types.NonNegative[Int] {
     let raw = siphash13_bytes_raw(text_to_bytes(s), k0, k1)
     types.clamp_non_neg(raw & 9223372036854775807)
 }
@@ -216,7 +216,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     /// Pre-allocates enough power-of-2 buckets for `expected_items` at <= 87.5% load factor (zero rehashes).
-    pub pure fn with_capacity(expected_items types.NonNegative) Map[K, V] {
+    pub pure fn with_capacity(expected_items types.NonNegative[Int]) Map[K, V] {
         let needed = if expected_items <= 461168601842738790 {
             types.clamp_non_neg((expected_items * 8) / 7 + 1)
         } else {
@@ -238,7 +238,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         }
     }
 
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.count
     }
 
@@ -246,7 +246,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         self.count == 0
     }
 
-    pub pure fn capacity(self) types.NonNegative {
+    pub pure fn capacity(self) types.NonNegative[Int] {
         len(self.buckets)
     }
 
@@ -354,7 +354,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     @cold
-    pub pure fn rehash(inout self, target_cap types.NonNegative) {
+    pub pure fn rehash(inout self, target_cap types.NonNegative[Int]) {
         let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
         var new_ctrl = bytes_filled(cap + 16, 128)
@@ -394,7 +394,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     /// Reserves bucket capacity for at least `additional` more entries without rehashing.
-    pub pure fn reserve(inout self, additional types.NonNegative) {
+    pub pure fn reserve(inout self, additional types.NonNegative[Int]) {
         let total = if self.count <= 9223372036854775807 - additional {
             self.count + additional
         } else {

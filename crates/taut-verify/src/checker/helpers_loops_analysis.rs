@@ -697,12 +697,14 @@ pub(super) fn eval_abs_int_branch_sensitive(env: &L0Env, expr: &Expr) -> AbsInt 
 /// so Z3's `Real` theory (where all reals are finite) can cleanly prove inequalities like `self > 0.0`.
 pub(super) fn strip_is_finite_conjuncts(expr: &Expr) -> Option<Expr> {
     fn is_finite_call(e: &Expr) -> bool {
-        matches!(
-            &e.kind,
-            ExprKind::Call { callee, args }
-                if args.len() == 1
-                    && matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite")
-        )
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                (args.len() == 1 && matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite"))
+                    || (args.is_empty()
+                        && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "is_finite"))
+            }
+            _ => false,
+        }
     }
     match &expr.kind {
         _ if is_finite_call(expr) => Some(Expr { kind: ExprKind::Bool(true), span: expr.span , id: Default::default() }),
