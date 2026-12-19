@@ -110,8 +110,8 @@ pub fn mn_p_signal(p_idx Int) {
     let mus = unsafe { g_p_wake_mus }
     let cvs = unsafe { g_p_wake_cvs }
     if mus == 0 || cvs == 0 { return }
-    let mu = s_rd(mus + p_idx * 8)
-    let cv = s_rd(cvs + p_idx * 8)
+    let mu = OsMutexPtr.from(s_rd(mus + p_idx * 8))
+    let cv = OsCondvarPtr.from(s_rd(cvs + p_idx * 8))
     unsafe {
         taut_os_mu_lock(mu)
         taut_os_cv_signal(cv)
@@ -127,8 +127,8 @@ pub fn mn_join_wake(shard_idx Int) {
     let wts = unsafe { g_j_waiters }
     if mus == 0 || cvs == 0 || wts == 0 { return }
     if unsafe { atomic_load_raw((wts + idx * 8).as(MutPtr[Int]), 4) } > 0 {
-        let mu = s_rd(mus + idx * 8)
-        let cv = s_rd(cvs + idx * 8)
+        let mu = OsMutexPtr.from(s_rd(mus + idx * 8))
+        let cv = OsCondvarPtr.from(s_rd(cvs + idx * 8))
         unsafe {
             taut_os_mu_lock(mu)
             taut_os_cv_broadcast(cv)
@@ -147,8 +147,8 @@ pub fn mn_join_park(task_ptr Int, shard_idx Int) {
         unsafe { taut_os_yield_abi() }
         return
     }
-    let mu = s_rd(mus + idx * 8)
-    let cv = s_rd(cvs + idx * 8)
+    let mu = OsMutexPtr.from(s_rd(mus + idx * 8))
+    let cv = OsCondvarPtr.from(s_rd(cvs + idx * 8))
     let wt_p = (wts + idx * 8).as(MutPtr[Int])
     unsafe { taut_os_mu_lock(mu) }
     discard unsafe { atomic_fetch_add_raw(wt_p, 1, 4) }
@@ -163,8 +163,8 @@ pub fn mn_join_park(task_ptr Int, shard_idx Int) {
 fn mn_worker_loop(m Int) Int {
     if m == 0 { return 0 }
     mn_tls_set_m(m)
-    let m_mu = s_rd(m + M_OFF_WAKE_MU)
-    let m_cv = s_rd(m + M_OFF_WAKE_CV)
+    let m_mu = OsMutexPtr.from(s_rd(m + M_OFF_WAKE_MU))
+    let m_cv = OsCondvarPtr.from(s_rd(m + M_OFF_WAKE_CV))
     unsafe { taut_os_mu_lock(m_mu) }
     let init_p = s_rd(m + M_OFF_HANDOFF_P)
     s_wr(m + M_OFF_P, init_p)
@@ -187,7 +187,7 @@ fn mn_worker_loop(m Int) Int {
                 s_wr(m + M_OFF_P, claimed)
                 break
             }
-            let pm = unsafe { g_mpool_mu }
+            let pm = OsMutexPtr.from(unsafe { g_mpool_mu })
             unsafe { taut_os_mu_lock(pm) }
             s_wr(m + M_OFF_NEXT_IDLE, unsafe { g_idle_m_head })
             unsafe { g_idle_m_head = m }
@@ -276,8 +276,8 @@ fn mn_worker_loop(m Int) Int {
         }
 
         if pid >= 0 && pid < 64 && p_mus != 0 && p_cvs != 0 {
-            let p_mu = s_rd(p_mus + pid * 8)
-            let p_cv = s_rd(p_cvs + pid * 8)
+            let p_mu = OsMutexPtr.from(s_rd(p_mus + pid * 8))
+            let p_cv = OsCondvarPtr.from(s_rd(p_cvs + pid * 8))
             unsafe { taut_os_mu_lock(p_mu) }
             unsafe {
                 atomic_store_raw((p + P_OFF_SLEEPING).as(MutPtr[Int]), 1, 4)
@@ -296,29 +296,29 @@ fn mn_worker_loop(m Int) Int {
 }
 
 fn mn_m_alloc_and_start(initial_p Int) Int {
-    let m = unsafe { calloc(1.as(USize), M_ALLOC_BYTES.as(USize)).as(Int) }
+    let m = unsafe { calloc(1usize, M_ALLOC_BYTES.as(USize)).as(Int) }
     if m == 0 { return 0 }
     let mid = unsafe { atomic_fetch_add_raw(static_addr(g_next_m_id), 1, 0) }
     let mu = unsafe { taut_os_mu_alloc() }
     let cv = unsafe { taut_os_cv_alloc() }
-    if mu == 0 || cv == 0 {
+    if mu.is_null() || cv.is_null() {
         unsafe {
             taut_os_cv_free(cv)
             taut_os_mu_free(mu)
-            free(m.as(MutPtr[UInt8]))
+            free(m.as(MutPtr[CVoid]))
         }
         return 0
     }
     s_wr(m + M_OFF_ID, mid)
     s_wr(m + M_OFF_HANDOFF_P, initial_p)
-    s_wr(m + M_OFF_WAKE_MU, mu)
-    s_wr(m + M_OFF_WAKE_CV, cv)
-    let entry = unsafe { c_fn_ptr(mn_worker_loop).as(Int) }
-    if unsafe { taut_os_spawn_detached_abi(entry, m) } == 0 {
+    s_wr(m + M_OFF_WAKE_MU, mu.raw())
+    s_wr(m + M_OFF_WAKE_CV, cv.raw())
+    let entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_worker_loop).as(USize) })
+    if unsafe { taut_os_spawn_detached_abi(entry, SyncAddr.from(m)) } == 0 {
         unsafe {
             taut_os_cv_free(cv)
             taut_os_mu_free(mu)
-            free(m.as(MutPtr[UInt8]))
+            free(m.as(MutPtr[CVoid]))
         }
         return 0
     }
@@ -334,7 +334,7 @@ fn mn_handoff_p_to_m(p Int) {
         s_wr(p + P_OFF_LAST_SEEN_EPOCH, prev_ep + 1)
         atomic_store_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_SCHED, 2)
     }
-    let pm = unsafe { g_mpool_mu }
+    let pm = OsMutexPtr.from(unsafe { g_mpool_mu })
     unsafe { taut_os_mu_lock(pm) }
     let m = unsafe { g_idle_m_head }
     if m != 0 {
@@ -342,8 +342,8 @@ fn mn_handoff_p_to_m(p Int) {
         s_wr(m + M_OFF_NEXT_IDLE, 0)
         s_wr(m + M_OFF_IN_IDLE, 0)
         unsafe { taut_os_mu_unlock(pm) }
-        let m_mu = s_rd(m + M_OFF_WAKE_MU)
-        let m_cv = s_rd(m + M_OFF_WAKE_CV)
+        let m_mu = OsMutexPtr.from(s_rd(m + M_OFF_WAKE_MU))
+        let m_cv = OsCondvarPtr.from(s_rd(m + M_OFF_WAKE_CV))
         unsafe { taut_os_mu_lock(m_mu) }
         s_wr(m + M_OFF_HANDOFF_P, p)
         unsafe {
@@ -447,8 +447,8 @@ pub fn mn_sched_ensure_init() Int {
             wi_init = wi_init + 1
         }
         let task_pool = unsafe { calloc(TN_TASK_POOL_CAP.as(USize), TASK_SIZE.as(USize)).as(Int) }
-        let main_m = unsafe { calloc(1.as(USize), M_ALLOC_BYTES.as(USize)).as(Int) }
-        let desc = unsafe { calloc(1.as(USize), 128.as(USize)).as(Int) }
+        let main_m = unsafe { calloc(1usize, M_ALLOC_BYTES.as(USize)).as(Int) }
+        let desc = unsafe { calloc(1usize, 128usize).as(Int) }
         s_wr(desc + DESC_WORKERS_BASE, workers)
         s_wr(desc + DESC_WORKER_STRIDE, P_ALLOC_STRIDE)
         s_wr(desc + DESC_NUM_WORKERS, n_w)
@@ -462,24 +462,24 @@ pub fn mn_sched_ensure_init() Int {
         s_wr(desc + DESC_TASK_POOL_CUR_PTR, unsafe { static_addr(g_task_pool_cursor).as(Int) })
         s_wr(desc + DESC_MAIN_TASK_CUR_PTR, unsafe { static_addr(g_main_task_cursor).as(Int) })
         s_wr(desc + DESC_MAIN_STRIPE_PTR, unsafe { static_addr(g_main_stripe_seq).as(Int) })
-        s_wr(desc + DESC_EXT_MU_PTR, unsafe { taut_os_mu_alloc() })
+        s_wr(desc + DESC_EXT_MU_PTR, unsafe { taut_os_mu_alloc() }.raw())
 
-        let pm = unsafe { taut_os_mu_alloc() }
-        let p_mus = unsafe { calloc(64.as(USize), 8.as(USize)).as(Int) }
-        let p_cvs = unsafe { calloc(64.as(USize), 8.as(USize)).as(Int) }
-        let j_mus = unsafe { calloc(16.as(USize), 8.as(USize)).as(Int) }
-        let j_cvs = unsafe { calloc(16.as(USize), 8.as(USize)).as(Int) }
-        let j_wts = unsafe { calloc(16.as(USize), 8.as(USize)).as(Int) }
+        let pm = unsafe { taut_os_mu_alloc() }.raw()
+        let p_mus = unsafe { calloc(64usize, 8usize).as(Int) }
+        let p_cvs = unsafe { calloc(64usize, 8usize).as(Int) }
+        let j_mus = unsafe { calloc(16usize, 8usize).as(Int) }
+        let j_cvs = unsafe { calloc(16usize, 8usize).as(Int) }
+        let j_wts = unsafe { calloc(16usize, 8usize).as(Int) }
         var qi = 0
         while qi < n_q && qi < 64 {
-            s_wr(p_mus + qi * 8, unsafe { taut_os_mu_alloc() })
-            s_wr(p_cvs + qi * 8, unsafe { taut_os_cv_alloc() })
+            s_wr(p_mus + qi * 8, unsafe { taut_os_mu_alloc() }.raw())
+            s_wr(p_cvs + qi * 8, unsafe { taut_os_cv_alloc() }.raw())
             qi = qi + 1
         }
         var ji = 0
         while ji < TN_JOIN_SHARDS {
-            s_wr(j_mus + ji * 8, unsafe { taut_os_mu_alloc() })
-            s_wr(j_cvs + ji * 8, unsafe { taut_os_cv_alloc() })
+            s_wr(j_mus + ji * 8, unsafe { taut_os_mu_alloc() }.raw())
+            s_wr(j_cvs + ji * 8, unsafe { taut_os_cv_alloc() }.raw())
             ji = ji + 1
         }
         unsafe {
@@ -502,9 +502,9 @@ pub fn mn_sched_ensure_init() Int {
         while unsafe { atomic_load_raw(started_p, 1) } < n_w {
             unsafe { taut_os_yield_abi() }
         }
-        let sysmon_entry = unsafe { c_fn_ptr(mn_sysmon_loop).as(Int) }
+        let sysmon_entry = OsFnPtr.from(unsafe { c_fn_ptr(mn_sysmon_loop).as(USize) })
         unsafe {
-            discard taut_os_spawn_detached_abi(sysmon_entry, 0)
+            discard taut_os_spawn_detached_abi(sysmon_entry, NULL_SYNC_ADDR)
             atomic_store_raw(desc.as(MutPtr[Int]), 1, 2)
             atomic_store_raw(st_p, 2, 2)
         }

@@ -29,8 +29,8 @@ fn poller_ensure_mu() {
     let st_p = unsafe { static_addr(g_poller_init_state) }
     if unsafe { atomic_load_raw(st_p, 1) } == 2 { return }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
-        let mu = unsafe { taut_os_mu_alloc() }
-        let cv = unsafe { taut_os_cv_alloc() }
+        let mu = unsafe { taut_os_mu_alloc() }.raw()
+        let cv = unsafe { taut_os_cv_alloc() }.raw()
         unsafe {
             g_poller_mu = mu
             g_poller_cv = cv
@@ -99,8 +99,8 @@ fn poller_loop(arg Int) Int {
         w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
     }
     let out_p = mut_ptr_of(out_buf).as(Int)
-    let mu = unsafe { g_poller_mu }
-    let cv = unsafe { g_poller_cv }
+    let mu = OsMutexPtr.from(unsafe { g_poller_mu })
+    let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     while true {
         let now = poller_mono_ms()
         var next_dl = 9223372036854775807
@@ -166,7 +166,7 @@ fn poller_loop(arg Int) Int {
                 let now3 = poller_mono_ms()
                 wait_ms = if next_dl <= now3 { 0 } else if next_dl - now3 > 10 { 10 } else { next_dl - now3 }
             }
-            let n = unsafe { taut_reactor_wait_raw_abi(rfd, out_p, 64, wait_ms) }
+            let n = unsafe { taut_reactor_wait_raw_abi(rfd, SyncAddr.from(out_p), 64isize, wait_ms) }
             if n > 0 {
                 var fd_ready = 0
                 unsafe { taut_os_mu_lock(mu) }
@@ -194,9 +194,9 @@ fn poller_ensure_started_locked() {
     if unsafe { g_poller_started } != 0 { return }
     let rfd = unsafe { taut_reactor_new() }
     unsafe { g_poller_rfd = rfd }
-    let entry = unsafe { c_fn_ptr(poller_loop).as(Int) }
+    let entry = OsFnPtr.from(unsafe { c_fn_ptr(poller_loop).as(USize) })
     unsafe {
-        discard taut_os_spawn_detached_abi(entry, 0)
+        discard taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR)
         g_poller_started = 1
     }
 }
@@ -207,8 +207,8 @@ pub fn rt_poller_park_timer(t Int, deadline_ms Int) {
         return
     }
     poller_ensure_mu()
-    let mu = unsafe { g_poller_mu }
-    let cv = unsafe { g_poller_cv }
+    let mu = OsMutexPtr.from(unsafe { g_poller_mu })
+    let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
     poller_ensure_started_locked()
     s_wr(t + TASK_OFF_WAIT_DL, deadline_ms)
@@ -222,8 +222,8 @@ pub fn rt_poller_park_timer(t Int, deadline_ms Int) {
 
 pub fn rt_poller_park_fd(t Int, fd Int, is_write Int) {
     poller_ensure_mu()
-    let mu = unsafe { g_poller_mu }
-    let cv = unsafe { g_poller_cv }
+    let mu = OsMutexPtr.from(unsafe { g_poller_mu })
+    let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
     poller_ensure_started_locked()
     let rfd = unsafe { g_poller_rfd }

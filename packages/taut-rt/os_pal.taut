@@ -6,21 +6,21 @@
 import std.ffi
 import std.mem
 
-extern "C" fn malloc(n USize) MutPtr[UInt8]
-extern "C" fn realloc(p MutPtr[UInt8], n USize) MutPtr[UInt8]
-extern "C" fn getenv(name Ptr[UInt8]) Ptr[UInt8]
-extern "C" fn rename(src Ptr[UInt8], dst Ptr[UInt8]) Int32
-extern "C" fn fopen(path Ptr[UInt8], mode Ptr[UInt8]) MutPtr[UInt8]
-extern "C" fn fread(dst MutPtr[UInt8], elem_sz USize, count USize, fp MutPtr[UInt8]) USize
-extern "C" fn fwrite(src Ptr[UInt8], elem_sz USize, count USize, fp MutPtr[UInt8]) USize
-extern "C" fn fflush(fp MutPtr[UInt8]) Int32
-extern "C" fn fclose(fp MutPtr[UInt8]) Int32
-extern "C" fn getchar() Int32
-extern "C" fn strerror(err Int32) Ptr[UInt8]
-extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
-extern "C" fn taut_rc_dec(ptr Int)
+extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn realloc(p MutPtr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn getenv(name CStr) CStr
+extern "C" fn rename(src CStr, dst CStr) CInt
+extern "C" fn fopen(path CStr, mode CStr) FileStreamPtr
+extern "C" fn fread(dst MutPtr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
+extern "C" fn fwrite(src Ptr[CVoid], elem_sz USize, count USize, fp FileStreamPtr) USize
+extern "C" fn fflush(fp FileStreamPtr) CInt
+extern "C" fn fclose(fp FileStreamPtr) CInt
+extern "C" fn getchar() CInt
+extern "C" fn strerror(err CInt) CStr
+extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) PalObjPtr
+extern "C" fn taut_rc_dec(ptr PalObjPtr)
 extern "C" fn taut_rt_saved_argc_abi() Int
-extern "C" fn taut_rt_saved_argv_abi() Int
+extern "C" fn taut_rt_saved_argv_abi() PalAddr
 
 // TautObj header ABI (40 bytes):
 //   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: inline payload bytes
@@ -73,12 +73,12 @@ fn rt_obj_data(obj Int) Int {
 // with a guaranteed trailing `\0` at `fields[len]`; empty/null `Text` returns static `""`).
 @inline
 @mem.no_heap
-fn rt_text_cstr(obj Int) Ptr[UInt8] {
+fn rt_text_cstr(obj Int) CStr {
     let o = PalObjPtr.from(obj)
     if o.is_null() || o.len() <= 0 {
-        return unsafe { static_addr(g_pal_empty_cstr).as(Ptr[UInt8]) }
+        return unsafe { static_addr(g_pal_empty_cstr).as(CStr) }
     }
-    o.payload().as_ptr()
+    o.payload().as_cstr()
 }
 
 @mem.no_heap
@@ -86,9 +86,9 @@ fn rt_make_bytes(data Ptr[UInt8], n Int) Int {
     let safe_n = if n > 0 { n } else { 0 }
     let w = (safe_n + 7) / 8
     let words = if w < 1 { 1 } else { w }
-    let obj = PalObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, safe_n, words) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, safe_n.as!(ISize), words) }
     if safe_n > 0 && (data.as(Int)) != 0 && !obj.is_null() {
-        unsafe { discard memcpy(obj.payload().as_mut_ptr(), data, safe_n.as(USize)) }
+        unsafe { discard memcpy(obj.payload().as_mut_cvoid(), data.as(Ptr[CVoid]), safe_n.as(USize)) }
     }
     obj.raw()
 }
@@ -113,21 +113,21 @@ fn rt_open_files_table() Int {
         let p_tbl = static_addr(g_open_files_tbl)
         let cur = atomic_load_raw(p_tbl, 1)
         if cur != 0 { return cur }
-        let fresh = calloc(TAUT_MAX_OPEN_FILES.as(USize), 8u64.as(USize)).as(Int)
+        let fresh = calloc(TAUT_MAX_OPEN_FILES.as(USize), 8usize).as(Int)
         if fresh == 0 { return 0 }
         if atomic_cas_raw(p_tbl, 0, fresh, 3, 1) {
             fresh
         } else {
-            free(fresh.as(MutPtr[UInt8]))
+            free(fresh.as(MutPtr[CVoid]))
             atomic_load_raw(p_tbl, 1)
         }
     }
 }
 
 @mem.no_heap
-fn rt_fopen_cmode(cpath Ptr[UInt8], mode_packed Int) MutPtr[UInt8] {
+fn rt_fopen_cmode(cpath CStr, mode_packed Int) FileStreamPtr {
     var m Int = mode_packed
-    unsafe { fopen(cpath, mut_ptr_of(m).as(Ptr[UInt8])) }
+    unsafe { fopen(cpath, mut_ptr_of(m).as(CStr)) }
 }
 
 @mem.no_heap
@@ -145,12 +145,12 @@ fn rt_mkdir_p_slice_into(stack_buf MutPtr[UInt8], src Ptr[UInt8], orig_len Int) 
         }
         let use_heap = n >= 256
         let tmp = if use_heap {
-            malloc((n + 1).as(USize))
+            malloc((n + 1).as(USize)).as(MutPtr[UInt8])
         } else {
             stack_buf
         }
         if (tmp.as(Int)) == 0 { return 0 }
-        discard memcpy(tmp, src, n.as!(USize))
+        discard memcpy(tmp.as(MutPtr[CVoid]), src.as(Ptr[CVoid]), n.as!(USize))
         ptr_write(ptr_add(tmp, n), 0u8)
         var i = 1
         while i < n {
@@ -159,15 +159,15 @@ fn rt_mkdir_p_slice_into(stack_buf MutPtr[UInt8], src Ptr[UInt8], orig_len Int) 
                 let skip_drive = n >= 2 && i == 2 && (ptr_read(ptr_add(tmp.as(Ptr[UInt8]), 1)).as(Int)) == 58
                 if !skip_drive {
                     ptr_write(ptr_add(tmp, i), 0u8)
-                    discard pal_mkdir(tmp.as(Ptr[UInt8]))
+                    discard pal_mkdir(tmp.as(CStr))
                     ptr_write(ptr_add(tmp, i), ch.as(UInt8))
                 }
             }
             i += 1
         }
-        let mk_ok = pal_mkdir(tmp.as(Ptr[UInt8]))
-        let ok = if mk_ok != 0 || pal_path_exists(tmp.as(Ptr[UInt8])) != 0 { 1 } else { 0 }
-        if use_heap { free(tmp) }
+        let mk_ok = pal_mkdir(tmp.as(CStr))
+        let ok = if mk_ok != 0 || pal_path_exists(tmp.as(CStr)) != 0 { 1 } else { 0 }
+        if use_heap { free(tmp.as(MutPtr[CVoid])) }
         ok
     }
 }
@@ -218,7 +218,7 @@ pub fn rt_sys_write_stdout(s Int) Int {
     if s == 0 { return 0 }
     let n = rt_obj_len(s)
     if n > 0 {
-        unsafe { discard fflush(0.as(MutPtr[UInt8])) }
+        unsafe { discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid]))) }
         discard pal_write_fd(1i32, rt_obj_data(s).as(Ptr[UInt8]), n)
     }
     n
@@ -230,7 +230,7 @@ pub fn rt_sys_write_stderr(s Int) Int {
     if s == 0 { return 0 }
     let n = rt_obj_len(s)
     if n > 0 {
-        unsafe { discard fflush(0.as(MutPtr[UInt8])) }
+        unsafe { discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid]))) }
         discard pal_write_fd(2i32, rt_obj_data(s).as(Ptr[UInt8]), n)
     }
     n
@@ -243,8 +243,8 @@ pub fn rt_sys_write_stderr(s Int) Int {
 pub fn rt_sys_env(key Int) Int {
     unsafe {
         let v = getenv(rt_text_cstr(key))
-        if (v.as(Int)) == 0 { return taut_text_new(0, 0) }
-        taut_text_new(v.as(Int), strlen(v).as!(Int))
+        if (v.as(Int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
+        taut_text_new(PalAddr.from(v.as(Int)), strlen(v).as!(ISize)).raw()
     }
 }
 
@@ -276,25 +276,25 @@ fn rt_sys_cwd_into(stack_buf MutPtr[UInt8]) Int {
     unsafe {
         let got0 = pal_getcwd(stack_buf, 256)
         if (got0.as(Int)) != 0 {
-            return taut_text_new(stack_buf.as(Int), strlen(stack_buf.as(Ptr[UInt8])).as!(Int))
+            return taut_text_new(PalAddr.from(stack_buf.as(Int)), strlen(stack_buf.as(CStr)).as!(ISize)).raw()
         }
         // ERANGE = 34 across macOS, Linux, and Windows UCRT: retry with 4096-byte heap buffer.
         if pal_errno() == 34i32 {
-            let buf = malloc(4096u64.as(USize))
+            let buf = malloc(4096usize).as(MutPtr[UInt8])
             if (buf.as(Int)) != 0 {
                 let got = pal_getcwd(buf, 4096)
                 let out = if (got.as(Int)) != 0 {
-                    taut_text_new(buf.as(Int), strlen(buf.as(Ptr[UInt8])).as!(Int))
+                    taut_text_new(PalAddr.from(buf.as(Int)), strlen(buf.as(CStr)).as!(ISize)).raw()
                 } else {
                     var dot Int = 46
-                    taut_text_new(mut_ptr_of(dot).as(Int), 1)
+                    taut_text_new(PalAddr.from(mut_ptr_of(dot).as(Int)), 1isize).raw()
                 }
-                free(buf)
+                free(buf.as(MutPtr[CVoid]))
                 return out
             }
         }
         var dot Int = 46
-        taut_text_new(mut_ptr_of(dot).as(Int), 1)
+        taut_text_new(PalAddr.from(mut_ptr_of(dot).as(Int)), 1isize).raw()
     }
 }
 
@@ -324,44 +324,44 @@ pub fn rt_sys_file_ok() Int {
 pub fn rt_sys_read_file(path Int) Int {
     unsafe {
         let fp = rt_fopen_cmode(rt_text_cstr(path), CMODE_RB)
-        if (fp.as(Int)) == 0 {
+        if (fp.raw().as(Int)) == 0 {
             let err_num = pal_errno()
             tls_file_ok = 0
             let msg = strerror(err_num)
             if (msg.as(Int)) != 0 {
-                return taut_text_new(msg.as(Int), strlen(msg).as!(Int))
+                return taut_text_new(PalAddr.from(msg.as(Int)), strlen(msg).as!(ISize)).raw()
             }
-            return taut_text_new(0, 0)
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         var cap = 4096
         var n = 0
-        var buf = malloc(cap.as(USize))
+        var buf = malloc(cap.as(USize)).as(MutPtr[UInt8])
         if (buf.as(Int)) == 0 {
             discard fclose(fp)
             tls_file_ok = 0
-            return taut_text_new(0, 0)
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         while true {
             if n + 4096 > cap {
                 let next_cap = cap * 2
-                let nb = realloc(buf, next_cap.as!(USize))
+                let nb = realloc(buf.as(MutPtr[CVoid]), next_cap.as!(USize)).as(MutPtr[UInt8])
                 if (nb.as(Int)) == 0 {
-                    free(buf)
+                    free(buf.as(MutPtr[CVoid]))
                     discard fclose(fp)
                     tls_file_ok = 0
-                    return taut_text_new(0, 0)
+                    return taut_text_new(PalAddr.from(0), 0isize).raw()
                 }
                 buf = nb
                 cap = next_cap
             }
-            let got = fread(ptr_add(buf, n), 1u64.as(USize), 4096u64.as(USize), fp).as!(Int)
+            let got = fread(ptr_add(buf, n).as(MutPtr[CVoid]), 1usize, 4096usize, fp).as!(Int)
             if got <= 0 { break }
             n += got
         }
         discard fclose(fp)
         tls_file_ok = 1
-        let out = taut_text_new(buf.as(Int), n)
-        free(buf)
+        let out = taut_text_new(PalAddr.from(buf.as(Int)), n.as!(ISize)).raw()
+        free(buf.as(MutPtr[CVoid]))
         out
     }
 }
@@ -369,17 +369,17 @@ pub fn rt_sys_read_file(path Int) Int {
 @ffi.export("taut_sys_write_file")
 pub fn rt_sys_write_file(path Int, content Int) Int {
     let p = rt_text_cstr(path)
-    rt_ensure_parent_dirs(p, rt_obj_len(path))
+    rt_ensure_parent_dirs(p.as(Ptr[UInt8]), rt_obj_len(path))
     unsafe {
         let fp = rt_fopen_cmode(p, CMODE_WB)
-        if (fp.as(Int)) == 0 {
+        if (fp.raw().as(Int)) == 0 {
             tls_file_ok = 0
             return 0
         }
         let n = rt_obj_len(content)
         var ok = 1
         if content != 0 && n > 0 {
-            let wrote = fwrite(rt_obj_data(content).as(Ptr[UInt8]), 1u64.as(USize), n.as(USize), fp).as!(Int)
+            let wrote = fwrite(rt_obj_data(content).as(Ptr[CVoid]), 1usize, n.as(USize), fp).as!(Int)
             if wrote != n { ok = 0 }
         }
         if fclose(fp) != 0i32 { ok = 0 }
@@ -393,13 +393,13 @@ pub fn rt_sys_write_file(path Int, content Int) Int {
 pub fn rt_sys_fs_read_file_bytes(path Int) Int {
     unsafe {
         let fp = rt_fopen_cmode(rt_text_cstr(path), CMODE_RB)
-        if (fp.as(Int)) == 0 {
+        if (fp.raw().as(Int)) == 0 {
             tls_file_ok = 0
             return rt_make_bytes(0.as(Ptr[UInt8]), 0)
         }
         var cap = 4096
         var n = 0
-        var buf = malloc(cap.as(USize))
+        var buf = malloc(cap.as(USize)).as(MutPtr[UInt8])
         if (buf.as(Int)) == 0 {
             discard fclose(fp)
             tls_file_ok = 0
@@ -408,9 +408,9 @@ pub fn rt_sys_fs_read_file_bytes(path Int) Int {
         while true {
             if n + 4096 > cap {
                 let next_cap = cap * 2
-                let nb = realloc(buf, next_cap.as!(USize))
+                let nb = realloc(buf.as(MutPtr[CVoid]), next_cap.as!(USize)).as(MutPtr[UInt8])
                 if (nb.as(Int)) == 0 {
-                    free(buf)
+                    free(buf.as(MutPtr[CVoid]))
                     discard fclose(fp)
                     tls_file_ok = 0
                     return rt_make_bytes(0.as(Ptr[UInt8]), 0)
@@ -418,14 +418,14 @@ pub fn rt_sys_fs_read_file_bytes(path Int) Int {
                 buf = nb
                 cap = next_cap
             }
-            let got = fread(ptr_add(buf, n), 1u64.as(USize), 4096u64.as(USize), fp).as!(Int)
+            let got = fread(ptr_add(buf, n).as(MutPtr[CVoid]), 1usize, 4096usize, fp).as!(Int)
             if got <= 0 { break }
             n += got
         }
         discard fclose(fp)
         tls_file_ok = 1
         let out = rt_make_bytes(buf.as(Ptr[UInt8]), n)
-        free(buf)
+        free(buf.as(MutPtr[CVoid]))
         out
     }
 }
@@ -433,17 +433,17 @@ pub fn rt_sys_fs_read_file_bytes(path Int) Int {
 @ffi.export("taut_sys_fs_write_file_bytes")
 pub fn rt_sys_fs_write_file_bytes(path Int, data_obj Int) Int {
     let p = rt_text_cstr(path)
-    rt_ensure_parent_dirs(p, rt_obj_len(path))
+    rt_ensure_parent_dirs(p.as(Ptr[UInt8]), rt_obj_len(path))
     unsafe {
         let fp = rt_fopen_cmode(p, CMODE_WB)
-        if (fp.as(Int)) == 0 {
+        if (fp.raw().as(Int)) == 0 {
             tls_file_ok = 0
             return 0
         }
         let n = rt_obj_len(data_obj)
         var ok = 1
         if data_obj != 0 && n > 0 {
-            let wrote = fwrite(rt_obj_data(data_obj).as(Ptr[UInt8]), 1u64.as(USize), n.as(USize), fp).as!(Int)
+            let wrote = fwrite(rt_obj_data(data_obj).as(Ptr[CVoid]), 1usize, n.as(USize), fp).as!(Int)
             if wrote != n { ok = 0 }
         }
         if fclose(fp) != 0i32 { ok = 0 }
@@ -501,10 +501,10 @@ pub fn rt_sys_fs_open(path Int, mode Int) Int {
             _ => CMODE_RPB,
         }
         var fp = rt_fopen_cmode(p, packed)
-        if (fp.as(Int)) == 0 && mk == 6 {
+        if (fp.raw().as(Int)) == 0 && mk == 6 {
             fp = rt_fopen_cmode(p, CMODE_WPB)
         }
-        if (fp.as(Int)) == 0 { return -1 }
+        if (fp.raw().as(Int)) == 0 { return -1 }
         let tbl = rt_open_files_table()
         if tbl == 0 {
             discard fclose(fp)
@@ -513,7 +513,7 @@ pub fn rt_sys_fs_open(path Int, mode Int) Int {
         var i = 1
         while i < TAUT_MAX_OPEN_FILES {
             let slot_p = (tbl + i * 8).as(MutPtr[Int])
-            if atomic_cas_raw(slot_p, 0, fp.as(Int), 3, 0) {
+            if atomic_cas_raw(slot_p, 0, fp.raw().as(Int), 3, 0) {
                 return i
             }
             i += 1
@@ -533,11 +533,11 @@ fn rt_sys_fs_read_bytes_into(stack_buf MutPtr[UInt8], fd Int, max_bytes Int) Int
     unsafe {
         let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
         let use_heap = cap > 256
-        let buf = if use_heap { malloc(cap.as(USize)) } else { stack_buf }
+        let buf = if use_heap { malloc(cap.as(USize)).as(MutPtr[UInt8]) } else { stack_buf }
         if (buf.as(Int)) == 0 { return rt_make_bytes(0.as(Ptr[UInt8]), 0) }
-        let n = fread(buf, 1u64.as(USize), cap.as(USize), fp.as_mut_u8()).as!(Int)
+        let n = fread(buf.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
         let out = rt_make_bytes(buf.as(Ptr[UInt8]), n)
-        if use_heap { free(buf) }
+        if use_heap { free(buf.as(MutPtr[CVoid])) }
         out
     }
 }
@@ -563,7 +563,7 @@ pub fn rt_sys_fs_write_bytes(fd Int, data_obj Int) Int {
     let n = data.len()
     if n <= 0 { return 0 }
     unsafe {
-        fwrite(data.payload().as_ptr(), 1u64.as(USize), n.as(USize), fp.as_mut_u8()).as!(Int)
+        fwrite(data.payload().as_cvoid(), 1usize, n.as(USize), fp.as_file_stream()).as!(Int)
     }
 }
 
@@ -577,7 +577,7 @@ pub fn rt_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int {
     if (dst.as(Int)) == 0 { return -1 }
     unsafe {
         let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
-        fread(dst, 1u64.as(USize), cap.as(USize), fp.as_mut_u8()).as!(Int)
+        fread(dst.as(MutPtr[CVoid]), 1usize, cap.as(USize), fp.as_file_stream()).as!(Int)
     }
 }
 
@@ -590,7 +590,7 @@ pub fn rt_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int {
     if count == 0 { return 0 }
     if (src.as(Int)) == 0 { return -1 }
     unsafe {
-        fwrite(src, 1u64.as(USize), count.as(USize), fp.as_mut_u8()).as!(Int)
+        fwrite(src.as(Ptr[CVoid]), 1usize, count.as(USize), fp.as_file_stream()).as!(Int)
     }
 }
 
@@ -601,7 +601,7 @@ pub fn rt_sys_fs_seek(fd Int, offset Int, whence Int) Int {
     let fp = rt_open_file_lookup(fd)
     if fp.is_null() { return -1 }
     unsafe {
-        pal_fseek_tell(fp.as_mut_u8(), offset, whence.as(Int32))
+        pal_fseek_tell(fp.as_file_stream(), offset, whence.as(CInt))
     }
 }
 
@@ -611,7 +611,7 @@ pub fn rt_sys_fs_flush(fd Int) Int {
     let fp = rt_open_file_lookup(fd)
     if fp.is_null() { return 0 }
     unsafe {
-        if fflush(fp.as_mut_u8()) == 0i32 { 1 } else { 0 }
+        if fflush(fp.as_file_stream()) == 0i32 { 1 } else { 0 }
     }
 }
 
@@ -624,7 +624,7 @@ pub fn rt_sys_fs_close(fd Int) Int {
         if tbl == 0 { return 0 }
         let fp = atomic_xchg_raw((tbl + fd * 8).as(MutPtr[Int]), 0, 3)
         if fp == 0 { return 0 }
-        if fclose(fp.as(MutPtr[UInt8])) == 0i32 { 1 } else { 0 }
+        if fclose(FileStreamPtr.from(fp.as(MutPtr[CVoid]))) == 0i32 { 1 } else { 0 }
     }
 }
 
@@ -650,7 +650,7 @@ pub fn rt_sys_fs_rename(src Int, dst Int) Int {
 
 @ffi.export("taut_sys_fs_mkdir_all")
 pub fn rt_sys_fs_mkdir_all(path Int) Int {
-    rt_mkdir_p_slice(rt_text_cstr(path), rt_obj_len(path))
+    rt_mkdir_p_slice(rt_text_cstr(path).as(Ptr[UInt8]), rt_obj_len(path))
 }
 
 @mem.no_heap
@@ -680,18 +680,18 @@ fn rt_sys_read_line_into(stack_buf MutPtr[UInt8]) Int {
             if len + 1 >= cap {
                 let next_cap = cap * 2
                 let next = if on_heap {
-                    realloc(buf, next_cap.as!(USize))
+                    realloc(buf.as(MutPtr[CVoid]), next_cap.as!(USize)).as(MutPtr[UInt8])
                 } else {
-                    let h = malloc(next_cap.as!(USize))
+                    let h = malloc(next_cap.as!(USize)).as(MutPtr[UInt8])
                     if (h.as(Int)) != 0 && len > 0 {
-                        discard memcpy(h, buf.as(Ptr[UInt8]), len.as(USize))
+                        discard memcpy(h.as(MutPtr[CVoid]), buf.as(Ptr[CVoid]), len.as(USize))
                     }
                     h
                 }
                 if (next.as(Int)) == 0 {
-                    if on_heap { free(buf) }
+                    if on_heap { free(buf.as(MutPtr[CVoid])) }
                     tls_pal_stdin_eof = 1
-                    return taut_text_new(0, 0)
+                    return taut_text_new(PalAddr.from(0), 0isize).raw()
                 }
                 buf = next
                 cap = next_cap
@@ -703,15 +703,15 @@ fn rt_sys_read_line_into(stack_buf MutPtr[UInt8]) Int {
         }
         if ch == -1 && len == 0 {
             tls_pal_stdin_eof = 1
-            if on_heap { free(buf) }
-            return taut_text_new(0, 0)
+            if on_heap { free(buf.as(MutPtr[CVoid])) }
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         tls_pal_stdin_eof = 0
         if len > 0 && ptr_read(ptr_add(buf.as(Ptr[UInt8]), len - 1)) == 13u8 {
             len -= 1
         }
-        let res = taut_text_new(buf.as(Int), len)
-        if on_heap { free(buf) }
+        let res = taut_text_new(PalAddr.from(buf.as(Int)), len.as!(ISize)).raw()
+        if on_heap { free(buf.as(MutPtr[CVoid])) }
         res
     }
 }
@@ -768,7 +768,7 @@ fn rt_sys_fs_read_fd_into(stack_buf MutPtr[UInt8], fd Int, max_bytes Int) Int {
     }
     let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
     let use_heap = cap > 256
-    let buf = if use_heap { unsafe { malloc(cap.as(USize)) } } else { stack_buf }
+    let buf = if use_heap { unsafe { malloc(cap.as(USize)).as(MutPtr[UInt8]) } } else { stack_buf }
     if (buf.as(Int)) == 0 {
         unsafe { tls_fs_last_errno = 12 } // ENOMEM
         return rt_make_bytes(0.as(Ptr[UInt8]), 0)
@@ -778,13 +778,13 @@ fn rt_sys_fs_read_fd_into(stack_buf MutPtr[UInt8], fd Int, max_bytes Int) Int {
         let e = pal_errno().as(Int)
         unsafe {
             tls_fs_last_errno = e
-            if use_heap { free(buf) }
+            if use_heap { free(buf.as(MutPtr[CVoid])) }
         }
         return rt_make_bytes(0.as(Ptr[UInt8]), 0)
     }
     unsafe { tls_fs_last_errno = 0 }
     let out = rt_make_bytes(buf.as(Ptr[UInt8]), n)
-    if use_heap { unsafe { free(buf) } }
+    if use_heap { unsafe { free(buf.as(MutPtr[CVoid])) } }
     out
 }
 
@@ -852,25 +852,25 @@ fn rt_sys_fs_readlinkat_into(stack_buf MutPtr[UInt8], dir_fd Int, path Int) Int 
     let n0 = pal_readlinkat(dir_fd, p, stack_buf, 255, mut_ptr_of(err))
     if n0 < 0 {
         unsafe { tls_fs_last_errno = err }
-        return unsafe { taut_text_new(0, 0) }
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
     }
     if n0 < 255 {
         unsafe { tls_fs_last_errno = err }
-        return unsafe { taut_text_new(stack_buf.as(Int), n0) }
+        return unsafe { taut_text_new(PalAddr.from(stack_buf.as(Int)), n0.as!(ISize)) }.raw()
     }
-    let buf = unsafe { malloc(4096.as(USize)) }
+    let buf = unsafe { malloc(4096usize).as(MutPtr[UInt8]) }
     if (buf.as(Int)) == 0 {
         unsafe { tls_fs_last_errno = 12 }
-        return unsafe { taut_text_new(0, 0) }
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
     }
     let n = pal_readlinkat(dir_fd, p, buf, 4095, mut_ptr_of(err))
     unsafe { tls_fs_last_errno = err }
     let out = if n < 0 {
-        unsafe { taut_text_new(0, 0) }
+        unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
     } else {
-        unsafe { taut_text_new(buf.as(Int), n) }
+        unsafe { taut_text_new(PalAddr.from(buf.as(Int)), n.as!(ISize)) }.raw()
     }
-    unsafe { free(buf) }
+    unsafe { free(buf.as(MutPtr[CVoid])) }
     out
 }
 
@@ -955,15 +955,15 @@ pub fn rt_sys_fs_ftruncate(fd Int, size Int) Int {
 pub fn rt_sys_exec_stderr() Int {
     let b = unsafe { tls_exec_stderr_buf }
     let n = unsafe { tls_exec_stderr_len }
-    if b == 0 || n <= 0 { return unsafe { taut_text_new(0, 0) } }
-    unsafe { taut_text_new(b, n) }
+    if b == 0 || n <= 0 { return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw() }
+    unsafe { taut_text_new(PalAddr.from(b), n.as!(ISize)) }.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_sys_exec_set_stderr_abi")
 pub fn rt_sys_exec_set_stderr_abi(buf_ptr Int, len Int) {
     let prev = unsafe { tls_exec_stderr_buf }
-    if prev != 0 { unsafe { free(prev.as(MutPtr[UInt8])) } }
+    if prev != 0 { unsafe { free(prev.as(MutPtr[CVoid])) } }
     unsafe {
         tls_exec_stderr_buf = buf_ptr
         tls_exec_stderr_len = len
@@ -989,16 +989,16 @@ fn rt_sys_exec_into(stack_buf MutPtr[UInt8], cmd Int) Int {
     let use_heap = clen + 6 > 256
     unsafe {
         let wrapped = if use_heap {
-            malloc((clen + 6).as(USize))
+            malloc((clen + 6).as(USize)).as(MutPtr[UInt8])
         } else {
             stack_buf
         }
         if (wrapped.as(Int)) == 0 {
             tls_exec_exit_code = -1
-            return taut_text_new(0, 0)
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         if clen > 0 {
-            discard memcpy(wrapped, c, clen.as(USize))
+            discard memcpy(wrapped.as(MutPtr[CVoid]), c.as(Ptr[CVoid]), clen.as(USize))
         }
         // Append " 2>&1\0" (6 bytes)
         ptr_write(ptr_add(wrapped, clen + 0), 32u8) // ' '
@@ -1008,45 +1008,45 @@ fn rt_sys_exec_into(stack_buf MutPtr[UInt8], cmd Int) Int {
         ptr_write(ptr_add(wrapped, clen + 4), 49u8) // '1'
         ptr_write(ptr_add(wrapped, clen + 5), 0u8)
         taut_sched_enter_blocking()
-        let fp = pal_popen_read(wrapped.as(Ptr[UInt8]))
-        if use_heap { free(wrapped) }
-        if (fp.as(Int)) == 0 {
+        let fp = pal_popen_read(wrapped.as(CStr))
+        if use_heap { free(wrapped.as(MutPtr[CVoid])) }
+        if (fp.raw().as(Int)) == 0 {
             taut_sched_exit_blocking()
             tls_exec_exit_code = -1
-            return taut_text_new(0, 0)
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         var cap = 4096
         var n = 0
-        var buf = malloc(cap.as(USize))
+        var buf = malloc(cap.as(USize)).as(MutPtr[UInt8])
         if (buf.as(Int)) == 0 {
             discard pal_pclose_exit(fp)
             taut_sched_exit_blocking()
             tls_exec_exit_code = -1
-            return taut_text_new(0, 0)
+            return taut_text_new(PalAddr.from(0), 0isize).raw()
         }
         while true {
             if n == cap {
                 let next_cap = cap * 2
-                let nb = realloc(buf, next_cap.as!(USize))
+                let nb = realloc(buf.as(MutPtr[CVoid]), next_cap.as!(USize)).as(MutPtr[UInt8])
                 if (nb.as(Int)) == 0 {
-                    free(buf)
+                    free(buf.as(MutPtr[CVoid]))
                     discard pal_pclose_exit(fp)
                     taut_sched_exit_blocking()
                     tls_exec_exit_code = -1
-                    return taut_text_new(0, 0)
+                    return taut_text_new(PalAddr.from(0), 0isize).raw()
                 }
                 buf = nb
                 cap = next_cap
             }
-            let got = fread(ptr_add(buf, n), 1u64.as(USize), (cap - n).as!(USize), fp).as!(Int)
+            let got = fread(ptr_add(buf, n).as(MutPtr[CVoid]), 1usize, (cap - n).as!(USize), fp).as!(Int)
             if got <= 0 { break }
             n += got
         }
         let code = pal_pclose_exit(fp)
         taut_sched_exit_blocking()
         tls_exec_exit_code = code
-        let out = taut_text_new(buf.as(Int), n)
-        free(buf)
+        let out = taut_text_new(PalAddr.from(buf.as(Int)), n.as!(ISize)).raw()
+        free(buf.as(MutPtr[CVoid]))
         out
     }
 }
@@ -1084,7 +1084,7 @@ record StatBuf9 {
 
 @mem.no_heap
 fn rt_stat_to_list(ok Int, sb_ptr Ptr[Int]) Int {
-    let list = unsafe { taut_rc_alloc_raw_abi(4, 10, 10) }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, 10isize, 10) }.raw()
     if list == 0 { return 0 }
     if ok == 0 {
         var i = 0
@@ -1107,7 +1107,7 @@ fn rt_stat_to_list(ok Int, sb_ptr Ptr[Int]) Int {
 
 fn rt_stat_raw_list_into(sb MutPtr[Int], is_fd Int, dir_or_fd Int, path Int, flags Int) Int {
     var err = 0
-    let cpath = if is_fd != 0 { 0.as(Ptr[UInt8]) } else { rt_text_cstr(path) }
+    let cpath = if is_fd != 0 { 0.as(CStr) } else { rt_text_cstr(path) }
     let ok = pal_stat_raw(is_fd, dir_or_fd, cpath, flags, sb, mut_ptr_of(err))
     unsafe { tls_fs_last_errno = err }
     rt_stat_to_list(ok, sb.as(Ptr[Int]))
@@ -1177,7 +1177,7 @@ fn rt_text_cmp_lex(a Int, b Int) Int {
     let lb = rt_obj_len(b)
     let m = if la < lb { la } else { lb }
     if m > 0 {
-        let c = unsafe { memcmp(rt_obj_data(a).as(Ptr[UInt8]), rt_obj_data(b).as(Ptr[UInt8]), m.as(USize)).as(Int) }
+        let c = unsafe { memcmp(rt_obj_data(a).as(Ptr[CVoid]), rt_obj_data(b).as(Ptr[CVoid]), m.as(USize)).as(Int) }
         if c != 0 { return c }
     }
     if la < lb { -1 } else if la > lb { 1 } else { 0 }
@@ -1216,7 +1216,7 @@ fn rt_heapsort_sift_down(arr Int, start_idx Int, end_idx Int) {
 @mem.no_heap
 fn rt_collect_dir_sorted(dh Int) Int {
     if dh == 0 {
-        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
         if empty != 0 { unsafe { ptr_write((empty + 32).as(MutPtr[Int]), -1) } }
         return empty
     }
@@ -1225,7 +1225,7 @@ fn rt_collect_dir_sorted(dh Int) Int {
     var items = unsafe { malloc((cap * 8).as(USize)).as(Int) }
     if items == 0 {
         pal_dir_close(dh)
-        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
         if empty != 0 { unsafe { ptr_write((empty + 32).as(MutPtr[Int]), -1) } }
         return empty
     }
@@ -1234,9 +1234,9 @@ fn rt_collect_dir_sorted(dh Int) Int {
         if name == 0 { break }
         if n == cap {
             let ncap = cap * 2
-            let grown = unsafe { realloc(items.as(MutPtr[UInt8]), (ncap * 8).as!(USize)).as(Int) }
+            let grown = unsafe { realloc(items.as(MutPtr[CVoid]), (ncap * 8).as!(USize)).as(Int) }
             if grown == 0 {
-                unsafe { taut_rc_dec(name) }
+                unsafe { taut_rc_dec(PalObjPtr.from(name)) }
                 break
             }
             items = grown
@@ -1265,20 +1265,20 @@ fn rt_collect_dir_sorted(dh Int) Int {
         }
     }
     let list_cap = if n > 0 { n } else { 1 }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, n, list_cap) }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n.as!(ISize), list_cap) }.raw()
     if list != 0 {
         unsafe { ptr_write((list + 32).as(MutPtr[Int]), -1) }
         if n > 0 {
-            unsafe { discard memcpy((list + TAUT_OBJ_DATA_OFF).as(MutPtr[UInt8]), items.as(Ptr[UInt8]), (n * 8).as!(USize)) }
+            unsafe { discard memcpy((list + TAUT_OBJ_DATA_OFF).as(MutPtr[CVoid]), items.as(Ptr[CVoid]), (n * 8).as!(USize)) }
         }
     } else {
         var k = 0
         while k < n {
-            unsafe { taut_rc_dec(ptr_read((items + k * 8).as(Ptr[Int]))) }
+            unsafe { taut_rc_dec(PalObjPtr.from(ptr_read((items + k * 8).as(Ptr[Int])))) }
             k += 1
         }
     }
-    unsafe { free(items.as(MutPtr[UInt8])) }
+    unsafe { free(items.as(MutPtr[CVoid])) }
     list
 }
 
@@ -1307,17 +1307,19 @@ fn rt_join_path_text_into(stack_buf MutPtr[UInt8], parent Int, name Int) Int {
     let total = plen + 1 + nlen
     let use_heap = total > 255
     let dst = if use_heap {
-        unsafe { malloc((total + 1).as(USize)) }
+        unsafe { malloc((total + 1).as(USize)).as(MutPtr[UInt8]) }
     } else {
         stack_buf
     }
-    if (dst.as(Int)) == 0 { return unsafe { taut_text_new(0, 0) } }
+    if (dst.as(Int)) == 0 { return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw() }
     unsafe {
-        if plen > 0 { discard memcpy(dst, rt_obj_data(parent).as(Ptr[UInt8]), plen.as(USize)) }
+        if plen > 0 { discard memcpy(dst.as(MutPtr[CVoid]), rt_obj_data(parent).as(Ptr[CVoid]), plen.as(USize)) }
         ptr_write(ptr_add(dst, plen), 47u8) // '/'
-        if nlen > 0 { discard memcpy(ptr_add(dst, plen + 1), rt_obj_data(name).as(Ptr[UInt8]), nlen.as(USize)) }
-        let out = taut_text_new(dst.as(Int), total)
-        if use_heap { free(dst) }
+        if nlen > 0 {
+            discard memcpy(ptr_add(dst, plen + 1).as(MutPtr[CVoid]), rt_obj_data(name).as(Ptr[CVoid]), nlen.as(USize))
+        }
+        let out = taut_text_new(PalAddr.from(dst.as(Int)), total.as!(ISize)).raw()
+        if use_heap { free(dst.as(MutPtr[CVoid])) }
         out
     }
 }
@@ -1350,11 +1352,11 @@ pub fn rt_sys_fs_remove_dir_all(path Int) Int {
             if ent != 0 {
                 let child = rt_join_path_text(path, ent)
                 if rt_sys_fs_remove_dir_all(child) == 0 { all_ok = 0 }
-                unsafe { taut_rc_dec(child) }
+                unsafe { taut_rc_dec(PalObjPtr.from(child)) }
             }
             i += 1
         }
-        unsafe { taut_rc_dec(entries) }
+        unsafe { taut_rc_dec(PalObjPtr.from(entries)) }
     }
     let rm = rt_sys_fs_unlinkat(-100, path, 2)
     if rm == 0 && all_ok != 0 { 1 } else { 0 }
@@ -1369,26 +1371,26 @@ pub fn rt_sys_fs_remove_dir_all(path Int) Int {
 pub fn rt_sys_random_bytes(n Int) Int {
     if n < 0 || n > 67108864 {
         unsafe { tls_fs_last_errno = 22 } // EINVAL
-        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
     }
     if n == 0 {
         unsafe { tls_fs_last_errno = 0 }
-        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
     }
     let w = (n + 7) / 8
     let words = if w < 1 { 1 } else { w }
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n, words) }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, n.as!(ISize), words) }.raw()
     if obj == 0 {
         unsafe { tls_fs_last_errno = 12 } // ENOMEM
-        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1) }.raw()
     }
     var err = 0
     let ok = pal_random_bytes((obj + TAUT_OBJ_DATA_OFF).as(MutPtr[UInt8]), n, mut_ptr_of(err))
     if ok == 0 {
         unsafe {
-            taut_rc_dec(obj)
+            taut_rc_dec(PalObjPtr.from(obj))
             tls_fs_last_errno = if err != 0 { err } else { 5 } // EIO
-            return taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0, 1)
+            return taut_rc_alloc_raw_abi(TAUT_TAG_BYTES, 0isize, 1).raw()
         }
     }
     unsafe { tls_fs_last_errno = 0 }
@@ -1399,28 +1401,28 @@ pub fn rt_sys_random_bytes(n Int) Int {
 @ffi.export("taut_sys_args")
 pub fn rt_sys_args() Int {
     var argc = unsafe { taut_rt_saved_argc_abi() }
-    var argv = unsafe { taut_rt_saved_argv_abi() }
+    var argv = unsafe { taut_rt_saved_argv_abi() }.raw()
     if argc <= 0 || argv == 0 {
         let fb = pal_args_fallback(mut_ptr_of(argc), mut_ptr_of(argv))
         if fb != 0 { return fb }
     }
     if argc <= 0 || argv == 0 {
-        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
         if empty != 0 {
             unsafe { ptr_write((empty + 32).as(MutPtr[Int]), -1) }
         }
         return empty
     }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, argc, argc) }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, argc.as!(ISize), argc) }.raw()
     if list == 0 { return 0 }
     unsafe { ptr_write((list + 32).as(MutPtr[Int]), -1) }
     var i = 0
     while i < argc {
         let s_ptr = unsafe { ptr_read((argv + i * 8).as(Ptr[Int])) }
         let item = if s_ptr != 0 {
-            unsafe { taut_text_new(s_ptr, strlen(s_ptr.as(Ptr[UInt8])).as!(Int)) }
+            unsafe { taut_text_new(PalAddr.from(s_ptr), strlen(s_ptr.as(CStr)).as!(ISize)) }.raw()
         } else {
-            unsafe { taut_text_new(0, 0) }
+            unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
         }
         unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8).as(MutPtr[Int]), item) }
         i += 1

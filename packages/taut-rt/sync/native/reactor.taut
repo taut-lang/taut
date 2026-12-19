@@ -42,20 +42,20 @@ const REACTOR_MAX_SLOTS Int = 64
 // =========================================================================
 
 @target(os = "macos")
-extern "C" fn kqueue() Int32
+extern "C" fn kqueue() CInt
 
 @target(os = "macos")
 extern "C" fn kevent(
-    kq Int32,
-    changelist Ptr[UInt8],
-    nchanges Int32,
-    eventlist MutPtr[UInt8],
-    nevents Int32,
-    timeout Ptr[UInt8]
-) Int32
+    kq CInt,
+    changelist Ptr[CVoid],
+    nchanges CInt,
+    eventlist MutPtr[CVoid],
+    nevents CInt,
+    timeout Ptr[OsTimespec]
+) CInt
 
 @target(os = "macos")
-extern "C" fn close(fd Int32) Int32
+extern "C" fn close(fd CInt) CInt
 
 @target(os = "macos")
 @ffi.repr(C)
@@ -106,7 +106,7 @@ fn os_poller_add(os_fd Int, fd Int, mask Int, token Int) Bool {
         nchanges = nchanges + 1
     }
     if nchanges == 0 { return true }
-    unsafe { kevent(os_fd.as!(Int32), base.as(Ptr[UInt8]), nchanges.as(Int32), 0.as(MutPtr[UInt8]), 0i32, 0.as(Ptr[UInt8])) >= 0i32 }
+    unsafe { kevent(os_fd.as!(Int32), base.as(Ptr[CVoid]), nchanges.as(Int32), 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) >= 0i32 }
 }
 
 @target(os = "macos")
@@ -116,7 +116,7 @@ fn os_poller_del(os_fd Int, fd Int) {
     let base = mut_ptr_of(ch).as(Int)
     mac_kevent_put(base, 0, fd, -1i16, 2u16, 0)
     mac_kevent_put(base, 1, fd, -2i16, 2u16, 0)
-    unsafe { discard kevent(os_fd.as!(Int32), base.as(Ptr[UInt8]), 2i32, 0.as(MutPtr[UInt8]), 0i32, 0.as(Ptr[UInt8])) }
+    unsafe { discard kevent(os_fd.as!(Int32), base.as(Ptr[CVoid]), 2i32, 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[OsTimespec])) }
 }
 
 @target(os = "macos")
@@ -128,8 +128,8 @@ fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms 
     if ev_buf == 0 { return 0 }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
-    let ts_p = if timeout_ms < 0 { 0.as(Ptr[UInt8]) } else { mut_ptr_of(ts).as(Ptr[UInt8]) }
-    let n_raw = unsafe { kevent(os_fd.as!(Int32), 0.as(Ptr[UInt8]), 0i32, ev_buf.as(MutPtr[UInt8]), max_events.as(Int32), ts_p).as(Int) }
+    let ts_p = if timeout_ms < 0 { 0.as(Ptr[OsTimespec]) } else { mut_ptr_of(ts).as(Ptr[OsTimespec]) }
+    let n_raw = unsafe { kevent(os_fd.as!(Int32), 0.as(Ptr[CVoid]), 0i32, ev_buf.as(MutPtr[CVoid]), max_events.as(Int32), ts_p).as(Int) }
     let n = if n_raw <= 0 { 0 } else if n_raw > max_events { max_events } else { n_raw }
     let out_base = out_tokens.as(Int)
     var i = 0
@@ -149,13 +149,13 @@ fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms 
 // =========================================================================
 
 @target(os = "linux")
-extern "C" fn epoll_ctl(epfd Int32, op Int32, fd Int32, ev MutPtr[UInt8]) Int32
+extern "C" fn epoll_ctl(epfd CInt, op CInt, fd CInt, ev MutPtr[CVoid]) CInt
 
 @target(os = "linux")
-extern "C" fn epoll_wait(epfd Int32, evs MutPtr[UInt8], maxevents Int32, timeout Int32) Int32
+extern "C" fn epoll_wait(epfd CInt, evs MutPtr[CVoid], maxevents CInt, timeout CInt) CInt
 
 @target(os = "linux")
-extern "C" fn close(fd Int32) Int32
+extern "C" fn close(fd CInt) CInt
 
 @target(os = "linux", arch = "x86_64")
 @mem.no_heap
@@ -220,15 +220,15 @@ fn os_poller_add(os_fd Int, fd Int, mask Int, token Int) Bool {
         ptr_write(base.as(MutPtr[UInt32]), bits.as(UInt32))
         ptr_write(sync_ptr_add(base, doff).as(MutPtr[UInt32]), (token & 4294967295).as(UInt32))
         ptr_write(sync_ptr_add(base, doff + 4).as(MutPtr[UInt32]), ((token >> 32) & 4294967295).as(UInt32))
-        if epoll_ctl(os_fd.as!(Int32), 1i32, fd.as!(Int32), base.as(MutPtr[UInt8])) == 0i32 { return true }
-        epoll_ctl(os_fd.as!(Int32), 3i32, fd.as!(Int32), base.as(MutPtr[UInt8])) == 0i32
+        if epoll_ctl(os_fd.as!(Int32), 1i32, fd.as!(Int32), base.as(MutPtr[CVoid])) == 0i32 { return true }
+        epoll_ctl(os_fd.as!(Int32), 3i32, fd.as!(Int32), base.as(MutPtr[CVoid])) == 0i32
     }
 }
 
 @target(os = "linux")
 fn os_poller_del(os_fd Int, fd Int) {
     if os_fd < 0 || fd < 0 { return }
-    unsafe { discard epoll_ctl(os_fd.as!(Int32), 2i32, fd.as!(Int32), 0.as(MutPtr[UInt8])) }
+    unsafe { discard epoll_ctl(os_fd.as!(Int32), 2i32, fd.as!(Int32), 0.as(MutPtr[CVoid])) }
 }
 
 @target(os = "linux")
@@ -241,7 +241,7 @@ fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms 
     let ev_buf = os_alloc_zero(max_events * stride)
     if ev_buf == 0 { return 0 }
     let wms = if timeout_ms < 0 { -1 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let n_raw = unsafe { epoll_wait(os_fd.as!(Int32), ev_buf.as(MutPtr[UInt8]), max_events.as(Int32), wms.as(Int32)).as(Int) }
+    let n_raw = unsafe { epoll_wait(os_fd.as!(Int32), ev_buf.as(MutPtr[CVoid]), max_events.as(Int32), wms.as(Int32)).as(Int) }
     let n = if n_raw <= 0 { 0 } else if n_raw > max_events { max_events } else { n_raw }
     let out_base = out_tokens.as(Int)
     var i = 0
@@ -263,7 +263,7 @@ fn os_poller_wait(os_fd Int, out_tokens MutPtr[Int], max_events Int, timeout_ms 
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn WSAPoll(fds MutPtr[UInt8], nfds UInt32, timeout Int32) Int32
+extern "C" fn WSAPoll(fds MutPtr[CVoid], nfds UInt32, timeout CInt) CInt
 
 @target(os = "windows")
 fn os_poller_create() Int { 1 }

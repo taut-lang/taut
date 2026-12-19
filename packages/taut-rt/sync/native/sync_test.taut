@@ -74,16 +74,16 @@ fn task_square_plus_one(x Int) Int {
 
 // POSIX pipe helpers for live OS kqueue/epoll reactor test
 @target(os = "macos")
-extern "C" fn pipe(fds MutPtr[Int32]) Int32
+extern "C" fn pipe(fds MutPtr[CInt]) CInt
 
 @target(os = "macos")
-extern "C" fn write(fd Int32, buf Ptr[UInt8], count USize) ISize
+extern "C" fn write(fd CInt, buf Ptr[CVoid], count USize) ISize
 
 @target(os = "linux")
-extern "C" fn pipe(fds MutPtr[Int32]) Int32
+extern "C" fn pipe(fds MutPtr[CInt]) CInt
 
 @target(os = "linux")
-extern "C" fn write(fd Int32, buf Ptr[UInt8], count USize) ISize
+extern "C" fn write(fd CInt, buf Ptr[CVoid], count USize) ISize
 
 @target(os = "macos")
 fn test_posix_pipe_reactor(rx RtReactor) {
@@ -103,7 +103,7 @@ fn test_posix_pipe_reactor(rx RtReactor) {
     testing.assert_eq_int(n0, 0, "empty pipe not ready")
 
     var payload Int = 0x6968
-    let wn = unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) }
+    let wn = unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[CVoid]), 2usize).as(Int) }
     testing.assert_eq_int(wn, 2, "pipe write 2 bytes")
 
     let n1 = rx.poll(tp, 2, 500)
@@ -145,7 +145,7 @@ fn test_posix_pipe_reactor(rx RtReactor) {
 
     var payload Int = 0x6968
     testing.assert_eq_int(
-        unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) },
+        unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[CVoid]), 2usize).as(Int) },
         2,
         "pipe write"
     )

@@ -5,7 +5,7 @@
 import std.ffi
 import std.mem
 
-extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
+extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) ObjPtr
 
 const TAG_ATOMIC Int = 13
 const OBJ_FIELDS_OFF Int = 40
@@ -14,7 +14,7 @@ const OBJ_FIELDS_OFF Int = 40
 @ffi.export("taut_atomic_new")
 pub fn rt_atomic_new(init_val Int) Int {
     unsafe {
-        let obj = ObjPtr.from(taut_rc_alloc_raw_abi(TAG_ATOMIC, 1, 1))
+        let obj = taut_rc_alloc_raw_abi(TAG_ATOMIC, 1isize, 1)
         if !obj.is_null() {
             atomic_store_raw(obj.payload().as_mut_i64(), init_val, 4)
         }

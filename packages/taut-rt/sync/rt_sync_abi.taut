@@ -12,50 +12,50 @@ import std.ffi
 import std.mem
 import std.verify
 
-extern "C" fn malloc(n USize) MutPtr[UInt8]
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
-extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(p MutPtr[CVoid])
 
-extern "C" fn taut_rc_alloc(tag Int, len Int) Int
-extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
-extern "C" fn taut_rc_inc(ptr Int) Int
-extern "C" fn taut_rc_dec(ptr Int)
-extern "C" fn taut_rc_make_shared(ptr Int)
-extern "C" fn taut_rc_mark_shared(ptr Int)
-extern "C" fn taut_async_poll_frame(frame Int) Int
-extern "C" fn taut_async_take_result(frame Int) Int
-extern "C" fn taut_async_wait_hint(frame Int) Int
+extern "C" fn taut_rc_alloc(tag Int, len ISize) SyncObjPtr
+extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) SyncObjPtr
+extern "C" fn taut_rc_inc(ptr SyncObjPtr) SyncObjPtr
+extern "C" fn taut_rc_dec(ptr SyncObjPtr)
+extern "C" fn taut_rc_make_shared(ptr SyncObjPtr)
+extern "C" fn taut_rc_mark_shared(ptr SyncObjPtr)
+extern "C" fn taut_async_poll_frame(frame SyncObjPtr) Int
+extern "C" fn taut_async_take_result(frame SyncObjPtr) Int
+extern "C" fn taut_async_wait_hint(frame SyncObjPtr) Int
 // Minimal atomic leaf hooks in `taut_sync.c` (~22 active LOC total).
 extern "C" fn taut_sched_set_preempt_flag_abi(val Int)
-extern "C" fn taut_os_atomic_sub_load_abi(addr Int, width Int) Int
-extern "C" fn taut_os_atomic_sub_store_abi(addr Int, width Int, val Int)
-extern "C" fn taut_os_atomic_sub_cas_abi(addr Int, width Int, expected Int, desired Int) Int
+extern "C" fn taut_os_atomic_sub_load_abi(addr SyncAddr, width Int) Int
+extern "C" fn taut_os_atomic_sub_store_abi(addr SyncAddr, width Int, val Int)
+extern "C" fn taut_os_atomic_sub_cas_abi(addr SyncAddr, width Int, expected Int, desired Int) Int
 // Cross-OS PAL clock, reactor, hw_concurrency & DNS hooks in `packages/taut-rt/{pal_*,net_pal,sync_pal}.taut`.
 extern "C" fn taut_time_now_ns() Int
 extern "C" fn taut_thread_hw_concurrency() Int
 extern "C" fn taut_reactor_new() Int
 extern "C" fn taut_reactor_add(rfd Int, fd Int, mask Int, token Int) Int
 extern "C" fn taut_reactor_del(rfd Int, fd Int) Int
-extern "C" fn taut_reactor_wait_raw_abi(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int
-extern "C" fn taut_net_dns_lookup(host_text Int) Int
+extern "C" fn taut_reactor_wait_raw_abi(rfd Int, out_ptr SyncAddr, cap ISize, timeout_ms Int) Int
+extern "C" fn taut_net_dns_lookup(host_text SyncObjPtr) SyncObjPtr
 
 // Cross-OS (POSIX pthread + Win32 SRWLOCK/CV) synchronization hooks in `packages/taut-rt/sync_pal.taut`.
-extern "C" fn taut_os_mu_alloc() Int
-extern "C" fn taut_os_mu_free(mu Int)
-extern "C" fn taut_os_mu_lock(mu Int)
-extern "C" fn taut_os_mu_trylock(mu Int) Int
-extern "C" fn taut_os_mu_unlock(mu Int)
-extern "C" fn taut_os_cv_alloc() Int
-extern "C" fn taut_os_cv_free(cv Int)
-extern "C" fn taut_os_cv_signal(cv Int)
-extern "C" fn taut_os_cv_broadcast(cv Int)
-extern "C" fn taut_os_cv_wait(cv Int, mu Int)
-extern "C" fn taut_os_cv_timedwait_ns(cv Int, mu Int, timeout_ns Int) Int
-extern "C" fn taut_os_cv_timedwait_dl_ms(cv Int, mu Int, deadline_ms Int) Int
+extern "C" fn taut_os_mu_alloc() OsMutexPtr
+extern "C" fn taut_os_mu_free(mu OsMutexPtr)
+extern "C" fn taut_os_mu_lock(mu OsMutexPtr)
+extern "C" fn taut_os_mu_trylock(mu OsMutexPtr) Int
+extern "C" fn taut_os_mu_unlock(mu OsMutexPtr)
+extern "C" fn taut_os_cv_alloc() OsCondvarPtr
+extern "C" fn taut_os_cv_free(cv OsCondvarPtr)
+extern "C" fn taut_os_cv_signal(cv OsCondvarPtr)
+extern "C" fn taut_os_cv_broadcast(cv OsCondvarPtr)
+extern "C" fn taut_os_cv_wait(cv OsCondvarPtr, mu OsMutexPtr)
+extern "C" fn taut_os_cv_timedwait_ns(cv OsCondvarPtr, mu OsMutexPtr, timeout_ns Int) Int
+extern "C" fn taut_os_cv_timedwait_dl_ms(cv OsCondvarPtr, mu OsMutexPtr, deadline_ms Int) Int
 extern "C" fn taut_os_deadline_now_plus_ms(timeout_ms Int) Int
-extern "C" fn taut_os_spawn_detached_abi(fn_ptr Int, arg Int) Int
-extern "C" fn taut_os_thread_spawn_joinable_abi(fn_ptr Int, arg Int) Int
-extern "C" fn taut_os_thread_join_abi(handle Int)
+extern "C" fn taut_os_spawn_detached_abi(fn_ptr OsFnPtr, arg SyncAddr) Int
+extern "C" fn taut_os_thread_spawn_joinable_abi(fn_ptr OsFnPtr, arg SyncAddr) OsThreadHandle
+extern "C" fn taut_os_thread_join_abi(handle OsThreadHandle)
 extern "C" fn taut_os_yield_abi()
 extern "C" fn taut_os_sleep_ms_abi(ms Int)
 

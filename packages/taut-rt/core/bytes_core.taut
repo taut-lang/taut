@@ -36,7 +36,7 @@ pub fn rt_str_slice(s Int, start Int, end Int) Int {
 @mem.no_heap
 @ffi.export("taut_byte_to_text")
 pub fn rt_byte_to_text(b Int) Int {
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, 1, 1) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, 1isize, 1) }
     if obj.is_null() { return 0 }
     let dst = obj.payload()
     dst.byte_addr(0).wr_u8((b & 255).as(UInt8))
@@ -53,14 +53,14 @@ pub fn rt_str_concat(a Int, b Int) Int {
     let lb = if !ob.is_null() { ob.read_len() } else { 0 }
     let total = la + lb
     let words = rt_bytes_word_count(total, 1)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, total, words.raw()) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, total.as(ISize), words.raw()) }
     if obj.is_null() { return 0 }
     let dst = obj.payload()
     if la > 0 {
-        unsafe { discard memcpy(dst.as_mut_ptr(), oa.payload().as_ptr(), la.as(USize)) }
+        unsafe { discard memcpy(dst.as_mut_cvoid(), oa.payload().as_cvoid(), la.as(USize)) }
     }
     if lb > 0 {
-        unsafe { discard memcpy(dst.byte_addr(la).as_mut_u8(), ob.payload().as_ptr(), lb.as(USize)) }
+        unsafe { discard memcpy(dst.byte_addr(la).as_mut_cvoid(), ob.payload().as_cvoid(), lb.as(USize)) }
     }
     dst.byte_addr(total).wr_u8(0u8)
     obj.raw()
@@ -83,7 +83,7 @@ pub fn rt_text_cstr_ptr(s Int) Int {
 pub fn rt_bytes_new(cap_bytes Int) Int {
     let cb = if cap_bytes < 0 { 0 } else { cap_bytes }
     let words = rt_bytes_word_count(cb, 0)
-    unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0, words.raw()) }
+    unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0isize, words.raw()).raw() }
 }
 
 @mem.no_heap
@@ -91,9 +91,9 @@ pub fn rt_bytes_new(cap_bytes Int) Int {
 pub fn rt_bytes_filled(len_bytes Int, fill_byte Int) Int {
     let lb = if len_bytes < 0 { 0 } else { len_bytes }
     let words = rt_bytes_word_count(lb, 0)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, lb, words.raw()) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words.raw()) }
     if !obj.is_null() && lb > 0 {
-        unsafe { discard memset(obj.payload().as_mut_ptr(), (fill_byte & 255).as(Int32), lb.as(USize)) }
+        unsafe { discard memset(obj.payload().as_mut_cvoid(), (fill_byte & 255).as(Int32), lb.as(USize)) }
     }
     obj.raw()
 }
@@ -137,7 +137,7 @@ pub fn rt_bytes_push(b Int, byte_val Int) Int {
     if obj.is_null() { return rt_bytes_filled(1, byte_val & 255) }
     let old_len = obj.read_len()
     let cap_bytes = obj.read_cap() * 8
-    let is_uniq = unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0
+    let is_uniq = unsafe { taut_rc_is_unique_abi(obj) } != 0
     if is_uniq && old_len < cap_bytes {
         obj.payload().byte_addr(old_len).wr_u8(bv)
         obj.write_len(old_len + 1)
@@ -152,13 +152,13 @@ pub fn rt_bytes_push(b Int, byte_val Int) Int {
         rt_next_bytes_cap(0, old_len + 16)
     }
     let new_words = rt_bytes_word_count(new_cap, 0)
-    let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, old_len + 1, new_words.raw()) })
+    let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, (old_len + 1).as(ISize), new_words.raw()) }
     let dst = fresh.payload()
     if old_len > 0 {
-        unsafe { discard memcpy(dst.as_mut_ptr(), obj.payload().as_ptr(), old_len.as(USize)) }
+        unsafe { discard memcpy(dst.as_mut_cvoid(), obj.payload().as_cvoid(), old_len.as(USize)) }
     }
     dst.byte_addr(old_len).wr_u8(bv)
-    unsafe { taut_rc_dec(obj.raw()) }
+    unsafe { taut_rc_dec(obj) }
     fresh.raw()
 }
 
@@ -170,14 +170,14 @@ fn rt_bytes_append_raw(b Int, src Ptr[UInt8], add_len Int) Int {
     unsafe {
         if b == 0 {
             let words = rt_bytes_words(add_len, 0)
-            let obj = taut_rc_alloc_raw_abi(TAG_BYTES, add_len, words)
-            discard memcpy((obj + OFF_FIELDS).as(MutPtr[UInt8]), src, add_len.as(USize))
+            let obj = taut_rc_alloc_raw_abi(TAG_BYTES, add_len.as(ISize), words).raw()
+            discard memcpy((obj + OFF_FIELDS).as(MutPtr[CVoid]), src.as(Ptr[CVoid]), add_len.as(USize))
             return obj
         }
         let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
         let new_len = old_len + add_len
         let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-        let is_uniq = taut_rc_is_unique_abi(b) != 0
+        let is_uniq = taut_rc_is_unique_abi(ObjPtr.from(b)) != 0
         if is_uniq && new_len <= cap_bytes {
             let dst = (b + OFF_FIELDS).as(MutPtr[UInt8])
             let src_addr = src.as(Int)
@@ -189,7 +189,7 @@ fn rt_bytes_append_raw(b Int, src Ptr[UInt8], add_len Int) Int {
                     i += 1
                 }
             } else {
-                discard memcpy(ptr_add(dst, old_len), src, add_len.as(USize))
+                discard memcpy(ptr_add(dst, old_len).as(MutPtr[CVoid]), src.as(Ptr[CVoid]), add_len.as(USize))
             }
             ptr_write((b + OFF_LEN).as(MutPtr[Int]), new_len)
             return b
@@ -199,13 +199,13 @@ fn rt_bytes_append_raw(b Int, src Ptr[UInt8], add_len Int) Int {
         }
         let new_cap = rt_next_bytes_cap(cap_bytes, new_len)
         let new_words = rt_bytes_words(new_cap, 0)
-        let fresh = taut_rc_alloc_raw_abi(TAG_BYTES, new_len, new_words)
+        let fresh = taut_rc_alloc_raw_abi(TAG_BYTES, new_len.as(ISize), new_words).raw()
         let dst = (fresh + OFF_FIELDS).as(MutPtr[UInt8])
         if old_len > 0 {
-            discard memcpy(dst, (b + OFF_FIELDS).as(Ptr[UInt8]), old_len.as(USize))
+            discard memcpy(dst.as(MutPtr[CVoid]), (b + OFF_FIELDS).as(Ptr[CVoid]), old_len.as(USize))
         }
-        discard memcpy(ptr_add(dst, old_len), src, add_len.as(USize))
-        taut_rc_dec(b)
+        discard memcpy(ptr_add(dst, old_len).as(MutPtr[CVoid]), src.as(Ptr[CVoid]), add_len.as(USize))
+        taut_rc_dec(ObjPtr.from(b))
         fresh
     }
 }
@@ -264,14 +264,14 @@ pub fn rt_bytes_append_range(dst Int, src Int, start Int, count Int) Int {
 pub fn rt_bytes_clear(b Int) Int {
     if b == 0 { return rt_bytes_new(0) }
     unsafe {
-        if taut_rc_is_unique_abi(b) != 0 {
+        if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 {
             ptr_write((b + OFF_LEN).as(MutPtr[Int]), 0)
             return b
         }
         let cur_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
         rt_cow_record_abi(TAG_BYTES, cur_len, 0)
         let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-        taut_rc_dec(b)
+        taut_rc_dec(ObjPtr.from(b))
         rt_bytes_new(cap_bytes)
     }
 }
@@ -487,7 +487,7 @@ pub fn rt_bytes_push_u16_le(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 ptr_write(dst, (val & 255).as(UInt8))
                 ptr_write(ptr_add(dst, 1), ((val >> 8) & 255).as(UInt8))
@@ -507,7 +507,7 @@ pub fn rt_bytes_push_u16_be(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 ptr_write(dst, ((val >> 8) & 255).as(UInt8))
                 ptr_write(ptr_add(dst, 1), (val & 255).as(UInt8))
@@ -527,7 +527,7 @@ pub fn rt_bytes_push_u32_le(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 ptr_write(dst, (val & 255).as(UInt8))
                 ptr_write(ptr_add(dst, 1), ((val >> 8) & 255).as(UInt8))
@@ -553,7 +553,7 @@ pub fn rt_bytes_push_u32_be(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 ptr_write(dst, ((val >> 24) & 255).as(UInt8))
                 ptr_write(ptr_add(dst, 1), ((val >> 16) & 255).as(UInt8))
@@ -579,7 +579,7 @@ pub fn rt_bytes_push_u64_le(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 var i = 0
                 while i < 8 {
@@ -602,7 +602,7 @@ pub fn rt_bytes_push_u64_be(b Int, val Int) Int {
         unsafe {
             let old_len = ptr_read((b + OFF_LEN).as(Ptr[Int]))
             let cap_bytes = ptr_read((b + OFF_CAP).as(Ptr[Int])) * 8
-            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
+            if taut_rc_is_unique_abi(ObjPtr.from(b)) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
                 let dst = (b + OFF_FIELDS + old_len).as(MutPtr[UInt8])
                 var i = 0
                 while i < 8 {
@@ -631,9 +631,9 @@ pub fn rt_bytes_slice(owner Int, start Int, end Int) Int {
         let olen = if owner == 0 { 0 } else { ptr_read((owner + OFF_LEN).as(Ptr[Int])) }
         let st = rt_clamp_start(olen, start)
         let en = rt_clamp_end(olen, st, end)
-        let sl = taut_rc_alloc_raw_abi(TAG_SLICE, 3, 3)
+        let sl = taut_rc_alloc_raw_abi(TAG_SLICE, 3isize, 3).raw()
         ptr_write((sl + OFF_MASK).as(MutPtr[Int]), 1)
-        ptr_write((sl + OFF_FIELDS).as(MutPtr[Int]), taut_rc_inc(owner))
+        ptr_write((sl + OFF_FIELDS).as(MutPtr[Int]), taut_rc_inc(ObjPtr.from(owner)).raw())
         ptr_write((sl + OFF_FIELDS + 8).as(MutPtr[Int]), st)
         ptr_write((sl + OFF_FIELDS + 16).as(MutPtr[Int]), en - st)
         sl
@@ -692,7 +692,7 @@ pub fn rt_bytes_eq_range(a Int, a_off Int, b Int, b_off Int, n Int) Int {
         let la = ptr_read((a + OFF_LEN).as(Ptr[Int]))
         let lb = ptr_read((b + OFF_LEN).as(Ptr[Int]))
         if a_off + n > la || b_off + n > lb { return 0 }
-        if memcmp((a + OFF_FIELDS + a_off).as(Ptr[UInt8]), (b + OFF_FIELDS + b_off).as(Ptr[UInt8]), n.as(USize)) == 0i32 {
+        if memcmp((a + OFF_FIELDS + a_off).as(Ptr[CVoid]), (b + OFF_FIELDS + b_off).as(Ptr[CVoid]), n.as(USize)) == 0i32 {
             1
         } else {
             0
@@ -711,7 +711,7 @@ pub fn rt_bytes_eq_text_range(b Int, off Int, n Int, s Int) Int {
         if b == 0 || off < 0 { return 0 }
         let blen = ptr_read((b + OFF_LEN).as(Ptr[Int]))
         if off + n > blen { return 0 }
-        if memcmp((b + OFF_FIELDS + off).as(Ptr[UInt8]), (s + OFF_FIELDS).as(Ptr[UInt8]), n.as(USize)) == 0i32 {
+        if memcmp((b + OFF_FIELDS + off).as(Ptr[CVoid]), (s + OFF_FIELDS).as(Ptr[CVoid]), n.as(USize)) == 0i32 {
             1
         } else {
             0
@@ -729,8 +729,8 @@ pub fn rt_bytes_copy_range(dst Int, dst_off Int, src Int, src_off Int, n Int) In
         let slen = ptr_read((src + OFF_LEN).as(Ptr[Int]))
         if dst_off + n <= dlen && src_off + n <= slen {
             discard memmove(
-                (uniq + OFF_FIELDS + dst_off).as(MutPtr[UInt8]),
-                (src + OFF_FIELDS + src_off).as(Ptr[UInt8]),
+                (uniq + OFF_FIELDS + dst_off).as(MutPtr[CVoid]),
+                (src + OFF_FIELDS + src_off).as(Ptr[CVoid]),
                 n.as(USize)
             )
         }
@@ -745,9 +745,9 @@ pub fn rt_text_to_bytes(s Int) Int {
     unsafe {
         let lb = ptr_read((s + OFF_LEN).as(Ptr[Int]))
         let words = rt_bytes_words(lb, 0)
-        let obj = taut_rc_alloc_raw_abi(TAG_BYTES, lb, words)
+        let obj = taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words).raw()
         if obj != 0 && lb > 0 {
-            discard memcpy((obj + OFF_FIELDS).as(MutPtr[UInt8]), (s + OFF_FIELDS).as(Ptr[UInt8]), lb.as(USize))
+            discard memcpy((obj + OFF_FIELDS).as(MutPtr[CVoid]), (s + OFF_FIELDS).as(Ptr[CVoid]), lb.as(USize))
         }
         obj
     }

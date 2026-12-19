@@ -6,22 +6,22 @@
 import std.ffi
 import std.mem
 
-extern "C" fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
-extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
-extern "C" fn memmove(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
-extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
-extern "C" fn getenv(name Ptr[UInt8]) Ptr[UInt8]
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
+extern "C" fn memmove(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn memcmp(a Ptr[CVoid], b Ptr[CVoid], n USize) CInt
+extern "C" fn getenv(name CStr) CStr
 extern "C" fn abort()
 
-extern "C" fn taut_rc_inc(ptr Int) Int
-extern "C" fn taut_rc_dec(ptr Int)
-extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
-extern "C" fn taut_slab_is_slab_ptr_abi(ptr Int) Int
+extern "C" fn taut_rc_inc(ptr ObjPtr) ObjPtr
+extern "C" fn taut_rc_dec(ptr ObjPtr)
+extern "C" fn taut_rc_is_unique_abi(ptr ObjPtr) Int
+extern "C" fn taut_slab_is_slab_ptr_abi(ptr RawAddr) Int
 extern "C" fn taut_drops_lock_abi()
 extern "C" fn taut_drops_unlock_abi()
 extern "C" fn taut_rt_live_sub_abi(delta Int)
-extern "C" fn taut_arena_state_ptr_abi() Int
-extern "C" fn taut_alloc_aligned64_abi(n Int) Int
+extern "C" fn taut_arena_state_ptr_abi() ArenaStatePtr
+extern "C" fn taut_alloc_aligned64_abi(n USize) RawAddr
 
 @static_global var g_rt_empty_cstr UInt8 = 0u8
 @static_global var g_rt_saved_argc Int = 0
@@ -113,7 +113,7 @@ fn rt_slot_is_rc(obj ObjPtr, idx Int) Bool {
 pub fn rt_rc_alloc(tag Int, len Int) Int {
     let lu = rt_nonneg_len(len)
     let cap = rt_alloc_cap_safe(lu)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(tag, lu, cap) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(tag, lu.as(ISize), cap) }
     if !obj.is_null() {
         if cap == 1 {
             obj.slot_addr(0).wr_i64(0)
@@ -121,7 +121,7 @@ pub fn rt_rc_alloc(tag Int, len Int) Int {
             obj.slot_addr(0).wr_i64(0)
             obj.slot_addr(1).wr_i64(0)
         } else {
-            unsafe { discard memset(obj.payload().as_mut_ptr(), 0i32, (cap * 8).as!(USize)) }
+            unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (cap * 8).as!(USize)) }
         }
     }
     obj.raw()
@@ -132,10 +132,10 @@ pub fn rt_rc_alloc(tag Int, len Int) Int {
 pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int {
     let lu = rt_nonneg_len(len)
     let cap = lu + 1
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(tag, lu, cap) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(tag, lu.as(ISize), cap) }
     if !obj.is_null() {
         if lu > 0 {
-            unsafe { discard memset(obj.payload().as_mut_ptr(), 0i32, (lu * 8).as!(USize)) }
+            unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (lu * 8).as!(USize)) }
         }
         obj.slot_addr(lu).wr_i64(bitmap_ptr)
         obj.write_mask(RC_MASK_OVERFLOW)
@@ -178,7 +178,7 @@ pub fn rt_rc_set_field(ptr Int, idx Int, val Int) {
     let old = slot_addr.rd_i64()
     slot_addr.wr_i64(val)
     if rt_slot_is_rc(obj, idx) && old != 0 {
-        unsafe { taut_rc_dec(old) }
+        unsafe { taut_rc_dec(ObjPtr.from(old)) }
     }
 }
 
@@ -214,11 +214,11 @@ pub fn rt_rc_get_len(ptr Int) Int {
 pub fn rt_text_new(data_ptr Int, byte_len Int) Int {
     let blen = rt_nonneg_len(byte_len)
     let words = rt_bytes_word_count(blen, 1)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, blen, words.raw()) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, blen.as(ISize), words.raw()) }
     if obj.is_null() { return 0 }
     let dst = obj.payload()
     if blen > 0 && data_ptr != 0 {
-        unsafe { discard memcpy(dst.as_mut_ptr(), RawAddr.from(data_ptr).as_ptr_u8(), blen.as(USize)) }
+        unsafe { discard memcpy(dst.as_mut_cvoid(), RawAddr.from(data_ptr).as_cvoid(), blen.as(USize)) }
     }
     dst.byte_addr(blen).wr_u8(0u8)
     obj.raw()
@@ -243,7 +243,7 @@ pub fn rt_text_eq(a Int, b Int) Int {
     let lb = ob.read_len()
     if la != lb { return 0 }
     if la <= 0 { return 1 }
-    let cmp = unsafe { memcmp(oa.payload().as_ptr(), ob.payload().as_ptr(), la.as(USize)) }
+    let cmp = unsafe { memcmp(oa.payload().as_cvoid(), ob.payload().as_cvoid(), la.as(USize)) }
     if cmp == 0i32 { 1 } else { 0 }
 }
 
@@ -259,7 +259,7 @@ pub fn rt_text_cmp(a Int, b Int) Int {
     let lb = ob.read_len()
     let min_len = if la < lb { la } else { lb }
     if min_len > 0 {
-        let cmp = unsafe { memcmp(oa.payload().as_ptr(), ob.payload().as_ptr(), min_len.as(USize)) }
+        let cmp = unsafe { memcmp(oa.payload().as_cvoid(), ob.payload().as_cvoid(), min_len.as(USize)) }
         if cmp < 0i32 { return -1 }
         if cmp > 0i32 { return 1 }
     }
@@ -271,9 +271,9 @@ pub fn rt_text_cmp(a Int, b Int) Int {
 pub fn rt_cstruct_alloc(byte_size Int) Int {
     let bs = rt_nonneg_len(byte_size)
     let words = rt_bytes_word_count(bs, 0)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT, bs, words.raw()) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT, bs.as(ISize), words.raw()) }
     if !obj.is_null() {
-        unsafe { discard memset(obj.payload().as_mut_ptr(), 0i32, words.byte_size().as!(USize)) }
+        unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, words.byte_size().as!(USize)) }
     }
     obj.raw()
 }
@@ -287,10 +287,10 @@ pub fn rt_cstruct_alloc_aligned(byte_size Int, align Int) Int {
     }
     let bs = rt_nonneg_len(byte_size)
     let words = rt_cstruct_aligned_words(bs, a)
-    let obj = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT_ALIGNED, bs, words) })
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT_ALIGNED, bs.as(ISize), words) }
     if !obj.is_null() {
         let pay = obj.payload()
-        unsafe { discard memset(pay.as_mut_ptr(), 0i32, (words * 8).as(USize)) }
+        unsafe { discard memset(pay.as_mut_cvoid(), 0i32, (words * 8).as(USize)) }
         let base = pay.raw() + 8
         let rem = base & (a - 1)
         let pad = if rem == 0 { 8 } else { 8 + (a - rem) }
@@ -322,7 +322,7 @@ pub fn rt_cell_new(init_val Int, elem_is_rc Int) Int {
     if elem_is_rc != 0 {
         obj.write_mask(1)
         if init_val != 0 {
-            unsafe { discard taut_rc_inc(init_val) }
+            unsafe { discard taut_rc_inc(ObjPtr.from(init_val)) }
         }
     }
     obj.slot_addr(0).wr_i64(init_val)
@@ -337,7 +337,7 @@ pub fn rt_cell_get(cell Int) Int {
     let v = obj.slot_addr(0).rd_i64()
     let mask = obj.read_mask()
     if (mask & 1) != 0 && v != 0 {
-        unsafe { discard taut_rc_inc(v) }
+        unsafe { discard taut_rc_inc(ObjPtr.from(v)) }
     }
     v
 }
@@ -352,11 +352,11 @@ pub fn rt_cell_set(cell Int, val Int) Int {
     let slot_addr = obj.slot_addr(0)
     let old = slot_addr.rd_i64()
     if is_rc && val != 0 {
-        unsafe { discard taut_rc_inc(val) }
+        unsafe { discard taut_rc_inc(ObjPtr.from(val)) }
     }
     slot_addr.wr_i64(val)
     if is_rc && old != 0 {
-        unsafe { taut_rc_dec(old) }
+        unsafe { taut_rc_dec(ObjPtr.from(old)) }
     }
     0
 }
@@ -406,23 +406,23 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         if !fresh.is_null() && olen > 0 {
             let dst_p = RawAddr.from(rt_cstruct_data_ptr(fresh.raw()))
             let src_p = RawAddr.from(rt_cstruct_data_ptr(obj.raw()))
-            unsafe { discard memcpy(dst_p.as_mut_u8(), src_p.as_ptr_u8(), olen.as(USize)) }
+            unsafe { discard memcpy(dst_p.as_mut_cvoid(), src_p.as_cvoid(), olen.as(USize)) }
         }
-        unsafe { taut_rc_dec(obj.raw()) }
+        unsafe { taut_rc_dec(obj) }
         return fresh.raw()
     }
     if tag == TAG_TEXT || tag == TAG_BYTES || tag == TAG_CSTRUCT || tag == TAG_SIMD {
         rt_cow_record_abi(tag, olen, olen)
         let extra = if tag == TAG_TEXT { 1 } else { 0 }
         let words = rt_bytes_word_count(olen, extra)
-        let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(tag, olen, words.raw()) })
+        let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), words.raw()) }
         if olen > 0 {
-            unsafe { discard memcpy(fresh.payload().as_mut_ptr(), obj.payload().as_ptr(), olen.as(USize)) }
+            unsafe { discard memcpy(fresh.payload().as_mut_cvoid(), obj.payload().as_cvoid(), olen.as(USize)) }
         }
         if extra != 0 {
             fresh.payload().byte_addr(olen).wr_u8(0u8)
         }
-        unsafe { taut_rc_dec(obj.raw()) }
+        unsafe { taut_rc_dec(obj) }
         return fresh.raw()
     }
     if tag == TAG_LIST_FLAT_16 || tag == TAG_LIST_FLAT_32 || tag == TAG_LIST_FLAT_4 || tag == TAG_LIST_FLAT_2 {
@@ -432,17 +432,17 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         rt_cow_record_abi(tag, olen, total_bytes)
         let w = rt_bytes_word_count(total_bytes, 0).raw()
         let words = if w < 2 { 2 } else { w }
-        let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(tag, olen, words) })
+        let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), words) }
         if total_bytes > 0 {
             unsafe {
                 discard memcpy(
-                    fresh.payload().byte_addr(pad_bytes).as_mut_u8(),
-                    obj.payload().byte_addr(pad_bytes).as_ptr_u8(),
+                    fresh.payload().byte_addr(pad_bytes).as_mut_cvoid(),
+                    obj.payload().byte_addr(pad_bytes).as_cvoid(),
                     total_bytes.as(USize)
                 )
             }
         }
-        unsafe { taut_rc_dec(obj.raw()) }
+        unsafe { taut_rc_dec(obj) }
         return fresh.raw()
     }
     if tag == TAG_LIST_FLAT_POD {
@@ -456,27 +456,27 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         if words < cur_cap { words = cur_cap }
         if words < 4 { words = 4 }
         rt_cow_record_abi(tag, olen, copy_bytes)
-        let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen, words) })
+        let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen.as(ISize), words) }
         fresh.payload().addr().wr_i64(stride)
         if copy_bytes > 0 {
             unsafe {
                 discard memcpy(
-                    fresh.payload().byte_addr(24).as_mut_u8(),
-                    obj.payload().byte_addr(24).as_ptr_u8(),
+                    fresh.payload().byte_addr(24).as_mut_cvoid(),
+                    obj.payload().byte_addr(24).as_cvoid(),
                     copy_bytes.as(USize)
                 )
             }
         }
-        unsafe { taut_rc_dec(obj.raw()) }
+        unsafe { taut_rc_dec(obj) }
         return fresh.raw()
     }
     rt_cow_record_abi(tag, olen, olen * 8)
     let mask = obj.read_mask()
     let cap = if mask == RC_MASK_OVERFLOW { olen + 1 } else { rt_alloc_cap_safe(olen) }
-    let fresh = ObjPtr.from(unsafe { taut_rc_alloc_raw_abi(tag, olen, cap) })
+    let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen.as(ISize), cap) }
     fresh.write_mask(mask)
     if olen > 0 {
-        unsafe { discard memcpy(fresh.payload().as_mut_ptr(), obj.payload().as_ptr(), (olen * 8).as!(USize)) }
+        unsafe { discard memcpy(fresh.payload().as_mut_cvoid(), obj.payload().as_cvoid(), (olen * 8).as!(USize)) }
     }
     if mask == RC_MASK_OVERFLOW {
         let bm = RawAddr.from(obj.slot_addr(olen).rd_i64())
@@ -487,7 +487,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
                 let word = bm.offset(rt_slot_word_idx(i) * 8).rd_i64()
                 if ((word >> rt_slot_bit_idx(i)) & 1) != 0 {
                     let ch = obj.slot_addr(i).rd_i64()
-                    if ch != 0 { unsafe { discard taut_rc_inc(ch) } }
+                    if ch != 0 { unsafe { discard taut_rc_inc(ObjPtr.from(ch)) } }
                 }
                 i += 1
             }
@@ -496,7 +496,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         var i = 0
         while i < olen {
             let ch = obj.slot_addr(i).rd_i64()
-            if ch != 0 { unsafe { discard taut_rc_inc(ch) } }
+            if ch != 0 { unsafe { discard taut_rc_inc(ObjPtr.from(ch)) } }
             i += 1
         }
     } else if mask != 0 {
@@ -505,7 +505,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         while i < n {
             if ((mask >> i) & 1) != 0 {
                 let ch = obj.slot_addr(i).rd_i64()
-                if ch != 0 { unsafe { discard taut_rc_inc(ch) } }
+                if ch != 0 { unsafe { discard taut_rc_inc(ObjPtr.from(ch)) } }
             }
             i += 1
         }
@@ -513,7 +513,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     if tag == TAG_WEAK {
         rt_weak_retain_cb(fresh.slot_addr(0).rd_i64())
     }
-    unsafe { taut_rc_dec(obj.raw()) }
+    unsafe { taut_rc_dec(obj) }
     fresh.raw()
 }
 
@@ -522,7 +522,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
 pub fn rt_rc_ensure_unique(ptr Int) Int {
     let obj = ObjPtr.from(ptr)
     if obj.is_null() { return 0 }
-    if unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0 {
+    if unsafe { taut_rc_is_unique_abi(obj) } != 0 {
         return obj.raw()
     }
     rt_rc_cow_clone_slow(obj.raw())
@@ -533,7 +533,7 @@ pub fn rt_rc_ensure_unique(ptr Int) Int {
 pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
     let obj = ObjPtr.from(ptr)
     if !obj.is_null() {
-        let uniq = unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0
+        let uniq = unsafe { taut_rc_is_unique_abi(obj) } != 0
         let cap = obj.read_cap()
         let cur_tag = obj.read_tag()
         let cur_mask = obj.read_mask()
@@ -546,7 +546,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
                     let child = slot_addr.rd_i64()
                     slot_addr.wr_i64(0)
                     if child != 0 {
-                        unsafe { taut_rc_dec(child) }
+                        unsafe { taut_rc_dec(ObjPtr.from(child)) }
                     }
                 }
                 i += 1
@@ -562,7 +562,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
             rt_rc_stat_reuse_abi()
             return obj.raw()
         }
-        unsafe { taut_rc_dec(obj.raw()) }
+        unsafe { taut_rc_dec(obj) }
     }
     let fresh = rt_rc_alloc(tag, len)
     rt_rc_set_rc_mask(fresh, rc_mask)
@@ -646,8 +646,8 @@ pub fn rt_rc_can_realloc_abi(ptr Int) Int {
     let obj = ObjPtr.from(ptr)
     if obj.is_null() { return 0 }
     if !obj.read_rc().is_positive_live() { return 0 }
-    if unsafe { taut_slab_is_slab_ptr_abi(obj.raw()) } != 0 { return 0 }
-    if unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0 { 1 } else { 0 }
+    if unsafe { taut_slab_is_slab_ptr_abi(obj.addr()) } != 0 { return 0 }
+    if unsafe { taut_rc_is_unique_abi(obj) } != 0 { 1 } else { 0 }
 }
 
 @inline
@@ -709,7 +709,7 @@ fn rt_cow_write_kv(buf MutPtr[UInt8], off Int, n Int, val Int) {
 
 @mem.no_heap
 fn rt_trace_cow_init_slow() Int {
-    let env_p = unsafe { getenv(ptr_add(rt_err_strtab(), 211)) }
+    let env_p = unsafe { getenv(ptr_add(rt_err_strtab(), 211).as(CStr)).as(Ptr[UInt8]) }
     var thr = 0
     if (env_p.as(Int)) != 0 {
         let c0 = unsafe { ptr_read(env_p) }.as(Int)
@@ -736,25 +736,26 @@ fn rt_trace_cow_init_slow() Int {
 
 @mem.no_heap
 fn rt_cow_emit(is_trap Bool, cow_num Int, fn_ptr Int, tag Int, len Int, bytes Int) {
-    let buf = unsafe { malloc(32.as(USize)) }
+    let buf = unsafe { malloc(32usize) }
     if (buf.as(Int)) == 0 {
         if is_trap { rt_abort_abi() }
         return
     }
+    let buf_u8 = buf.as(MutPtr[UInt8])
     if is_trap {
         rt_err_write_tab(98, 63)
         rt_err_write_cstr_or_unk(fn_ptr)
-        rt_cow_write_kv(buf, 161, 7, tag)
-        rt_cow_write_kv(buf, 168, 6, len)
-        rt_cow_write_kv(buf, 174, 8, bytes)
+        rt_cow_write_kv(buf_u8, 161, 7, tag)
+        rt_cow_write_kv(buf_u8, 168, 6, len)
+        rt_cow_write_kv(buf_u8, 174, 8, bytes)
         rt_err_write_tab(24, 2)
         unsafe { free(buf) }
         rt_abort_abi()
     } else {
-        rt_cow_write_kv(buf, 182, 12, cow_num)
-        rt_cow_write_kv(buf, 194, 5, tag)
-        rt_cow_write_kv(buf, 199, 5, len)
-        rt_cow_write_kv(buf, 204, 7, bytes)
+        rt_cow_write_kv(buf_u8, 182, 12, cow_num)
+        rt_cow_write_kv(buf_u8, 194, 5, tag)
+        rt_cow_write_kv(buf_u8, 199, 5, len)
+        rt_cow_write_kv(buf_u8, 204, 7, bytes)
         rt_err_write_tab(25, 1)
         unsafe { free(buf) }
     }
@@ -787,7 +788,7 @@ fn rt_immortal_record_root(root Int) {
     var tbl = unsafe { g_immortal_roots_ptr }
     if cnt >= cap {
         let nc = if cap == 0 { 16 } else { cap * 2 }
-        let nb = unsafe { realloc(tbl.as(MutPtr[UInt8]), (nc * 8).as!(USize)).as(Int) }
+        let nb = unsafe { realloc(tbl.as(MutPtr[CVoid]), (nc * 8).as!(USize)).as(Int) }
         if nb != 0 {
             tbl = nb
             cap = nc
@@ -822,13 +823,13 @@ fn rt_freeze_wl_push(
         let nb = unsafe { malloc((nc * 8).as(USize)).as(Int) }
         if nb == 0 { rt_abort_abi() }
         if wl_len > 0 {
-            unsafe { discard memcpy(nb.as(MutPtr[UInt8]), inline_base.as(Ptr[UInt8]), (wl_len * 8).as!(USize)) }
+            unsafe { discard memcpy(nb.as(MutPtr[CVoid]), inline_base.as(Ptr[CVoid]), (wl_len * 8).as!(USize)) }
         }
         heap_buf = nb
         wl_cap = nc
     } else if wl_len >= wl_cap {
         let nc = if wl_cap >= 0 && wl_cap <= 536870912 { rt_wl_next_cap(wl_cap) } else { wl_cap + 256 }
-        let nb = unsafe { realloc(heap_buf.as(MutPtr[UInt8]), (nc * 8).as!(USize)).as(Int) }
+        let nb = unsafe { realloc(heap_buf.as(MutPtr[CVoid]), (nc * 8).as!(USize)).as(Int) }
         if nb == 0 { rt_abort_abi() }
         heap_buf = nb
         wl_cap = nc
@@ -916,7 +917,7 @@ fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
         }
     }
     if heap_buf != 0 {
-        unsafe { free(heap_buf.as(MutPtr[UInt8])) }
+        unsafe { free(heap_buf.as(MutPtr[CVoid])) }
     }
     if root_transitioned {
         rt_immortal_record_root(ptr)
@@ -963,12 +964,12 @@ pub fn rt_rc_take_slot(parent Int, idx Int, ancestors_unique Int) Int {
     if !rt_slot_is_rc(obj, idx) {
         return val
     }
-    if ancestors_unique != 0 && unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0 {
+    if ancestors_unique != 0 && unsafe { taut_rc_is_unique_abi(obj) } != 0 {
         slot_addr.wr_i64(0)
         return val
     }
     if val != 0 {
-        unsafe { discard taut_rc_inc(val) }
+        unsafe { discard taut_rc_inc(ObjPtr.from(val)) }
     }
     val
 }
@@ -980,7 +981,7 @@ pub fn rt_rc_take_slot(parent Int, idx Int, ancestors_unique Int) Int {
 @mem.no_heap
 @ffi.export("taut_arena_enter")
 pub fn rt_arena_enter() Int {
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     let idx = st.read_depth()
     if rt_arena_mark_valid(idx) {
         let slab = st.read_slab()
@@ -996,7 +997,7 @@ pub fn rt_arena_enter() Int {
 @mem.no_heap
 @ffi.export("taut_arena_exit")
 pub fn rt_arena_exit(mark Int) {
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     let cur_depth = st.read_depth()
     if cur_depth <= 0 { return }
     let new_depth = cur_depth - 1
@@ -1008,7 +1009,7 @@ pub fn rt_arena_exit(mark Int) {
         var slab = st.read_slab()
         while !slab.is_null() && slab != target {
             let prev = slab.prev()
-            unsafe { free(slab.field_addr(0).as_mut_u8()) }
+            unsafe { free(slab.field_addr(0).as_mut_cvoid()) }
             slab = prev
         }
         st.write_slab(slab)
@@ -1021,7 +1022,7 @@ pub fn rt_arena_exit(mark Int) {
         if !slab.is_null() {
             var prev = slab.prev()
             while !prev.is_null() {
-                unsafe { free(slab.field_addr(0).as_mut_u8()) }
+                unsafe { free(slab.field_addr(0).as_mut_cvoid()) }
                 slab = prev
                 prev = slab.prev()
             }
@@ -1042,7 +1043,7 @@ pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
     if cap_bytes <= 0 || cap_bytes > 1073741824 {
         return -1
     }
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     let idx = st.read_depth()
     if !rt_arena_mark_valid(idx) {
         return -2
@@ -1073,7 +1074,7 @@ pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
 @mem.no_heap
 @ffi.export("taut_alloc_scope_commit")
 pub fn rt_alloc_scope_commit() {
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     let target_depth = st.read_paused_depth()
     if target_depth > 0 {
         st.write_paused_depth(0)
@@ -1100,7 +1101,7 @@ pub fn rt_alloc_scope_exit(mark Int) {
 @mem.no_heap
 @ffi.export("taut_alloc_scope_used")
 pub fn rt_alloc_scope_used() Int {
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     let depth = st.read_depth()
     if depth <= 0 { return 0 }
     let idx = depth - 1
@@ -1129,7 +1130,7 @@ pub fn rt_alloc_scope_used() Int {
 @mem.no_heap
 @ffi.export("taut_alloc_scope_active")
 pub fn rt_alloc_scope_active() Int {
-    let st = ArenaStatePtr.from(unsafe { taut_arena_state_ptr_abi() })
+    let st = unsafe { taut_arena_state_ptr_abi() }
     if st.read_depth() > 0 { 1 } else { 0 }
 }
 
@@ -1149,7 +1150,7 @@ pub fn rt_drop_wl_push_slow_abi(wl_ptr Int, obj Int) {
             return
         }
         if wl_len > 0 {
-            unsafe { discard memcpy(nb.as_mut_u8(), wl.addr().as_ptr_u8(), (wl_len * 8).as!(USize)) }
+            unsafe { discard memcpy(nb.as_mut_cvoid(), wl.addr().as_cvoid(), (wl_len * 8).as!(USize)) }
         }
         heap_buf = nb
         wl_cap = nc
@@ -1159,7 +1160,7 @@ pub fn rt_drop_wl_push_slow_abi(wl_ptr Int, obj Int) {
             return
         }
         let nc = rt_wl_next_cap(wl_cap)
-        let nb = RawAddr.from(unsafe { realloc(heap_buf.as_mut_u8(), (nc * 8).as(USize)).as(Int) })
+        let nb = RawAddr.from(unsafe { realloc(heap_buf.as_mut_cvoid(), (nc * 8).as(USize)).as(Int) })
         if nb.is_null() {
             rt_abort_abi()
             return
@@ -1221,7 +1222,7 @@ pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
         unsafe { taut_drops_unlock_abi() }
         return
     }
-    let node = DropNodePtr.from(unsafe { malloc(32.as(USize)).as(Int) })
+    let node = DropNodePtr.from(unsafe { malloc(32usize).as(Int) })
     if node.is_null() {
         unsafe { taut_drops_unlock_abi() }
         return
@@ -1293,7 +1294,7 @@ pub fn rt_arena_alloc_obj_abi(arena_ptr Int, tag Int, lu Int, cap Int) Int {
     }
     if slab.is_null() || start + bytes > slab.cap() {
         let scap = if bytes > 65536 { bytes } else { 65536 }
-        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi(64 + scap) })
+        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi((64 + scap).as(USize)).raw() })
         ns.set_prev(slab)
         ns.set_used(0)
         ns.set_cap(scap)

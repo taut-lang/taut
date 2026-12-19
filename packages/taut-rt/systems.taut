@@ -5,12 +5,12 @@
 import std.ffi
 import std.mem
 
-extern "C" fn calloc(count USize, size USize) MutPtr[UInt8]
-extern "C" fn free(p MutPtr[UInt8])
-extern "C" fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
-extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
-extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
-extern "C" fn strlen(s Ptr[UInt8]) USize
+extern "C" fn calloc(count USize, size USize) MutPtr[CVoid]
+extern "C" fn free(p MutPtr[CVoid])
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
+extern "C" fn memcmp(a Ptr[CVoid], b Ptr[CVoid], n USize) CInt
+extern "C" fn strlen(s CStr) USize
 
 extern "C" fn sqrt(x Float) Float
 extern "C" fn exp(x Float) Float
@@ -28,7 +28,7 @@ extern "C" fn sinf(x Float32) Float32
 extern "C" fn powf(a Float32, b Float32) Float32
 extern "C" fn tanhf(x Float32) Float32
 
-extern "C" fn taut_text_new(ptr Int, n Int) Int
+extern "C" fn taut_text_new(ptr PalAddr, n ISize) PalObjPtr
 
 const RAW_ALLOC_MAX_BYTES Int = 68719476736
 
@@ -42,7 +42,7 @@ pub fn rt_raw_alloc(byte_size Int) Int {
     } else {
         byte_size
     }
-    unsafe { calloc(1u64.as(USize), clamped.as(USize)).as(Int) }
+    unsafe { calloc(1usize, clamped.as(USize)).as(Int) }
 }
 
 @mem.no_heap
@@ -50,7 +50,7 @@ pub fn rt_raw_alloc(byte_size Int) Int {
 pub fn rt_raw_free(ptr Int, byte_size Int) Int {
     discard byte_size
     if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[UInt8])) }
+        unsafe { free(ptr.as(MutPtr[CVoid])) }
     }
     0
 }
@@ -59,7 +59,7 @@ pub fn rt_raw_free(ptr Int, byte_size Int) Int {
 @ffi.export("taut_raw_memcpy")
 pub fn rt_raw_memcpy(dst Int, src Int, n Int) Int {
     if dst != 0 && src != 0 && n > 0 {
-        unsafe { discard memcpy(dst.as(MutPtr[UInt8]), src.as(Ptr[UInt8]), n.as(USize)) }
+        unsafe { discard memcpy(dst.as(MutPtr[CVoid]), src.as(Ptr[CVoid]), n.as(USize)) }
     }
     dst
 }
@@ -68,7 +68,7 @@ pub fn rt_raw_memcpy(dst Int, src Int, n Int) Int {
 @ffi.export("taut_raw_memset")
 pub fn rt_raw_memset(dst Int, val Int, n Int) Int {
     if dst != 0 && n > 0 {
-        unsafe { discard memset(dst.as(MutPtr[UInt8]), (val & 255).as(Int32), n.as(USize)) }
+        unsafe { discard memset(dst.as(MutPtr[CVoid]), (val & 255).as(CInt), n.as(USize)) }
     }
     dst
 }
@@ -79,7 +79,7 @@ pub fn rt_raw_memcmp(a Int, b Int, n Int) Int {
     if a == b || n <= 0 { return 0 }
     if a == 0 { return -1 }
     if b == 0 { return 1 }
-    let c = unsafe { memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), n.as(USize)).as(Int) }
+    let c = unsafe { memcmp(a.as(Ptr[CVoid]), b.as(Ptr[CVoid]), n.as(USize)).as(Int) }
     if c < 0 { -1 } else if c > 0 { 1 } else { 0 }
 }
 
@@ -87,10 +87,10 @@ pub fn rt_raw_memcmp(a Int, b Int, n Int) Int {
 @ffi.export("taut_cstr_to_text")
 pub fn rt_cstr_to_text(ptr Int) Int {
     if ptr == 0 {
-        return unsafe { taut_text_new(0, 0) }
+        return unsafe { taut_text_new(PalAddr.from(0), 0isize) }.raw()
     }
-    let n = unsafe { strlen(ptr.as(Ptr[UInt8])).as!(Int) }
-    unsafe { taut_text_new(ptr, n) }
+    let n = unsafe { strlen(ptr.as(CStr)).as!(Int) }
+    unsafe { taut_text_new(PalAddr.from(ptr), n.as!(ISize)) }.raw()
 }
 
 // Host libm Float64 math (bit-exact i64 payload ABI matching Taut AOT/JIT calling convention)

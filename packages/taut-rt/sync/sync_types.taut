@@ -39,6 +39,14 @@ pub type FutexWaiterPtr = Int
 @derive(Eq, Ord, Hash)
 pub type TaskPtr = Int
 
+/// C-ABI function pointer passed to OS thread spawn hooks (`int64_t (*)(int64_t)`).
+@derive(Eq)
+pub type OsFnPtr = USize
+
+/// Opaque OS thread handle returned by `taut_os_thread_spawn_joinable_abi` (`pthread_t` / `HANDLE`).
+@derive(Eq)
+pub type OsThreadHandle = USize
+
 /// Futex bucket index (`0..=63`), nominally distinct from raw addresses and counts.
 @derive(Eq, Ord, Hash)
 pub type FutexBucketIdx = Int where self >= 0 && self <= 63
