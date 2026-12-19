@@ -178,6 +178,7 @@ impl CheckerCtx {
             type_aliases: self.defs.type_aliases.clone(),
             overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
             rec_cycle_fns,
+            ptr_width_bits: self.defs.ptr_width_bits,
             ..Default::default()
         };
         let mut smt_premises: Vec<(Expr, BTreeMap<String, String>)> = Vec::new();

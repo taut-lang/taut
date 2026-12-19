@@ -299,7 +299,7 @@ impl CheckerCtx {
             if let TypeExpr::Named { name, .. } = &head_ty {
                 let dom_bounds: Option<(i128, i128)> = taut_prove::IntRangeDomain::from_scalar_name(
                     name,
-                    taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                    self.defs.ptr_width_bits,
                 )
                 .map(|d| (d.min, d.max));
                 if let Some((dom_lo, dom_hi)) = dom_bounds {

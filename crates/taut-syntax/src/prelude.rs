@@ -58,35 +58,71 @@ fn is_ops_prim_target(name: &str) -> bool {
     )
 }
 
+fn expand_ops_primitive_impls_for_ptr_width(ptr_width_bits: u8) -> Vec<ImplDecl> {
+    let synth_cfg = if ptr_width_bits == 32 {
+        crate::TargetCfg::from_target_str("wasm32")
+    } else {
+        crate::TargetCfg::from_target_str("linux-x86_64")
+    };
+    let prev_cfg = crate::swap_active_target_cfg(Some(synth_cfg));
+    let parse_res = crate::parser::parse_with_file_id(STD_CORE_OPS_SRC, 0);
+    let expand_res = parse_res.and_then(|mut prog| {
+        crate::comptime::expand_comptime_and_macros(&mut prog).map_err(|message| {
+            crate::ParseError {
+                message,
+                span: crate::Span::default(),
+            }
+        })?;
+        Ok(prog)
+    });
+    crate::set_active_target_cfg(prev_cfg);
+    let prog = expand_res.expect("embedded std/core/ops.taut must parse and expand cleanly");
+    let mut out = Vec::new();
+    for item in prog.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_some()
+            && let TypeExpr::Named { ref name, .. } = imp.target_ty
+            && is_ops_prim_target(name)
+        {
+            out.push(imp);
+        }
+    }
+    out
+}
+
 /// Process-global expanded primitive trait `impl` declarations extracted directly from
-/// `std/core/ops.taut` (parsed & comptime-expanded once per process, zero hardcoded trait whitelists).
-pub fn prelude_primitive_impl_decls() -> &'static [ImplDecl] {
+/// `std/core/ops.taut` for an explicit target pointer width (`32` or `64`).
+pub fn prelude_primitive_impl_decls_for_ptr_width(ptr_width_bits: u8) -> &'static [ImplDecl] {
     thread_local! {
         static IN_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     if IN_INIT.with(|c| c.get()) {
         return &[];
     }
-    static PRIM_IMPLS: OnceLock<Vec<ImplDecl>> = OnceLock::new();
-    PRIM_IMPLS.get_or_init(|| {
+    static PRIM_IMPLS_64: OnceLock<Vec<ImplDecl>> = OnceLock::new();
+    static PRIM_IMPLS_32: OnceLock<Vec<ImplDecl>> = OnceLock::new();
+    let slot = if ptr_width_bits == 32 {
+        &PRIM_IMPLS_32
+    } else {
+        &PRIM_IMPLS_64
+    };
+    slot.get_or_init(|| {
         IN_INIT.with(|c| c.set(true));
-        let mut prog = crate::parser::parse_with_file_id(STD_CORE_OPS_SRC, 0)
-            .expect("embedded std/core/ops.taut must parse cleanly");
-        let expand_res = crate::comptime::expand_comptime_and_macros(&mut prog);
+        let out = expand_ops_primitive_impls_for_ptr_width(ptr_width_bits);
         IN_INIT.with(|c| c.set(false));
-        expand_res.expect("embedded std/core/ops.taut comptime expansion must succeed");
-        let mut out = Vec::new();
-        for item in prog.items {
-            if let Item::Impl(imp) = item
-                && imp.interface.is_some()
-                && let TypeExpr::Named { ref name, .. } = imp.target_ty
-                && is_ops_prim_target(name)
-            {
-                out.push(imp);
-            }
-        }
         out
     })
+}
+
+/// Process-global expanded primitive trait `impl` declarations extracted directly from
+/// `std/core/ops.taut` for the currently active target pointer width.
+pub fn prelude_primitive_impl_decls() -> &'static [ImplDecl] {
+    let pw: u8 = if crate::active_target_cfg().pointer_width == 32 {
+        32
+    } else {
+        64
+    };
+    prelude_primitive_impl_decls_for_ptr_width(pw)
 }
 
 /// All parsed top-level items declared in `std/prelude/prelude.taut`.

@@ -32,7 +32,7 @@ impl SmtQuery {
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
             with_active_adt_vars(&self.adt_vars, || {
             with_active_bound_vars(&all_bound_vars, || {
-            with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
+            with_active_map_vars(&self.map_vars, || with_active_ptr_width_bits(self.ptr_width_bits, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
             with_active_array_elem_sorts(&self.array_elem_sorts, || {
             with_active_var_type_names(&self.var_type_names, || {
             with_active_const_int_kinds(&self.const_int_kinds, || {
@@ -47,7 +47,7 @@ impl SmtQuery {
                     }
                     Ok(())
                 })
-            }) }) }) }) }))
+            }) }) }) }) })))
             })
         })?;
             let mut param_vars = BTreeMap::new();
@@ -607,7 +607,7 @@ impl SmtQuery {
                 with_active_adt_vars(&self.adt_vars, || {
                     with_active_bound_vars(&bound_vars, || {
                         with_active_bool_vars(&bool_vars, || {
-                            with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
+                            with_active_map_vars(&self.map_vars, || with_active_ptr_width_bits(self.ptr_width_bits, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
                                 with_active_array_elem_sorts(&self.array_elem_sorts, || with_active_var_type_names(&self.var_type_names, || {
                                     with_active_const_int_kinds(&self.const_int_kinds, || with_active_int_var_kinds(&self.int_var_kinds, || {
                                         with_active_elem_int_kinds(&self.elem_int_kinds, || {
@@ -617,7 +617,7 @@ impl SmtQuery {
                                         })
                                     }))
                                 }))
-                            }))
+                            })))
                         })
                     })
                 })
@@ -689,7 +689,7 @@ impl SmtQuery {
             with_active_adt_vars(&self.adt_vars, || {
                 with_active_bound_vars(&bound_vars, || {
                     with_active_bool_vars(&bool_vars, || {
-                        with_active_map_vars(&self.map_vars, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
+                        with_active_map_vars(&self.map_vars, || with_active_ptr_width_bits(self.ptr_width_bits, || with_active_non_reflexive_eq_vars(&self.non_reflexive_eq_vars, || {
                             with_active_array_elem_sorts(&self.array_elem_sorts, || with_active_var_type_names(&self.var_type_names, || {
                                 with_active_const_int_kinds(&self.const_int_kinds, || with_active_int_var_kinds(&self.int_var_kinds, || {
                                     with_active_elem_int_kinds(&self.elem_int_kinds, || {
@@ -699,7 +699,7 @@ impl SmtQuery {
                                     })
                                 }))
                             }))
-                        }))
+                        })))
                     })
                 })
             })
@@ -1141,7 +1141,7 @@ impl SmtQuery {
                     if args.is_empty() && matches!(field.as_str(), "raw" | "tag" | "is_finite" | "is_nan" | "is_infinite") {
                         return self.expr_vars_declared(target, subst, bound);
                     }
-                    if args.is_empty() && matches!(field.as_str(), "min_value" | "max_value" | "zero" | "one") && matches!(&target.kind, ExprKind::Ident(_)) {
+                    if args.is_empty() && matches!(field.as_str(), "min_value" | "max_value" | "shift_mask" | "zero" | "one") && matches!(&target.kind, ExprKind::Ident(_)) {
                         return true;
                     }
                     if field == "from_raw" && args.len() == 1 && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn)) {

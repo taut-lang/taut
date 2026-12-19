@@ -141,6 +141,8 @@ pub struct L0Env {
     /// Generic variables whose type parameter only implements `PartialEq` (without `Eq`),
     /// so reflexivity (`x == x`) MUST NOT be assumed in L0 (`D-80`).
     pub non_reflexive_eq_vars: BTreeSet<String>,
+    /// Target pointer width in bits (`32` or `64`; `0` defaults to `64`) for `ISize`/`USize` (`D-80`).
+    pub ptr_width_bits: u8,
     /// Float variables statically proved strictly positive (`x > 0.0`) or strictly negative (`x < 0.0`).
     pub nonzero_floats: BTreeSet<String>,
     /// Known scalar float precision (`F64` / `F32` / `F16` / `BF16`) of variables and record fields.

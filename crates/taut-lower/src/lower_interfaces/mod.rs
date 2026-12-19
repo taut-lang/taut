@@ -614,7 +614,8 @@ where
                     _ => None,
                 })
                 .collect();
-            for pimp in taut_syntax::prelude::prelude_primitive_impl_decls() {
+            let pw = if expanded.target_cfg.pointer_width == 32 { 32 } else { 64 };
+            for pimp in taut_syntax::prelude::prelude_primitive_impl_decls_for_ptr_width(pw) {
                 let Some(iface) = &pimp.interface else { continue };
                 let key = (type_head_name(iface), type_head_name(&pimp.target_ty));
                 if existing_impls.contains(&key) {

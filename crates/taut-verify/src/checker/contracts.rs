@@ -1236,7 +1236,7 @@ impl CheckerCtx {
         let resolver = taut_prove::TypeDomainResolver::from_defs(
             &self.defs.type_aliases,
             &self.defs.enums,
-            taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+            self.defs.ptr_width_bits,
         );
         let dom = resolver.resolve(elem_ty);
         let alias_pred = self
@@ -1254,6 +1254,7 @@ impl CheckerCtx {
             pure_fn_overloads: base_env.pure_fn_overloads.clone(),
             type_aliases: base_env.type_aliases.clone(),
             overridden_distinct_ctors: base_env.overridden_distinct_ctors.clone(),
+            ptr_width_bits: self.defs.ptr_width_bits,
             ..Default::default()
         };
         if let Some(pred) = &alias_pred {

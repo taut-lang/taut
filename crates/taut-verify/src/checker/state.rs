@@ -89,6 +89,8 @@ pub(crate) struct TypeDefsState {
     pub(crate) prelude_file_ids: Arc<BTreeSet<u32>>,
     /// `true` when any item in the program opted out of implicit prelude resolution via `@no_prelude`.
     pub(crate) no_prelude: bool,
+    /// Target pointer width in bits (`32` for Wasm32/Cortex-M/ARM32, `64` otherwise) for `ISize`/`USize` (`D-80`).
+    pub(crate) ptr_width_bits: u8,
 }
 
 impl TypeDefsState {
@@ -148,6 +150,7 @@ impl TypeDefsState {
             model_check_fns: Arc::clone(&self.model_check_fns),
             prelude_file_ids: Arc::clone(&self.prelude_file_ids),
             no_prelude: self.no_prelude,
+            ptr_width_bits: self.ptr_width_bits,
         }
     }
 

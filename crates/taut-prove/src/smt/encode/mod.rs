@@ -1482,7 +1482,7 @@ pub(super) fn try_encode_d80_typeclass_call(
         if let ExprKind::Ident(tname) = &target.kind {
             if let Some(ir) = crate::IntRangeDomain::from_scalar_name(
                 tname,
-                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                active_smt_ptr_width_bits(),
             ) {
                 match field.as_str() {
                     "min_value" => {
@@ -1493,6 +1493,7 @@ pub(super) fn try_encode_d80_typeclass_call(
                         }));
                     }
                     "max_value" => return Some(Ok(ir.max.to_string())),
+                    "shift_mask" => return Some(Ok((ir.bits - 1).to_string())),
                     "zero" => return Some(Ok("0".into())),
                     "one" => return Some(Ok("1".into())),
                     _ => {}

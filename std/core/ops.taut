@@ -29,20 +29,26 @@ pub pure fn replay[M StateMachine](initial M, events List[M.Event]) Result[M, M.
 // `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) and ALL 3 IEEE-754 float primitives (`Float`,
 // `Float32`, `Float64` — intentionally omitting `Eq` and `Ord` for `NaN` soundness per D-80).
 comptime {
+    let is_ptr32 = target_pointer_width() == 32
+    let isize_min = if is_ptr32 { "-2147483648isize" } else { "-9223372036854775808isize" }
+    let isize_max = if is_ptr32 { "2147483647isize" } else { "9223372036854775807isize" }
+    let usize_max = if is_ptr32 { "4294967295usize" } else { "18446744073709551615usize" }
+    let ptr_smask = if is_ptr32 { "31" } else { "63" }
+    let ptr_to_i = if is_ptr32 { "self.as(Int)" } else { "self.wrapping_as(Int)" }
     // Tuple format: (ty, zero, one, min_val, max_val, shift_mask, to_int_expr, is_signed, neg_one)
     let int_tys = [
-        ("Int",    "0",      "1",      "-9223372036854775808",      "9223372036854775807",       "63", "self",                 true,  "-1"),
-        ("Int8",   "0i8",    "1i8",    "-128i8",                    "127i8",                     "7",  "self.as(Int)",         true,  "-1i8"),
-        ("Int16",  "0i16",   "1i16",   "-32768i16",                 "32767i16",                  "15", "self.as(Int)",         true,  "-1i16"),
-        ("Int32",  "0i32",   "1i32",   "-2147483648i32",            "2147483647i32",             "31", "self.as(Int)",         true,  "-1i32"),
-        ("Int64",  "0i64",   "1i64",   "-9223372036854775808i64",   "9223372036854775807i64",    "63", "self.wrapping_as(Int)", true, "-1i64"),
-        ("ISize",  "0isize", "1isize", "-9223372036854775808isize", "9223372036854775807isize",  "63", "self.wrapping_as(Int)", true, "-1isize"),
-        ("UInt8",  "0u8",    "1u8",    "0u8",                       "255u8",                     "7",  "self.as(Int)",         false, "0u8"),
-        ("UInt16", "0u16",   "1u16",   "0u16",                      "65535u16",                  "15", "self.as(Int)",         false, "0u16"),
-        ("UInt32", "0u32",   "1u32",   "0u32",                      "4294967295u32",             "31", "self.as(Int)",         false, "0u32"),
-        ("UInt64", "0u64",   "1u64",   "0u64",                      "18446744073709551615u64",   "63", "self.wrapping_as(Int)", false, "0u64"),
-        ("USize",  "0usize", "1usize", "0usize",                    "18446744073709551615usize", "63", "self.wrapping_as(Int)", false, "0usize"),
-        ("Byte",   "0u8",    "1u8",    "0u8",                       "255u8",                     "7",  "self.as(Int)",         false, "0u8"),
+        ("Int", "0", "1", "-9223372036854775808", "9223372036854775807", "63", "self", true, "-1"),
+        ("Int8", "0i8", "1i8", "-128i8", "127i8", "7", "self.as(Int)", true, "-1i8"),
+        ("Int16", "0i16", "1i16", "-32768i16", "32767i16", "15", "self.as(Int)", true, "-1i16"),
+        ("Int32", "0i32", "1i32", "-2147483648i32", "2147483647i32", "31", "self.as(Int)", true, "-1i32"),
+        ("Int64", "0i64", "1i64", "-9223372036854775808i64", "9223372036854775807i64", "63", "self.wrapping_as(Int)", true, "-1i64"),
+        ("ISize", "0isize", "1isize", isize_min, isize_max, ptr_smask, ptr_to_i, true, "-1isize"),
+        ("UInt8", "0u8", "1u8", "0u8", "255u8", "7", "self.as(Int)", false, "0u8"),
+        ("UInt16", "0u16", "1u16", "0u16", "65535u16", "15", "self.as(Int)", false, "0u16"),
+        ("UInt32", "0u32", "1u32", "0u32", "4294967295u32", "31", "self.as(Int)", false, "0u32"),
+        ("UInt64", "0u64", "1u64", "0u64", "18446744073709551615u64", "63", "self.wrapping_as(Int)", false, "0u64"),
+        ("USize", "0usize", "1usize", "0usize", usize_max, ptr_smask, ptr_to_i, false, "0usize"),
+        ("Byte", "0u8", "1u8", "0u8", "255u8", "7", "self.as(Int)", false, "0u8"),
     ]
     let float_tys = [
         ("Float",   "0.0",    "1.0",    "-1.0",    "self",            "other"),
@@ -123,6 +129,7 @@ impl Integer for {ty} {{
     pub pure fn is_odd(self) Bool {{ (self & {o}) != {z} }}
 }}
 impl Bitwise for {ty} {{
+    pub pure fn shift_mask() Int {{ {smask} }}
     pub pure fn bit_and(self, other {ty}) {ty} {{ self & other }}
     pub pure fn bit_or(self, other {ty}) {ty} {{ self | other }}
     pub pure fn bit_xor(self, other {ty}) {ty} {{ self ^ other }}

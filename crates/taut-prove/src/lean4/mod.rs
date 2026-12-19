@@ -40,7 +40,9 @@ use crate::smt::ProofAuditReport;
 use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
 use crate::type_domain::{ResolvedTypeDomain, TypeDomainResolver};
 use prelude::{
-    LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE, LEAN4_SLICE_SET_PRELUDE,
+    LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE, LEAN4_D80_PRELUDE,
+    LEAN4_SLICE_SET_PRELUDE, append_d80_tp_class_binders, build_ret_refinement_expr,
+    try_synth_d80_proof,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -52,9 +54,51 @@ use taut_syntax::*;
 
 pub const LEAN4_BRIDGE_FORMAT: &str = "taut-lean4-bridge-v1";
 
-/// Maps refined/unrefined `type Alias = Base where pred` names to their resolved base type
-/// and normalized predicate list (`self` rewritten to `value`).
-pub(super) type RefinedAliasMap = BTreeMap<String, (TypeExpr, Vec<Expr>)>;
+/// Entry for a refined/unrefined `type`/`alias` declaration (preserving generic `type_params`
+/// so parameterized refinement aliases like `NonNegative[T]` and `Finite[Float]` unfold cleanly).
+#[derive(Debug, Clone)]
+pub(super) struct RefinedAliasEntry {
+    pub(super) type_params: Vec<String>,
+    pub(super) base: TypeExpr,
+}
+
+/// Maps refined/unrefined `type Alias = Base where pred` names to their resolved entry.
+pub(super) type RefinedAliasMap = BTreeMap<String, RefinedAliasEntry>;
+
+pub(super) fn instantiate_refined_alias_base(
+    entry: &RefinedAliasEntry,
+    args: &[TypeExpr],
+) -> TypeExpr {
+    if entry.type_params.is_empty() || entry.type_params.len() != args.len() {
+        return entry.base.clone();
+    }
+    let mut subst = BTreeMap::new();
+    for (tp, arg) in entry.type_params.iter().zip(args.iter()) {
+        subst.insert(tp.clone(), arg.clone());
+    }
+    subst_type_expr(&entry.base, &subst)
+}
+
+pub(super) fn expr_is_lean_float(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
+    match &expr.kind {
+        ExprKind::Float(_) => true,
+        ExprKind::Unary { expr: inner, .. } => expr_is_lean_float(inner, ctx),
+        ExprKind::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+            left,
+            right,
+        } => expr_is_lean_float(left, ctx) || expr_is_lean_float(right, ctx),
+        ExprKind::Cast { ty, .. } => matches!(
+            ty,
+            TypeExpr::Named { name, .. }
+                if matches!(name.rsplit('.').next().unwrap_or(name.as_str()), "Float" | "Float32" | "Float64")
+        ),
+        _ => resolve_expr_type_name_with_ctx(expr, ctx).is_some_and(|t| {
+            let short = t.rsplit('.').next().unwrap_or(t.as_str());
+            matches!(short, "Float" | "Float32" | "Float64" | "Finite" | "UnitInterval")
+        }),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lean4ObligationEntry {
@@ -352,49 +396,69 @@ pub(super) fn eval_scalar_const_i64(
 }
 
 fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
-    let mut raw: BTreeMap<String, (&TypeExpr, Option<&Expr>)> = BTreeMap::new();
+    let mut raw: BTreeMap<String, (Vec<String>, TypeExpr)> = BTreeMap::new();
+    if !taut_syntax::prelude::program_has_no_prelude(program) {
+        for item in taut_syntax::prelude::prelude_items() {
+            if let Item::TypeAlias(ta) = item {
+                let entry = (ta.type_params.clone(), ta.base.clone());
+                raw.entry(ta.name.clone()).or_insert_with(|| entry.clone());
+                let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
+                if short != ta.name {
+                    raw.entry(short.to_string()).or_insert(entry);
+                }
+            }
+        }
+    }
     for item in &program.items {
         if let Item::TypeAlias(ta) = item {
-            raw.entry(ta.name.clone())
-                .or_insert((&ta.base, ta.predicate.as_ref()));
+            let entry = (ta.type_params.clone(), ta.base.clone());
+            raw.insert(ta.name.clone(), entry.clone());
             let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
             if short != ta.name {
-                raw.entry(short.to_string())
-                    .or_insert((&ta.base, ta.predicate.as_ref()));
+                raw.insert(short.to_string(), entry);
             }
         }
     }
     let mut resolved = RefinedAliasMap::new();
-    for name in raw.keys() {
-        let mut cur_name = name.as_str();
-        let mut preds: Vec<Expr> = Vec::new();
+    for (name, (orig_tps, orig_base)) in &raw {
+        let mut cur_ty = orig_base.clone();
         let mut visited = BTreeSet::new();
-        let mut final_base: Option<TypeExpr> = None;
-        while visited.insert(cur_name.to_string()) {
-            let Some(&(base, pred)) = raw.get(cur_name) else {
+        visited.insert(name.clone());
+        for _ in 0..16 {
+            let TypeExpr::Named {
+                name: bname,
+                args: bargs,
+                ..
+            } = &cur_ty
+            else {
                 break;
             };
-            if let Some(p) = pred {
-                preds.push(subst_ident_in_expr(p, "self", "value"));
+            let Some((btps, bbase)) = raw.get(bname.as_str()) else {
+                break;
+            };
+            if !visited.insert(bname.clone()) {
+                break;
             }
-            if let TypeExpr::Named {
-                name: bname,
-                args,
-                ..
-            } = base
-                && args.is_empty()
-                && raw.contains_key(bname.as_str())
-            {
-                cur_name = bname.as_str();
-                continue;
+            if !btps.is_empty() && btps.len() != bargs.len() {
+                break;
             }
-            final_base = Some(base.clone());
-            break;
+            let mut subst = BTreeMap::new();
+            for (tp, arg) in btps.iter().zip(bargs.iter()) {
+                subst.insert(tp.clone(), arg.clone());
+            }
+            cur_ty = if subst.is_empty() {
+                bbase.clone()
+            } else {
+                subst_type_expr(bbase, &subst)
+            };
         }
-        if let Some(base) = final_base {
-            preds.reverse();
-            resolved.insert(name.clone(), (base, preds));
-        }
+        resolved.insert(
+            name.clone(),
+            RefinedAliasEntry {
+                type_params: orig_tps.clone(),
+                base: cur_ty,
+            },
+        );
     }
     resolved
 }
@@ -404,12 +468,16 @@ fn render_lean_type_inner(ty: &TypeExpr, refined_aliases: Option<&RefinedAliasMa
         TypeExpr::Named { name, args, .. } => {
             if let Some(aliases) = refined_aliases {
                 let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                if let Some((base, _)) = aliases.get(name).or_else(|| aliases.get(short)) {
-                    // Erase both non-generic aliases and phantom-generic `@distinct` aliases
-                    // (e.g. `@distinct pub type Id[T] = Int32`).
+                if let Some(entry) = aliases.get(name).or_else(|| aliases.get(short)) {
+                    // Unfold generic refinement aliases (`NonNegative[T]`, `Finite[Float]`, etc.),
+                    // non-generic aliases, and phantom-generic `@distinct` aliases (`Id[T] = Int32`).
+                    if !entry.type_params.is_empty() && entry.type_params.len() == args.len() {
+                        let inst = instantiate_refined_alias_base(entry, args);
+                        return render_lean_type_inner(&inst, Some(aliases));
+                    }
                     if args.is_empty()
                         || matches!(
-                            base,
+                            &entry.base,
                             TypeExpr::Named { name: bn, .. }
                                 if matches!(
                                     bn.as_str(),
@@ -421,7 +489,7 @@ fn render_lean_type_inner(ty: &TypeExpr, refined_aliases: Option<&RefinedAliasMa
                                 )
                         )
                     {
-                        return render_lean_type_inner(base, Some(aliases));
+                        return render_lean_type_inner(&entry.base, Some(aliases));
                     }
                 }
             }
@@ -904,6 +972,40 @@ pub(super) fn render_lean_expr_with_ctx(
             UnOp::Neg => format!("(-{})", render_lean_expr_with_ctx(inner, false, ctx)),
             UnOp::Not => {
                 if prop_mode {
+                    if let ExprKind::Call { callee, args } = &inner.kind {
+                        if let ExprKind::Ident(c) = &callee.kind
+                            && args.len() == 1
+                        {
+                            if matches!(c.as_str(), "is_nan" | "float_is_nan") {
+                                return format!(
+                                    "({}.isNaN = false)",
+                                    render_lean_expr_with_ctx(&args[0].value, false, ctx)
+                                );
+                            }
+                            if matches!(c.as_str(), "is_infinite" | "float_is_inf") {
+                                return format!(
+                                    "({}.isInf = false)",
+                                    render_lean_expr_with_ctx(&args[0].value, false, ctx)
+                                );
+                            }
+                        }
+                        if let ExprKind::Field { target, field } = &callee.kind
+                            && args.is_empty()
+                        {
+                            if field == "is_nan" {
+                                return format!(
+                                    "({}.isNaN = false)",
+                                    render_lean_expr_with_ctx(target, false, ctx)
+                                );
+                            }
+                            if field == "is_infinite" {
+                                return format!(
+                                    "({}.isInf = false)",
+                                    render_lean_expr_with_ctx(target, false, ctx)
+                                );
+                            }
+                        }
+                    }
                     format!("(¬ {})", render_lean_expr_with_ctx(inner, true, ctx))
                 } else {
                     format!("(!{})", render_lean_expr_with_ctx(inner, false, ctx))
@@ -961,14 +1063,22 @@ pub(super) fn render_lean_expr_with_ctx(
                 BinOp::Concat => format!("({} ++ {})", l, r),
                 BinOp::Eq => {
                     if prop_mode {
-                        format!("({} = {})", l, r)
+                        if expr_is_lean_float(left, ctx) || expr_is_lean_float(right, ctx) {
+                            format!("(tautFloatEq {} {})", l, r)
+                        } else {
+                            format!("({} = {})", l, r)
+                        }
                     } else {
                         format!("({} == {})", l, r)
                     }
                 }
                 BinOp::Ne => {
                     if prop_mode {
-                        format!("({} ≠ {})", l, r)
+                        if expr_is_lean_float(left, ctx) || expr_is_lean_float(right, ctx) {
+                            format!("(¬ tautFloatEq {} {})", l, r)
+                        } else {
+                            format!("({} ≠ {})", l, r)
+                        }
                     } else {
                         format!("({} != {})", l, r)
                     }
@@ -1143,6 +1253,17 @@ pub(super) fn render_lean_expr_with_ctx(
                         return format!("({} {})", sanitize_lean_ident(ft_fn), arg0);
                     }
                 }
+                if args.is_empty() && matches!(field.as_str(), "is_finite" | "is_nan" | "is_infinite") {
+                    let r = render_lean_expr_with_ctx(target, false, ctx);
+                    return match (field.as_str(), prop_mode) {
+                        ("is_finite", true) => format!("(tautFloatIsFinite {})", r),
+                        ("is_finite", false) => format!("(!{}.isNaN && !{}.isInf)", r, r),
+                        ("is_nan", true) => format!("({}.isNaN = true)", r),
+                        ("is_nan", false) => format!("({}.isNaN)", r),
+                        ("is_infinite", true) => format!("({}.isInf = true)", r),
+                        _ => format!("({}.isInf)", r),
+                    };
+                }
                 let recv = render_lean_expr_with_ctx(target, false, ctx);
                 let rargs: Vec<String> = args
                     .iter()
@@ -1211,6 +1332,24 @@ pub(super) fn render_lean_expr_with_ctx(
                     render_lean_expr_with_ctx(&args[0].value, true, ctx),
                     render_lean_expr_with_ctx(&args[1].value, true, ctx)
                 );
+            }
+            if args.len() == 1
+                && matches!(
+                    cname,
+                    "is_finite" | "float_is_finite" | "is_nan" | "float_is_nan" | "is_infinite" | "float_is_inf"
+                )
+            {
+                let a0 = render_lean_expr_with_ctx(&args[0].value, false, ctx);
+                return match (cname, prop_mode) {
+                    ("is_finite" | "float_is_finite", true) => format!("(tautFloatIsFinite {})", a0),
+                    ("is_finite" | "float_is_finite", false) => {
+                        format!("(!{}.isNaN && !{}.isInf)", a0, a0)
+                    }
+                    ("is_nan" | "float_is_nan", true) => format!("({}.isNaN = true)", a0),
+                    ("is_nan" | "float_is_nan", false) => format!("({}.isNaN)", a0),
+                    (_, true) => format!("({}.isInf = true)", a0),
+                    (_, false) => format!("({}.isInf)", a0),
+                };
             }
             let f = if !cname.is_empty() && overloaded.contains(cname) {
                 sanitize_lean_ident(&disambiguate_fn_key(cname, args.len(), overloaded))

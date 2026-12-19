@@ -129,6 +129,7 @@ impl CheckerCtx {
             .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
             .with_const_int_kinds(Arc::clone(&self.smt.smt_const_int_kinds))
             .with_bitfields(Arc::clone(&self.smt.smt_bitfields))
+            .with_ptr_width_bits(self.defs.ptr_width_bits)
     }
 
     #[inline(never)]
