@@ -924,3 +924,55 @@
   - **`Bounded` / `Integer` Axiom**: Concrete and generic `Bounded` types seed `[min_value, max_value]` (and `T.min_value() <= x && x <= T.max_value()`) in L0 and L1-Z3.
   - **`Eq` vs `PartialEq` Reflexivity Soundness**: L0 and L1-Z3 prove `x == x` for `T: Eq` and for `Float` values proved non-`NaN` (`Finite[Float]` or `!x.is_nan()`), and fail closed (rejecting `ensures x == x` with a `NaN`/non-reflexive counterexample) for unconstrained `Float`/`Float32`/`Float64` and bare `T: PartialEq` parameters.
   - **`Pod` Zero-RC / No-`Drop` Enforcement**: Implementing `Pod` on any type implementing `Drop` or transitively containing managed RC heap storage (`Text`, `Bytes`, `List`, `Map`, `Set`, `Deque`, `Channel`, `Mutex`, `Weak`, closures, `dyn Trait`, or non-`Pod` generics) fails closed at compile time with `E0505`.
+
+### D-81 · Provable Optimality (`L <= OPT <= U <= C_0`), End-to-End Proof Coverage Receipts & `taut-lean` Three-Axis Acceptance
+- **Upper/Lower Bound Convergence (`L <= OPT <= U <= C_0`)**:
+  - Performance and resource optimality claims MUST use a proved lower bound `L`, a proved feasible candidate upper bound `U`, and current implementation cost `C_0` satisfying `L <= OPT <= U <= C_0` (`C_0 - U` = proved achievable savings; `C_0 - L` = theoretical ceiling).
+  - Cost receipts MUST retain the raw theoretical lower bound `L` without clamping `min(L, U)` and MUST reject contradictory receipts (`L > U`) fail-closed.
+  - A certificate MAY declare optimality ONLY when `L == U` under an explicitly stated candidate space, hardware/ABI cost unit, and witness bound to the actual emitted frame layout, calling convention, or machine instruction sequence (e.g., Kova `emit_parallel_reg_moves` / calling-convention witness, Gantry `coro_kit` frame-offset witness, stackless task state-count witness).
+- **End-to-End Proof Coverage Receipts & Specification Sufficiency**:
+  - Every verification and release receipt MUST record the exact proof terminus per obligation (`L0`, `L1-Z3`, `Lean 4`, `taut-lean`, `MIR->KIR TV`, `Machine-Code Leaf Proof`) and MUST fail closed (explicitly reporting `uncovered`/`skipped`) whenever a requested layer emits `0` obligations or skips an obligation (e.g., non-scalar skip in translation validation).
+  - `--audit-specs` includes opt-in degenerate-implementation probes (`@verify.unique_result` plus identity/constant-implementation probes) so under-constrained specifications are surfaced alongside implementation counterexamples.
+- **Cross-Package Proof Reuse & Machine-Code Leaf Grounding**:
+  - Cross-package verification binds callers to stable contract + ABI digests and providers to implementation + artifact verification, enabling caller proof reuse when a provider body changes without altering its contract or ABI (starting with `taut-kit/coro_kit` -> `gantry`).
+  - Leaf backend verification extends from MIR->KIR translation validation to binding source contracts directly to actual emitted AArch64/RV64 object-file instruction words under explicit register/ABI preconditions.
+- **`taut-lean` Three-Axis Acceptance & Public First-Class Positioning**:
+  - `taut-lean` acceptance is measured separately across three axes: (1) automated tactic proof construction, (2) standalone proof-term checking under `--strict` (zero `CertifiedOmega` fallback), and (3) release axiom-policy compliance.
+  - `taut-lean` targets surpassing official Lean 4.36.0 in both speed/RSS and `--strict` completeness while keeping `formal_base` / `lean_kernel` strictly isolated from solver/tactic TCBs, and is published as a first-class ecosystem project on `taut/site/`.
+
+### D-82 · Auto-Formalization Ergonomics Stack (`@verify.law`, Container `View`, Higher-Order Effects, Pure-Taut `Reads/Writes` Frame Inference & MVS-to-RC/CoW Refinement)
+- **Zero New Lexer Keywords (`D-78`) & Pure-Taut Ownership (`D-79`)**:
+  - All formal ergonomics extensions reuse existing syntax (`@verify.law`, `ghost pure fn`, `inout`/`old`, `[effect E]`, `@mem.no_heap`, `@verify.checkfree`) and land new compiler/verifier passes in Pure Taut (`packages/taut-compiler/`).
+- **Slice 1 · Sealed Law-Carrying Traits (`@verify.law`)**:
+  - Trait definitions declare algebraic laws via `@verify.law`; concrete `impl` blocks (including `@derive`) are automatically proved against all inherited laws in dependency order with fail-closed cycle detection and transitive invalidation (`E0504`/`E0505`). Concrete `impl` overrides MUST NOT silently bypass trait laws; generic callers consume proved laws with zero hardcoded primitive whitelists.
+- **Slice 2 · Mathematical Container `View`**:
+  - Real CoW container mutations connect to pure mathematical models via top-level `ghost pure fn` views (starting with `list_view` for `List.push` including `if`/`else` branch-merge phi and official Lean 4.36.0 replay, extending to `List.set`/`pop`/`slice` and `Map` with `Option` missing-key distinction).
+- **Slice 3 · Higher-Order Effect Propagation**:
+  - `@mem.no_heap` and `@verify.checkfree` enforce fail-closed transitive checking across direct calls, callbacks, and local function aliases (3a), extending to full `[effect E]` polymorphic propagation across higher-order combinators (`map`/`filter`/`fold`) in Pure Taut (3b).
+- **Slice 4 · Unified Pure-Taut `Reads/Writes` Field-Level Frame Inference**:
+  - Pure-Taut `packages/taut-compiler/` elevates field-level `Reads` and `Writes` summaries into a single canonical `VerifiedHir` fact shared by five consumers: (1) L0/SMT automatic `v.f == old(v.f)` preservation for unmodified fields, (2) Lean 4 export of stateful `inout` contracts, (3) cross-package contract digests, (4) concurrency write/read disjointness checks, and (5) Kova IPA read/write alias facts.
+- **Slice 5 · MVS-to-RC/CoW Refinement & Branded Resource Identity**:
+  - End-to-end refinement proofs connect Taut's logical MVS value independence to MIR/Kova Perceus RC, uniqueness analysis, CoW cloning, and in-place reuse so no runtime aliasing/RC bug can invalidate value-level proofs; linear resource handles (`SqliteTx`, `Keel` `RingClaimTicket`) strengthen unforgeable instance identity across close/reopen lifecycles.
+
+### D-83 · Ecosystem Strong-Typing Style Governance (`S042`–`S048`), Declarative Multi-Arch C-ABI in Kova & Cross-Language Semantic Boundaries
+- **Ecosystem Style & Strong-Typing Enforcement (`S001`–`S048`)**:
+  - All 10 `taut-lang` repositories enforce incremental `lint_style --changed-since origin/main --strict --deny-warnings` in PR CI plus the 8-item Agent Style Review Checklist (`docs/style-guide.md` §9): typed FFI pointers (`Ptr[T]`/`MutPtr[T]`/`CStr`/`CVoid`) over bare `Int`, `USize`/`ISize` for sizes/indices, zero `0`/`-1` error sentinels, nominal `type` + `@ffi.repr` unit enums, strict OOP/RAII/`@linear` (zero `S020`/`S046`), `c"..."`/`b"..."` `.rodata` literals, `T.type.*`, and `D-80` parameterized refinements.
+- **Single Declarative C-ABI Lowering Layer in Kova**:
+  - Target-specific multi-architecture C-ABI lowering (`aarch64`/`x86_64`/`riscv64`/`wasm32`/Win64/SysV) lives declaratively inside `kova` (`kova#54`). Frontend compilers (`taut`, `gantry`, `carve`, `pivot`) declare ABI signatures and delegate target C-ABI calling/struct-passing details to Kova instead of duplicating per-frontend C-ABI engines.
+- **Cross-Language Semantic Boundaries & Shared Backend Entry**:
+  - **Gantry (Go)**: MUST preserve 100% Go observable semantics (shared backing arrays for slices, pointers, maps, goroutines, channels, `defer`, `panic`/`recover`); MUST NOT silently reinterpret Go slices as Taut MVS independent values. Escape, non-alias, and permission inference operate strictly as semantics-preserving internal optimizations and verification aids.
+  - **MIR / KIR & Stackless Coroutines**: Multi-language frontends enter shared verification and lowering either via MIR + explicit module contracts or via frontend-to-KIR equivalence proofs. Stackless tasks (`taut`) and goroutines (`gantry`) share state-transition and `coro_kit` frame-layout witnesses while preserving language-specific frame headers, GC roots, and cancellation protocols.
+
+### D-84 · Unified 5-Dimension Competitive Benchmarks, Architecture-First Optimization & Tracked Surface Backlog
+- **Unified 5-Dimension Benchmark Standard**:
+  - Every ecosystem project (`taut`, `kova`, `taut-lean`, `gantry`, `carve`, `pivot`, `wasmvm`, `keel`, and `llgo2`) MUST measure and report apples-to-apples comparisons against primary competitors across all five dimensions: (1) Cold compile (wall time + peak RSS), (2) Warm/cached compile (wall time + peak RSS), (3) Incremental 1-line edit compile (wall time + peak RSS), (4) Runtime performance (exact output parity), and (5) Artifact size (stripped binary/object size + runtime RSS).
+- **Architecture-First Optimization Discipline**:
+  - Every optimization in `kova`, `llgo2`, `gantry`, `pivot`, `carve`, `taut-lean`, and `taut` MUST preserve clean architectural layering (zero `opt -> target` leaks, modular pass boundaries, zero narrow benchmark-specific hacks) and remain protected by formal verification / translation validation gates.
+- **Tracked Post-Cutover Language & Representation Backlog (Single Ledger in `docs/roadmap-tracker.md`)**:
+  - User-approved language and runtime upgrades deferred by `D-78`/`D-79` freeze are explicitly tracked to completion in `docs/roadmap-tracker.md` rather than lost in transient threads:
+    1. `Wrapping[T]` modular arithmetic wrapper record in `std/core` (complementing landed `wrapping { ... }`, `wrapping_*`, and `.wrapping_as(T)`).
+    2. Keyword-only `*` parameter separator and strict all-named positional call mode (post-C1 Pure-Taut surface evolution).
+    3. 4-item `dyn Trait` representation upgrade (inline small-object optimization / fat-pointer / devirtualization / zero-RC non-escaping dispatch).
+    4. 5-tier allocation hierarchy completion (stack/inline `[T; N]`, `Span[T]`, `ScratchArena` B+C landed; completing formal escape-driven stack/inline promotion and slab/pool allocators).
+    5. Formalized closure capability tiers (zero-heap non-escaping closures, `inout` capture & single-shot HOF proofs, full `[effect E]` propagation).
+    6. Inline conditional expression ergonomics (`select` / concise expression-level `if` forms without violating `D-78` keyword budget).
