@@ -18,7 +18,7 @@ use super::drop_ir::RecordDropGraph;
 use super::flat_enum::FlatEnumRegistry;
 use super::prep::KovaProgramMeta;
 use super::record_cow::is_cow_rc_ty;
-use super::types::{KirScalar, LayoutTables};
+use super::types::{FnSig, KirScalar, LayoutTables, resolve_method_sig};
 
 /// True if `tn_opt` may have a custom user `impl Drop` destructor (fail-closed if type name is
 /// missing while `meta.drop_types` is non-empty). Moving-match payload slot-zeroing and raw
@@ -31,6 +31,7 @@ pub(crate) fn ty_has_custom_drop(tn_opt: Option<&str>, meta: Option<&KovaProgram
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_moving_enum_slot_unwraps(
     f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
     val_tys: &BTreeMap<MirVal, KirScalar>,
     val_ty_names: &BTreeMap<MirVal, String>,
     escaping_locals: &BTreeSet<String>,
@@ -171,12 +172,25 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
                 MirInst::Call { dst, callee, .. }
                     if is_owned_droppable_enum(*dst)
                         && !matches!(callee.as_str(), "__closure_get" | "__cell_get")
+                        && !sigs.get(callee).is_some_and(|s| s.pod_sret.is_some())
                         && extern_fns.is_none_or(|ef| !ef.contains_key(callee)) =>
                 {
                     def_loc.insert(*dst, (bb.id, Some(ii)));
                     owned_enum_vals.insert(*dst);
                 }
-                MirInst::MethodCall { dst, .. } if is_owned_droppable_enum(*dst) => {
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    ..
+                } if is_owned_droppable_enum(*dst)
+                    && !resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    )
+                    .is_some_and(|s| s.pod_sret.is_some()) =>
+                {
                     def_loc.insert(*dst, (bb.id, Some(ii)));
                     owned_enum_vals.insert(*dst);
                 }

@@ -1280,29 +1280,52 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 }
                                 call_args.push(aco);
                             }
-                            match msig.ret {
-                                KirRet::Void => {
-                                    let _ = writeln!(body_out, "    call.void @{}({})", msig.kir_name, call_args.join(", "));
-                                    let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
-                                    emitted_tys.insert(*dst, KirScalar::I64);
-                                }
-                                KirRet::Scalar(s) => {
-                                    let ro = if msig.is_pure_readonly && s != KirScalar::Ptr {
-                                        ".readonly"
-                                    } else {
-                                        ""
-                                    };
-                                    let _ = writeln!(
-                                        body_out,
-                                        "    {} = call{}.{} @{}({})",
-                                        reg_name(*dst),
-                                        ro,
-                                        s.kir_name(),
-                                        msig.kir_name,
-                                        call_args.join(", ")
-                                    );
-                                    emitted_tys.insert(*dst, s);
-                                    let _ = fresh_enum_return_fns;
+                            if msig.pod_sret.is_some() {
+                                let sret_slot = ctx.pod_sret_call_slots.get(dst).ok_or_else(|| {
+                                    format!(
+                                        "Kova backend: missing pod_sret stack slot for method `{}` (%m{}) in `{}`",
+                                        method, dst.0, ctx.f.name
+                                    )
+                                })?;
+                                call_args.push(sret_slot.clone());
+                                let _ = writeln!(
+                                    body_out,
+                                    "    call.void @{}({})",
+                                    msig.kir_name,
+                                    call_args.join(", ")
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = freeze.ptr<as0> {}",
+                                    reg_name(*dst),
+                                    sret_slot
+                                );
+                                emitted_tys.insert(*dst, KirScalar::Ptr);
+                            } else {
+                                match msig.ret {
+                                    KirRet::Void => {
+                                        let _ = writeln!(body_out, "    call.void @{}({})", msig.kir_name, call_args.join(", "));
+                                        let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                                        emitted_tys.insert(*dst, KirScalar::I64);
+                                    }
+                                    KirRet::Scalar(s) => {
+                                        let ro = if msig.is_pure_readonly && s != KirScalar::Ptr {
+                                            ".readonly"
+                                        } else {
+                                            ""
+                                        };
+                                        let _ = writeln!(
+                                            body_out,
+                                            "    {} = call{}.{} @{}({})",
+                                            reg_name(*dst),
+                                            ro,
+                                            s.kir_name(),
+                                            msig.kir_name,
+                                            call_args.join(", ")
+                                        );
+                                        emitted_tys.insert(*dst, s);
+                                        let _ = fresh_enum_return_fns;
+                                    }
                                 }
                             }
                             for cv in post_call_alias_cow_drops {

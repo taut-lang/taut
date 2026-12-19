@@ -66,6 +66,8 @@ fn hash_fn_sig(h: &mut Sha256, sig: &FnSig) {
         raw_ptr_return_param_mask,
         pure_raw_ptr_return_mask,
         raw_ptr_escape_param_mask,
+        non_escaping_inplace_inout_param_mask,
+        pod_sret,
     } = sig;
     hash_str(h, kir_name);
     hash_usize(h, params.len());
@@ -91,6 +93,53 @@ fn hash_fn_sig(h: &mut Sha256, sig: &FnSig) {
     h.update(raw_ptr_return_param_mask.to_le_bytes());
     h.update(pure_raw_ptr_return_mask.to_le_bytes());
     h.update(raw_ptr_escape_param_mask.to_le_bytes());
+    h.update(non_escaping_inplace_inout_param_mask.to_le_bytes());
+    match pod_sret {
+        None => h.update([0u8]),
+        Some(super::pod_sret::PodSretKind::PodRecord {
+            rec_name,
+            field_scalars,
+        }) => {
+            h.update([1u8]);
+            hash_str(h, rec_name);
+            hash_usize(h, field_scalars.len());
+            for s in field_scalars {
+                h.update([*s as u8]);
+            }
+        }
+        Some(super::pod_sret::PodSretKind::OptionPod {
+            rec_name,
+            field_scalars,
+            some_tag,
+            none_tag,
+        }) => {
+            h.update([2u8]);
+            hash_str(h, rec_name);
+            hash_usize(h, field_scalars.len());
+            for s in field_scalars {
+                h.update([*s as u8]);
+            }
+            h.update(some_tag.to_le_bytes());
+            h.update(none_tag.to_le_bytes());
+        }
+        Some(super::pod_sret::PodSretKind::ResultPodScalarErr {
+            rec_name,
+            field_scalars,
+            ok_tag,
+            err_tag,
+            err_scalar,
+        }) => {
+            h.update([3u8]);
+            hash_str(h, rec_name);
+            hash_usize(h, field_scalars.len());
+            for s in field_scalars {
+                h.update([*s as u8]);
+            }
+            h.update(ok_tag.to_le_bytes());
+            h.update(err_tag.to_le_bytes());
+            h.update([*err_scalar as u8]);
+        }
+    }
 }
 
 /// Exhaustively hashes every semantic field of `MirFunction` (ignoring only diagnostic spans when

@@ -30,6 +30,7 @@ pub mod lower_ops;
 mod lower_par;
 pub mod microkernel;
 pub mod moving_enum;
+pub(crate) mod pod_sret;
 pub use taut_lower::kova_prep as prep;
 pub mod proof_opts;
 pub mod rc_cleanup;

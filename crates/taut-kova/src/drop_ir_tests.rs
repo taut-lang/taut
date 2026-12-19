@@ -319,7 +319,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     let plan_ok = compute_rec_rc_plan(
         &f_chain, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
         &freeable_enum, &empty_set, &reclaim_both, &empty_set, &empty_set, &empty_set,
-        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &empty_set, &drop_graph, &layouts, &empty_strs,
         &empty_strs, &flat_enums, None, true,
     );
     assert!(
@@ -337,7 +337,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     let plan_suppressed = compute_rec_rc_plan(
         &f_chain, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
         &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
-        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &empty_set, &drop_graph, &layouts, &empty_strs,
         &empty_strs, &flat_enums, None, true,
     );
     assert!(
@@ -379,7 +379,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     let plan_inout_suppressed = compute_rec_rc_plan(
         &f_inout, &sigs, &val_tys, &val_ty_names, &local_ty_names, &empty_perceus, &mvs_cow,
         &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
-        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &empty_set, &drop_graph, &layouts, &empty_strs,
         &empty_strs, &flat_enums, None, true,
     );
     assert!(
@@ -435,7 +435,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     let plan_swap = compute_rec_rc_plan(
         &f_swap, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
         &freeable_enum, &empty_set, &reclaim_swap, &empty_set, &empty_set, &empty_set,
-        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &empty_set, &drop_graph, &layouts, &empty_strs,
         &empty_strs, &flat_enums, None, true,
     );
     assert!(
@@ -452,7 +452,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
     let plan_ret3 = compute_rec_rc_plan(
         &f_ret3, &sigs, &val_tys, &val_ty_names, &local_ty_names, &perceus, &mvs_cow,
         &freeable_enum, &empty_set, &reclaim_first_only, &empty_set, &empty_set, &empty_set,
-        &empty_set, &empty_inline, &empty_agg, &empty_set, &drop_graph, &layouts, &empty_strs,
+        &empty_set, &empty_inline, &empty_agg, &empty_set, &empty_set, &drop_graph, &layouts, &empty_strs,
         &empty_strs, &flat_enums, None, true,
     );
     assert!(
@@ -724,6 +724,8 @@ fn def175_closure_rc_mask_and_callee_owns_cow_param_symmetry() {
         raw_ptr_return_param_mask: 0,
         pure_raw_ptr_return_mask: 0,
         raw_ptr_escape_param_mask: 0,
+        non_escaping_inplace_inout_param_mask: 0,
+        pod_sret: None,
     };
     assert!(sig.callee_owns_cow_param(0), "owned Ptr param must be callee-owned");
     assert!(!sig.callee_owns_cow_param(1), "scalar I64 param is never callee-owned COW");

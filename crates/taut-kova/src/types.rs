@@ -405,9 +405,20 @@ pub(crate) struct FnSig {
     /// Per-parameter bitmask: bit `i` is set iff a raw pointer derived from parameter `i` (or
     /// raw-pointer parameter `i` itself) may escape to raw memory / a non-RO callee / heap store.
     pub(crate) raw_ptr_escape_param_mask: u64,
+    /// Per-parameter bitmask: bit `i` is set iff `inout` flat-POD record param `i` is only read
+    /// or mutated in place (`FieldLoad`/`FieldStore`, never escaped or reassigned to a fresh box).
+    pub(crate) non_escaping_inplace_inout_param_mask: u64,
+    /// Zero-heap caller-allocated stack `sret` return convention for internal functions returning
+    /// a small flat POD record (`1..=4` fields), `Option[Pod]`, or `Result[Pod, ScalarErr]`.
+    pub(crate) pod_sret: Option<super::pod_sret::PodSretKind>,
 }
 
 impl FnSig {
+    #[inline]
+    pub(crate) fn param_is_non_escaping_inplace_inout(&self, idx: usize) -> bool {
+        idx < 64 && ((self.non_escaping_inplace_inout_param_mask >> idx) & 1) != 0
+    }
+
     #[inline]
     pub(crate) fn param_is_non_escaping_ro(&self, idx: usize) -> bool {
         idx < 64 && ((self.non_escaping_ro_param_mask >> idx) & 1) != 0

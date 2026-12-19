@@ -113,7 +113,7 @@ pub(crate) fn flat_pod_list_words_if_enabled(
     flat_pod_list_words(Some(tn), meta)
 }
 
-fn flat_rec_key_of_list_ty(tn: &str, enabled: &BTreeSet<String>) -> Option<String> {
+pub(crate) fn flat_rec_key_of_list_ty(tn: &str, enabled: &BTreeSet<String>) -> Option<String> {
     let elem = extract_generic_arg(tn, "List", 0)?;
     if enabled.contains(&elem) {
         return Some(elem);
@@ -841,6 +841,7 @@ pub(crate) fn collect_mutated_locals(
 ///
 /// Guarantees a stack slot is NEVER returned, stored into a heap aggregate/boxed container,
 /// passed to an external/user call, or aliased into a second local variable across iterations.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_escaped_vals(
     f: &MirFunction,
     sigs: &BTreeMap<String, FnSig>,
@@ -849,11 +850,20 @@ pub(crate) fn compute_escaped_vals(
     flat_pod_enabled: &BTreeSet<String>,
     escaping_locals: &BTreeSet<String>,
     inout_param_map: &BTreeMap<String, usize>,
+    fn_is_pod_sret: bool,
+    stack_promoted_ptr_of_pod_locals: &BTreeSet<String>,
 ) -> (BTreeSet<MirVal>, BTreeSet<MirVal>) {
     let mut escaped_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut call_passed_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut call_passed_locals: BTreeSet<String> = BTreeSet::new();
-    let mut escaped_locals: BTreeSet<String> = escaping_locals.clone();
+    let mut escaped_locals: BTreeSet<String> = BTreeSet::new();
+    for ln in escaping_locals {
+        if stack_promoted_ptr_of_pod_locals.contains(ln) {
+            call_passed_locals.insert(ln.clone());
+        } else {
+            escaped_locals.insert(ln.clone());
+        }
+    }
     for lname in inout_param_map.keys() {
         escaped_locals.insert(lname.clone());
     }
@@ -892,10 +902,9 @@ pub(crate) fn compute_escaped_vals(
                         escaped_vals.insert(*fv);
                     }
                 }
-                MirInst::AllocEnum { fields, .. } => {
-                    for fv in fields {
-                        escaped_vals.insert(*fv);
-                    }
+                MirInst::AllocEnum { .. } => {
+                    // Propagate `AllocEnum` payload escape precisely in the fixpoint below
+                    // (only when the enum itself or an `EnumFieldLoad` of it escapes!).
                 }
                 MirInst::AllocList { dst, elems } => {
                     if !is_flat_list_val(dst) {
@@ -921,14 +930,29 @@ pub(crate) fn compute_escaped_vals(
                         }
                     }
                 }
-                MirInst::Call { callee, args, .. } => {
-                    if callee == "push" && args.len() == 2 && is_flat_list_val(&args[0]) {
+                MirInst::Call {
+                    dst, callee, args, ..
+                } => {
+                    if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                        && args.len() == 1
+                        && val_local_origin
+                            .get(&args[0])
+                            .is_some_and(|ln| stack_promoted_ptr_of_pod_locals.contains(ln))
+                    {
+                        call_passed_vals.insert(args[0]);
+                    } else if callee == "push" && args.len() == 2 && is_flat_list_val(&args[0]) {
                         escaped_vals.insert(args[0]);
                     } else {
+                        let csig = sigs.get(callee);
+                        let wb = f.call_inout_writebacks.get(dst);
                         for (ai, a) in args.iter().enumerate() {
-                            if sigs
-                                .get(callee)
-                                .is_some_and(|csig| csig.param_is_non_escaping_ro(ai))
+                            let is_inplace_inout = wb.is_some_and(|pairs| {
+                                pairs.iter().any(|(idx, _)| *idx == ai)
+                            }) && csig.is_some_and(|s| {
+                                s.param_is_non_escaping_inplace_inout(ai)
+                            });
+                            if csig.is_some_and(|s| s.param_is_non_escaping_ro(ai))
+                                || is_inplace_inout
                             {
                                 call_passed_vals.insert(*a);
                             } else {
@@ -938,9 +962,11 @@ pub(crate) fn compute_escaped_vals(
                     }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
+                    inout_slot,
                     ..
                 } => {
                     let msig = resolve_method_sig(
@@ -948,14 +974,25 @@ pub(crate) fn compute_escaped_vals(
                         val_ty_names.get(receiver).map(String::as_str),
                         method,
                     );
-                    if msig.is_some_and(|m| m.param_is_non_escaping_ro(0)) {
+                    let recv_inplace_inout = inout_slot.is_some()
+                        && msig.is_some_and(|m| m.param_is_non_escaping_inplace_inout(0));
+                    if msig.is_some_and(|m| m.param_is_non_escaping_ro(0)) || recv_inplace_inout {
                         call_passed_vals.insert(*receiver);
                     } else {
                         escaped_vals.insert(*receiver);
                     }
+                    let wb = f.call_inout_writebacks.get(dst);
                     if !(method == "push" && args.len() == 1 && is_flat_list_val(receiver)) {
                         for (ai, a) in args.iter().enumerate() {
-                            if msig.is_some_and(|m| m.param_is_non_escaping_ro(1 + ai)) {
+                            let pidx = 1 + ai;
+                            let is_inplace_inout = wb.is_some_and(|pairs| {
+                                pairs.iter().any(|(idx, _)| *idx == pidx)
+                            }) && msig.is_some_and(|m| {
+                                m.param_is_non_escaping_inplace_inout(pidx)
+                            });
+                            if msig.is_some_and(|m| m.param_is_non_escaping_ro(pidx))
+                                || is_inplace_inout
+                            {
                                 call_passed_vals.insert(*a);
                             } else {
                                 escaped_vals.insert(*a);
@@ -978,7 +1015,11 @@ pub(crate) fn compute_escaped_vals(
         }
         match &bb.term {
             MirTerminator::Return(Some(rv)) => {
-                escaped_vals.insert(*rv);
+                // Inside a `PodSret` callee, `Return` copies words into `%sret_out` without
+                // returning a pointer to any local stack slot!
+                if !fn_is_pod_sret {
+                    escaped_vals.insert(*rv);
+                }
             }
             MirTerminator::Jump { args, .. } => {
                 for a in args {
@@ -998,6 +1039,8 @@ pub(crate) fn compute_escaped_vals(
         }
     }
 
+    let mut enum_payload_escaped_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut enum_payload_escaped_locals: BTreeSet<String> = BTreeSet::new();
     let mut changed = true;
     while changed {
         changed = false;
@@ -1011,12 +1054,22 @@ pub(crate) fn compute_escaped_vals(
                         if call_passed_vals.contains(dst) && call_passed_locals.insert(name.clone()) {
                             changed = true;
                         }
+                        if enum_payload_escaped_vals.contains(dst)
+                            && enum_payload_escaped_locals.insert(name.clone())
+                        {
+                            changed = true;
+                        }
                     }
                     MirInst::StoreLocal { name, val } => {
                         if escaped_locals.contains(name) && escaped_vals.insert(*val) {
                             changed = true;
                         }
                         if call_passed_locals.contains(name) && call_passed_vals.insert(*val) {
+                            changed = true;
+                        }
+                        if enum_payload_escaped_locals.contains(name)
+                            && enum_payload_escaped_vals.insert(*val)
+                        {
                             changed = true;
                         }
                     }
@@ -1026,6 +1079,28 @@ pub(crate) fn compute_escaped_vals(
                         }
                         if call_passed_vals.contains(dst) && call_passed_vals.insert(*target) {
                             changed = true;
+                        }
+                    }
+                    MirInst::EnumFieldLoad { dst, target, .. } => {
+                        if escaped_vals.contains(dst)
+                            && enum_payload_escaped_vals.insert(*target)
+                        {
+                            changed = true;
+                        }
+                    }
+                    MirInst::AllocEnum { dst, fields, .. } => {
+                        if escaped_vals.contains(dst) || enum_payload_escaped_vals.contains(dst) {
+                            for fv in fields {
+                                if escaped_vals.insert(*fv) {
+                                    changed = true;
+                                }
+                            }
+                        } else if call_passed_vals.contains(dst) {
+                            for fv in fields {
+                                if call_passed_vals.insert(*fv) {
+                                    changed = true;
+                                }
+                            }
                         }
                     }
                     _ => {}

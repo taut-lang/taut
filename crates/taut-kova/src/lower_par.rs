@@ -451,6 +451,7 @@ fn analyze_single_fn(
     );
     let moving_enum_slot_unwraps = super::moving_enum::compute_moving_enum_slot_unwraps(
         f,
+        sigs,
         &val_tys,
         &val_ty_names,
         &escaping_locals,
@@ -593,19 +594,29 @@ fn analyze_single_fn(
         exit_free_lists.clear();
     }
     let closure_cell_caps = super::closure_rc::compute_closure_or_cell_captured_vals(f);
-    let (escaped_vals, call_passed_vals) = if uses_taut_rt {
-        compute_escaped_vals(
+    let fn_loop_blocks = super::pod_sret::compute_loop_blocks_for_fn(f, &reachable);
+    let stack_promoted_ptr_of_pod_locals =
+        super::pod_sret::compute_stack_promoted_ptr_of_pod_locals(
             f,
-            sigs,
-            &val_ty_names,
             &local_ty_names,
-            flat_pod_enabled,
             &escaping_locals,
             &inout_param_map,
-        )
-    } else {
-        (BTreeSet::new(), BTreeSet::new())
-    };
+            &fn_loop_blocks,
+            layouts,
+            unboxed_scalar_records,
+            opts.meta.as_ref(),
+        );
+    let (escaped_vals, call_passed_vals) = compute_escaped_vals(
+        f,
+        sigs,
+        &val_ty_names,
+        &local_ty_names,
+        flat_pod_enabled,
+        &escaping_locals,
+        &inout_param_map,
+        sig.pod_sret.is_some(),
+        &stack_promoted_ptr_of_pod_locals,
+    );
     let borrowed_esc: BTreeSet<MirVal> = escaped_vals.union(&call_passed_vals).copied().collect();
     let (borrowed_flat_loads, borrowed_flat_field_targets) = compute_borrowed_flat_loads(
         f,
@@ -638,7 +649,7 @@ fn analyze_single_fn(
     } else {
         BTreeSet::new()
     };
-    let stack_only_flat_vals: BTreeSet<MirVal> = if uses_taut_rt {
+    let mut stack_only_flat_vals: BTreeSet<MirVal> = if uses_taut_rt {
         f.blocks
             .iter()
             .flat_map(|bb| bb.insts.iter())
@@ -676,6 +687,15 @@ fn analyze_single_fn(
     } else {
         BTreeSet::new()
     };
+    if uses_taut_rt {
+        super::pod_sret::extend_stack_only_flat_vals_with_pod_sret(
+            f,
+            sigs,
+            &val_tys,
+            &val_ty_names,
+            &mut stack_only_flat_vals,
+        );
+    }
     super::record_cow::promote_conflicting_cow_field_loads(
         f,
         layouts,
@@ -1036,26 +1056,40 @@ fn analyze_single_fn(
     for &bb in &emitted_blocks {
         for inst in &bb.insts {
             if !uses_taut_rt {
+                // Soundness guard: NEVER place an escaping aggregate in a function-local stack slot
+                // (prevents use-after-return), and omit `.noescape` whenever its address is passed
+                // to a callee or taken via `Ptr.of`/`MutPtr.of`!
                 let slot_bytes = match inst {
-                    MirInst::AllocTuple { dst, elems } => Some((*dst, elems.len().max(1) * 8)),
+                    MirInst::AllocTuple { dst, elems } if !escaped_vals.contains(dst) => {
+                        Some((*dst, elems.len().max(1) * 8))
+                    }
                     MirInst::AllocRecord {
                         dst,
                         record,
                         fields,
                         ..
-                    } => {
+                    } if !escaped_vals.contains(dst)
+                        && !is_unboxed_scalar_rec(record, unboxed_scalar_records) =>
+                    {
                         let words = layouts.record_word_count_ro(record, fields);
                         Some((*dst, words * 8))
                     }
-                    MirInst::AllocEnum { dst, fields, .. } => Some((*dst, (fields.len() + 1) * 8)),
+                    MirInst::AllocEnum { dst, fields, .. } if !escaped_vals.contains(dst) => {
+                        Some((*dst, (fields.len() + 1) * 8))
+                    }
                     _ => None,
                 };
                 if let Some((dst, nbytes)) = slot_bytes {
                     let sname = reg_name(dst);
+                    let attr = if call_passed_vals.contains(&dst) {
+                        ""
+                    } else {
+                        ".noescape"
+                    };
                     let _ = writeln!(
                         agg_slot_ir,
-                        "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                        sname, nbytes
+                        "    {} = stack_slot{}.ptr<as0> {}, align 8",
+                        sname, attr, nbytes
                     );
                     agg_slots.insert(dst, sname);
                 }
@@ -1169,6 +1203,35 @@ fn analyze_single_fn(
         &escaping_locals,
         &stack_array_locals,
     );
+    // `PodSret` call stack out-buffers (and their unwrapped payloads / locals) are written by
+    // callees (possibly across loop iterations), so never mark loads from them `.invariant`!
+    non_invariant_ptr_vals.extend(stack_only_flat_vals.iter().copied());
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Call { dst, callee, .. }
+                    if sigs.get(callee).is_some_and(|s| s.pod_sret.is_some()) =>
+                {
+                    non_invariant_ptr_vals.insert(*dst);
+                }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    ..
+                } if resolve_method_sig(
+                    sigs,
+                    val_ty_names.get(receiver).map(String::as_str),
+                    method,
+                )
+                .is_some_and(|s| s.pod_sret.is_some()) =>
+                {
+                    non_invariant_ptr_vals.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+    }
     if !mvs_cow.moving_enum_slot_unwraps.is_empty() {
         for bb in &f.blocks {
             for inst in &bb.insts {
@@ -1236,6 +1299,7 @@ fn analyze_single_fn(
         &inline_pod_plan.inline_alloc_fields,
         &agg_slots,
         &stack_arr_init_set,
+        &stack_only_flat_vals,
         record_drop_graph,
         layouts,
         unboxed_scalar_records,

@@ -1074,7 +1074,8 @@ pub(crate) fn compute_fresh_enum_return_fns(
     let mut fresh_fns: BTreeSet<String> = funcs
         .iter()
         .filter(|f| {
-            sigs.get(&f.name).is_some_and(|s| s.ret == KirRet::Scalar(KirScalar::Ptr))
+            sigs.get(&f.name)
+                .is_some_and(|s| s.ret == KirRet::Scalar(KirScalar::Ptr) && s.pod_sret.is_none())
                 && !dead_return_fns.contains(&f.name)
         })
         .map(|f| f.name.clone())
