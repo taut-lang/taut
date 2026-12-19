@@ -12,6 +12,14 @@ import std.mem
 // Nominal Handles & Bounded Refinements (`D-54`, `D-64`)
 // =========================================================================
 
+/// Opaque POSIX `pthread_t` thread handle (64-bit register ABI on Darwin & Linux).
+@derive(Eq)
+pub type PthreadHandle = Ptr[CVoid]
+
+/// Opaque Win32 `HANDLE` (`void*`) pointer.
+@derive(Eq)
+pub type WinHandle = MutPtr[CVoid]
+
 @derive(Eq, Ord, Hash)
 pub type PagePtr = Int
 
@@ -138,29 +146,29 @@ pub fn vm_zero_words(base Int, words Int)
 // =========================================================================
 
 @target(os = "macos")
-extern "C" fn mmap(addr MutPtr[UInt8], length USize, prot Int32, flags Int32, fd Int32, offset Int) Int
+extern "C" fn mmap(addr MutPtr[CVoid], length USize, prot CInt, flags CInt, fd CInt, offset Int64) MutPtr[CVoid]
 
 @target(os = "macos")
-extern "C" fn munmap(addr MutPtr[UInt8], length USize) Int32
+extern "C" fn munmap(addr MutPtr[CVoid], length USize) CInt
 
 @target(os = "macos")
-extern "C" fn posix_memalign(memptr MutPtr[Int], alignment USize, size USize) Int32
+extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "macos")
-extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "macos")
-extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start Ptr[CVoid], arg MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "macos")
 pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
     // PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 (4098)
-    let raw = unsafe { mmap(0.as(MutPtr[UInt8]), n.as(USize), 3i32, 4098i32, -1i32, 0) }
+    let raw = unsafe { mmap(0.as(MutPtr[CVoid]), n.as(USize), 3i32, 4098i32, -1i32, 0i64).as(Int) }
     if raw == -1 || raw == 0 { return NULL_PAGE }
     PagePtr.from(raw)
 }
@@ -170,7 +178,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     let n = size.raw()
     if addr != 0 && n > 0 {
-        unsafe { discard munmap(addr.as(MutPtr[UInt8]), n.as(USize)) }
+        unsafe { discard munmap(addr.as(MutPtr[CVoid]), n.as(USize)) }
     }
 }
 
@@ -179,33 +187,34 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
-    var out Int = 0
+    var out MutPtr[CVoid] = 0.as(MutPtr[CVoid])
     let rounded = vm_align8(bytes)
     let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
-    if rc != 0i32 || out == 0 { return 0 }
-    vm_zero_words(out, rounded / 8)
-    out
+    let addr = out.as(Int)
+    if rc != 0i32 || addr == 0 { return 0 }
+    vm_zero_words(addr, rounded / 8)
+    addr
 }
 
 @target(os = "macos")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[UInt8])) }
+        unsafe { free(ptr.as(MutPtr[CVoid])) }
     }
 }
 
 @target(os = "macos")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
-    var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
+    var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
     if rc != 0i32 { return NULL_WORKER }
-    WorkerThread.from(tid)
+    WorkerThread.from(tid.raw().as(Int))
 }
 
 @target(os = "macos")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
-        unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) }
+        unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
     }
 }
 
@@ -217,16 +226,16 @@ pub fn os_worker_join(h WorkerThread) {
 extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
 
 @target(os = "linux")
-extern "C" fn posix_memalign(memptr MutPtr[Int], alignment USize, size USize) Int32
+extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "linux")
-extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "linux")
-extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start Ptr[CVoid], arg MutPtr[CVoid]) CInt
 
 @target(os = "linux")
-extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "linux", arch = "x86_64")
 @mem.no_heap
@@ -268,33 +277,34 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
     requires 1 <= bytes && bytes <= 67108864
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
-    var out Int = 0
+    var out MutPtr[CVoid] = 0.as(MutPtr[CVoid])
     let rounded = vm_align8(bytes)
     let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
-    if rc != 0i32 || out == 0 { return 0 }
-    vm_zero_words(out, rounded / 8)
-    out
+    let addr = out.as(Int)
+    if rc != 0i32 || addr == 0 { return 0 }
+    vm_zero_words(addr, rounded / 8)
+    addr
 }
 
 @target(os = "linux")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[UInt8])) }
+        unsafe { free(ptr.as(MutPtr[CVoid])) }
     }
 }
 
 @target(os = "linux")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
-    var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
+    var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
     if rc != 0i32 { return NULL_WORKER }
-    WorkerThread.from(tid)
+    WorkerThread.from(tid.raw().as(Int))
 }
 
 @target(os = "linux")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
-        unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) }
+        unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
     }
 }
 
@@ -303,32 +313,39 @@ pub fn os_worker_join(h WorkerThread) {
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn VirtualAlloc(addr MutPtr[UInt8], size USize, alloc_type UInt32, protect UInt32) Int
+extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size USize, alloc_type UInt32, protect UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
-extern "C" fn VirtualFree(addr MutPtr[UInt8], size USize, free_type UInt32) Int32
+extern "C" fn VirtualFree(addr MutPtr[CVoid], size USize, free_type UInt32) CInt
 
 @target(os = "windows")
-extern "C" fn _aligned_malloc(size USize, alignment USize) Int
+extern "C" fn _aligned_malloc(size USize, alignment USize) MutPtr[CVoid]
 
 @target(os = "windows")
-extern "C" fn _aligned_free(ptr MutPtr[UInt8])
+extern "C" fn _aligned_free(ptr MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn CreateThread(sa Ptr[UInt8], stack USize, entry Int, arg Int, flags UInt32, tid MutPtr[UInt8]) Int
+extern "C" fn CreateThread(
+    sa Ptr[CVoid],
+    stack USize,
+    entry Ptr[CVoid],
+    arg MutPtr[CVoid],
+    flags UInt32,
+    tid MutPtr[UInt32]
+) WinHandle
 
 @target(os = "windows")
-extern "C" fn WaitForSingleObject(handle Int, ms UInt32) UInt32
+extern "C" fn WaitForSingleObject(handle WinHandle, ms UInt32) UInt32
 
 @target(os = "windows")
-extern "C" fn CloseHandle(handle Int) Int32
+extern "C" fn CloseHandle(handle WinHandle) CInt
 
 @target(os = "windows")
 pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
     // MEM_COMMIT|MEM_RESERVE=0x3000 (12288), PAGE_READWRITE=4
-    let raw = unsafe { VirtualAlloc(0.as(MutPtr[UInt8]), n.as(USize), 12288u32, 4u32) }
+    let raw = unsafe { VirtualAlloc(0.as(MutPtr[CVoid]), n.as(USize), 12288u32, 4u32).as(Int) }
     if raw == 0 { return NULL_PAGE }
     PagePtr.from(raw)
 }
@@ -338,7 +355,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     if addr != 0 {
         // MEM_RELEASE=0x8000 (32768)
-        unsafe { discard VirtualFree(addr.as(MutPtr[UInt8]), 0.as(USize), 32768u32) }
+        unsafe { discard VirtualFree(addr.as(MutPtr[CVoid]), 0usize, 32768u32) }
     }
 }
 
@@ -348,7 +365,7 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
     let rounded = vm_align8(bytes)
-    let out = unsafe { _aligned_malloc(rounded.as(USize), align.as(USize)) }
+    let out = unsafe { _aligned_malloc(rounded.as(USize), align.as(USize)).as(Int) }
     if out == 0 { return 0 }
     vm_zero_words(out, rounded / 8)
     out
@@ -357,21 +374,23 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 @target(os = "windows")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { _aligned_free(ptr.as(MutPtr[UInt8])) }
+        unsafe { _aligned_free(ptr.as(MutPtr[CVoid])) }
     }
 }
 
 @target(os = "windows")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
-    WorkerThread.from(unsafe { CreateThread(0.as(Ptr[UInt8]), 0.as(USize), entry, arg, 0u32, 0.as(MutPtr[UInt8])) })
+    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
+    WorkerThread.from(h.raw().as(Int))
 }
 
 @target(os = "windows")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
+        let wh = WinHandle.from(h.raw().as(MutPtr[CVoid]))
         unsafe {
-            discard WaitForSingleObject(h.raw(), 4294967295u32)
-            discard CloseHandle(h.raw())
+            discard WaitForSingleObject(wh, 4294967295u32)
+            discard CloseHandle(wh)
         }
     }
 }

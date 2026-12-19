@@ -24,20 +24,20 @@ pub fn rt_sched_exit_blocking_ret() Int {
 @ffi.export("taut_sched_spawn")
 pub fn rt_sched_spawn(closure_ptr Int) Int {
     if closure_ptr == 0 { return 0 }
-    rt_sched_spawn_owned(unsafe { taut_rc_inc(closure_ptr) })
+    rt_sched_spawn_owned(unsafe { taut_rc_inc(SyncObjPtr.from(closure_ptr)) }.raw())
 }
 
 @ffi.export("taut_sched_spawn_async")
 pub fn rt_sched_spawn_async(frame_ptr Int) Int {
     if frame_ptr == 0 { return 0 }
-    rt_sched_spawn_async_owned(unsafe { taut_rc_inc(frame_ptr) })
+    rt_sched_spawn_async_owned(unsafe { taut_rc_inc(SyncObjPtr.from(frame_ptr)) }.raw())
 }
 
 @ffi.export("taut_sched_block_on_pending_async")
 pub fn rt_sched_block_on_pending_async(frame Int) Int {
     let h = rt_sched_spawn_async_owned(frame)
     if h == 0 {
-        unsafe { taut_rc_dec(frame) }
+        unsafe { taut_rc_dec(SyncObjPtr.from(frame)) }
         return 0
     }
     rt_sched_join(h)
@@ -52,14 +52,15 @@ pub fn rt_sched_yield() Int {
 @ffi.export("__pure_taut_async_block_on")
 pub fn rt_async_block_on(frame Int) Int {
     if frame == 0 { return 0 }
+    let fr = SyncObjPtr.from(frame)
     var spin = 0
     while spin < 8 {
-        if unsafe { taut_async_poll_frame(frame) } != 0 {
-            let res = unsafe { taut_async_take_result(frame) }
-            unsafe { taut_rc_dec(frame) }
+        if unsafe { taut_async_poll_frame(fr) } != 0 {
+            let res = unsafe { taut_async_take_result(fr) }
+            unsafe { taut_rc_dec(fr) }
             return res
         }
-        if unsafe { taut_async_wait_hint(frame) } != 0 {
+        if unsafe { taut_async_wait_hint(fr) } != 0 {
             return rt_sched_block_on_pending_async(frame)
         }
         spin += 1

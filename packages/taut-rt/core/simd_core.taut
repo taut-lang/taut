@@ -15,7 +15,7 @@ const TAG_LIST_FLAT_4_SIMD Int = 19
 fn rt_simd_alloc(byte_size Int) Int {
     let w = (byte_size + 7) / 8
     let words = if w < 1 { 1 } else { w }
-    unsafe { taut_rc_alloc_raw_abi(TAG_SIMD, byte_size, words) }
+    unsafe { taut_rc_alloc_raw_abi(TAG_SIMD, byte_size.as(ISize), words).raw() }
 }
 
 @inline
@@ -311,8 +311,8 @@ pub fn rt_simd_f32x4_load(xs Int, off Int) Int {
             if tag == TAG_LIST_FLAT_4_SIMD {
                 unsafe {
                     discard memcpy(
-                        (out + OFF_FIELDS).as(MutPtr[UInt8]),
-                        (xs + OFF_FIELDS + off * 4).as(Ptr[UInt8]),
+                        (out + OFF_FIELDS).as(MutPtr[CVoid]),
+                        (xs + OFF_FIELDS + off * 4).as(Ptr[CVoid]),
                         (avail * 4).as(USize),
                     )
                 }
@@ -453,7 +453,7 @@ pub fn rt_simd_f64x4_dot(a Int, b Int) Int {
 pub fn rt_simd_f64x4_load(xs Int, off Int) Int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
-    unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[UInt8]), 0i32, 32u64.as(USize)) }
+    unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[CVoid]), 0i32, 32usize) }
     if xs != 0 && off >= 0 {
         let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[Int])) }
         if off < len {
@@ -461,8 +461,8 @@ pub fn rt_simd_f64x4_load(xs Int, off Int) Int {
             let avail = if rem > 4 { 4 } else { rem }
             unsafe {
                 discard memcpy(
-                    (out + OFF_FIELDS).as(MutPtr[UInt8]),
-                    (xs + OFF_FIELDS + off * 8).as(Ptr[UInt8]),
+                    (out + OFF_FIELDS).as(MutPtr[CVoid]),
+                    (xs + OFF_FIELDS + off * 8).as(Ptr[CVoid]),
                     (avail * 8).as(USize),
                 )
             }
@@ -604,7 +604,7 @@ pub fn rt_simd_i64x4_reduce_sum(v Int) Int {
 pub fn rt_simd_u8x16_splat(v Int) Int {
     let obj = rt_simd_alloc(16)
     if obj != 0 {
-        unsafe { discard memset((obj + OFF_FIELDS).as(MutPtr[UInt8]), (v & 255).as(Int32), 16u64.as(USize)) }
+        unsafe { discard memset((obj + OFF_FIELDS).as(MutPtr[CVoid]), (v & 255).as(Int32), 16usize) }
     }
     obj
 }
@@ -733,8 +733,8 @@ pub fn rt_simd_u8x16_load_bytes(buf Int, off Int) Int {
             let avail = if rem > 16 { 16 } else { rem }
             unsafe {
                 discard memcpy(
-                    (out + OFF_FIELDS).as(MutPtr[UInt8]),
-                    (buf + OFF_FIELDS + off).as(Ptr[UInt8]),
+                    (out + OFF_FIELDS).as(MutPtr[CVoid]),
+                    (buf + OFF_FIELDS + off).as(Ptr[CVoid]),
                     avail.as(USize),
                 )
             }
@@ -840,8 +840,8 @@ pub fn rt_simd_f32x8_from_halves(lo Int, hi Int) Int {
     let out = rt_simd_alloc(32)
     if out != 0 {
         unsafe {
-            discard memcpy((out + OFF_FIELDS).as(MutPtr[UInt8]), (lo + OFF_FIELDS).as(Ptr[UInt8]), 16u64.as(USize))
-            discard memcpy((out + OFF_FIELDS + 16).as(MutPtr[UInt8]), (hi + OFF_FIELDS).as(Ptr[UInt8]), 16u64.as(USize))
+            discard memcpy((out + OFF_FIELDS).as(MutPtr[CVoid]), (lo + OFF_FIELDS).as(Ptr[CVoid]), 16usize)
+            discard memcpy((out + OFF_FIELDS + 16).as(MutPtr[CVoid]), (hi + OFF_FIELDS).as(Ptr[CVoid]), 16usize)
         }
     }
     out
@@ -852,7 +852,7 @@ pub fn rt_simd_f32x8_from_halves(lo Int, hi Int) Int {
 pub fn rt_simd_f32x8_load(xs Int, off Int) Int {
     let out = rt_simd_alloc(32)
     if out == 0 { return 0 }
-    unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[UInt8]), 0i32, 32u64.as(USize)) }
+    unsafe { discard memset((out + OFF_FIELDS).as(MutPtr[CVoid]), 0i32, 32usize) }
     if xs != 0 && off >= 0 {
         let len = unsafe { ptr_read((xs + OFF_LEN).as(Ptr[Int])) }
         if off < len {
@@ -862,8 +862,8 @@ pub fn rt_simd_f32x8_load(xs Int, off Int) Int {
             if tag == TAG_LIST_FLAT_4_SIMD {
                 unsafe {
                     discard memcpy(
-                        (out + OFF_FIELDS).as(MutPtr[UInt8]),
-                        (xs + OFF_FIELDS + off * 4).as(Ptr[UInt8]),
+                        (out + OFF_FIELDS).as(MutPtr[CVoid]),
+                        (xs + OFF_FIELDS + off * 4).as(Ptr[CVoid]),
                         (avail * 4).as(USize),
                     )
                 }

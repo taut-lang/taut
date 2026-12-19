@@ -7,9 +7,9 @@
 import std.ffi
 import std.mem
 
-extern "C" fn malloc(n USize) MutPtr[UInt8]
-extern "C" fn realloc(p MutPtr[UInt8], n USize) MutPtr[UInt8]
-extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn realloc(p MutPtr[CVoid], n USize) MutPtr[CVoid]
+extern "C" fn free(p MutPtr[CVoid])
 
 // TautBuf layout (280 bytes):
 //   +0:  data (MutPtr[UInt8] as RawAddr)
@@ -37,11 +37,11 @@ fn rt_buf_grow(b BufHandle, need Int) {
         if old_data == inline_addr {
             let heap = malloc(nc.as(USize))
             if old_len > 0 {
-                discard memcpy(heap, inline_addr.as_ptr_u8(), old_len.as(USize))
+                discard memcpy(heap, inline_addr.as_cvoid(), old_len.as(USize))
             }
             b.write_data(RawAddr.from(heap.as(Int)))
         } else {
-            let grown = realloc(old_data.as_mut_u8(), nc.as(USize))
+            let grown = realloc(old_data.as_mut_cvoid(), nc.as(USize))
             b.write_data(RawAddr.from(grown.as(Int)))
         }
         b.write_cap(nc)
@@ -76,12 +76,12 @@ pub fn rt_buf_finish(h_raw Int) Int {
         let blen = h.read_len()
         let res = rt_text_new(data.raw(), blen)
         if data != h.inline_addr() && !data.is_null() {
-            free(data.as_mut_u8())
+            free(data.as_mut_cvoid())
         }
         if g_buf_cache == 0 {
             g_buf_cache = h.raw()
         } else {
-            free(h.raw().as(MutPtr[UInt8]))
+            free(h.raw().as(MutPtr[CVoid]))
         }
         res
     }
@@ -103,7 +103,7 @@ pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().as_ptr(), n.as(USize))
+            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().as_cvoid(), n.as(USize))
             h.write_len(need)
             return need
         }
@@ -130,7 +130,7 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().byte_addr(st).as_ptr_u8(), n.as(USize))
+            discard memcpy(data.offset(cur_len).as_mut_cvoid(), s.payload().byte_addr(st).as_cvoid(), n.as(USize))
             h.write_len(need)
             return need
         }
@@ -176,7 +176,7 @@ fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
         }
         let data = h.read_data()
         let src = RawAddr.from(scratch.as(Int)).offset(start)
-        discard memcpy(data.offset(cur_len).as_mut_u8(), src.as_ptr_u8(), n.as!(USize))
+        discard memcpy(data.offset(cur_len).as_mut_cvoid(), src.as_cvoid(), n.as!(USize))
         h.write_len(need)
         need
     }

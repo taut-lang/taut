@@ -10,7 +10,7 @@
 import std.ffi
 import std.mem
 
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
 extern "C" fn taut_weak_lock_abi()
 extern "C" fn taut_weak_unlock_abi()
 
@@ -46,7 +46,7 @@ fn rt_weak_ensure_table_locked() RawAddr {
     if !cur.is_null() {
         return cur
     }
-    let tbl = RawAddr.from(unsafe { calloc(WEAK_BUCKETS.as(USize), 8.as(USize)).as(Int) })
+    let tbl = RawAddr.from(unsafe { calloc(WEAK_BUCKETS.as(USize), 8usize).as(Int) })
     unsafe { g_weak_table_ptr = tbl.raw() }
     tbl
 }
@@ -74,7 +74,7 @@ pub fn rt_weak_invalidate_target(target_raw Int) {
                 cur.set_target(NULL_OBJ)
                 unsafe { discard atomic_fetch_sub_raw(static_addr(g_weak_active), 1, 3) }
                 if cur.count() <= 0 {
-                    unsafe { free(cur.raw().as(MutPtr[UInt8])) }
+                    unsafe { free(cur.raw().as(MutPtr[CVoid])) }
                 }
                 break
             }
@@ -115,7 +115,7 @@ pub fn rt_weak_release_cb(cb_raw Int) {
                 cur = nxt
             }
         }
-        unsafe { free(cb.raw().as(MutPtr[UInt8])) }
+        unsafe { free(cb.raw().as(MutPtr[CVoid])) }
     }
     unsafe { taut_weak_unlock_abi() }
 }
@@ -184,7 +184,7 @@ pub fn rt_weak_upgrade(weak_raw Int) Int {
         let tgt = cb.target()
         if !tgt.is_null() {
             target = tgt
-            unsafe { discard taut_rc_inc(target.raw()) }
+            unsafe { discard taut_rc_inc(target) }
         }
     }
     unsafe { taut_weak_unlock_abi() }

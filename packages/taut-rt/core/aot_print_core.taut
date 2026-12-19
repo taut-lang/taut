@@ -9,12 +9,12 @@
 import std.ffi
 import std.mem
 
-extern "C" fn puts(s Ptr[UInt8]) Int32
-extern "C" fn putchar(ch Int32) Int32
-extern "C" fn fflush(fp MutPtr[UInt8]) Int32
-extern "C" fn memchr(s Ptr[UInt8], ch Int32, n USize) Ptr[UInt8]
+extern "C" fn puts(s CStr) CInt
+extern "C" fn putchar(ch CInt) CInt
+extern "C" fn fflush(fp FileStreamPtr) CInt
+extern "C" fn memchr(s Ptr[CVoid], ch CInt, n USize) Ptr[CVoid]
 extern "C" fn taut_rt_stderr_abi(buf Ptr[UInt8], n Int, mode Int)
-extern "C" fn taut_rt_trace_buf_abi() Int
+extern "C" fn taut_rt_trace_buf_abi() RawAddr
 
 @mem.no_heap
 fn rt_err_strtab() Ptr[UInt8] {
@@ -48,7 +48,7 @@ fn rt_err_write_cstr_or_unk(p Int) {
 
 @mem.no_heap
 fn rt_err_write_top_trace_file() {
-    let tls = unsafe { taut_rt_trace_buf_abi() }
+    let tls = unsafe { taut_rt_trace_buf_abi() }.raw()
     var fp = 0
     if tls != 0 {
         let d = rt_rd_i64(tls)
@@ -61,7 +61,7 @@ fn rt_err_write_top_trace_file() {
 
 @mem.no_heap
 fn rt_err_dump_backtrace(buf MutPtr[UInt8]) {
-    let tls = unsafe { taut_rt_trace_buf_abi() }
+    let tls = unsafe { taut_rt_trace_buf_abi() }.raw()
     if tls == 0 { return }
     let d = rt_rd_i64(tls)
     let n = if d < 256 { d } else { 256 }
@@ -95,8 +95,8 @@ fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
     let start = rt_fmt_int_back(out, v)
     unsafe {
         ptr_write(ptr_add(out, 24), 0u8)
-        discard puts(ptr_add(out.as(Ptr[UInt8]), start))
-        discard fflush(0.as(MutPtr[UInt8]))
+        discard puts(ptr_add(out.as(Ptr[UInt8]), start).as(CStr))
+        discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
     }
     v
 }
@@ -138,8 +138,8 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
             ptr_write(ptr_add(out, 3), 101u8) // 'e'
             if newline {
                 ptr_write(ptr_add(out, 4), 0u8)
-                discard puts(out.as(Ptr[UInt8]))
-                discard fflush(0.as(MutPtr[UInt8]))
+                discard puts(out.as(CStr))
+                discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
             } else {
                 ptr_write(ptr_add(out, 4), 32u8)
                 var i = 0
@@ -156,8 +156,8 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
             ptr_write(ptr_add(out, 4), 101u8) // 'e'
             if newline {
                 ptr_write(ptr_add(out, 5), 0u8)
-                discard puts(out.as(Ptr[UInt8]))
-                discard fflush(0.as(MutPtr[UInt8]))
+                discard puts(out.as(CStr))
+                discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
             } else {
                 ptr_write(ptr_add(out, 5), 32u8)
                 var i = 0
@@ -189,8 +189,8 @@ fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int {
     unsafe {
         if newline {
             ptr_write(ptr_add(out, n), 0u8)
-            discard puts(out.as(Ptr[UInt8]))
-            discard fflush(0.as(MutPtr[UInt8]))
+            discard puts(out.as(CStr))
+            discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
         } else {
             ptr_write(ptr_add(out, n), 32u8) // ' '
             var i = 0
@@ -230,9 +230,9 @@ pub fn rt_print_text(s Int) Int {
             if n > 0 {
                 let p = (s + OFF_FIELDS).as(Ptr[UInt8])
                 // Fast path: guaranteed NUL-terminated Text with no embedded NUL uses single `puts`.
-                if (memchr(p, 0i32, n.as(USize)).as(Int)) == 0 {
-                    discard puts(p)
-                    discard fflush(0.as(MutPtr[UInt8]))
+                if (memchr(p.as(Ptr[CVoid]), 0i32, n.as(USize)).as(Int)) == 0 {
+                    discard puts(p.as(CStr))
+                    discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
                     return 0
                 }
                 var i = 0
@@ -243,7 +243,7 @@ pub fn rt_print_text(s Int) Int {
             }
         }
         discard putchar(10i32)
-        discard fflush(0.as(MutPtr[UInt8]))
+        discard fflush(FileStreamPtr.from(0.as(MutPtr[CVoid])))
     }
     0
 }

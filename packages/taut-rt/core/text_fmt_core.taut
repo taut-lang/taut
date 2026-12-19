@@ -7,8 +7,8 @@ import std.ffi
 import std.mem
 
 extern "C" fn taut_float_fmt_large_abi(bits Int, prec Int) Int
-extern "C" fn strtod(s Ptr[UInt8], endptr MutPtr[Int]) Float
-extern "C" fn strtof(s Ptr[UInt8], endptr MutPtr[Int]) Float32
+extern "C" fn strtod(s CStr, endptr MutPtr[CStr]) Float
+extern "C" fn strtof(s CStr, endptr MutPtr[CStr]) Float32
 
 const F64_EXP_MASK Int = 0x7FF0_0000_0000_0000
 const F64_FRAC_MASK Int = 0x000F_FFFF_FFFF_FFFF
@@ -306,11 +306,11 @@ pub fn rt_parse_float(s Int) Int {
     let n = unsafe { ptr_read((s + OFF_LEN).as(Ptr[Int])) }
     if n <= 0 { return F64_QNAN_BITS }
     // Every `TAG_TEXT` object allocates >= `len + 1` bytes with a guaranteed trailing `\0` at `fields[len]`.
-    let base = (s + OFF_FIELDS).as(Ptr[UInt8])
+    let base = (s + OFF_FIELDS).as(CStr)
     unsafe {
-        var end_addr Int = 0
-        let v = strtod(base, mut_ptr_of(end_addr))
-        var ep = end_addr
+        var end_ptr CStr = 0.as(CStr)
+        let v = strtod(base, mut_ptr_of(end_ptr))
+        var ep = end_ptr.as(Int)
         while ep != 0 && rt_is_ascii_ws(ptr_read(ep.as(Ptr[UInt8]))) {
             ep += 1
         }
@@ -325,11 +325,11 @@ pub fn rt_parse_f32(s Int) Int {
     if s == 0 { return F32_QNAN_BITS }
     let n = unsafe { ptr_read((s + OFF_LEN).as(Ptr[Int])) }
     if n <= 0 { return F32_QNAN_BITS }
-    let base = (s + OFF_FIELDS).as(Ptr[UInt8])
+    let base = (s + OFF_FIELDS).as(CStr)
     unsafe {
-        var end_addr Int = 0
-        let v = strtof(base, mut_ptr_of(end_addr))
-        var ep = end_addr
+        var end_ptr CStr = 0.as(CStr)
+        let v = strtof(base, mut_ptr_of(end_ptr))
+        var ep = end_ptr.as(Int)
         while ep != 0 && rt_is_ascii_ws(ptr_read(ep.as(Ptr[UInt8]))) {
             ep += 1
         }

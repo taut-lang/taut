@@ -15,25 +15,26 @@ import std.mem
 pub fn rt_drop_mutex_handle(raw Int) {
     let mu = OsMutexPtr.from(raw)
     if !mu.is_null() {
-        unsafe { taut_os_mu_free(mu.raw()) }
+        unsafe { taut_os_mu_free(mu) }
     }
 }
 
 @mem.no_heap
 @ffi.export("taut_mutex_new")
 pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
-    let mu = OsMutexPtr.from(unsafe { taut_os_mu_alloc() })
-    let obj = SyncObjPtr.from(unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2, 2) })
+    let mu = unsafe { taut_os_mu_alloc() }
+    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2isize, 2) }
     if obj.is_null() {
-        if !mu.is_null() { unsafe { taut_os_mu_free(mu.raw()) } }
+        if !mu.is_null() { unsafe { taut_os_mu_free(mu) } }
         return 0
     }
     if elem_is_rc != 0 {
         obj.write_mask(2)
         if init_val != 0 {
+            let init_obj = SyncObjPtr.from(init_val)
             unsafe {
-                taut_rc_make_shared(init_val)
-                discard taut_rc_inc(init_val)
+                taut_rc_make_shared(init_obj)
+                discard taut_rc_inc(init_obj)
             }
         }
     }
@@ -48,10 +49,10 @@ pub fn rt_mutex_lock(m Int) Int {
     let obj = SyncObjPtr.from(m)
     if !obj.is_null() {
         let mu = obj.read_os_mu()
-        if unsafe { taut_os_mu_trylock(mu.raw()) } == 0 {
+        if unsafe { taut_os_mu_trylock(mu) } == 0 {
             unsafe {
                 rt_sched_enter_blocking()
-                taut_os_mu_lock(mu.raw())
+                taut_os_mu_lock(mu)
                 rt_sched_exit_blocking()
             }
         }
@@ -65,7 +66,7 @@ pub fn rt_mutex_unlock(m Int) Int {
     let obj = SyncObjPtr.from(m)
     if !obj.is_null() {
         let mu = obj.read_os_mu()
-        unsafe { taut_os_mu_unlock(mu.raw()) }
+        unsafe { taut_os_mu_unlock(mu) }
     }
     0
 }
@@ -78,7 +79,7 @@ pub fn rt_mutex_get(m Int) Int {
     let v = obj.read_slot(1)
     let mask = obj.read_mask()
     if (mask & 2) != 0 && v != 0 {
-        unsafe { discard taut_rc_inc(v) }
+        unsafe { discard taut_rc_inc(SyncObjPtr.from(v)) }
     }
     v
 }
@@ -91,14 +92,15 @@ pub fn rt_mutex_set(m Int, val Int) Int {
     let is_rc = (obj.read_mask() & 2) != 0
     let old = obj.read_slot(1)
     if is_rc && val != 0 {
+        let val_obj = SyncObjPtr.from(val)
         unsafe {
-            taut_rc_make_shared(val)
-            discard taut_rc_inc(val)
+            taut_rc_make_shared(val_obj)
+            discard taut_rc_inc(val_obj)
         }
     }
     obj.write_slot(1, val)
     if is_rc && old != 0 {
-        unsafe { taut_rc_dec(old) }
+        unsafe { taut_rc_dec(SyncObjPtr.from(old)) }
     }
     0
 }
@@ -148,8 +150,8 @@ fn rt_chan_notify_waiters_locked(ch Int) {
     // Lock order invariant: ALWAYS ch->mu BEFORE waiter->mu!
     var w = s_rd(ch + CH_OFF_WAITERS)
     while w != 0 {
-        let wmu = s_rd(w + CW_OFF_MU)
-        let wcv = s_rd(w + CW_OFF_CV)
+        let wmu = OsMutexPtr.from(s_rd(w + CW_OFF_MU))
+        let wcv = OsCondvarPtr.from(s_rd(w + CW_OFF_CV))
         let sig_p = s_rd(w + CW_OFF_SIG)
         unsafe { taut_os_mu_lock(wmu) }
         s_wr(sig_p, 1)
@@ -163,7 +165,7 @@ fn rt_chan_notify_waiters_locked(ch Int) {
 
 @mem.no_heap
 fn rt_chan_add_waiter(ch Int, w Int) {
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     s_wr(w + CW_OFF_NEXT, s_rd(ch + CH_OFF_WAITERS))
     s_wr(ch + CH_OFF_WAITERS, w)
@@ -172,7 +174,7 @@ fn rt_chan_add_waiter(ch Int, w Int) {
 
 @mem.no_heap
 fn rt_chan_remove_waiter(ch Int, w Int) {
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     var prev_slot = ch + CH_OFF_WAITERS
     var cur = s_rd(prev_slot)
@@ -196,28 +198,28 @@ pub fn rt_drop_channel_handle(raw Int, is_rc Int32) {
         let nxt = s_rd(n + CN_OFF_NEXT)
         if is_rc != 0i32 {
             let v = s_rd(n + CN_OFF_VAL)
-            if v != 0 { unsafe { taut_rc_dec(v) } }
+            if v != 0 { unsafe { taut_rc_dec(SyncObjPtr.from(v)) } }
         }
-        unsafe { free(n.as(MutPtr[UInt8])) }
+        unsafe { free(n.as(MutPtr[CVoid])) }
         n = nxt
     }
     unsafe {
-        taut_os_cv_free(s_rd(raw + CH_OFF_CV_NE))
-        taut_os_cv_free(s_rd(raw + CH_OFF_CV_NF))
-        taut_os_mu_free(s_rd(raw + CH_OFF_MU))
-        free(raw.as(MutPtr[UInt8]))
+        taut_os_cv_free(OsCondvarPtr.from(s_rd(raw + CH_OFF_CV_NE)))
+        taut_os_cv_free(OsCondvarPtr.from(s_rd(raw + CH_OFF_CV_NF)))
+        taut_os_mu_free(OsMutexPtr.from(s_rd(raw + CH_OFF_MU)))
+        free(raw.as(MutPtr[CVoid]))
     }
 }
 
 @mem.no_heap
 fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
-    let ch = unsafe { calloc(1.as(USize), CH_SIZE.as(USize)).as(Int) }
+    let ch = unsafe { calloc(1usize, CH_SIZE.as(USize)).as(Int) }
     if ch == 0 { return 0 }
-    s_wr(ch + CH_OFF_MU, unsafe { taut_os_mu_alloc() })
-    s_wr(ch + CH_OFF_CV_NE, unsafe { taut_os_cv_alloc() })
-    s_wr(ch + CH_OFF_CV_NF, unsafe { taut_os_cv_alloc() })
+    s_wr(ch + CH_OFF_MU, unsafe { taut_os_mu_alloc() }.raw())
+    s_wr(ch + CH_OFF_CV_NE, unsafe { taut_os_cv_alloc() }.raw())
+    s_wr(ch + CH_OFF_CV_NF, unsafe { taut_os_cv_alloc() }.raw())
     s_wr(ch + CH_OFF_CAP, cap)
-    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_CHANNEL, 2, 2) }
+    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_CHANNEL, 2isize, 2) }.raw()
     s_wr(obj + SYNC_OFF_FIELDS, ch)
     s_wr(obj + SYNC_OFF_FIELDS + 8, if elem_is_rc != 0 { 1 } else { 0 })
     obj
@@ -238,12 +240,12 @@ pub fn rt_chan_bounded(cap Int, elem_is_rc Int) Int {
 @mem.no_heap
 fn rt_chan_make_option(has_val Bool, val Int, is_rc Bool) Int {
     if has_val {
-        let opt = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_SOME, 1, 1) }
+        let opt = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_SOME, 1isize, 1) }.raw()
         if is_rc { s_wr(opt + SYNC_OFF_MASK, 1) }
         s_wr(opt + SYNC_OFF_FIELDS, val)
         return opt
     }
-    unsafe { taut_rc_alloc(SYNC_TAG_NONE, 0) }
+    unsafe { taut_rc_alloc(SYNC_TAG_NONE, 0isize) }.raw()
 }
 
 @mem.no_heap
@@ -252,11 +254,11 @@ pub fn rt_chan_send(ch_ptr Int, val Int) Int {
     if ch_ptr == 0 { return 0 }
     let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
     let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     let cap = s_rd(ch + CH_OFF_CAP)
     if cap > 0 && s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
-        let cv_nf = s_rd(ch + CH_OFF_CV_NF)
+        let cv_nf = OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NF))
         unsafe { rt_sched_enter_blocking() }
         while s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
             unsafe { taut_os_cv_wait(cv_nf, mu) }
@@ -268,9 +270,10 @@ pub fn rt_chan_send(ch_ptr Int, val Int) Int {
         return 0
     }
     if is_rc && val != 0 {
+        let val_obj = SyncObjPtr.from(val)
         unsafe {
-            taut_rc_make_shared(val)
-            discard taut_rc_inc(val)
+            taut_rc_make_shared(val_obj)
+            discard taut_rc_inc(val_obj)
         }
     }
     let node = unsafe { malloc(CN_SIZE.as(USize)).as(Int) }
@@ -284,7 +287,7 @@ pub fn rt_chan_send(ch_ptr Int, val Int) Int {
     }
     s_wr(ch + CH_OFF_TAIL, node)
     s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) + 1)
-    unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NE)) }
+    unsafe { taut_os_cv_signal(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NE))) }
     rt_chan_notify_waiters_locked(ch)
     unsafe { taut_os_mu_unlock(mu) }
     1
@@ -296,7 +299,7 @@ pub fn rt_chan_try_send(ch_ptr Int, val Int) Int {
     if ch_ptr == 0 { return 0 }
     let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
     let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     let cap = s_rd(ch + CH_OFF_CAP)
     if s_rd(ch + CH_OFF_CLOSED) != 0 || (cap > 0 && s_rd(ch + CH_OFF_LEN) >= cap) {
@@ -304,9 +307,10 @@ pub fn rt_chan_try_send(ch_ptr Int, val Int) Int {
         return 0
     }
     if is_rc && val != 0 {
+        let val_obj = SyncObjPtr.from(val)
         unsafe {
-            taut_rc_make_shared(val)
-            discard taut_rc_inc(val)
+            taut_rc_make_shared(val_obj)
+            discard taut_rc_inc(val_obj)
         }
     }
     let node = unsafe { malloc(CN_SIZE.as(USize)).as(Int) }
@@ -320,7 +324,7 @@ pub fn rt_chan_try_send(ch_ptr Int, val Int) Int {
     }
     s_wr(ch + CH_OFF_TAIL, node)
     s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) + 1)
-    unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NE)) }
+    unsafe { taut_os_cv_signal(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NE))) }
     rt_chan_notify_waiters_locked(ch)
     unsafe { taut_os_mu_unlock(mu) }
     1
@@ -332,10 +336,10 @@ pub fn rt_chan_recv(ch_ptr Int) Int {
     if ch_ptr == 0 { return rt_chan_make_option(false, 0, false) }
     let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
     let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     if s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
-        let cv_ne = s_rd(ch + CH_OFF_CV_NE)
+        let cv_ne = OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NE))
         unsafe { rt_sched_enter_blocking() }
         while s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
             unsafe { taut_os_cv_wait(cv_ne, mu) }
@@ -349,9 +353,9 @@ pub fn rt_chan_recv(ch_ptr Int) Int {
         if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
         s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
         let v = s_rd(head + CN_OFF_VAL)
-        unsafe { free(head.as(MutPtr[UInt8])) }
+        unsafe { free(head.as(MutPtr[CVoid])) }
         if s_rd(ch + CH_OFF_CAP) > 0 {
-            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+            unsafe { taut_os_cv_signal(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NF))) }
         }
         unsafe { taut_os_mu_unlock(mu) }
         return rt_chan_make_option(true, v, is_rc)
@@ -366,7 +370,7 @@ pub fn rt_chan_try_recv(ch_ptr Int) Int {
     if ch_ptr == 0 { return rt_chan_make_option(false, 0, false) }
     let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
     let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     let head = s_rd(ch + CH_OFF_HEAD)
     if head != 0 {
@@ -375,9 +379,9 @@ pub fn rt_chan_try_recv(ch_ptr Int) Int {
         if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
         s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
         let v = s_rd(head + CN_OFF_VAL)
-        unsafe { free(head.as(MutPtr[UInt8])) }
+        unsafe { free(head.as(MutPtr[CVoid])) }
         if s_rd(ch + CH_OFF_CAP) > 0 {
-            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+            unsafe { taut_os_cv_signal(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NF))) }
         }
         unsafe { taut_os_mu_unlock(mu) }
         return rt_chan_make_option(true, v, is_rc)
@@ -391,12 +395,12 @@ pub fn rt_chan_try_recv(ch_ptr Int) Int {
 pub fn rt_chan_close(ch_ptr Int) Int {
     if ch_ptr == 0 { return 0 }
     let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     s_wr(ch + CH_OFF_CLOSED, 1)
     unsafe {
-        taut_os_cv_broadcast(s_rd(ch + CH_OFF_CV_NE))
-        taut_os_cv_broadcast(s_rd(ch + CH_OFF_CV_NF))
+        taut_os_cv_broadcast(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NE)))
+        taut_os_cv_broadcast(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NF)))
     }
     rt_chan_notify_waiters_locked(ch)
     unsafe { taut_os_mu_unlock(mu) }
@@ -406,7 +410,7 @@ pub fn rt_chan_close(ch_ptr Int) Int {
 // Non-blocking pop helper returning: 1=got item (*out_val), 0=empty open, -1=closed & empty
 @mem.no_heap
 fn rt_chan_pop_status(ch Int, out_val MutPtr[Int]) Int {
-    let mu = s_rd(ch + CH_OFF_MU)
+    let mu = OsMutexPtr.from(s_rd(ch + CH_OFF_MU))
     unsafe { taut_os_mu_lock(mu) }
     let head = s_rd(ch + CH_OFF_HEAD)
     if head != 0 {
@@ -417,10 +421,10 @@ fn rt_chan_pop_status(ch Int, out_val MutPtr[Int]) Int {
         let v = s_rd(head + CN_OFF_VAL)
         unsafe {
             ptr_write(out_val, v)
-            free(head.as(MutPtr[UInt8]))
+            free(head.as(MutPtr[CVoid]))
         }
         if s_rd(ch + CH_OFF_CAP) > 0 {
-            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+            unsafe { taut_os_cv_signal(OsCondvarPtr.from(s_rd(ch + CH_OFF_CV_NF))) }
         }
         unsafe { taut_os_mu_unlock(mu) }
         return 1
@@ -459,14 +463,14 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = unsafe { calloc(1.as(USize), 8.as(USize)).as(Int) }
-    let wa = unsafe { calloc(1.as(USize), CW_SIZE.as(USize)).as(Int) }
-    let wb = unsafe { calloc(1.as(USize), CW_SIZE.as(USize)).as(Int) }
-    s_wr(wa + CW_OFF_MU, sel_mu)
-    s_wr(wa + CW_OFF_CV, sel_cv)
+    let sig_box = unsafe { calloc(1usize, 8usize).as(Int) }
+    let wa = unsafe { calloc(1usize, CW_SIZE.as(USize)).as(Int) }
+    let wb = unsafe { calloc(1usize, CW_SIZE.as(USize)).as(Int) }
+    s_wr(wa + CW_OFF_MU, sel_mu.raw())
+    s_wr(wa + CW_OFF_CV, sel_cv.raw())
     s_wr(wa + CW_OFF_SIG, sig_box)
-    s_wr(wb + CW_OFF_MU, sel_mu)
-    s_wr(wb + CW_OFF_CV, sel_cv)
+    s_wr(wb + CW_OFF_MU, sel_mu.raw())
+    s_wr(wb + CW_OFF_CV, sel_cv.raw())
     s_wr(wb + CW_OFF_SIG, sig_box)
 
     rt_chan_add_waiter(ca, wa)
@@ -515,9 +519,9 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
     rt_chan_remove_waiter(ca, wa)
     if cb != ca { rt_chan_remove_waiter(cb, wb) }
     unsafe {
-        free(wa.as(MutPtr[UInt8]))
-        free(wb.as(MutPtr[UInt8]))
-        free(sig_box.as(MutPtr[UInt8]))
+        free(wa.as(MutPtr[CVoid]))
+        free(wb.as(MutPtr[CVoid]))
+        free(sig_box.as(MutPtr[CVoid]))
         taut_os_cv_free(sel_cv)
         taut_os_mu_free(sel_mu)
     }
@@ -555,9 +559,9 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = unsafe { calloc(1.as(USize), 8.as(USize)).as(Int) }
+    let sig_box = unsafe { calloc(1usize, 8usize).as(Int) }
     let waiters = unsafe { calloc(n.as(USize), CW_SIZE.as(USize)).as(Int) }
-    let inners = unsafe { calloc(n.as(USize), 8.as(USize)).as(Int) }
+    let inners = unsafe { calloc(n.as(USize), 8usize).as(Int) }
     var n_unique = 0
     var i = 0
     while i < n {
@@ -576,8 +580,8 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
             if !dup {
                 s_wr(inners + n_unique * 8, ch)
                 let wn = waiters + n_unique * CW_SIZE
-                s_wr(wn + CW_OFF_MU, sel_mu)
-                s_wr(wn + CW_OFF_CV, sel_cv)
+                s_wr(wn + CW_OFF_MU, sel_mu.raw())
+                s_wr(wn + CW_OFF_CV, sel_cv.raw())
                 s_wr(wn + CW_OFF_SIG, sig_box)
                 rt_chan_add_waiter(ch, wn)
                 n_unique += 1
@@ -640,9 +644,9 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
         j += 1
     }
     unsafe {
-        free(waiters.as(MutPtr[UInt8]))
-        free(inners.as(MutPtr[UInt8]))
-        free(sig_box.as(MutPtr[UInt8]))
+        free(waiters.as(MutPtr[CVoid]))
+        free(inners.as(MutPtr[CVoid]))
+        free(sig_box.as(MutPtr[CVoid]))
         taut_os_cv_free(sel_cv)
         taut_os_mu_free(sel_mu)
     }

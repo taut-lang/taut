@@ -8,55 +8,55 @@ import std.mem
 @static_global var g_win_qpc_freq Int = 0
 
 @target(os = "windows")
-extern "C" fn QueryPerformanceCounter(lp MutPtr[Int]) Int32
+extern "C" fn QueryPerformanceCounter(lp MutPtr[Int]) CInt
 
 @target(os = "windows")
-extern "C" fn QueryPerformanceFrequency(lp MutPtr[Int]) Int32
+extern "C" fn QueryPerformanceFrequency(lp MutPtr[Int]) CInt
 
 @target(os = "windows")
-extern "C" fn _write(fd Int32, buf Ptr[UInt8], n UInt32) Int32
+extern "C" fn _write(fd CInt, buf Ptr[CVoid], n CUInt) CInt
 
 @target(os = "windows")
-extern "C" fn _putenv_s(name Ptr[UInt8], val Ptr[UInt8]) Int32
+extern "C" fn _putenv_s(name CStr, val CStr) CInt
 
 @target(os = "windows")
-extern "C" fn _getcwd(buf MutPtr[UInt8], sz Int32) MutPtr[UInt8]
+extern "C" fn _getcwd(buf MutPtr[UInt8], sz CInt) MutPtr[UInt8]
 
 @target(os = "windows")
-extern "C" fn _access(path Ptr[UInt8], mode Int32) Int32
+extern "C" fn _access(path CStr, mode CInt) CInt
 
 @target(os = "windows")
-extern "C" fn _unlink(path Ptr[UInt8]) Int32
+extern "C" fn _unlink(path CStr) CInt
 
 @target(os = "windows")
-extern "C" fn _mkdir(path Ptr[UInt8]) Int32
+extern "C" fn _mkdir(path CStr) CInt
 
 @target(os = "windows")
-extern "C" fn _fseeki64(fp MutPtr[UInt8], off Int, whence Int32) Int32
+extern "C" fn _fseeki64(fp FileStreamPtr, off ISize, whence CInt) CInt
 
 @target(os = "windows")
-extern "C" fn _ftelli64(fp MutPtr[UInt8]) Int
+extern "C" fn _ftelli64(fp FileStreamPtr) ISize
 
 @target(os = "windows")
-extern "C" fn _errno() Ptr[Int32]
+extern "C" fn _errno() Ptr[CInt]
 
 @target(os = "windows")
 extern "C" fn _time64(t MutPtr[Int]) Int
 
 @target(os = "windows")
-extern "C" fn _close(fd Int32) Int32
+extern "C" fn _close(fd CInt) CInt
 
 @target(os = "windows")
-extern "C" fn _read(fd Int32, buf MutPtr[UInt8], n UInt32) Int32
+extern "C" fn _read(fd CInt, buf MutPtr[CVoid], n CUInt) CInt
 
 @target(os = "windows")
-extern "C" fn _lseeki64(fd Int32, off Int, whence Int32) Int
+extern "C" fn _lseeki64(fd CInt, off ISize, whence CInt) ISize
 
 @target(os = "windows")
-extern "C" fn _chsize_s(fd Int32, size Int) Int32
+extern "C" fn _chsize_s(fd CInt, size ISize) CInt
 
 @target(os = "windows")
-extern "C" fn _rmdir(path Ptr[UInt8]) Int32
+extern "C" fn _rmdir(path CStr) CInt
 
 @target(os = "windows")
 @mem.no_heap
@@ -88,12 +88,12 @@ pub fn pal_has_reuseport_lb() Int { 0 }
 pub fn pal_write_fd(fd Int32, buf Ptr[UInt8], n Int) Int {
     if n <= 0 { return 0 }
     let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
-    unsafe { _write(fd, buf, chunk.as(UInt32)).as(Int) }
+    unsafe { _write(fd, buf.as(Ptr[CVoid]), chunk.as(UInt32)).as(Int) }
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_set_env(name Ptr[UInt8], val Ptr[UInt8]) Int {
+pub fn pal_set_env(name CStr, val CStr) Int {
     unsafe {
         if _putenv_s(name, val) == 0i32 { 1 } else { 0 }
     }
@@ -108,7 +108,7 @@ pub fn pal_getcwd(buf MutPtr[UInt8], sz Int) MutPtr[UInt8] {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_path_exists(path Ptr[UInt8]) Int {
+pub fn pal_path_exists(path CStr) Int {
     unsafe {
         if _access(path, 0i32) == 0i32 { 1 } else { 0 }
     }
@@ -116,7 +116,7 @@ pub fn pal_path_exists(path Ptr[UInt8]) Int {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_unlink(path Ptr[UInt8]) Int {
+pub fn pal_unlink(path CStr) Int {
     unsafe {
         if _unlink(path) == 0i32 { 1 } else { 0 }
     }
@@ -124,7 +124,7 @@ pub fn pal_unlink(path Ptr[UInt8]) Int {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_mkdir(path Ptr[UInt8]) Int {
+pub fn pal_mkdir(path CStr) Int {
     unsafe {
         if _mkdir(path) == 0i32 { 1 } else { 0 }
     }
@@ -132,10 +132,10 @@ pub fn pal_mkdir(path Ptr[UInt8]) Int {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_fseek_tell(fp MutPtr[UInt8], offset Int, whence Int32) Int {
+pub fn pal_fseek_tell(fp FileStreamPtr, offset Int, whence CInt) Int {
     unsafe {
-        if _fseeki64(fp, offset, whence) == 0i32 {
-            _ftelli64(fp)
+        if _fseeki64(fp, offset.as!(ISize), whence) == 0i32 {
+            _ftelli64(fp).as(Int)
         } else {
             -1
         }
@@ -191,33 +191,33 @@ pub fn pal_close_fd(fd Int32) Int32 {
 pub fn pal_read_fd(fd Int32, buf MutPtr[UInt8], n Int) Int {
     if n <= 0 { return 0 }
     let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
-    unsafe { _read(fd, buf, chunk.as(UInt32)).as(Int) }
+    unsafe { _read(fd, buf.as(MutPtr[CVoid]), chunk.as(UInt32)).as(Int) }
 }
 
 @target(os = "windows")
 @mem.no_heap
 pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
-    unsafe { _lseeki64(fd, offset, whence) }
+    unsafe { _lseeki64(fd, offset.as!(ISize), whence).as(Int) }
 }
 
 @target(os = "windows")
 @mem.no_heap
 pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
-    let rc = unsafe { _chsize_s(fd, size) }
+    let rc = unsafe { _chsize_s(fd, size.as!(ISize)) }
     unsafe { ptr_write(out_err, if rc != 0i32 { rc.as(Int) } else { 0 }) }
     if rc == 0i32 { 0 } else { -1 }
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_symlinkat(target Ptr[UInt8], dir_fd Int, linkpath Ptr[UInt8], out_err MutPtr[Int]) Int {
+pub fn pal_symlinkat(target CStr, dir_fd Int, linkpath CStr, out_err MutPtr[Int]) Int {
     unsafe { ptr_write(out_err, 40) } // ENOSYS
     -1
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+pub fn pal_readlinkat(dir_fd Int, path CStr, buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
     unsafe { ptr_write(out_err, 40) } // ENOSYS
     -1
 }
@@ -226,9 +226,9 @@ pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, o
 @mem.no_heap
 pub fn pal_linkat(
     old_dir_fd Int,
-    old_path Ptr[UInt8],
+    old_path CStr,
     new_dir_fd Int,
-    new_path Ptr[UInt8],
+    new_path CStr,
     flags Int,
     out_err MutPtr[Int]
 ) Int {
@@ -238,7 +238,7 @@ pub fn pal_linkat(
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+pub fn pal_unlinkat(dir_fd Int, path CStr, flags Int, out_err MutPtr[Int]) Int {
     if dir_fd != -100 {
         unsafe { ptr_write(out_err, 40) }
         return -1
@@ -252,7 +252,7 @@ pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int])
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) Int {
+pub fn pal_mkdirat(dir_fd Int, path CStr, mode Int, out_err MutPtr[Int]) Int {
     if dir_fd != -100 {
         unsafe { ptr_write(out_err, 40) }
         return -1
@@ -264,7 +264,7 @@ pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) I
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], out_err MutPtr[Int]) Int {
+pub fn pal_renameat(old_dir_fd Int, old_path CStr, new_dir_fd Int, new_path CStr, out_err MutPtr[Int]) Int {
     if old_dir_fd != -100 || new_dir_fd != -100 {
         unsafe { ptr_write(out_err, 40) }
         return -1
@@ -276,7 +276,7 @@ pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_pat
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+pub fn pal_utimensat(dir_fd Int, path CStr, atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
     unsafe { ptr_write(out_err, 40) } // ENOSYS
     -1
 }
@@ -288,10 +288,10 @@ pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, fl
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn LoadLibraryA(name Ptr[UInt8]) Int
+extern "C" fn LoadLibraryA(name CStr) WinHandle
 
 @target(os = "windows")
-extern "C" fn GetProcAddress(hmod Int, name Ptr[UInt8]) Int
+extern "C" fn GetProcAddress(hmod WinHandle, name CStr) Ptr[CVoid]
 
 @target(os = "windows")
 @static_global var g_win_ws2_tbl Int = 0
@@ -316,16 +316,16 @@ record WinSockAddr16 {
 
 @target(os = "windows")
 @mem.no_heap
-fn win_load_library_cstr16(w0 Int, w1 Int) Int {
+fn win_load_library_cstr16(w0 Int, w1 Int) WinHandle {
     var cs = WinCStr16 { w0 = w0, w1 = w1 }
-    unsafe { LoadLibraryA(mut_ptr_of(cs).as(Ptr[UInt8])) }
+    unsafe { LoadLibraryA(mut_ptr_of(cs).as(CStr)) }
 }
 
 @target(os = "windows")
 @mem.no_heap
-fn win_get_proc_cstr16(hmod Int, w0 Int, w1 Int) Int {
+fn win_get_proc_cstr16(hmod WinHandle, w0 Int, w1 Int) Int {
     var cs = WinCStr16 { w0 = w0, w1 = w1 }
-    unsafe { GetProcAddress(hmod, mut_ptr_of(cs).as(Ptr[UInt8])) }
+    unsafe { GetProcAddress(hmod, mut_ptr_of(cs).as(CStr)).as(Int) }
 }
 
 // Slot layout in `g_win_ws2_tbl` (20 x 8B):
@@ -342,17 +342,17 @@ fn win_ws2_table() Int {
         if cur != 0 { return cur }
         // "ws2_32.dll"
         let hmod = win_load_library_cstr16(0x642E32335F327377, 0x0000000000006C6C)
-        if hmod == 0 { return 0 }
+        if (hmod.raw().as(Int)) == 0 { return 0 }
         // "WSAStartup"
         let p_startup = win_get_proc_cstr16(hmod, 0x7472617453415357, 0x0000000000007075)
         if p_startup == 0 { return 0 }
         // WSADATA is 408 bytes on x64/arm64 Windows; allocate 512 bytes once.
-        let wd = calloc(64u64.as(USize), 8u64.as(USize))
+        let wd = calloc(64usize, 8usize)
         if (wd.as(Int)) == 0 { return 0 }
         let wsa_rc = (c_call_ptr(p_startup, 0x0202, wd.as(Int)).wrapping_as(Int32)).as(Int)
         free(wd)
         if wsa_rc != 0 { return 0 }
-        let tbl = calloc(20u64.as(USize), 8u64.as(USize)).as(Int)
+        let tbl = calloc(20usize, 8usize).as(Int)
         if tbl == 0 { return 0 }
         ptr_write((tbl + 0 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x000074656B636F73, 0)) // socket
         ptr_write((tbl + 1 * 8).as(MutPtr[Int]), win_get_proc_cstr16(hmod, 0x00000000646E6962, 0)) // bind
@@ -377,7 +377,7 @@ fn win_ws2_table() Int {
         if atomic_cas_raw(p_tbl, 0, tbl, 3, 1) {
             tbl
         } else {
-            free(tbl.as(MutPtr[UInt8]))
+            free(tbl.as(MutPtr[CVoid]))
             atomic_load_raw(p_tbl, 1)
         }
     }
@@ -421,7 +421,7 @@ pub fn pal_net_sockaddr_in_init(sa MutPtr[UInt8], port Int, ip0 Int, ip1 Int, ip
 }
 
 @target(os = "windows")
-fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+fn win_resolve_ipv4_into(hints MutPtr[UInt8], host CStr, out_ip4 MutPtr[UInt8]) Int {
     let f_pton = win_ws2_fn(13)
     if f_pton != 0 {
         let ok = unsafe { (c_call_ptr(f_pton, 2, host.as(Int), out_ip4.as(Int)).wrapping_as(Int32)).as(Int) }
@@ -441,7 +441,7 @@ fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UI
             // Windows 64-bit ADDRINFOA: ai_addr at offset +32; sin_addr at +4
             let sa_ptr = ptr_read((res + 32).as(Ptr[Int]))
             if sa_ptr != 0 {
-                discard memcpy(out_ip4, (sa_ptr + 4).as(Ptr[UInt8]), 4u64.as(USize))
+                discard memcpy(out_ip4.as(MutPtr[CVoid]), (sa_ptr + 4).as(Ptr[CVoid]), 4usize)
                 discard c_call_ptr(f_fai, res)
                 return 1
             }
@@ -452,7 +452,7 @@ fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UI
 }
 
 @target(os = "windows")
-pub fn pal_net_resolve_ipv4(host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+pub fn pal_net_resolve_ipv4(host CStr, out_ip4 MutPtr[UInt8]) Int {
     var hints = WinAddrInfo48 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0 }
     win_resolve_ipv4_into(mut_ptr_of(hints).as(MutPtr[UInt8]), host, out_ip4)
 }
@@ -656,13 +656,13 @@ pub fn pal_net_unix_connect(path Ptr[UInt8], plen Int) Int {
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn _popen(cmd Ptr[UInt8], mode Ptr[UInt8]) MutPtr[UInt8]
+extern "C" fn _popen(cmd CStr, mode CStr) FileStreamPtr
 
 @target(os = "windows")
-extern "C" fn _pclose(fp MutPtr[UInt8]) Int32
+extern "C" fn _pclose(fp FileStreamPtr) CInt
 
 @target(os = "windows")
-extern "C" fn GetTimeZoneInformation(tzi MutPtr[UInt8]) UInt32
+extern "C" fn GetTimeZoneInformation(tzi MutPtr[CVoid]) UInt32
 
 @target(os = "windows")
 @ffi.repr(C)
@@ -674,14 +674,14 @@ record WinTzInfo176 {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+pub fn pal_popen_read(cmd CStr) FileStreamPtr {
     var mode Int = 114 // "r\0"
-    unsafe { _popen(cmd, mut_ptr_of(mode).as(Ptr[UInt8])) }
+    unsafe { _popen(cmd, mut_ptr_of(mode).as(CStr)) }
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_pclose_exit(fp MutPtr[UInt8]) Int {
+pub fn pal_pclose_exit(fp FileStreamPtr) Int {
     let st = unsafe { _pclose(fp).as(Int) }
     if st >= 0 { st } else { -1 }
 }
@@ -690,7 +690,7 @@ pub fn pal_pclose_exit(fp MutPtr[UInt8]) Int {
 @mem.no_heap
 fn win_local_offset_into(tzi MutPtr[UInt8]) Int {
     unsafe {
-        let mode = GetTimeZoneInformation(tzi)
+        let mode = GetTimeZoneInformation(tzi.as(MutPtr[CVoid]))
         let base = tzi.as(Int)
         // TIME_ZONE_INFORMATION: Bias (+0), StandardBias (+84), DaylightBias (+168)
         let bias = ptr_read(base.as(Ptr[Int32])).as(Int)
@@ -740,7 +740,7 @@ pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int]) Int {
+pub fn pal_net_getaddrinfo(host CStr, hints Ptr[CVoid], out_res MutPtr[AddrInfoPtr]) Int {
     let f = win_ws2_fn(14)
     if f == 0 { return -1 }
     unsafe {
@@ -753,10 +753,11 @@ pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_net_freeaddrinfo(res Int) {
-    if res != 0 {
+pub fn pal_net_freeaddrinfo(res AddrInfoPtr) {
+    let r = res.raw().as(Int)
+    if r != 0 {
         let f = win_ws2_fn(15)
-        if f != 0 { unsafe { discard c_call_ptr(f, res) } }
+        if f != 0 { unsafe { discard c_call_ptr(f, r) } }
     }
 }
 
@@ -861,7 +862,7 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_net_inet_pton(af Int, src Ptr[UInt8], dst MutPtr[UInt8]) Int {
+pub fn pal_net_inet_pton(af Int, src CStr, dst MutPtr[UInt8]) Int {
     let f = win_ws2_fn(13)
     if f == 0 { return 0 }
     unsafe { (c_call_ptr(f, af, src.as(Int), dst.as(Int)).wrapping_as(Int32)).as(Int) }
@@ -876,7 +877,7 @@ pub fn pal_net_sockaddr_in6_init(sa MutPtr[UInt8], port Int, ip16 Ptr[UInt8]) {
         ptr_write(ptr_add(sa, 2), ((port >> 8) & 255).as(UInt8))
         ptr_write(ptr_add(sa, 3), (port & 255).as(UInt8))
         ptr_write((sa.as(Int) + 4).as(MutPtr[Int32]), 0i32)
-        discard memcpy(ptr_add(sa, 8), ip16, 16u64.as(USize))
+        discard memcpy(ptr_add(sa, 8).as(MutPtr[CVoid]), ip16.as(Ptr[CVoid]), 16usize)
         ptr_write((sa.as(Int) + 24).as(MutPtr[Int32]), 0i32)
     }
 }
@@ -910,7 +911,7 @@ extern "C" fn Sleep(ms UInt32)
 @target(os = "windows")
 pub fn pal_reactor_new() Int {
     if pal_net_ensure_init() == 0 { return 0 }
-    unsafe { calloc(1.as(USize), 24584.as(USize)).as(Int) }
+    unsafe { calloc(1usize, 24584usize).as(Int) }
 }
 
 @target(os = "windows")
@@ -975,7 +976,7 @@ pub fn pal_reactor_del(rfd Int, fd Int) Int {
 @target(os = "windows")
 pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
     if rfd == 0 {
-        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
     }
     let cnt = unsafe { ptr_read((rfd + 24576).as(Ptr[Int])) }
     if cnt <= 0 {
@@ -983,15 +984,15 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
             let clamped = if timeout_ms > 4294967294 { 4294967294 } else { timeout_ms }
             unsafe { Sleep(clamped.as(UInt32)) }
         }
-        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
     }
     let f = win_ws2_fn(19)
     if f == 0 {
-        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
     }
     let r = unsafe { (c_call_ptr(f, rfd, cnt, timeout_ms).wrapping_as(Int32)).as(Int) }
     if r <= 0 {
-        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
     }
     var n = 0
     var i = 0
@@ -1001,7 +1002,7 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
         i += 1
     }
     let list_cap = if n > 0 { n } else { 1 }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, n, list_cap) }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n.as!(ISize), list_cap) }.raw()
     var out_i = 0
     i = 0
     while i < cnt && out_i < n {
@@ -1025,7 +1026,7 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
 @mem.no_heap
 pub fn pal_reactor_close(rfd Int) Int {
     if rfd > 0 {
-        unsafe { free(rfd.as(MutPtr[UInt8])) }
+        unsafe { free(rfd.as(MutPtr[CVoid])) }
     }
     0
 }
@@ -1050,17 +1051,17 @@ pub fn pal_openat_flags(flags Int) Int {
 
 // Phase 12: Direct Windows _open, _fstat64/_stat64 & FindFirstFileA/FindNextFileA PAL (0 C11 glue).
 @target(os = "windows")
-extern "C" fn _open(path Ptr[UInt8], oflags Int32, pmode Int32) Int32
+extern "C" fn _open(path CStr, oflags CInt, pmode CInt) CInt
 @target(os = "windows")
-extern "C" fn _fstat64(fd Int32, st MutPtr[UInt8]) Int32
+extern "C" fn _fstat64(fd CInt, st MutPtr[CVoid]) CInt
 @target(os = "windows")
-extern "C" fn _stat64(path Ptr[UInt8], st MutPtr[UInt8]) Int32
+extern "C" fn _stat64(path CStr, st MutPtr[CVoid]) CInt
 @target(os = "windows")
-extern "C" fn FindFirstFileA(pat Ptr[UInt8], data MutPtr[UInt8]) Int
+extern "C" fn FindFirstFileA(pat CStr, data MutPtr[CVoid]) WinHandle
 @target(os = "windows")
-extern "C" fn FindNextFileA(h Int, data MutPtr[UInt8]) Int32
+extern "C" fn FindNextFileA(h WinHandle, data MutPtr[CVoid]) CInt
 @target(os = "windows")
-extern "C" fn FindClose(h Int) Int32
+extern "C" fn FindClose(h WinHandle) CInt
 
 @target(os = "windows")
 @ffi.repr(C)
@@ -1070,7 +1071,7 @@ record WinStat64 {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_openat(dir_fd Int, path Ptr[UInt8], oflags Int, mode Int, out_err MutPtr[Int]) Int {
+pub fn pal_openat(dir_fd Int, path CStr, oflags Int, mode Int, out_err MutPtr[Int]) Int {
     if dir_fd != -100 {
         unsafe { ptr_write(out_err, 40) } // ENOSYS
         return -1
@@ -1087,15 +1088,15 @@ fn pal_win_stat_into(
     st MutPtr[UInt8],
     is_fd Int,
     dir_or_fd Int,
-    path Ptr[UInt8],
+    path CStr,
     out9 MutPtr[Int],
     out_err MutPtr[Int],
 ) Int {
     var rc = -1
     if is_fd != 0 {
-        rc = unsafe { _fstat64(dir_or_fd.as!(Int32), st).as(Int) }
+        rc = unsafe { _fstat64(dir_or_fd.as!(Int32), st.as(MutPtr[CVoid])).as(Int) }
     } else if dir_or_fd == -100 {
-        rc = unsafe { _stat64(path, st).as(Int) }
+        rc = unsafe { _stat64(path, st.as(MutPtr[CVoid])).as(Int) }
     } else {
         unsafe { ptr_write(out_err, 40) }
         return 0
@@ -1129,40 +1130,40 @@ fn pal_win_stat_into(
 }
 
 @target(os = "windows")
-pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path Ptr[UInt8], flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
+pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path CStr, flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
     var st = WinStat64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     pal_win_stat_into(mut_ptr_of(st).as(MutPtr[UInt8]), is_fd, dir_or_fd, path, out9, out_err)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_dir_open(path Ptr[UInt8], out_err MutPtr[Int]) Int {
+pub fn pal_dir_open(path CStr, out_err MutPtr[Int]) Int {
     let plen = unsafe { strlen(path).as!(Int) }
-    let pat = unsafe { malloc((plen + 4).as!(USize)) }
+    let pat = unsafe { malloc((plen + 4).as!(USize)).as(MutPtr[UInt8]) }
     if (pat.as(Int)) == 0 {
         unsafe { ptr_write(out_err, 12) }
         return 0
     }
     unsafe {
-        if plen > 0 { discard memcpy(pat, path, plen.as(USize)) }
+        if plen > 0 { discard memcpy(pat.as(MutPtr[CVoid]), path.as(Ptr[CVoid]), plen.as(USize)) }
         ptr_write(ptr_add(pat, plen), 92u8)     // '\\'
         ptr_write(ptr_add(pat, plen + 1), 42u8) // '*'
         ptr_write(ptr_add(pat, plen + 2), 0u8)
     }
     // Iter layout: +0 handle (8), +8 first (8), +16 WIN32_FIND_DATAA (320) -> 336 bytes
-    let it = unsafe { malloc(336.as(USize)).as(Int) }
+    let it = unsafe { malloc(336usize).as(Int) }
     if it == 0 {
         unsafe {
-            free(pat)
+            free(pat.as(MutPtr[CVoid]))
             ptr_write(out_err, 12)
         }
         return 0
     }
-    let h = unsafe { FindFirstFileA(pat.as(Ptr[UInt8]), (it + 16).as(MutPtr[UInt8])) }
-    unsafe { free(pat) }
+    let h = unsafe { FindFirstFileA(pat.as(CStr), (it + 16).as(MutPtr[CVoid])).raw().as(Int) }
+    unsafe { free(pat.as(MutPtr[CVoid])) }
     if h == -1 {
         unsafe {
-            free(it.as(MutPtr[UInt8]))
+            free(it.as(MutPtr[CVoid]))
             ptr_write(out_err, 2)
         }
         return 0
@@ -1186,22 +1187,22 @@ pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
 @mem.no_heap
 pub fn pal_dir_next(dh Int) Int {
     if dh == 0 { return 0 }
-    let h = unsafe { ptr_read(dh.as(Ptr[Int])) }
+    let h = WinHandle.from(unsafe { ptr_read(dh.as(Ptr[Int])) }.as(MutPtr[CVoid]))
     while true {
         let first = unsafe { ptr_read((dh + 8).as(Ptr[Int])) }
         if first != 0 {
             unsafe { ptr_write((dh + 8).as(MutPtr[Int]), 0) }
-        } else if unsafe { FindNextFileA(h, (dh + 16).as(MutPtr[UInt8])) } == 0i32 {
+        } else if unsafe { FindNextFileA(h, (dh + 16).as(MutPtr[CVoid])) } == 0i32 {
             return 0
         }
         let name_p = dh + 16 + 44 // WIN32_FIND_DATAA.cFileName offset = 44
-        let nlen = unsafe { strlen(name_p.as(Ptr[UInt8])).as!(Int) }
+        let nlen = unsafe { strlen(name_p.as(CStr)).as!(Int) }
         let is_dot = nlen == 1 && unsafe { ptr_read(name_p.as(Ptr[UInt8])) } == 46u8
         let is_dotdot = nlen == 2
             && unsafe { ptr_read(name_p.as(Ptr[UInt8])) } == 46u8
             && unsafe { ptr_read((name_p + 1).as(Ptr[UInt8])) } == 46u8
         if !is_dot && !is_dotdot {
-            return unsafe { taut_text_new(name_p, nlen) }
+            return unsafe { taut_text_new(PalAddr.from(name_p), nlen.as!(ISize)) }.raw()
         }
     }
     0
@@ -1211,10 +1212,10 @@ pub fn pal_dir_next(dh Int) Int {
 @mem.no_heap
 pub fn pal_dir_close(dh Int) {
     if dh == 0 { return }
-    let h = unsafe { ptr_read(dh.as(Ptr[Int])) }
+    let h = WinHandle.from(unsafe { ptr_read(dh.as(Ptr[Int])) }.as(MutPtr[CVoid]))
     unsafe {
         discard FindClose(h)
-        free(dh.as(MutPtr[UInt8]))
+        free(dh.as(MutPtr[CVoid]))
     }
 }
 
@@ -1231,9 +1232,9 @@ pub fn pal_http_is_windows() Int { 1 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_http_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+pub fn pal_http_popen_read(cmd CStr) FileStreamPtr {
     var mode Int = 25202 // "rb\0" = 'r' (114) | ('b' (98) << 8)
-    unsafe { _popen(cmd, mut_ptr_of(mode).as(Ptr[UInt8])) }
+    unsafe { _popen(cmd, mut_ptr_of(mode).as(CStr)) }
 }
 
 @target(os = "windows")
@@ -1267,13 +1268,13 @@ pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn BCryptGenRandom(alg Int, buf MutPtr[UInt8], cb UInt32, flags UInt32) Int32
+extern "C" fn BCryptGenRandom(alg WinHandle, buf MutPtr[CVoid], cb UInt32, flags UInt32) CInt
 
 @target(os = "windows")
-extern "C" fn __p___argc() Ptr[Int32]
+extern "C" fn __p___argc() Ptr[CInt]
 
 @target(os = "windows")
-extern "C" fn __p___argv() Ptr[Int]
+extern "C" fn __p___argv() Ptr[Ptr[CStr]]
 
 @target(os = "windows")
 @mem.no_heap
@@ -1291,7 +1292,12 @@ pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
         {
             let chunk = if rem > 0x7FFFFFFF { 0x7FFFFFFF } else { rem }
             // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
-            let st = BCryptGenRandom(0, ptr_add(dst, off), chunk.as(UInt32), 2u32)
+            let st = BCryptGenRandom(
+                WinHandle.from(0.as(MutPtr[CVoid])),
+                ptr_add(dst, off).as(MutPtr[CVoid]),
+                chunk.as(UInt32),
+                2u32
+            )
             if st != 0i32 {
                 ptr_write(out_err, 5) // EIO
                 return 0
@@ -1313,7 +1319,7 @@ pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
         let av = __p___argv()
         if (ap.as(Int)) != 0 && (av.as(Int)) != 0 {
             let c = ptr_read(ap).as(Int)
-            let v = ptr_read(av)
+            let v = ptr_read(av).as(Int)
             if c > 0 && v != 0 {
                 ptr_write(out_argc, c)
                 ptr_write(out_argv, v)

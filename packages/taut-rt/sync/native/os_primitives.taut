@@ -8,13 +8,21 @@
 import std.ffi
 import std.mem
 
+/// Opaque POSIX `pthread_t` thread handle (64-bit register ABI on Darwin & Linux).
+@derive(Eq)
+pub type PthreadHandle = Ptr[CVoid]
+
+/// Opaque Win32 `HANDLE` (`void*`) pointer.
+@derive(Eq)
+pub type WinHandle = MutPtr[CVoid]
+
 @derive(Eq, Ord, Hash)
 pub type ThreadHandle = Int
 
 pub const NULL_THREAD ThreadHandle = ThreadHandle.from(0)
 
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
-extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(p MutPtr[CVoid])
 
 @inline
 @mem.no_heap
@@ -49,12 +57,12 @@ pub fn sync_wr32(addr Int, val Int) {
 pub fn os_alloc_zero(bytes Int) Int
     requires 0 < bytes && bytes <= 67108864
 {
-    unsafe { calloc(1.as(USize), bytes.as(USize)).as(Int) }
+    unsafe { calloc(1usize, bytes.as(USize)).as(Int) }
 }
 
 pub fn os_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr.as(MutPtr[UInt8])) }
+        unsafe { free(ptr.as(MutPtr[CVoid])) }
     }
 }
 
@@ -63,52 +71,52 @@ pub fn os_free(ptr Int) {
 // =========================================================================
 
 @target(os = "macos")
-extern "C" fn pthread_mutex_init(m MutPtr[UInt8], attr Ptr[UInt8]) Int32
+extern "C" fn pthread_mutex_init(m MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_mutex_destroy(m MutPtr[UInt8]) Int32
+extern "C" fn pthread_mutex_destroy(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_mutex_lock(m MutPtr[UInt8]) Int32
+extern "C" fn pthread_mutex_lock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_mutex_trylock(m MutPtr[UInt8]) Int32
+extern "C" fn pthread_mutex_trylock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_mutex_unlock(m MutPtr[UInt8]) Int32
+extern "C" fn pthread_mutex_unlock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_init(c MutPtr[UInt8], attr Ptr[UInt8]) Int32
+extern "C" fn pthread_cond_init(c MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_destroy(c MutPtr[UInt8]) Int32
+extern "C" fn pthread_cond_destroy(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_wait(c MutPtr[UInt8], m MutPtr[UInt8]) Int32
+extern "C" fn pthread_cond_wait(c MutPtr[CVoid], m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_timedwait(c MutPtr[UInt8], m MutPtr[UInt8], ts Ptr[UInt8]) Int32
+extern "C" fn pthread_cond_timedwait(c MutPtr[CVoid], m MutPtr[CVoid], ts Ptr[OsTimespec]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_signal(c MutPtr[UInt8]) Int32
+extern "C" fn pthread_cond_signal(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_cond_broadcast(c MutPtr[UInt8]) Int32
+extern "C" fn pthread_cond_broadcast(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start Ptr[CVoid], arg MutPtr[CVoid]) CInt
 
 @target(os = "macos")
-extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "macos")
-extern "C" fn sched_yield() Int32
+extern "C" fn sched_yield() CInt
 
 @target(os = "macos")
-extern "C" fn clock_gettime(clk_id Int32, tp MutPtr[UInt8]) Int32
+extern "C" fn clock_gettime(clk_id CInt, tp MutPtr[OsTimespec]) CInt
 
 @target(os = "macos")
-extern "C" fn nanosleep(req Ptr[UInt8], rem MutPtr[UInt8]) Int32
+extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 
 @target(os = "macos")
 @ffi.repr(C)
@@ -128,58 +136,58 @@ pub fn os_sleep_ms(ms Int) {
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
     var req = OsTimespec { sec = clamped / 1000, nsec = (clamped % 1000) * 1000000 }
-    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[UInt8]), 0.as(MutPtr[UInt8])) }
+    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[OsTimespec]), 0.as(MutPtr[OsTimespec])) }
 }
 
 @target(os = "macos")
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(6i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
+    unsafe { discard clock_gettime(6i32, mut_ptr_of(ts)) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
 }
 
 @target(os = "macos")
 pub fn os_mu_alloc() Int {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[UInt8]), 0.as(Ptr[UInt8])) } }
+    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
     p
 }
 
 @target(os = "macos")
 pub fn os_mu_free(mu Int) {
     if mu != 0 {
-        unsafe { discard pthread_mutex_destroy(mu.as(MutPtr[UInt8])) }
+        unsafe { discard pthread_mutex_destroy(mu.as(MutPtr[CVoid])) }
         os_free(mu)
     }
 }
 
 @target(os = "macos")
 pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_lock(mu.as(MutPtr[UInt8])) } }
+    if mu != 0 { unsafe { discard pthread_mutex_lock(mu.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "macos")
 pub fn os_mu_trylock(mu Int) Bool {
     if mu == 0 { return false }
-    unsafe { pthread_mutex_trylock(mu.as(MutPtr[UInt8])) == 0i32 }
+    unsafe { pthread_mutex_trylock(mu.as(MutPtr[CVoid])) == 0i32 }
 }
 
 @target(os = "macos")
 pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_unlock(mu.as(MutPtr[UInt8])) } }
+    if mu != 0 { unsafe { discard pthread_mutex_unlock(mu.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "macos")
 pub fn os_cv_alloc() Int {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[UInt8]), 0.as(Ptr[UInt8])) } }
+    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[CVoid]), 0.as(Ptr[CVoid])) } }
     p
 }
 
 @target(os = "macos")
 pub fn os_cv_free(cv Int) {
     if cv != 0 {
-        unsafe { discard pthread_cond_destroy(cv.as(MutPtr[UInt8])) }
+        unsafe { discard pthread_cond_destroy(cv.as(MutPtr[CVoid])) }
         os_free(cv)
     }
 }
@@ -187,7 +195,7 @@ pub fn os_cv_free(cv Int) {
 @target(os = "macos")
 pub fn os_cv_wait(cv Int, mu Int) {
     if cv != 0 && mu != 0 {
-        unsafe { discard pthread_cond_wait(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8])) }
+        unsafe { discard pthread_cond_wait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid])) }
     }
 }
 
@@ -196,36 +204,38 @@ pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     if cv == 0 || mu == 0 { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(0i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
+    unsafe { discard clock_gettime(0i32, mut_ptr_of(ts)) }
     let sum_ns = wrapping { ts.nsec + (ms % 1000) * 1000000 }
     let carry = if sum_ns >= 1000000000 { 1 } else { 0 }
     let final_ns = if carry != 0 { wrapping { sum_ns - 1000000000 } } else { sum_ns }
     var dl = OsTimespec { sec = wrapping { ts.sec + ms / 1000 + carry }, nsec = final_ns }
-    let rc = unsafe { pthread_cond_timedwait(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), mut_ptr_of(dl).as(Ptr[UInt8])) }
+    let rc = unsafe { pthread_cond_timedwait(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), mut_ptr_of(dl).as(Ptr[OsTimespec])) }
     rc != 60i32
 }
 
 @target(os = "macos")
 pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_signal(cv.as(MutPtr[UInt8])) } }
+    if cv != 0 { unsafe { discard pthread_cond_signal(cv.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "macos")
 pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_broadcast(cv.as(MutPtr[UInt8])) } }
+    if cv != 0 { unsafe { discard pthread_cond_broadcast(cv.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "macos")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
-    var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
+    var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
     if rc != 0i32 { return NULL_THREAD }
-    ThreadHandle.from(tid)
+    ThreadHandle.from(tid.raw().as(Int))
 }
 
 @target(os = "macos")
 pub fn os_thread_join(h ThreadHandle) {
-    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) } }
+    if h != NULL_THREAD {
+        unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+    }
 }
 
 // =========================================================================
@@ -236,19 +246,19 @@ pub fn os_thread_join(h ThreadHandle) {
 extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
 
 @target(os = "linux")
-extern "C" fn pthread_create(tid MutPtr[UInt8], attr Ptr[UInt8], start Int, arg Int) Int32
+extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start Ptr[CVoid], arg MutPtr[CVoid]) CInt
 
 @target(os = "linux")
-extern "C" fn pthread_join(tid Int, retval MutPtr[UInt8]) Int32
+extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "linux")
-extern "C" fn sched_yield() Int32
+extern "C" fn sched_yield() CInt
 
 @target(os = "linux")
-extern "C" fn clock_gettime(clk_id Int32, tp MutPtr[UInt8]) Int32
+extern "C" fn clock_gettime(clk_id CInt, tp MutPtr[OsTimespec]) CInt
 
 @target(os = "linux")
-extern "C" fn nanosleep(req Ptr[UInt8], rem MutPtr[UInt8]) Int32
+extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 
 @target(os = "linux")
 @ffi.repr(C)
@@ -286,13 +296,13 @@ pub fn os_sleep_ms(ms Int) {
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
     var req = OsTimespec { sec = clamped / 1000, nsec = (clamped % 1000) * 1000000 }
-    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[UInt8]), 0.as(MutPtr[UInt8])) }
+    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[OsTimespec]), 0.as(MutPtr[OsTimespec])) }
 }
 
 @target(os = "linux")
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(1i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
+    unsafe { discard clock_gettime(1i32, mut_ptr_of(ts)) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
 }
 
@@ -379,15 +389,17 @@ pub fn os_cv_broadcast(cv Int) {
 
 @target(os = "linux")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
-    var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
+    var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
+    let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
     if rc != 0i32 { return NULL_THREAD }
-    ThreadHandle.from(tid)
+    ThreadHandle.from(tid.raw().as(Int))
 }
 
 @target(os = "linux")
 pub fn os_thread_join(h ThreadHandle) {
-    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) } }
+    if h != NULL_THREAD {
+        unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+    }
 }
 
 // =========================================================================
@@ -395,46 +407,53 @@ pub fn os_thread_join(h ThreadHandle) {
 // =========================================================================
 
 @target(os = "windows")
-extern "C" fn InitializeSRWLock(srw MutPtr[UInt8])
+extern "C" fn InitializeSRWLock(srw MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn AcquireSRWLockExclusive(srw MutPtr[UInt8])
+extern "C" fn AcquireSRWLockExclusive(srw MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn TryAcquireSRWLockExclusive(srw MutPtr[UInt8]) UInt8
+extern "C" fn TryAcquireSRWLockExclusive(srw MutPtr[CVoid]) UInt8
 
 @target(os = "windows")
-extern "C" fn ReleaseSRWLockExclusive(srw MutPtr[UInt8])
+extern "C" fn ReleaseSRWLockExclusive(srw MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn InitializeConditionVariable(cv MutPtr[UInt8])
+extern "C" fn InitializeConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn SleepConditionVariableSRW(cv MutPtr[UInt8], srw MutPtr[UInt8], ms UInt32, flags UInt32) Int32
+extern "C" fn SleepConditionVariableSRW(cv MutPtr[CVoid], srw MutPtr[CVoid], ms UInt32, flags UInt32) CInt
 
 @target(os = "windows")
-extern "C" fn WakeConditionVariable(cv MutPtr[UInt8])
+extern "C" fn WakeConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn WakeAllConditionVariable(cv MutPtr[UInt8])
+extern "C" fn WakeAllConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
-extern "C" fn CreateThread(sa Ptr[UInt8], stack USize, entry Int, arg Int, flags UInt32, tid MutPtr[UInt8]) Int
+extern "C" fn CreateThread(
+    sa Ptr[CVoid],
+    stack USize,
+    entry Ptr[CVoid],
+    arg MutPtr[CVoid],
+    flags UInt32,
+    tid MutPtr[UInt32]
+) WinHandle
 
 @target(os = "windows")
-extern "C" fn WaitForSingleObject(handle Int, ms UInt32) UInt32
+extern "C" fn WaitForSingleObject(handle WinHandle, ms UInt32) UInt32
 
 @target(os = "windows")
-extern "C" fn CloseHandle(handle Int) Int32
+extern "C" fn CloseHandle(handle WinHandle) CInt
 
 @target(os = "windows")
-extern "C" fn SwitchToThread() Int32
+extern "C" fn SwitchToThread() CInt
 
 @target(os = "windows")
 extern "C" fn Sleep(ms UInt32)
 
 @target(os = "windows")
-extern "C" fn GetTickCount64() Int
+extern "C" fn GetTickCount64() UInt64
 
 @target(os = "windows")
 pub fn os_yield() { unsafe { discard SwitchToThread() } }
@@ -450,12 +469,12 @@ pub fn os_sleep_ms(ms Int) {
 }
 
 @target(os = "windows")
-pub fn os_mono_ms() Int { unsafe { GetTickCount64() } }
+pub fn os_mono_ms() Int { unsafe { GetTickCount64().wrapping_as(Int) } }
 
 @target(os = "windows")
 pub fn os_mu_alloc() Int {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeSRWLock(p.as(MutPtr[UInt8])) } }
+    if p != 0 { unsafe { InitializeSRWLock(p.as(MutPtr[CVoid])) } }
     p
 }
 
@@ -464,24 +483,24 @@ pub fn os_mu_free(mu Int) { os_free(mu) }
 
 @target(os = "windows")
 pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { AcquireSRWLockExclusive(mu.as(MutPtr[UInt8])) } }
+    if mu != 0 { unsafe { AcquireSRWLockExclusive(mu.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "windows")
 pub fn os_mu_trylock(mu Int) Bool {
     if mu == 0 { return false }
-    unsafe { TryAcquireSRWLockExclusive(mu.as(MutPtr[UInt8])) != 0u8 }
+    unsafe { TryAcquireSRWLockExclusive(mu.as(MutPtr[CVoid])) != 0u8 }
 }
 
 @target(os = "windows")
 pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { ReleaseSRWLockExclusive(mu.as(MutPtr[UInt8])) } }
+    if mu != 0 { unsafe { ReleaseSRWLockExclusive(mu.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "windows")
 pub fn os_cv_alloc() Int {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeConditionVariable(p.as(MutPtr[UInt8])) } }
+    if p != 0 { unsafe { InitializeConditionVariable(p.as(MutPtr[CVoid])) } }
     p
 }
 
@@ -491,7 +510,7 @@ pub fn os_cv_free(cv Int) { os_free(cv) }
 @target(os = "windows")
 pub fn os_cv_wait(cv Int, mu Int) {
     if cv != 0 && mu != 0 {
-        unsafe { discard SleepConditionVariableSRW(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), 4294967295u32, 0u32) }
+        unsafe { discard SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), 4294967295u32, 0u32) }
     }
 }
 
@@ -499,30 +518,32 @@ pub fn os_cv_wait(cv Int, mu Int) {
 pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     if cv == 0 || mu == 0 { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    unsafe { SleepConditionVariableSRW(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), ms.as(UInt32), 0u32) != 0i32 }
+    unsafe { SleepConditionVariableSRW(cv.as(MutPtr[CVoid]), mu.as(MutPtr[CVoid]), ms.as(UInt32), 0u32) != 0i32 }
 }
 
 @target(os = "windows")
 pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { WakeConditionVariable(cv.as(MutPtr[UInt8])) } }
+    if cv != 0 { unsafe { WakeConditionVariable(cv.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "windows")
 pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { WakeAllConditionVariable(cv.as(MutPtr[UInt8])) } }
+    if cv != 0 { unsafe { WakeAllConditionVariable(cv.as(MutPtr[CVoid])) } }
 }
 
 @target(os = "windows")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
-    ThreadHandle.from(unsafe { CreateThread(0.as(Ptr[UInt8]), 0.as(USize), entry, arg, 0u32, 0.as(MutPtr[UInt8])) })
+    let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
+    ThreadHandle.from(h.raw().as(Int))
 }
 
 @target(os = "windows")
 pub fn os_thread_join(h ThreadHandle) {
     if h != NULL_THREAD {
+        let wh = WinHandle.from(h.raw().as(MutPtr[CVoid]))
         unsafe {
-            discard WaitForSingleObject(h.raw(), 4294967295u32)
-            discard CloseHandle(h.raw())
+            discard WaitForSingleObject(wh, 4294967295u32)
+            discard CloseHandle(wh)
         }
     }
 }
