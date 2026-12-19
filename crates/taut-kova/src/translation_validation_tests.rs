@@ -889,3 +889,122 @@ pub pure fn id_both(x Int) Int {
         rep_missing
     );
 }
+
+#[test]
+fn wave1_p0_replace_words_single_inout_slice_tv_and_adversarial_controls() {
+    let src = r#"
+pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
+    requires 0 <= place && place < other && other < len(words)
+    ensures len(words) == old(len(words))
+    ensures result == old(words[place])
+    ensures words[other] == value
+    ensures forall watch in 0..len(words): watch == other || words[watch] == old(words[watch])
+{
+    let prev = words[place]
+    words[other] = value
+    prev
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("validate_mir_to_kir replace_words");
+    assert!(
+        rep.ok
+            && rep.recognized == 1
+            && rep.proved == 1
+            && rep.skipped == 0
+            && rep.failed == 0
+            && rep.unknown == 0
+            && rep.skip_breakdown.non_scalar_sig == 0,
+        "expected replace_words to prove 1/1 via QF_ABV slice TV, got: {:?}\nKIR:\n{}",
+        rep,
+        kir_text
+    );
+
+    let fn_start = kir_text
+        .find("fn @taut_fn_replace_words(")
+        .expect("taut_fn_replace_words header");
+    let fn_end = kir_text[fn_start..].find("\n}\n").expect("fn end") + fn_start;
+    let fn_body = &kir_text[fn_start..fn_end];
+
+    let patch_fn = |new_body: String| -> String {
+        let mut s = String::with_capacity(kir_text.len() + 128);
+        s.push_str(&kir_text[..fn_start]);
+        s.push_str(&new_body);
+        s.push_str(&kir_text[fn_end..]);
+        s
+    };
+
+    // Adversarial control 1: tamper KIR to write at `place` (%p1) instead of `other` (%p2).
+    let bad_write_idx = patch_fn(fn_body.replacen("shl.i64 %p2,", "shl.i64 %p1,", 1));
+    assert_ne!(bad_write_idx, kir_text, "expected `shl.i64 %p2,` in KIR");
+    let r1 = validate_mir_to_kir(&mir, &bad_write_idx).expect("tv bad write idx");
+    assert!(
+        !r1.ok && r1.failed == 1 && r1.proved == 0,
+        "tampered write index MUST be refuted with Z3 SAT counterexample: {:?}",
+        r1
+    );
+
+    // Adversarial control 2: tamper KIR to return `value` (%p3) instead of `prev` (%m2).
+    let bad_ret = patch_fn(fn_body.replacen("ret %m2", "ret %p3", 1));
+    assert_ne!(bad_ret, kir_text, "expected `ret %m2` in KIR");
+    let r2 = validate_mir_to_kir(&mir, &bad_ret).expect("tv bad ret");
+    assert!(
+        !r2.ok && r2.failed == 1 && r2.proved == 0,
+        "tampered return value MUST be refuted with Z3 SAT counterexample: {:?}",
+        r2
+    );
+
+    // Adversarial control 3: tamper KIR to add an extra overwrite at `place` (%lep_10) violating frame.
+    let extra_store = patch_fn(fn_body.replacen(
+        "ret %m2",
+        "store %lep_10, %p3, align 8\n    ret %m2",
+        1,
+    ));
+    let r3 = validate_mir_to_kir(&mir, &extra_store).expect("tv extra overwrite");
+    assert!(
+        !r3.ok && r3.failed == 1 && r3.proved == 0,
+        "extra overwrite violating untouched frame MUST be refuted by Z3: {:?}",
+        r3
+    );
+
+    // Adversarial control 4: tamper KIR with an unknown/unmodeled external call -> fail closed!
+    let bad_ext_call = patch_fn(fn_body.replacen(
+        "ret %m2",
+        "call.void @unknown_evil_ext(%p3)\n    ret %m2",
+        1,
+    ));
+    let r4 = validate_mir_to_kir(&mir, &bad_ext_call).expect("tv unknown call");
+    assert!(
+        r4.proved == 0 && r4.skipped == 1,
+        "unmodeled external call MUST fail closed (never claim proved!): {:?}",
+        r4
+    );
+
+    // Adversarial control 5: omit slow-path CoW slot writeback `store %p0, %ucl_4, align 8` -> refuted!
+    let no_writeback = patch_fn(fn_body.replacen("store %p0, %ucl_4, align 8", "", 1));
+    if no_writeback != kir_text {
+        let r5 = validate_mir_to_kir(&mir, &no_writeback).expect("tv missing CoW writeback");
+        assert!(
+            !r5.ok && r5.failed == 1 && r5.proved == 0,
+            "missing slow-path CoW handle writeback MUST be refuted by Z3: {:?}",
+            r5
+        );
+    }
+
+    // Bonus positive control: unchecked slice read/write (without `requires`) proves BOTH trap + value/mem parity!
+    let unchecked_src = r#"
+pub fn unchecked_replace(inout words List[Int], i Int, j Int, v Int) Int {
+    let old = words[i]
+    words[j] = v
+    old
+}
+"#;
+    let (umir, ukir) = emit_sample_kir(unchecked_src);
+    let urep = validate_mir_to_kir(&umir, &ukir).expect("validate_mir_to_kir unchecked_replace");
+    assert!(
+        urep.ok && urep.recognized == 1 && urep.proved == 1 && urep.skipped == 0 && urep.failed == 0,
+        "unchecked single-inout slice with runtime OOB traps must prove 1/1: {:?}\nKIR:\n{}",
+        urep,
+        ukir
+    );
+}

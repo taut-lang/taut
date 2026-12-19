@@ -254,6 +254,7 @@ fn build_inout_tactic_proof(
     const_names: &[String],
     callee_lean_names: &[String],
     is_frame_only: bool,
+    uses_slice_set: bool,
 ) -> String {
     let mut pre_unfold: Vec<String> = Vec::new();
     pre_unfold.extend(inv_names.iter().cloned());
@@ -295,6 +296,25 @@ fn build_inout_tactic_proof(
     if is_frame_only {
         lines.push(
             "  all_goals (first | rfl | (repeat constructor) <;> rfl)".to_string(),
+        );
+    } else if uses_slice_set {
+        lines.push(format!(
+            "  all_goals (try simp only [tautSet_length, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast, {}] at *)",
+            LEAN_BOOL_PROP_SIMP
+        ));
+        lines.push("  all_goals (try repeat (any_goals split))".to_string());
+        lines.push("  all_goals (try repeat intro _)".to_string());
+        lines.push(
+            "  all_goals (try repeat ((first | rw [Decidable.or_iff_not_imp_left] | rw [Classical.or_iff_not_imp_left]); intro _))"
+                .to_string(),
+        );
+        lines.push(
+            "  all_goals (try simp (discharger := omega) only [tautIdx_tautSet_eq, tautIdx_tautSet_ne])"
+                .to_string(),
+        );
+        lines.push(
+            "  all_goals (first | rfl | trivial | omega | (repeat constructor) <;> first | rfl | trivial | omega)"
+                .to_string(),
         );
     } else {
         lines.push(format!(
@@ -395,7 +415,9 @@ pub(super) fn try_emit_single_inout_projection(
 
     let state_ty_lean = match &state_kind {
         InoutStateKind::Record { lean_name, .. } => lean_name.clone(),
-        InoutStateKind::Scalar { lean_ty, .. } => lean_ty.clone(),
+        InoutStateKind::Scalar { lean_ty, .. } | InoutStateKind::List { lean_ty } => {
+            lean_ty.clone()
+        }
     };
     let ret_ty_lean = f
         .ret_ty
@@ -465,6 +487,8 @@ pub(super) fn try_emit_single_inout_projection(
         tmp_counter: 0,
     };
     let body_str = lower.lower_slice(&f.body.stmts, f.body.tail.as_deref(), None, &param_names)?;
+    let uses_slice_set =
+        matches!(state_kind, InoutStateKind::List { .. }) || body_str.contains("tautSet");
     used_pure_callees.extend(lower.used_pure_callees.iter().cloned());
     let whole_state_assigned = lower.whole_state_assigned;
     let mutated_fields = lower.mutated_fields;
@@ -581,6 +605,7 @@ pub(super) fn try_emit_single_inout_projection(
                 &const_names,
                 &callee_lean_names,
                 false,
+                uses_slice_set,
             );
             lean.push_str(&format!(
                 "-- Taut Obligation: {} [inout_inv] sha256={}\n{} := {}\n\n",
@@ -632,6 +657,7 @@ pub(super) fn try_emit_single_inout_projection(
                     &const_names,
                     &callee_lean_names,
                     false,
+                    uses_slice_set,
                 );
                 lean.push_str(&format!(
                     "-- Taut Obligation: {} [inout_inv] sha256={}\n{} := {}\n\n",
@@ -683,6 +709,7 @@ pub(super) fn try_emit_single_inout_projection(
                 &const_names,
                 &callee_lean_names,
                 true,
+                false,
             );
             lean.push_str(&format!(
                 "-- Taut Obligation: {} [inout_frame] sha256={}\n{} := {}\n\n",
@@ -752,6 +779,7 @@ pub(super) fn try_emit_single_inout_projection(
             &ens_consts,
             &callee_lean_names,
             false,
+            uses_slice_set,
         );
         lean.push_str(&format!(
             "-- Taut Obligation: {} [ensures] sha256={}\n{} := {}\n\n",

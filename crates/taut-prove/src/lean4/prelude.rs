@@ -35,6 +35,33 @@ def tautWrapMul (a b : Int) : Int := (BitVec.ofInt 64 a * BitVec.ofInt 64 b).toI
 
 "#;
 
+pub(super) const LEAN4_SLICE_SET_PRELUDE: &str = r#"-- Taut Sequential Slice Update Prelude (pure Lean 4 kernel, zero Mathlib)
+def tautSet (xs : List α) (i : Int) (v : α) : List α :=
+  if i < 0 then xs else xs.set i.toNat v
+
+theorem tautSet_length (xs : List α) (i : Int) (v : α) :
+    (tautSet xs i v).length = xs.length := by
+  unfold tautSet; split <;> simp
+
+theorem tautIdx_tautSet_eq [Inhabited α] (xs : List α) (i : Int) (v : α)
+    (h0 : 0 ≤ i) (hlt : i < (xs.length : Int)) :
+    tautIdx (tautSet xs i v) i = v := by
+  unfold tautSet tautIdx
+  have hnn : ¬ (i < 0) := by omega
+  have hnat : i.toNat < xs.length := by omega
+  simp [hnn, List.getD_eq_getElem?_getD, List.getElem?_set_self hnat]
+
+theorem tautIdx_tautSet_ne [Inhabited α] (xs : List α) (i j : Int) (v : α)
+    (h0i : 0 ≤ i) (h0j : 0 ≤ j) (hne : j ≠ i) :
+    tautIdx (tautSet xs i v) j = tautIdx xs j := by
+  unfold tautSet tautIdx
+  have hni : ¬ (i < 0) := by omega
+  have hnj : ¬ (j < 0) := by omega
+  have hnat : i.toNat ≠ j.toNat := by omega
+  simp [hni, hnj, List.getD_eq_getElem?_getD, List.getElem?_set_ne hnat]
+
+"#;
+
 pub(super) const LEAN4_BITWISE_PRELUDE: &str = r#"-- Taut 64-bit Two's-Complement Bitwise Prelude (0 sorry, 0 Mathlib, pure Lean 4 kernel)
 def tautBand (a b : Int) : Int := (BitVec.ofInt 64 a &&& BitVec.ofInt 64 b).toInt
 def tautBor  (a b : Int) : Int := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toInt

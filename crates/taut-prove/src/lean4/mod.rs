@@ -39,7 +39,9 @@ use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
 use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
 use crate::type_domain::{ResolvedTypeDomain, TypeDomainResolver};
-use prelude::{LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE};
+use prelude::{
+    LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE, LEAN4_SLICE_SET_PRELUDE,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

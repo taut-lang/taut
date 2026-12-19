@@ -103,6 +103,23 @@ impl<'a> InoutLowerCtx<'a> {
                     self.state_lean, self.state_lean, fl, rhs
                 ))
             }
+            ExprKind::Index { target: obj, index }
+                if matches!(&obj.kind, ExprKind::Ident(v) if v == self.state_raw_name) =>
+            {
+                let InoutStateKind::List { .. } = self.state_kind else {
+                    return Err(InoutRejectReason::UnsupportedStmt(
+                        "index assign on non-list `inout` state".into(),
+                    ));
+                };
+                self.check_val(index, locals)?;
+                let idx_s = render_lean_expr_with_ctx(index, false, self.render_ctx);
+                let cur_elem = format!("(tautIdx {} {})", self.state_lean, idx_s);
+                let rhs = apply_op(&cur_elem)?;
+                Ok(format!(
+                    "let {} := (tautSet {} {} {});",
+                    self.state_lean, self.state_lean, idx_s, rhs
+                ))
+            }
             _ => Err(InoutRejectReason::UnsupportedStmt(
                 "assignment outside single `inout` parameter or its direct fields".into(),
             )),

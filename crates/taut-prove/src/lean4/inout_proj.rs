@@ -98,6 +98,10 @@ pub(super) enum InoutStateKind<'a> {
         lean_ty: String,
         domain: ResolvedTypeDomain,
     },
+    /// Single-`inout` sequential value slice (`List[T]` where `T` is a scalar/value type).
+    List {
+        lean_ty: String,
+    },
 }
 
 fn is_forbidden_state_field_ty(ty: &TypeExpr) -> bool {
@@ -211,6 +215,39 @@ pub(super) fn resolve_inout_state_kind<'a>(
                 lean_ty: render_lean_type_erased(param_ty, refined_aliases),
                 domain: dom,
             });
+        }
+        if short == "List" && args.len() == 1 {
+            let elem_dom = domain_resolver.resolve(&args[0]);
+            if let TypeExpr::Named {
+                name: en,
+                args: eargs,
+                ..
+            } = &elem_dom.base_ty
+            {
+                let eshort = en.rsplit('.').next().unwrap_or(en.as_str());
+                if eargs.is_empty()
+                    && matches!(
+                        eshort,
+                        "Int"
+                            | "Int8"
+                            | "Int16"
+                            | "Int32"
+                            | "Int64"
+                            | "ISize"
+                            | "UInt8"
+                            | "UInt16"
+                            | "UInt32"
+                            | "UInt64"
+                            | "USize"
+                            | "Byte"
+                            | "Bool"
+                    )
+                {
+                    return Ok(InoutStateKind::List {
+                        lean_ty: render_lean_type_erased(param_ty, refined_aliases),
+                    });
+                }
+            }
         }
     }
     Err(InoutRejectReason::UnsupportedStateType(
