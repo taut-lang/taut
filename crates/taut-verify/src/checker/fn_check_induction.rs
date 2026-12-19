@@ -1738,6 +1738,13 @@ impl CheckerCtx {
                 }
                 return;
             }
+            if self.fn_state.in_trait_law_check
+                && var_name != "_"
+                && matches!(name.as_str(), "Option" | "Result" | "List")
+                && !args.iter().any(|a| self.is_float_ty(a))
+            {
+                smt_int_vars.insert(var_name.to_string());
+            }
             if name == "List" && args.len() == 1 {
                 if var_name != "_" {
                     self.fn_state
@@ -1937,6 +1944,12 @@ impl CheckerCtx {
                 env.non_reflexive_eq_vars.insert(var_name.to_string());
                 self.fn_state.cur_non_reflexive_eq_vars.insert(var_name.to_string());
             } else if let Some(rec) = self.defs.records.get(name).cloned() {
+                if self.fn_state.in_trait_law_check && var_name != "_" && var_name.contains('.') {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                    smt_int_vars.insert(var_name.to_string());
+                }
                 if var_name != "_" && self.is_std_int_map_ty(ty) {
                     self.fn_state
                         .cur_map_vars

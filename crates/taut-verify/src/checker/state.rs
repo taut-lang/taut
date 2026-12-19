@@ -431,6 +431,9 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_variant_ensures: BTreeMap<String, Vec<(String, Option<String>, Expr)>>,
     /// Unwrapped payload postconditions produced by `?` (`ExprKind::Try`) keyed by `__try_ret_*` symbol.
     pub(crate) cur_try_unwrapped_preds: BTreeMap<String, Vec<(Option<String>, Expr)>>,
+    /// Concrete component types (record fields / enum payloads) whose verified `@verify.law`
+    /// axioms are composed during `verify_impl_laws`: `component_ty -> expanded_trait_names`.
+    pub(crate) cur_law_component_types: BTreeMap<String, Vec<String>>,
 }
 
 impl FnCheckState {
@@ -483,6 +486,7 @@ impl FnCheckState {
         self.spacer_loop_invs.clear();
         self.spacer_loop_snapshots.clear();
         self.cur_fn_handled_by_lean = false;
+        self.cur_law_component_types.clear();
         self.cur_fn_lean_fallback_active = false;
         self.cur_fn_early_return_ensures_diags.clear();
         self.cur_obligation_ordinals.clear();
@@ -530,6 +534,7 @@ pub(crate) struct ProofAccumState {
     pub(crate) private_fn_call_bounds:
         BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
     pub(crate) failed_trait_laws: BTreeSet<(String, String)>,
+    pub(crate) trait_law_deps: BTreeMap<(String, String), Vec<(String, String, Span)>>,
     pub(crate) generic_bound_uses: Vec<(String, String, Span)>,
     pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
@@ -585,6 +590,7 @@ impl ProofAccumState {
             warnings: std::mem::take(&mut self.warnings),
             private_fn_call_bounds: std::mem::take(&mut self.private_fn_call_bounds),
             failed_trait_laws: std::mem::take(&mut self.failed_trait_laws),
+            trait_law_deps: std::mem::take(&mut self.trait_law_deps),
             generic_bound_uses: std::mem::take(&mut self.generic_bound_uses),
         }
     }
@@ -618,6 +624,9 @@ impl ProofAccumState {
         self.warnings.extend(d.warnings);
         merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
         self.failed_trait_laws.extend(d.failed_trait_laws);
+        for (k, vs) in d.trait_law_deps {
+            self.trait_law_deps.entry(k).or_default().extend(vs);
+        }
         self.generic_bound_uses.extend(d.generic_bound_uses);
     }
 }

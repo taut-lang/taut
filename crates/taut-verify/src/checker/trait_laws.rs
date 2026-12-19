@@ -46,9 +46,64 @@ fn clear_block_node_ids(block: &mut Block) {
 /// expressions so a method body can be safely inlined into expression position without
 /// returning prematurely from the enclosing law function.
 fn normalize_pure_early_returns_for_inline(block: &Block) -> Option<Expr> {
+    fn norm_expr(e: &Expr) -> Option<Expr> {
+        let sp = e.span;
+        match &e.kind {
+            ExprKind::Block(b) => go(&b.stmts, b.tail.as_deref(), b.span),
+            ExprKind::Match { scrutinee, arms } => {
+                let ns = norm_expr(scrutinee)?;
+                let mut narms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let nb = norm_expr(&arm.body)?;
+                    let ng = match &arm.guard {
+                        Some(g) => Some(norm_expr(g)?),
+                        None => None,
+                    };
+                    narms.push(MatchArm {
+                        patterns: arm.patterns.clone(),
+                        guard: ng,
+                        body: nb,
+                        span: arm.span,
+                    });
+                }
+                Some(Expr::new(
+                    ExprKind::Match {
+                        scrutinee: Box::new(ns),
+                        arms: narms,
+                    },
+                    sp,
+                ))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let nc = norm_expr(cond)?;
+                let nt = go(&then_block.stmts, then_block.tail.as_deref(), then_block.span)?;
+                let ne = match else_branch.as_deref() {
+                    Some(eb) => Some(Box::new(norm_expr(eb)?)),
+                    None => None,
+                };
+                Some(Expr::new(
+                    ExprKind::If {
+                        cond: Box::new(nc),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(nt)),
+                            span: then_block.span,
+                        },
+                        else_branch: ne,
+                    },
+                    sp,
+                ))
+            }
+            _ => Some(e.clone()),
+        }
+    }
     fn go(stmts: &[Stmt], tail: Option<&Expr>, span: Span) -> Option<Expr> {
         if stmts.is_empty() {
-            return tail.cloned();
+            return tail.and_then(norm_expr);
         }
         match &stmts[0] {
             Stmt::Return { value: Some(v), .. } => Some(v.clone()),
@@ -514,9 +569,15 @@ impl CheckerCtx {
     }
 
     /// Returns `true` iff `field` is a pure method declared on any trait in the active
-    /// generic function's `cur_type_param_bounds` (including supertraits).
+    /// generic function's `cur_type_param_bounds` or concrete component law context
+    /// `cur_law_component_types` (including supertraits).
     pub(super) fn is_active_generic_trait_method(&self, field: &str) -> bool {
-        for bounds in self.fn_state.cur_type_param_bounds.values() {
+        for bounds in self
+            .fn_state
+            .cur_type_param_bounds
+            .values()
+            .chain(self.fn_state.cur_law_component_types.values())
+        {
             for b in self.expand_supertraits(bounds) {
                 if let Some(idecl) = self.defs.interfaces.get(&b) {
                     if idecl
@@ -532,9 +593,38 @@ impl CheckerCtx {
         false
     }
 
-    /// Registers uninterpreted SMT functions for all pure non-law trait methods available
-    /// on the current function's bounded generic type parameters so generic callers consume
-    /// `@verify.law` axioms directly in L1 SMT.
+    fn smt_sort_str_for_law_param(
+        &self,
+        ty: &TypeExpr,
+        self_ty_name: &str,
+        self_sort_str: &str,
+    ) -> String {
+        if let TypeExpr::Named { name, args, .. } = ty
+            && args.is_empty()
+            && (name == "Self" || name == self_ty_name)
+        {
+            return self_sort_str.to_string();
+        }
+        if self.is_bool_ty(ty) {
+            return "Bool".to_string();
+        }
+        if self.is_float_ty(ty) {
+            return "Float64".to_string();
+        }
+        if let TypeExpr::Named { name, args, .. } = self.resolve_base_type(ty)
+            && args.is_empty()
+            && let Some(ed) = self.smt.adt_registry.enums.get(&name)
+        {
+            return ed.sort_sym.clone();
+        }
+        "Int".to_string()
+    }
+
+    /// Registers uninterpreted SMT functions for all pure non-law trait methods available on:
+    /// 1. The current generic function's bounded type parameters (`cur_type_param_bounds`).
+    /// 2. Concrete component types (`cur_law_component_types`) during compositional `@verify.law`
+    ///    verification, together with their quantified `@verify.law` SMT axioms (validated
+    ///    fail-closed via `trait_law_deps` + `enforce_trait_law_certificates`).
     pub(super) fn register_cur_generic_trait_method_ufs(&self, q: &mut SmtQuery) {
         for (tp, bounds) in &self.fn_state.cur_type_param_bounds {
             let all_bounds = self.expand_supertraits(bounds);
@@ -567,18 +657,10 @@ impl CheckerCtx {
                         SmtSort::Int
                     };
                     let has_self = im.params.first().is_some_and(|p| p.name == "self");
-                    let param_sorts: Vec<SmtSort> = im
+                    let param_sorts: Vec<String> = im
                         .params
                         .iter()
-                        .map(|p| {
-                            if self.is_bool_ty(&p.ty) {
-                                SmtSort::Bool
-                            } else if self.is_float_ty(&p.ty) {
-                                SmtSort::Float64
-                            } else {
-                                SmtSort::Int
-                            }
-                        })
+                        .map(|p| self.smt_sort_str_for_law_param(&p.ty, tp, "Int"))
                         .collect();
                     let prefix = if ret_sort == SmtSort::Bool {
                         "__taut_tmb__"
@@ -594,6 +676,152 @@ impl CheckerCtx {
                         param_sorts,
                         ret_sort,
                     );
+                }
+            }
+        }
+
+        // Compositional concrete component trait UFs + quantified `@verify.law` axioms.
+        for (comp_ty, raw_traits) in &self.fn_state.cur_law_component_types {
+            let comp_sort_str = if let Some(ed) = self.smt.adt_registry.enums.get(comp_ty) {
+                ed.sort_sym.clone()
+            } else if comp_ty == "Bool" {
+                "Bool".to_string()
+            } else {
+                "Int".to_string()
+            };
+            let is_adt = self.smt.adt_registry.enums.contains_key(comp_ty);
+            let all_traits = self.expand_supertraits(raw_traits);
+            let mut comp_ufs: Vec<String> = Vec::new();
+            for b in &all_traits {
+                let Some(idecl) = self.defs.interfaces.get(b) else {
+                    continue;
+                };
+                for im in &idecl.methods {
+                    if im.is_verify_law() || !im.is_pure {
+                        continue;
+                    }
+                    if im.params.is_empty()
+                        && matches!(
+                            im.name.as_str(),
+                            "min_value" | "max_value" | "zero" | "one" | "shift_mask"
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(rt) = &im.ret_ty else {
+                        continue;
+                    };
+                    let ret_sort = if self.is_bool_ty(rt) {
+                        SmtSort::Bool
+                    } else if self.is_float_ty(rt) {
+                        SmtSort::Float64
+                    } else {
+                        SmtSort::Int
+                    };
+                    let has_self = im.params.first().is_some_and(|p| p.name == "self");
+                    let param_sorts: Vec<String> = im
+                        .params
+                        .iter()
+                        .map(|p| self.smt_sort_str_for_law_param(&p.ty, comp_ty, &comp_sort_str))
+                        .collect();
+                    let prefix = if ret_sort == SmtSort::Bool {
+                        "__taut_tmb__"
+                    } else {
+                        "__taut_tm__"
+                    };
+                    let uf_sym = format!("{}{}__{}", prefix, comp_ty, im.name);
+                    q.register_trait_method_uf(
+                        comp_ty.clone(),
+                        im.name.clone(),
+                        uf_sym.clone(),
+                        has_self,
+                        param_sorts,
+                        ret_sort,
+                    );
+                    comp_ufs.push(uf_sym);
+                }
+            }
+            if comp_ufs.is_empty() {
+                continue;
+            }
+            let mut fid = 50_000usize;
+            for b in &all_traits {
+                let Some(idecl) = self.defs.interfaces.get(b) else {
+                    continue;
+                };
+                for im in &idecl.methods {
+                    if !im.is_verify_law() || !(im.params.len() == 1 || im.params.len() == 2) {
+                        continue;
+                    }
+                    let Some(axiom) = extract_law_axiom_expr(im) else {
+                        continue;
+                    };
+                    let mut subst = BTreeMap::new();
+                    subst.insert(
+                        "Self".to_string(),
+                        Expr::new(ExprKind::Ident(comp_ty.clone()), im.span),
+                    );
+                    subst.insert(
+                        im.params[0].name.clone(),
+                        Expr::new(ExprKind::Ident("__law_p0".to_string()), im.span),
+                    );
+                    if im.params.len() == 2 {
+                        subst.insert(
+                            im.params[1].name.clone(),
+                            Expr::new(ExprKind::Ident("__law_p1".to_string()), im.span),
+                        );
+                    }
+                    let inst = subst_and_alpha_rename_inline_expr(&axiom, &subst, &mut fid);
+                    // Temporarily register bound vars in `q` so canonicalization & encoding succeed.
+                    q.var_type_names
+                        .insert("__law_p0".to_string(), comp_ty.clone());
+                    if is_adt {
+                        q.adt_vars.insert("__law_p0".to_string(), comp_ty.clone());
+                    } else if comp_sort_str == "Bool" {
+                        q.vars.insert("__law_p0".to_string(), SmtSort::Bool);
+                    } else {
+                        q.vars.insert("__law_p0".to_string(), SmtSort::Int);
+                    }
+                    if im.params.len() == 2 {
+                        q.var_type_names
+                            .insert("__law_p1".to_string(), comp_ty.clone());
+                        if is_adt {
+                            q.adt_vars.insert("__law_p1".to_string(), comp_ty.clone());
+                        } else if comp_sort_str == "Bool" {
+                            q.vars.insert("__law_p1".to_string(), SmtSort::Bool);
+                        } else {
+                            q.vars.insert("__law_p1".to_string(), SmtSort::Int);
+                        }
+                    }
+                    let canon = q.canonicalize_expr_calls_with_subst(&inst, &BTreeMap::new());
+                    let encoded = q.encode_expr(&canon, &BTreeMap::new());
+                    q.var_type_names.remove("__law_p0");
+                    q.var_type_names.remove("__law_p1");
+                    q.adt_vars.remove("__law_p0");
+                    q.adt_vars.remove("__law_p1");
+                    q.vars.remove("__law_p0");
+                    q.vars.remove("__law_p1");
+                    if let Ok(enc_str) = encoded {
+                        let req_ufs: Vec<String> = comp_ufs
+                            .iter()
+                            .filter(|uf| enc_str.contains(uf.as_str()))
+                            .cloned()
+                            .collect();
+                        if !req_ufs.is_empty() {
+                            let binders = if im.params.len() == 1 {
+                                format!("((__law_p0 {}))", comp_sort_str)
+                            } else {
+                                format!(
+                                    "((__law_p0 {}) (__law_p1 {}))",
+                                    comp_sort_str, comp_sort_str
+                                )
+                            };
+                            q.add_trait_law_axiom(
+                                req_ufs,
+                                format!("(assert (forall {} {}))", binders, enc_str),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -912,6 +1140,27 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    // 3. Pure IEEE-754 `total_cmp` on float fields (e.g. `TotalFloat.val.total_cmp(...)`)
+                    if field == "total_cmp" && inlined_args.len() == 1 {
+                        if let Some(mdecl) = self
+                            .lookup_law_inline_method("Float", "total_cmp", 2, true)
+                            .or_else(|| self.lookup_law_inline_method("Float", "total_cmp", 2, false))
+                        {
+                            if let Some(norm) = normalize_pure_early_returns_for_inline(&mdecl.body) {
+                                let mut pmap = BTreeMap::new();
+                                pmap.insert(mdecl.params[0].name.clone(), inlined_target);
+                                pmap.insert(mdecl.params[1].name.clone(), inlined_args[0].value.clone());
+                                let sub = subst_and_alpha_rename_inline_expr(&norm, &pmap, fresh_id);
+                                return self.inline_target_methods_in_law_expr(
+                                    &sub,
+                                    tname,
+                                    target_vars,
+                                    depth + 1,
+                                    fresh_id,
+                                );
+                            }
+                        }
+                    }
                     return Expr::new(
                         ExprKind::Call {
                             callee: Box::new(Expr::new(
@@ -1030,6 +1279,96 @@ impl CheckerCtx {
                                 }
                                 return inlined_eq;
                             }
+                        }
+                        _ => {}
+                    }
+                }
+                // Desugar overloaded `==`/`!=`/`<`/`<=`/`>`/`>=` on non-primitive component fields
+                // (e.g. `self.a == other.a` where `a: ExprTag`) into `.eq`/`.cmp` so compositional
+                // `@verify.law` axioms match uniformly whether written via operator or method syntax.
+                let comp_field_ty = |e: &Expr| -> Option<String> {
+                    if let ExprKind::Field { target, field } = &e.kind
+                        && is_target_expr(target)
+                        && let Some(rec) = self.defs.records.get(tname)
+                        && let Some(fd) = rec.fields.iter().find(|f| f.name == *field)
+                    {
+                        let ft = type_head_name(&fd.ty);
+                        if ft != tname && !is_native_op_primitive(&ft) {
+                            return Some(ft);
+                        }
+                    }
+                    None
+                };
+                if let Some(ft) = comp_field_ty(&nl).or_else(|| comp_field_ty(&nr)) {
+                    match op {
+                        BinOp::Eq | BinOp::Ne
+                            if self
+                                .defs
+                                .interface_impls
+                                .contains(&("PartialEq".to_string(), ft.clone()))
+                                || self
+                                    .defs
+                                    .interface_impls
+                                    .contains(&("Eq".to_string(), ft.clone())) =>
+                        {
+                            let eq_call = Expr::new(
+                                ExprKind::Call {
+                                    callee: Box::new(Expr::new(
+                                        ExprKind::Field {
+                                            target: Box::new(nl),
+                                            field: "eq".into(),
+                                        },
+                                        sp,
+                                    )),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: nr,
+                                    }],
+                                },
+                                sp,
+                            );
+                            return if *op == BinOp::Ne {
+                                Expr::new(
+                                    ExprKind::Unary {
+                                        op: UnOp::Not,
+                                        expr: Box::new(eq_call),
+                                    },
+                                    sp,
+                                )
+                            } else {
+                                eq_call
+                            };
+                        }
+                        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                            if self
+                                .defs
+                                .interface_impls
+                                .contains(&("Ord".to_string(), ft.clone())) =>
+                        {
+                            let cmp_call = Expr::new(
+                                ExprKind::Call {
+                                    callee: Box::new(Expr::new(
+                                        ExprKind::Field {
+                                            target: Box::new(nl),
+                                            field: "cmp".into(),
+                                        },
+                                        sp,
+                                    )),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: nr,
+                                    }],
+                                },
+                                sp,
+                            );
+                            return Expr::new(
+                                ExprKind::Binary {
+                                    op: *op,
+                                    left: Box::new(cmp_call),
+                                    right: Box::new(Expr::new(ExprKind::Int(0), sp)),
+                                },
+                                sp,
+                            );
                         }
                         _ => {}
                     }
@@ -1295,12 +1634,29 @@ impl CheckerCtx {
             law_fn.span = imp.span;
             law_fn.is_pure = true;
 
+            let comp_types = self.collect_law_component_types(tname, &law_fn.body);
+            if !comp_types.is_empty() {
+                let dep_entry = self
+                    .acc
+                    .trait_law_deps
+                    .entry((iname.to_string(), tname.to_string()))
+                    .or_default();
+                for (comp_ty, trs) in &comp_types {
+                    for tr in trs {
+                        dep_entry.push((tr.clone(), comp_ty.clone(), imp.span));
+                    }
+                }
+            }
+
             let diag_before = self.acc.diagnostics.len();
             let warn_before = self.acc.warnings.len();
             let prev_in_law = self.fn_state.in_trait_law_check;
+            let prev_comp_types =
+                std::mem::replace(&mut self.fn_state.cur_law_component_types, comp_types);
             self.fn_state.in_trait_law_check = true;
             self.check_fn(&law_fn);
             self.fn_state.in_trait_law_check = prev_in_law;
+            self.fn_state.cur_law_component_types = prev_comp_types;
             self.acc.warnings.truncate(warn_before);
 
             if self.acc.diagnostics.len() > diag_before {
@@ -1322,19 +1678,9 @@ impl CheckerCtx {
                         ));
                     }
                 }
-            } else {
-                self.push_proof_for_fn(
-                    format!("{}::{}::{}", tname, iname, im.name),
-                    ObligationKind::FunctionalContract,
-                    ObligationCategory::Postcondition,
-                    ProofTier::L0Fast,
-                    imp.span,
-                    format!(
-                        "`@verify.law` `{}` proved for `impl {} for {}`",
-                        im.name, iname, tname
-                    ),
-                );
             }
+            // Note: `self.check_fn(&law_fn)` already emitted the authentic, kernel-witnessed
+            // `L0Fast` / `L1Smt` proof record for `{}::{}::{}` (no placeholder `L0Fast` record!).
         }
         if any_failed {
             self.acc
@@ -1343,9 +1689,238 @@ impl CheckerCtx {
         }
     }
 
-    /// Post-verification certificate gate: refuses any generic caller whose type argument
-    /// relies on a trait implementation whose `@verify.law` verification failed.
+    /// Collects concrete component types (record fields / enum payloads) of `tname` whose
+    /// trait methods are called in `law_body` and that implement at least one `@verify.law` trait.
+    fn collect_law_component_types(&self, tname: &str, law_body: &Block) -> BTreeMap<String, Vec<String>> {
+        fn collect_methods_expr(e: &Expr, out: &mut BTreeSet<String>) {
+            match &e.kind {
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Field { target, field } = &callee.kind {
+                        out.insert(field.clone());
+                        collect_methods_expr(target, out);
+                    } else {
+                        collect_methods_expr(callee, out);
+                    }
+                    for a in args {
+                        collect_methods_expr(&a.value, out);
+                    }
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    collect_methods_expr(left, out);
+                    collect_methods_expr(right, out);
+                }
+                ExprKind::Unary { expr, .. }
+                | ExprKind::Field { target: expr, .. }
+                | ExprKind::TupleIndex { target: expr, .. }
+                | ExprKind::Cast { expr, .. } => collect_methods_expr(expr, out),
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    collect_methods_expr(cond, out);
+                    collect_methods_block(then_block, out);
+                    if let Some(eb) = else_branch {
+                        collect_methods_expr(eb, out);
+                    }
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    collect_methods_expr(scrutinee, out);
+                    for arm in arms {
+                        if let Some(g) = &arm.guard {
+                            collect_methods_expr(g, out);
+                        }
+                        collect_methods_expr(&arm.body, out);
+                    }
+                }
+                ExprKind::Block(b) | ExprKind::Wrapping(b) => collect_methods_block(b, out),
+                _ => {}
+            }
+        }
+        fn collect_methods_block(b: &Block, out: &mut BTreeSet<String>) {
+            for st in &b.stmts {
+                match st {
+                    Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
+                        collect_methods_expr(value, out)
+                    }
+                    Stmt::Return { value: Some(v), .. } => collect_methods_expr(v, out),
+                    Stmt::Assert { cond, .. } => collect_methods_expr(cond, out),
+                    _ => {}
+                }
+            }
+            if let Some(t) = &b.tail {
+                collect_methods_expr(t, out);
+            }
+        }
+
+        let mut called_methods = BTreeSet::new();
+        collect_methods_block(law_body, &mut called_methods);
+        if called_methods.is_empty() {
+            return BTreeMap::new();
+        }
+
+        let mut candidate_tys: BTreeSet<String> = BTreeSet::new();
+        if let Some(rec) = self.defs.records.get(tname) {
+            for fld in &rec.fields {
+                let ft = type_head_name(&fld.ty);
+                if ft != tname && !is_native_op_primitive(&ft) {
+                    candidate_tys.insert(ft);
+                }
+            }
+        }
+        if let Some(en) = self.defs.enums.get(tname) {
+            for v in &en.variants {
+                for fty in &v.fields {
+                    let ft = type_head_name(&fty.ty);
+                    if ft != tname && !is_native_op_primitive(&ft) {
+                        candidate_tys.insert(ft);
+                    }
+                }
+            }
+        }
+
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for comp_ty in candidate_tys {
+            let mut impl_traits: Vec<String> = Vec::new();
+            for (tr_name, ty_name) in self.defs.interface_impls.iter() {
+                if ty_name == &comp_ty {
+                    impl_traits.push(tr_name.clone());
+                }
+            }
+            if let Some(ta) = self.defs.type_aliases.get(&comp_ty)
+                && ta.is_distinct
+            {
+                impl_traits.extend(ta.distinct_derives());
+            }
+            if impl_traits.is_empty() {
+                continue;
+            }
+            let expanded = self.expand_supertraits(&impl_traits);
+            let mut active_law_traits = Vec::new();
+            for tr in &expanded {
+                let Some(idecl) = self.defs.interfaces.get(tr) else {
+                    continue;
+                };
+                if !idecl.methods.iter().any(|m| m.is_verify_law()) {
+                    continue;
+                }
+                let tr_expanded = self.expand_supertraits(std::slice::from_ref(tr));
+                let matches_called = tr_expanded.iter().any(|st| {
+                    self.defs.interfaces.get(st).is_some_and(|sd| {
+                        sd.methods
+                            .iter()
+                            .any(|m| !m.is_verify_law() && m.is_pure && called_methods.contains(&m.name))
+                    })
+                });
+                if matches_called {
+                    active_law_traits.push(tr.clone());
+                }
+            }
+            if !active_law_traits.is_empty() {
+                out.insert(comp_ty, active_law_traits);
+            }
+        }
+        out
+    }
+
+    /// Post-verification certificate gate:
+    /// 1. Fail-closed cycle detection on compositional `trait_law_deps`.
+    /// 2. Fixed-point failure propagation through `trait_law_deps` (if a component type `BadField`
+    ///    failed `Eq`, any composite `Wrapper` relying on `(Eq, BadField)` is invalidated too!).
+    /// 3. Refuses any generic caller / generic type / `dyn` coercion whose type argument relies on
+    ///    a trait implementation whose `@verify.law` verification failed (`E0505`).
     pub(super) fn enforce_trait_law_certificates(&mut self) {
+        let deps = std::mem::take(&mut self.acc.trait_law_deps);
+        if !deps.is_empty() {
+            // 1. Detect circular compositional law dependencies (fail-closed!).
+            let mut emitted_comp: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+            for (node, node_deps) in &deps {
+                let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
+                let mut stack: Vec<(String, String)> = node_deps
+                    .iter()
+                    .map(|(dt, dy, _)| (dt.clone(), dy.clone()))
+                    .collect();
+                let mut has_cycle = false;
+                while let Some(cur) = stack.pop() {
+                    if &cur == node {
+                        has_cycle = true;
+                        break;
+                    }
+                    if !visited.insert(cur.clone()) {
+                        continue;
+                    }
+                    if let Some(nexts) = deps.get(&cur) {
+                        for (nt, ny, _) in nexts {
+                            stack.push((nt.clone(), ny.clone()));
+                        }
+                    }
+                }
+                if has_cycle {
+                    self.acc.failed_trait_laws.insert(node.clone());
+                    let sp = node_deps.first().map(|(_, _, s)| *s).unwrap_or_default();
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0504".into(),
+                        message: format!(
+                            "`@verify.law` verification failed for `impl {} for {}`: cyclic trait-law dependency detected",
+                            node.0, node.1
+                        ),
+                        span: sp,
+                        notes: vec![
+                            "compositional `@verify.law` proofs must be acyclic (fail-closed)".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                        counterexample_kind: None,
+                    });
+                }
+            }
+
+            // 2. Fixed-point failure propagation through `trait_law_deps`.
+            loop {
+                let mut changed = false;
+                for ((tr, ty), node_deps) in &deps {
+                    if self.acc.failed_trait_laws.contains(&(tr.clone(), ty.clone())) {
+                        continue;
+                    }
+                    for (dep_tr, dep_ty, sp) in node_deps {
+                        let expanded = self.expand_supertraits(std::slice::from_ref(dep_tr));
+                        if let Some(failed_tr) = expanded.iter().find(|st| {
+                            self.acc
+                                .failed_trait_laws
+                                .contains(&((*st).clone(), dep_ty.clone()))
+                        }) {
+                            self.acc.failed_trait_laws.insert((tr.clone(), ty.clone()));
+                            if emitted_comp.insert((
+                                tr.clone(),
+                                ty.clone(),
+                                failed_tr.clone(),
+                                dep_ty.clone(),
+                            )) {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0504".into(),
+                                    message: format!(
+                                        "`@verify.law` verification invalidated for `impl {} for {}`: component type `{}` failed `{}` law verification",
+                                        tr, ty, dep_ty, failed_tr
+                                    ),
+                                    span: *sp,
+                                    notes: vec![format!(
+                                        "fix `impl {} for {}` so its `@verify.law` obligations pass",
+                                        failed_tr, dep_ty
+                                    )],
+                                    counterexample: BTreeMap::new(),
+                                    counterexample_kind: None,
+                                });
+                            }
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+
         if self.acc.failed_trait_laws.is_empty() || self.acc.generic_bound_uses.is_empty() {
             return;
         }

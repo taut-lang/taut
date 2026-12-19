@@ -404,6 +404,7 @@ impl SmtQuery {
                     match fnm.as_str() {
                         "int_to_float" => Some(SmtSort::Float64),
                         "float_to_int" | "len" | "popcnt" | "clz" | "ctz"
+                        | "f64_to_bits" | "f32_to_bits"
                         | "wrapping_add" | "wrapping_sub" | "wrapping_mul" => Some(SmtSort::Int),
                         "is_finite" | "float_is_nan" => Some(SmtSort::Bool),
                         _ => self
@@ -936,6 +937,8 @@ impl SmtQuery {
                     if subst.contains_key(&full)
                         || self.vars.contains_key(&full)
                         || self.vars.contains_key(&flat_full)
+                        || self.adt_vars.contains_key(&full)
+                        || self.adt_vars.contains_key(&flat_full)
                     {
                         return true;
                     }
@@ -983,6 +986,8 @@ impl SmtQuery {
                         || subst.contains_key(&full)
                         || self.vars.contains_key(&full)
                         || self.vars.contains_key(&smt_ident(&full))
+                        || self.adt_vars.contains_key(&full)
+                        || self.adt_vars.contains_key(&smt_ident(&full))
                     {
                         return true;
                     }
@@ -1298,7 +1303,7 @@ impl SmtQuery {
                             | "set_insert"
                             | "set_remove"
                             | "map_get"
-                            | "map_contains" | "bytes_eq_range"
+                            | "map_contains" | "bytes_eq_range" | "f64_to_bits" | "f32_to_bits"
                     ) || self.pure_fns.contains_key(fname)
                         || self.pure_fn_overloads.contains_key(fname)
                         || self.trait_uf_decls.contains_key(fname)
@@ -1595,6 +1600,14 @@ impl SmtQuery {
                         {
                             needed_adts.insert(en);
                         }
+                    }
+                }
+            }
+            for (uf_sym, (psorts, _)) in &self.trait_uf_decls {
+                if used_tokens.contains(&smt_ident(uf_sym)) {
+                    for ps in psorts {
+                        self.adt_registry
+                            .collect_referenced_enums_in_str(ps, &mut needed_adts);
                     }
                 }
             }

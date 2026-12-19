@@ -554,3 +554,178 @@ pub pure fn check_refl[T Eq](x T) Bool
         hits
     );
 }
+
+#[test]
+fn slice1_compositional_derive_eq_composite_records_and_enums() {
+    let src = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ExprTag {
+    Sort = 0
+    BVar = 1
+    FVar = 2
+    App = 3
+}
+
+@derive(Eq)
+pub enum PlainTag {
+    One
+    Two
+    Three
+}
+
+@ffi.repr(UInt8)
+pub enum CustomEqTag {
+    C0 = 0
+    C1 = 1
+    C2 = 2
+}
+
+impl PartialEq for CustomEqTag {
+    pub pure fn eq(self, other CustomEqTag) Bool {
+        let a = match self { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
+        let b = match other { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
+        a == b
+    }
+}
+impl Eq for CustomEqTag {}
+
+@derive(Eq)
+pub record TagPair {
+    pub a ExprTag
+    pub b PlainTag
+}
+
+@derive(Eq)
+pub record OuterComposite {
+    pub pair TagPair
+    pub custom CustomEqTag
+}
+
+pub pure fn check_refl[T Eq](x T) Bool
+    ensures result == true
+{
+    x.eq(x)
+}
+
+pub pure fn check_sym[T Eq](x T, y T) Bool
+    ensures result == true
+{
+    x.eq(y) == y.eq(x)
+}
+
+pub fn exercise() Bool {
+    let p = TagPair { a = ExprTag.App, b = PlainTag.Two }
+    let o = OuterComposite { pair = p, custom = CustomEqTag.C0 }
+    check_refl(p) && check_sym(p, TagPair { a = ExprTag.Sort, b = PlainTag.One }) && check_refl(o)
+}
+"#;
+    let mut prog = parse(src).expect("parse compositional derive(Eq)");
+    taut_syntax::expand_program(&mut prog).expect("expand @derive(Eq)");
+    let rep = check_program(&prog);
+    assert!(
+        rep.ok,
+        "Composite @derive(Eq) records with @derive(Eq) enum & nested record fields must verify cleanly, got: {:?}",
+        rep.diagnostics
+    );
+}
+
+#[test]
+fn slice1_compositional_negative_broken_field_invalidates_wrapper_transitively() {
+    let src = r#"
+pub record BadField {
+    pub v Int
+}
+
+impl PartialEq for BadField {
+    pub pure fn eq(self, other BadField) Bool {
+        false
+    }
+}
+
+impl Eq for BadField {}
+
+@derive(Eq)
+pub record Wrapper {
+    pub f BadField
+}
+
+@derive(Eq)
+pub record OuterWrapper {
+    pub w Wrapper
+}
+
+pub pure fn check_refl[T Eq](x T) Bool
+    ensures result == true
+{
+    x.eq(x)
+}
+
+pub fn call_bad_outer() Bool {
+    check_refl(OuterWrapper { w = Wrapper { f = BadField { v = 1 } } })
+}
+"#;
+    let mut prog = parse(src).expect("parse broken field wrapper");
+    taut_syntax::expand_program(&mut prog).expect("expand @derive(Eq)");
+    let rep = check_program(&prog);
+    assert!(!rep.ok, "Broken field `BadField` MUST fail and invalidate Wrapper & OuterWrapper");
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "E0504" && d.message.contains("BadField")),
+        "expected E0504 on BadField, got: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "E0504" && d.message.contains("Wrapper") && d.message.contains("BadField")),
+        "expected compositional E0504 invalidating Wrapper via BadField, got: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "E0504" && d.message.contains("OuterWrapper") && d.message.contains("Wrapper")),
+        "expected transitive compositional E0504 invalidating OuterWrapper via Wrapper, got: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.diagnostics
+            .iter()
+            .any(|d| d.code == "E0505" && d.message.contains("OuterWrapper")),
+        "generic caller `check_refl(OuterWrapper)` MUST be refused with E0505, got: {:?}",
+        rep.diagnostics
+    );
+
+    // Negative control 2: Valid `GoodField` but broken `BadWrapper` negating field equality.
+    let src_bad_wrapper = r#"
+@derive(Eq)
+pub enum GoodTag {
+    A
+    B
+}
+
+pub record BadWrapper {
+    pub tag GoodTag
+}
+
+impl PartialEq for BadWrapper {
+    pub pure fn eq(self, other BadWrapper) Bool {
+        !self.tag.eq(other.tag)
+    }
+}
+
+impl Eq for BadWrapper {}
+"#;
+    let mut prog2 = parse(src_bad_wrapper).expect("parse BadWrapper");
+    taut_syntax::expand_program(&mut prog2).expect("expand @derive(Eq)");
+    let rep2 = check_program(&prog2);
+    assert!(
+        !rep2.ok && rep2.diagnostics.iter().any(|d| d.code == "E0504" && d.message.contains("BadWrapper")),
+        "BadWrapper negating GoodTag.eq MUST fail law_refl with E0504, got: {:?}",
+        rep2.diagnostics
+    );
+}

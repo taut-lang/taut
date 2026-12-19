@@ -64,7 +64,7 @@ fn collect_pattern_type_names(
                 .and_then(|st| adt_registry.lookup_qualified(st, name))
                 .or_else(|| adt_registry.lookup_variant(name));
             let f_ty = vi
-                .and_then(|vi| vi.field_enum_refs.first())
+                .and_then(|vi| vi.field_type_names.first())
                 .and_then(|o| o.as_ref())
                 .cloned();
             out.insert(b.clone(), f_ty);
@@ -75,7 +75,7 @@ fn collect_pattern_type_names(
                 .or_else(|| adt_registry.lookup_variant(name));
             if let Some(vi) = vi {
                 for (idx, sub_p) in patterns.iter().enumerate() {
-                    let f_ty = vi.field_enum_refs.get(idx).and_then(|o| o.as_deref());
+                    let f_ty = vi.field_type_names.get(idx).and_then(|o| o.as_deref());
                     collect_pattern_type_names(sub_p, f_ty, adt_registry, out);
                 }
             }
@@ -584,31 +584,8 @@ impl SmtQuery {
                         local_type_names,
                         inherit_outer_vars,
                     );
-                    if let Some((mangled, m_args)) = self.resolve_smt_pure_method_call(
-                        &c_target,
-                        field,
-                        &raw_args,
-                        subst,
-                        local_sorts,
-                        local_type_names,
-                        inherit_outer_vars,
-                        sp,
-                    ) {
-                        return Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident(mangled),
-                                    span: callee.span,
-                                    id: Default::default(),
-                                }),
-                                args: m_args,
-                            },
-                            span: sp,
-                            id: Default::default(),
-                        };
-                    }
-                    // Generic trait-method UF canonicalization for `@verify.law` reuse:
-                    // 1) Static call `T.m(args...)`
+                    // Generic & compositional component trait-method UF canonicalization for `@verify.law`:
+                    // 1) Static call `T.m(args...)` / `ComponentType.m(args...)`
                     if let ExprKind::Ident(tp) = &c_target.kind
                         && let Some((uf_sym, has_self)) =
                             self.trait_method_uf_map.get(&(tp.clone(), field.clone()))
@@ -627,7 +604,7 @@ impl SmtQuery {
                             id: Default::default(),
                         };
                     }
-                    // 2) Receiver method call `x.m(args...)` where `x: T`
+                    // 2) Receiver method call `x.m(args...)` where `x: T` or `x.f: ComponentType`
                     if !self.trait_method_uf_map.is_empty()
                         && let Some(recv_ty) = self.infer_expr_type_name(
                             &c_target,
@@ -653,6 +630,29 @@ impl SmtQuery {
                                     id: Default::default(),
                                 }),
                                 args: uf_args,
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                    }
+                    if let Some((mangled, m_args)) = self.resolve_smt_pure_method_call(
+                        &c_target,
+                        field,
+                        &raw_args,
+                        subst,
+                        local_sorts,
+                        local_type_names,
+                        inherit_outer_vars,
+                        sp,
+                    ) {
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(mangled),
+                                    span: callee.span,
+                                    id: Default::default(),
+                                }),
+                                args: m_args,
                             },
                             span: sp,
                             id: Default::default(),
@@ -1159,7 +1159,7 @@ impl SmtQuery {
         method_name: String,
         uf_sym: String,
         has_self: bool,
-        param_sorts: Vec<SmtSort>,
+        param_sorts: Vec<String>,
         ret_sort: SmtSort,
     ) {
         self.trait_method_uf_map
@@ -1171,32 +1171,49 @@ impl SmtQuery {
             });
     }
 
+    pub fn add_trait_law_axiom(&mut self, required_uf_syms: Vec<String>, smt2_assert: String) {
+        self.trait_law_axioms.push((required_uf_syms, smt2_assert));
+    }
+
     pub(super) fn emit_trait_uf_and_bytes_eq_decls(
         &self,
         used_tokens: &BTreeSet<String>,
         body: &mut String,
     ) {
+        let mut emitted_ufs: BTreeSet<String> = BTreeSet::new();
         for (uf_sym, (psorts, rsort)) in &self.trait_uf_decls {
             let sym = smt_ident(uf_sym);
             if !used_tokens.contains(&sym) {
                 continue;
             }
+            emitted_ufs.insert(sym.clone());
             if psorts.is_empty() {
                 body.push_str(&format!("(declare-const {} {})\n", sym, rsort.as_str()));
             } else {
-                let ps: Vec<&str> = psorts.iter().map(|s| s.as_str()).collect();
                 body.push_str(&format!(
                     "(declare-fun {} ({}) {})\n",
                     sym,
-                    ps.join(" "),
+                    psorts.join(" "),
                     rsort.as_str()
                 ));
+            }
+        }
+        for (req_ufs, ax) in &self.trait_law_axioms {
+            if !req_ufs.is_empty() && req_ufs.iter().all(|u| emitted_ufs.contains(&smt_ident(u))) {
+                body.push_str(ax);
+                body.push('\n');
             }
         }
         if used_tokens.contains("bytes_eq_range") {
             body.push_str("(declare-fun bytes_eq_range (Int Int Int Int Int) Bool)\n");
             body.push_str("(assert (forall ((__be_a Int) (__be_o Int) (__be_n Int)) (bytes_eq_range __be_a __be_o __be_a __be_o __be_n)))\n");
             body.push_str("(assert (forall ((__be_a Int) (__be_oa Int) (__be_b Int) (__be_ob Int) (__be_n Int)) (= (bytes_eq_range __be_a __be_oa __be_b __be_ob __be_n) (bytes_eq_range __be_b __be_ob __be_a __be_oa __be_n))))\n");
+        }
+        if used_tokens.contains("f64_to_bits") {
+            body.push_str("(declare-fun f64_to_bits (Float64) Int)\n");
+        }
+        if used_tokens.contains("f32_to_bits") {
+            body.push_str("(declare-fun f32_to_bits (Float32) Int)\n");
         }
     }
 
@@ -1259,6 +1276,8 @@ impl SmtQuery {
                 | "map_get"
                 | "map_contains"
                 | "bytes_eq_range"
+                | "f64_to_bits"
+                | "f32_to_bits"
         )
     }
 }

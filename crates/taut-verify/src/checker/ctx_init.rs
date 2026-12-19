@@ -888,6 +888,9 @@ impl CheckerCtx {
                 }
             }
             if !law_targets.is_empty() {
+                law_targets.insert("Float".to_string());
+                law_targets.insert("Float32".to_string());
+                law_targets.insert("Float64".to_string());
                 for item in &program.items {
                     if let Item::Impl(imp) = item {
                         let tname = type_head_name(&imp.target_ty);
