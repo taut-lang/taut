@@ -465,7 +465,7 @@ fn collect_param_bit_widths(
     widths
 }
 
-fn eval_const_i64(expr: &Expr, consts: &BTreeMap<String, i64>) -> Option<i64> {
+pub(super) fn eval_const_i64(expr: &Expr, consts: &BTreeMap<String, i64>) -> Option<i64> {
     match &strip_casts(expr).kind {
         ExprKind::Int(n) => Some(*n),
         ExprKind::Ident(s) => consts.get(s).copied(),
@@ -1453,6 +1453,13 @@ fn synthesize_lean4_proof_core(
         .is_some_and(|rt| is_int_or_bool_ty(rt, refined_aliases))
     {
         return None;
+    }
+
+    // Pattern 1c: Constant-count right-shift range bounds (`tautUshr32`/`tautShr32`/`tautUshr`/`tautShr`).
+    if let Some(shr_pf) =
+        super::synth_transitive::try_synth_shr_bounds_proof(f, ens, combined_unfold, consts, render_ctx)
+    {
+        return Some(shr_pf);
     }
 
     // Pattern 1: Bitmask range bound where every return leaf ends in `(_ & M)` with `M = 2^k - 1`

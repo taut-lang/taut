@@ -893,12 +893,22 @@ impl LowerCtx {
     ) -> Expr {
         let src_base = self.resolve_alias(src_ty);
         let dst_base = self.resolve_alias(dst_ty);
+        let target_scalar_kind = |name: &str| -> Option<ScalarKind> {
+            if self.layout.pointer_width == 32 {
+                match name {
+                    "ISize" => return Some(ScalarKind::I32),
+                    "USize" | "CSize" => return Some(ScalarKind::U32),
+                    _ => {}
+                }
+            }
+            ScalarKind::from_name(name)
+        };
         let src_sk = match &src_base {
-            TypeExpr::Named { name, args, .. } if args.is_empty() => ScalarKind::from_name(name),
+            TypeExpr::Named { name, args, .. } if args.is_empty() => target_scalar_kind(name),
             _ => None,
         };
         let dst_sk = match &dst_base {
-            TypeExpr::Named { name, args, .. } if args.is_empty() => ScalarKind::from_name(name),
+            TypeExpr::Named { name, args, .. } if args.is_empty() => target_scalar_kind(name),
             _ => None,
         };
         let needs_int_narrow_check = match (src_sk, dst_sk) {

@@ -21,6 +21,67 @@ impl CheckerCtx {
             .is_some_and(|ty| self.defs.layout.niche_option_spec(ty).is_some())
     }
 
+    /// Resolves an unqualified callback function identifier `name` in `cur_file_id`, prioritizing
+    /// same-package declarations and expected callback parameter arity before falling back to
+    /// `defs.all_fns` (prevents imported `std.mem.take`/`std.mem.alloc` from clobbering local fns).
+    pub(super) fn resolve_callback_fn_decl(
+        &self,
+        name: &str,
+        expected_fn_ty: Option<&TypeExpr>,
+        cur_file_id: u32,
+        use_span: Span,
+    ) -> Option<FnDecl> {
+        let expected_arity = expected_fn_ty.and_then(|ty| match self.resolve_base_type(ty) {
+            TypeExpr::Fn { params, .. } => Some(params.len()),
+            _ => None,
+        });
+        if let Some(cands) = self.defs.fn_overloads.get(name) {
+            let visible: Vec<&FnDecl> = cands
+                .iter()
+                .filter(|c| self.is_symbol_visible_quiet(name, c.span.file_id, use_span))
+                .collect();
+            let pool: Vec<&FnDecl> = if visible.is_empty() {
+                cands.iter().collect()
+            } else {
+                visible
+            };
+            let same_pkg: Vec<&FnDecl> = pool
+                .iter()
+                .copied()
+                .filter(|c| self.same_package(cur_file_id, c.span.file_id))
+                .collect();
+            let scoped = if same_pkg.is_empty() { pool } else { same_pkg };
+            if let Some(arity) = expected_arity {
+                if let Some(exact) = scoped
+                    .iter()
+                    .copied()
+                    .find(|c| c.params.len() == arity && c.params.iter().all(|p| !p.is_inout))
+                {
+                    return Some(exact.clone());
+                }
+                if let Some(by_arity) = scoped.iter().copied().find(|c| c.params.len() == arity) {
+                    return Some(by_arity.clone());
+                }
+            }
+            if let Some(first) = scoped.first() {
+                return Some((*first).clone());
+            }
+        }
+        self.defs.all_fns.get(name).cloned()
+    }
+
+    pub(super) fn fn_decl_is_pure(&self, name: &str, fdecl: &FnDecl) -> bool {
+        if fdecl.is_pure {
+            return true;
+        }
+        let is_overloaded = self
+            .defs
+            .fn_overloads
+            .get(name)
+            .is_some_and(|v| v.len() > 1);
+        !is_overloaded && self.defs.inferred_pure_fns.contains(name)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_block_effects(
         &mut self,
@@ -32,6 +93,7 @@ impl CheckerCtx {
         inside_block_on: bool,
         initial_locals: BTreeSet<String>,
     ) {
+        let enclosing_params = initial_locals.clone();
         EffectsVisitor {
             ctx: self,
             in_async,
@@ -39,11 +101,27 @@ impl CheckerCtx {
             no_heap,
             fn_name,
             inside_block_on,
+            enclosing_params,
             enclosing_locals: initial_locals,
+            local_fn_aliases: BTreeMap::new(),
             in_non_escaping_hof_slot: false,
         }
         .visit_block(blk);
     }
+}
+
+#[derive(Clone)]
+enum NoHeapFnSource {
+    /// Unshadowed parameter of the enclosing `@mem.no_heap` function (enforced at callers).
+    Param,
+    /// Named top-level function identifier and its source span.
+    NamedFn(String, Span),
+    /// Inline lambda literal (body & captures already checked by `EffectsVisitor::visit_expr`).
+    Lambda,
+    /// Conditional / match union of function values: safe only if EVERY branch is safe.
+    Choice(Vec<NoHeapFnSource>, Span),
+    /// Any opaque / mutable / dynamic function value: MUST fail closed under `@mem.no_heap`.
+    Unknown(Span),
 }
 
 struct EffectsVisitor<'a> {
@@ -53,7 +131,9 @@ struct EffectsVisitor<'a> {
     no_heap: bool,
     fn_name: &'a str,
     inside_block_on: bool,
+    enclosing_params: BTreeSet<String>,
     enclosing_locals: BTreeSet<String>,
+    local_fn_aliases: BTreeMap<String, NoHeapFnSource>,
     in_non_escaping_hof_slot: bool,
 }
 
@@ -71,6 +151,129 @@ impl EffectsVisitor<'_> {
     fn no_heap_err(&mut self, detail: impl std::fmt::Display, span: Span, note: Option<String>) {
         let msg = format!("`@mem.no_heap` contract violated in `{}`: {}", self.fn_name, detail);
         self.diag("E0701", msg, span, note);
+    }
+
+    fn classify_no_heap_fn_source(&self, expr: &Expr) -> NoHeapFnSource {
+        match &expr.kind {
+            ExprKind::Ident(id) => {
+                if let Some(alias) = self.local_fn_aliases.get(id) {
+                    return alias.clone();
+                }
+                if self.enclosing_params.contains(id) {
+                    return NoHeapFnSource::Param;
+                }
+                if !self.enclosing_locals.contains(id)
+                    && (self.ctx.defs.all_fns.contains_key(id)
+                        || self.ctx.defs.fn_overloads.contains_key(id))
+                {
+                    return NoHeapFnSource::NamedFn(id.clone(), expr.span);
+                }
+                NoHeapFnSource::Unknown(expr.span)
+            }
+            ExprKind::Lambda { .. } => NoHeapFnSource::Lambda,
+            ExprKind::Block(blk) => {
+                if blk.stmts.is_empty()
+                    && let Some(tail) = &blk.tail
+                {
+                    self.classify_no_heap_fn_source(tail)
+                } else {
+                    NoHeapFnSource::Unknown(expr.span)
+                }
+            }
+            ExprKind::If {
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let mut branches = Vec::new();
+                if then_block.stmts.is_empty()
+                    && let Some(t) = &then_block.tail
+                {
+                    branches.push(self.classify_no_heap_fn_source(t));
+                } else {
+                    branches.push(NoHeapFnSource::Unknown(then_block.span));
+                }
+                if let Some(eb) = else_branch {
+                    branches.push(self.classify_no_heap_fn_source(eb));
+                } else {
+                    branches.push(NoHeapFnSource::Unknown(expr.span));
+                }
+                NoHeapFnSource::Choice(branches, expr.span)
+            }
+            ExprKind::Match { arms, .. } => {
+                if arms.is_empty() {
+                    return NoHeapFnSource::Unknown(expr.span);
+                }
+                let branches = arms
+                    .iter()
+                    .map(|a| self.classify_no_heap_fn_source(&a.body))
+                    .collect();
+                NoHeapFnSource::Choice(branches, expr.span)
+            }
+            _ => NoHeapFnSource::Unknown(expr.span),
+        }
+    }
+
+    fn check_no_heap_fn_source(
+        &mut self,
+        src: &NoHeapFnSource,
+        via_label: &str,
+        expected_fn_ty: Option<&TypeExpr>,
+        use_span: Span,
+    ) {
+        match src {
+            NoHeapFnSource::Param | NoHeapFnSource::Lambda => {}
+            NoHeapFnSource::NamedFn(cb_name, def_span) => {
+                let cur_fid = self.ctx.fn_state.cur_file_id;
+                let is_no_heap = if let Some(cb_decl) =
+                    self.ctx
+                        .resolve_callback_fn_decl(cb_name, expected_fn_ty, cur_fid, *def_span)
+                {
+                    cb_decl.attrs.iter().any(|a| a.name == "mem.no_heap")
+                } else {
+                    false
+                };
+                if !is_no_heap {
+                    self.no_heap_err(
+                        format!(
+                            "callback `{}` passed to `{}` is not annotated `@mem.no_heap`",
+                            cb_name, via_label
+                        ),
+                        use_span,
+                        Some(format!(
+                            "annotate `{}` with `@mem.no_heap` to pass it on a no-alloc hot path",
+                            cb_name
+                        )),
+                    );
+                }
+            }
+            NoHeapFnSource::Choice(branches, choice_span) => {
+                let before_diags = self.ctx.acc.diagnostics.len();
+                for br in branches {
+                    self.check_no_heap_fn_source(br, via_label, expected_fn_ty, use_span);
+                }
+                if self.ctx.acc.diagnostics.len() == before_diags {
+                    self.no_heap_err(
+                        format!(
+                            "dynamic function-value selection passed to `{}` allocates a closure on the heap",
+                            via_label
+                        ),
+                        *choice_span,
+                        Some("branch on the call site instead of selecting a function value dynamically inside `@mem.no_heap`".into()),
+                    );
+                }
+            }
+            NoHeapFnSource::Unknown(sp) => {
+                self.no_heap_err(
+                    format!(
+                        "callback argument passed to `{}` cannot be statically proved `@mem.no_heap`",
+                        via_label
+                    ),
+                    if use_span.end > use_span.start { use_span } else { *sp },
+                    Some("pass a `@mem.no_heap` function, non-capturing lambda, or `@mem.no_heap` HOF parameter directly".into()),
+                );
+            }
+        }
     }
 
     fn active_pinned_root<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
@@ -195,9 +398,13 @@ impl EffectsVisitor<'_> {
                                         Some(format!("pass a pure callback or remove `pure` from `{}`", self.fn_name)),
                                     );
                                 }
-                            } else if let Some(cb_fn) = self.ctx.defs.all_fns.get(cb_name).cloned() {
-                                let cb_pure = cb_fn.is_pure
-                                    || self.ctx.defs.inferred_pure_fns.contains(cb_name);
+                            } else if let Some(cb_fn) = self.ctx.resolve_callback_fn_decl(
+                                cb_name,
+                                Some(&p.ty),
+                                self.ctx.fn_state.cur_file_id,
+                                a.value.span,
+                            ) {
+                                let cb_pure = self.ctx.fn_decl_is_pure(cb_name, &cb_fn);
                                 if !cb_pure {
                                     let eff_desc = if cb_fn.effects.is_empty() {
                                         "impure".to_string()
@@ -263,7 +470,10 @@ impl EffectsVisitor<'_> {
                 Some("defer store removal/clearing until after the `phase(...)` block exits".into()),
             );
         }
-        if self.no_heap && !is_local_fn {
+        if self.no_heap && is_local_fn {
+            let src = self.classify_no_heap_fn_source(callee_expr);
+            self.check_no_heap_fn_source(&src, fname, None, expr.span);
+        } else if self.no_heap && !is_local_fn {
             if let Some(target_fn) = self.ctx.defs.all_fns.get(fname).cloned() {
                 if !self.ctx.defs.no_heap_fns.contains(fname) {
                     self.no_heap_err(
@@ -272,30 +482,16 @@ impl EffectsVisitor<'_> {
                         Some(format!("annotate `{}` with `@mem.no_heap` to call it from a no-alloc hot path", fname)),
                     );
                 } else {
-                    // Check named function callback arguments passed to `@mem.no_heap` HOFs.
+                    // Fail-closed `@mem.no_heap` callback check across direct fn names, local
+                    // aliases (`let cb = f; let g = cb;`), branches (`if`/`match`), and opaque fns.
                     let resolved_slots = resolve_call_args_best_effort(&target_fn.params, args);
                     for (p, opt_ra) in target_fn.params.iter().zip(resolved_slots.iter()) {
                         let Some(ra) = opt_ra else { continue; };
                         if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
                             continue;
                         }
-                        if let ExprKind::Ident(cb_name) = &ra.arg.value.kind
-                            && !self.enclosing_locals.contains(cb_name)
-                            && self.ctx.defs.all_fns.contains_key(cb_name)
-                            && !self.ctx.defs.no_heap_fns.contains(cb_name)
-                        {
-                            self.no_heap_err(
-                                format!(
-                                    "callback `{}` passed to `{}` is not annotated `@mem.no_heap`",
-                                    cb_name, fname
-                                ),
-                                ra.arg.value.span,
-                                Some(format!(
-                                    "annotate `{}` with `@mem.no_heap` to pass it on a no-alloc hot path",
-                                    cb_name
-                                )),
-                            );
-                        }
+                        let src = self.classify_no_heap_fn_source(&ra.arg.value);
+                        self.check_no_heap_fn_source(&src, fname, Some(&p.ty), ra.arg.value.span);
                     }
                 }
             } else if let Some(b) = lookup_builtin(fname) {
@@ -347,6 +543,59 @@ impl EffectsVisitor<'_> {
         if self.no_heap && field == "parse" {
             self.no_heap_err("`.parse(...)` allocates a Result/Record", expr.span, None);
         }
+        if self.no_heap {
+            let recv_ty = self
+                .ctx
+                .fn_state
+                .cur_expr_types
+                .get(&recv.id)
+                .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+                .cloned();
+            if let Some(ref rty) = recv_ty {
+                let rbase = self.ctx.resolve_base_type(rty);
+                let is_list = matches!(rbase, TypeExpr::Named { ref name, .. } if name == "List");
+                let mut checked_list_comb = false;
+                if is_list {
+                    let cb_slot = match (field, args.len()) {
+                        ("fold", 2) => Some(1usize),
+                        ("any" | "all", 1) => Some(0usize),
+                        _ => None,
+                    };
+                    if let Some(slot) = cb_slot
+                        && let Some(cb_arg) = args.get(slot)
+                    {
+                        checked_list_comb = true;
+                        let label = format!("{}.{}", rty.display_name(), field);
+                        let src = self.classify_no_heap_fn_source(&cb_arg.value);
+                        self.check_no_heap_fn_source(&src, &label, None, cb_arg.value.span);
+                    }
+                }
+                if !checked_list_comb
+                    && let Some(mdecl) = self
+                        .ctx
+                        .resolve_method_candidates(rty, field)
+                        .into_iter()
+                        .find(|m| m.attrs.iter().any(|a| a.name == "mem.no_heap"))
+                {
+                    let explicit_params =
+                        if mdecl.params.first().is_some_and(|p| p.name == "self") {
+                            &mdecl.params[1..]
+                        } else {
+                            &mdecl.params[..]
+                        };
+                    let resolved_slots = resolve_call_args_best_effort(explicit_params, args);
+                    let label = format!("{}.{}", rty.display_name(), field);
+                    for (p, opt_ra) in explicit_params.iter().zip(resolved_slots.iter()) {
+                        let Some(ra) = opt_ra else { continue; };
+                        if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
+                            continue;
+                        }
+                        let src = self.classify_no_heap_fn_source(&ra.arg.value);
+                        self.check_no_heap_fn_source(&src, &label, Some(&p.ty), ra.arg.value.span);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -357,6 +606,8 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
     fn visit_block(&mut self, blk: &'ast Block) {
         let saved_crit = self.ctx.fn_state.in_critical_section;
         let saved_locals = self.enclosing_locals.clone();
+        let saved_params = self.enclosing_params.clone();
+        let saved_aliases = self.local_fn_aliases.clone();
         let mut lock_depth = 0usize;
         for s in &blk.stmts {
             self.visit_stmt(s);
@@ -378,12 +629,14 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
             self.visit_expr(t);
         }
         self.enclosing_locals = saved_locals;
+        self.enclosing_params = saved_params;
+        self.local_fn_aliases = saved_aliases;
         self.ctx.fn_state.in_critical_section = saved_crit;
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            Stmt::Let { name, ty, value, .. } => {
+            Stmt::Let { name, ty, value, is_mut, .. } => {
                 let is_stack_pod_array_lit = ty.as_ref().is_some_and(|t| {
                     matches!(
                         self.ctx.resolve_base_type(t),
@@ -400,7 +653,23 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     self.visit_expr(value);
                 }
                 if name != "_" {
+                    let alias_src = if !*is_mut {
+                        let classified = self.classify_no_heap_fn_source(value);
+                        if !matches!(classified, NoHeapFnSource::Unknown(_)) {
+                            Some(classified)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     self.enclosing_locals.insert(name.clone());
+                    self.enclosing_params.remove(name);
+                    if let Some(src) = alias_src {
+                        self.local_fn_aliases.insert(name.clone(), src);
+                    } else {
+                        self.local_fn_aliases.remove(name);
+                    }
                 }
             }
             Stmt::LetTuple { names, value, .. } => {
@@ -408,6 +677,8 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 for n in names {
                     if n != "_" {
                         self.enclosing_locals.insert(n.clone());
+                        self.enclosing_params.remove(n);
+                        self.local_fn_aliases.remove(n);
                     }
                 }
             }
@@ -416,10 +687,15 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 for (_, b, _) in fields {
                     if b != "_" {
                         self.enclosing_locals.insert(b.clone());
+                        self.enclosing_params.remove(b);
+                        self.local_fn_aliases.remove(b);
                     }
                 }
             }
             Stmt::Assign { target, span, .. } => {
+                if let Some(root) = expr_root_ident(target) {
+                    self.local_fn_aliases.remove(root);
+                }
                 if let Some(root) = self.active_pinned_root(target) {
                     self.diag(
                         "E0862",
@@ -451,14 +727,20 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     self.visit_expr(s);
                 }
                 let saved = self.enclosing_locals.clone();
+                let saved_params = self.enclosing_params.clone();
+                let saved_aliases = self.local_fn_aliases.clone();
                 match binding {
                     ForBinding::Ident(n) if n != "_" => {
                         self.enclosing_locals.insert(n.clone());
+                        self.enclosing_params.remove(n);
+                        self.local_fn_aliases.remove(n);
                     }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
                             if n != "_" {
                                 self.enclosing_locals.insert(n.clone());
+                                self.enclosing_params.remove(n);
+                                self.local_fn_aliases.remove(n);
                             }
                         }
                     }
@@ -466,6 +748,8 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 }
                 self.visit_block(body);
                 self.enclosing_locals = saved;
+                self.enclosing_params = saved_params;
+                self.local_fn_aliases = saved_aliases;
             }
             _ => walk_stmt(self, stmt),
         }
@@ -684,9 +968,15 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 self.visit_expr(scrutinee);
                 for arm in arms {
                     let saved = self.enclosing_locals.clone();
+                    let saved_params = self.enclosing_params.clone();
+                    let saved_aliases = self.local_fn_aliases.clone();
                     let mut bound_vec = Vec::new();
                     for p in &arm.patterns {
                         collect_pattern_bound_vars(p, &mut bound_vec);
+                    }
+                    for b in &bound_vec {
+                        self.enclosing_params.remove(b);
+                        self.local_fn_aliases.remove(b);
                     }
                     self.enclosing_locals.extend(bound_vec);
                     if let Some(g) = &arm.guard {
@@ -694,6 +984,8 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     }
                     self.visit_expr(&arm.body);
                     self.enclosing_locals = saved;
+                    self.enclosing_params = saved_params;
+                    self.local_fn_aliases = saved_aliases;
                 }
             }
             ExprKind::Lambda { params, body, .. } => {
@@ -726,9 +1018,13 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     }
                 }
                 let saved_locals = self.enclosing_locals.clone();
+                let saved_params = self.enclosing_params.clone();
+                let saved_aliases = self.local_fn_aliases.clone();
                 for p in params {
                     if p.name != "_" {
                         self.enclosing_locals.insert(p.name.clone());
+                        self.enclosing_params.remove(&p.name);
+                        self.local_fn_aliases.remove(&p.name);
                     }
                 }
                 let (prev_async, prev_block_on) = (self.in_async, self.inside_block_on);
@@ -737,6 +1033,8 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 self.visit_expr(body);
                 (self.in_async, self.inside_block_on) = (prev_async, prev_block_on);
                 self.enclosing_locals = saved_locals;
+                self.enclosing_params = saved_params;
+                self.local_fn_aliases = saved_aliases;
             }
             ExprKind::Comptime(b) => {
                 let prev = self.no_heap;

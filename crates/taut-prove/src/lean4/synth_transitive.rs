@@ -1,7 +1,9 @@
 //! `DEF-83` closed/constant-pinned bitwise `decide` synthesis & `DEF-89` transitive
 //! pure-callee unfolding / verified `taut_obl_<callee>_ensures_k` lemma reuse for Lean 4.
 
-use super::synth::{expr_is_pure_decidable_arith, is_int_or_bool_ty, strip_casts, PureCalleeInfo};
+use super::synth::{
+    eval_const_i64, expr_is_pure_decidable_arith, is_int_or_bool_ty, strip_casts, PureCalleeInfo,
+};
 use super::RefinedAliasMap;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::ast::*;
@@ -803,5 +805,98 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
         fname,
         have_lines.join("\n"),
         exacts
+    ))
+}
+
+fn ens_implied_by_result_range(
+    expr: &Expr,
+    lo: i128,
+    hi: i128,
+    consts: &BTreeMap<String, i64>,
+) -> bool {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::And,
+            left,
+            right,
+        } => {
+            ens_implied_by_result_range(left, lo, hi, consts)
+                && ens_implied_by_result_range(right, lo, hi, consts)
+        }
+        ExprKind::Binary { op, left, right } => {
+            let l_is_res = matches!(&strip_casts(left).kind, ExprKind::Ident(s) if s == "result");
+            let r_is_res = matches!(&strip_casts(right).kind, ExprKind::Ident(s) if s == "result");
+            if l_is_res
+                && let Some(c) = eval_const_i64(right, consts)
+            {
+                let ci = c as i128;
+                return match op {
+                    BinOp::Le => hi <= ci,
+                    BinOp::Lt => hi < ci,
+                    BinOp::Ge => lo >= ci,
+                    BinOp::Gt => lo > ci,
+                    _ => false,
+                };
+            }
+            if r_is_res
+                && let Some(c) = eval_const_i64(left, consts)
+            {
+                let ci = c as i128;
+                return match op {
+                    BinOp::Ge => hi <= ci,
+                    BinOp::Gt => hi < ci,
+                    BinOp::Le => lo >= ci,
+                    BinOp::Lt => lo > ci,
+                    _ => false,
+                };
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn try_synth_shr_bounds_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    combined_unfold: &str,
+    consts: &BTreeMap<String, i64>,
+    render_ctx: &super::LeanRenderCtx<'_>,
+) -> Option<String> {
+    if !f.body.stmts.is_empty() {
+        return None;
+    }
+    let tail = f.body.tail.as_deref()?;
+    let ExprKind::Binary {
+        op: BinOp::Shr,
+        left,
+        right,
+    } = &strip_casts(tail).kind
+    else {
+        return None;
+    };
+    let shift_amt = eval_const_i64(right, consts)?;
+    let is_u = super::pkg_export::expr_is_unsigned_int(left, render_ctx);
+    let is_32 = super::pkg_export::expr_is_32bit_ptr_size(left, render_ctx);
+    let (lemma, lo, hi) = if is_32 && is_u && (0..=32).contains(&shift_amt) {
+        ("taut_ushr32_bounds", 0i128, (1i128 << (32 - shift_amt)) - 1)
+    } else if is_32 && !is_u && (0..=31).contains(&shift_amt) {
+        let half = 1i128 << (31 - shift_amt);
+        ("taut_shr32_bounds", -half, half - 1)
+    } else if !is_32 && is_u && (1..=64).contains(&shift_amt) {
+        ("taut_ushr64_bounds", 0i128, (1i128 << (64 - shift_amt)) - 1)
+    } else if !is_32 && !is_u && (0..=63).contains(&shift_amt) {
+        let half = 1i128 << (63 - shift_amt);
+        ("taut_shr64_bounds", -half, half - 1)
+    } else {
+        return None;
+    };
+    if !ens_implied_by_result_range(ens, lo, hi, consts) {
+        return None;
+    }
+    let left_lean = super::render_lean_expr_with_ctx(left, false, render_ctx);
+    Some(format!(
+        "by\n  dsimp only [{}]\n  have _h_shr := {} ({}) {} (by omega) (by omega)\n  simp only [Int.toNat] at _h_shr\n  omega",
+        combined_unfold, lemma, left_lean, shift_amt
     ))
 }

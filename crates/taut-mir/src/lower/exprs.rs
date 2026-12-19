@@ -479,7 +479,17 @@ impl<'a> FnLowerer<'a> {
                         "UInt16" => MirType::UInt16,
                         "Int32" => MirType::Int32,
                         "UInt32" => MirType::UInt32,
-                        "UInt64" | "USize" => MirType::UInt64,
+                        "UInt64" => MirType::UInt64,
+                        "USize" => if self.ptr_width == 32 {
+                            MirType::UInt32
+                        } else {
+                            MirType::UInt64
+                        },
+                        "ISize" => if self.ptr_width == 32 {
+                            MirType::Int32
+                        } else {
+                            MirType::Int
+                        },
                         "Bool" => MirType::Bool,
                         "Float32" => MirType::Float32,
                         "Float" | "Float64" => MirType::Float,

@@ -1138,7 +1138,14 @@ pub(super) fn render_lean_expr_with_ctx(
                 BinOp::BitXor => format!("(tautBxor {} {})", l, r),
                 BinOp::Shl => format!("(tautShl {} {})", l, r),
                 BinOp::Shr => {
-                    if expr_is_unsigned_int(left, ctx) {
+                    let is_u = expr_is_unsigned_int(left, ctx);
+                    if pkg_export::expr_is_32bit_ptr_size(left, ctx) {
+                        if is_u {
+                            format!("(tautUshr32 {} {})", l, r)
+                        } else {
+                            format!("(tautShr32 {} {})", l, r)
+                        }
+                    } else if is_u {
                         format!("(tautUshr {} {})", l, r)
                     } else {
                         format!("(tautShr {} {})", l, r)

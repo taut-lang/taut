@@ -1534,6 +1534,72 @@ pub(super) fn is_unsigned_type_name(name: &str, layout: Option<&LayoutEngine>) -
     false
 }
 
+pub(super) fn is_32bit_ptr_size_type_name(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let Some(le) = layout else {
+        return false;
+    };
+    if le.pointer_width != 32 {
+        return false;
+    }
+    let mut cur = name.to_string();
+    for _ in 0..8 {
+        let short = strip_pkg_mangle_prefix(cur.rsplit('.').next().unwrap_or(cur.as_str())).to_string();
+        if matches!(short.as_str(), "USize" | "ISize" | "CSize") {
+            return true;
+        }
+        let next = le
+            .aliases
+            .get(&cur)
+            .or_else(|| le.aliases.get(&short))
+            .and_then(|t| match t {
+                TypeExpr::Named { name, .. } => Some(name.clone()),
+                _ => None,
+            });
+        match next {
+            Some(n) if n != cur => cur = n,
+            _ => break,
+        }
+    }
+    false
+}
+
+pub(super) fn expr_is_32bit_ptr_size(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) -> bool {
+    if !ctx.layout.is_some_and(|l| l.pointer_width == 32) {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
+            matches!(ty, TypeExpr::Named { name, .. } if is_32bit_ptr_size_type_name(name, ctx.layout))
+        }
+        ExprKind::Ident(name) => ctx
+            .local_types
+            .get(name)
+            .is_some_and(|t| is_32bit_ptr_size_type_name(t, ctx.layout)),
+        ExprKind::Field { target, field } => {
+            resolve_expr_type_name(target, ctx.local_types, ctx.record_field_types, ctx.repr_tag_fns)
+                .and_then(|recv| ctx.record_field_types.get(&(recv, field.clone())))
+                .is_some_and(|ft| is_32bit_ptr_size_type_name(ft, ctx.layout))
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind
+                && args.is_empty()
+                && (field == "raw" || field == "tag")
+            {
+                return expr_is_32bit_ptr_size(target, ctx)
+                    || resolve_expr_type_name(
+                        target,
+                        ctx.local_types,
+                        ctx.record_field_types,
+                        ctx.repr_tag_fns,
+                    )
+                    .is_some_and(|t| is_32bit_ptr_size_type_name(&t, ctx.layout));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` iff `expr` has an unsigned integer type (`UInt8..UInt64`/`USize`/`Byte`),
 /// including `.raw()` on `@distinct UInt*` or unsigned-backed bitfields, so `>>` lowers to
 /// logical `tautUshr` (`BitVec.ushiftRight`) instead of signed arithmetic `tautShr` (`DEF-83`, `DEF-132`).

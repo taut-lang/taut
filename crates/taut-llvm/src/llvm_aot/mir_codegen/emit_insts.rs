@@ -909,8 +909,38 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     ));
                     self.cur_lbl = ok_lbl;
                 }
-                self.code
-                    .push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
+                match (op, width) {
+                    ("Shl", Some((bits @ (8 | 16 | 32), signed))) => {
+                        let raw = self.fresh_tmp();
+                        let tr = self.fresh_tmp();
+                        let ext = if signed { "sext" } else { "zext" };
+                        self.code.push_str(&format!(
+                            "  {} = shl i64 {}, {}\n  {} = trunc i64 {} to i{}\n  %mv_{} = {} i{} {} to i64\n",
+                            raw, lr, rr, tr, raw, bits, dst.0, ext, bits, tr
+                        ));
+                    }
+                    ("UShr", Some((bits @ (8 | 16 | 32), _)))
+                    | ("Shr", Some((bits @ (8 | 16 | 32), false))) => {
+                        let tr = self.fresh_tmp();
+                        let zx = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = trunc i64 {} to i{}\n  {} = zext i{} {} to i64\n  %mv_{} = lshr i64 {}, {}\n",
+                            tr, lr, bits, zx, bits, tr, dst.0, zx, rr
+                        ));
+                    }
+                    ("Shr", Some((bits @ (8 | 16 | 32), true))) => {
+                        let tr = self.fresh_tmp();
+                        let sx = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = trunc i64 {} to i{}\n  {} = sext i{} {} to i64\n  %mv_{} = ashr i64 {}, {}\n",
+                            tr, lr, bits, sx, bits, tr, dst.0, sx, rr
+                        ));
+                    }
+                    _ => {
+                        self.code
+                            .push_str(&format!("  %mv_{} = {} i64 {}, {}\n", dst.0, iop, lr, rr));
+                    }
+                }
             }
             "BitAnd" => self
                 .code

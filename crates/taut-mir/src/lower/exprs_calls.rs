@@ -1531,11 +1531,25 @@ impl<'a> FnLowerer<'a> {
                     Some((4, false, false, false, MirType::UInt32))
                 }
                 "Float32" if args.is_empty() => Some((4, false, true, false, MirType::Float32)),
-                "Int" | "Int64" | "ISize" if args.is_empty() => {
+                "Int" | "Int64" if args.is_empty() => {
                     Some((8, true, false, false, MirType::Int))
                 }
-                "UInt64" | "USize" | "CSize" if args.is_empty() => {
+                "ISize" if args.is_empty() => {
+                    if self.ptr_width == 32 {
+                        Some((4, true, false, false, MirType::Int32))
+                    } else {
+                        Some((8, true, false, false, MirType::Int))
+                    }
+                }
+                "UInt64" if args.is_empty() => {
                     Some((8, false, false, false, MirType::UInt64))
+                }
+                "USize" | "CSize" if args.is_empty() => {
+                    if self.ptr_width == 32 {
+                        Some((4, false, false, false, MirType::UInt32))
+                    } else {
+                        Some((8, false, false, false, MirType::UInt64))
+                    }
                 }
                 "Float" | "Float64" if args.is_empty() => {
                     Some((8, false, true, false, MirType::Float))

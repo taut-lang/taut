@@ -57,6 +57,7 @@ pub(super) fn emit_fn_impl(
         env.extern_fns,
         env.dyn_interfaces,
         env.vtable_ifaces,
+        env.c_abi_arch.pointer_bits() as u8,
     );
     let opt = MirOptPlan::analyze(
         f,

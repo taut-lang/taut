@@ -2136,6 +2136,7 @@ ghost pure fn sum_list(xs List[Int]) Bool {
             rodata_arrays: BTreeMap::new(),
             static_globals: BTreeMap::new(),
             drop_impls: Vec::new(),
+            pointer_width: 64,
         };
         let huge_list = MirValue::List(vec![MirValue::Int(1); MAX_LOOP_ITERS + 1]);
         let res = env.eval_pred(&empty_mir, "sum_list", &[huge_list]);
@@ -2160,6 +2161,7 @@ ghost pure fn sum_list(xs List[Int]) Bool {
             rodata_arrays: BTreeMap::new(),
             static_globals: BTreeMap::new(),
             drop_impls: Vec::new(),
+            pointer_width: 64,
         };
         let res = env.eval_pred(&empty_mir, "check_deep", &[MirValue::Int(-1)]);
         assert!(

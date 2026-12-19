@@ -10,7 +10,13 @@ use super::*;
 impl<'a> FnLowerer<'a> {
     #[inline]
     pub(crate) fn resolve_mir_ty(&self, ty: &TypeExpr) -> MirType {
-        resolve_mir_type_with_niches(ty, self.aliases, self.distinct_aliases, self.niche_types)
+        resolve_mir_type_with_niches(
+            ty,
+            self.aliases,
+            self.distinct_aliases,
+            self.niche_types,
+            self.ptr_width,
+        )
     }
 
     #[inline]
@@ -326,7 +332,7 @@ impl<'a> FnLowerer<'a> {
             || self
                 .val_ast_types
                 .get(&v)
-                .is_some_and(|t| resolve_mir_type(t, self.aliases).is_float_like())
+                .is_some_and(|t| resolve_mir_type(t, self.aliases, self.ptr_width).is_float_like())
     }
 
     pub(crate) fn is_val_f32(&self, v: MirVal) -> bool {

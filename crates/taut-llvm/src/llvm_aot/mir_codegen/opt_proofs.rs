@@ -81,10 +81,11 @@ pub(super) struct ProofOptPlan {
 pub(super) fn is_unsigned_64_scalar_ty(
     ty: &TypeExpr,
     alias_bases: &BTreeMap<String, TypeExpr>,
+    pointer_bits: u32,
 ) -> bool {
     match resolve_alias_ty(ty, alias_bases) {
         TypeExpr::Named { name, args, .. } if args.is_empty() => {
-            matches!(name.as_str(), "UInt64" | "USize")
+            name == "UInt64" || (name == "USize" && pointer_bits != 32)
         }
         _ => false,
     }
@@ -304,7 +305,8 @@ impl ProofOptPlan {
                 if p.is_inout || !is_integer_or_bool_scalar_ty(&p.ty, env.alias_bases) {
                     continue;
                 }
-                let is_u64 = is_unsigned_64_scalar_ty(&p.ty, env.alias_bases);
+                let is_u64 =
+                    is_unsigned_64_scalar_ty(&p.ty, env.alias_bases, env.c_abi_arch.pointer_bits());
                 let mut total = IntRangeBounds::default();
                 if let Some((tlo, thi)) = scalar_ty_range(&p.ty, env.alias_bases, env.checked_overflow) {
                     total.intersect_min(tlo);
@@ -369,7 +371,11 @@ impl ProofOptPlan {
                 && let Some(ret_ty) = f.ret_ty.as_ref()
                 && is_integer_or_bool_scalar_ty(ret_ty, env.alias_bases)
             {
-                let ret_is_u64 = is_unsigned_64_scalar_ty(ret_ty, env.alias_bases);
+                let ret_is_u64 = is_unsigned_64_scalar_ty(
+                    ret_ty,
+                    env.alias_bases,
+                    env.c_abi_arch.pointer_bits(),
+                );
                 let mut ens_bounds = IntRangeBounds::default();
                 for ens in &f.ensures {
                     extract_int_bounds_for_var(ens, "result", &mut ens_bounds);

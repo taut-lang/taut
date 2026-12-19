@@ -214,6 +214,24 @@ impl ClosureMonoCtx {
                         .clone()
                         .unwrap_or_else(|| self.infer_expr_ty(value, locals));
                     if name != "_" {
+                        let rhs_alias = if !*is_mut {
+                            match &value.kind {
+                                ExprKind::Ident(rhs) => {
+                                    if let Some(existing) = local_lambdas.get(rhs).cloned() {
+                                        Some(existing)
+                                    } else if !locals.contains_key(rhs)
+                                        && self.fn_decls.contains_key(rhs)
+                                    {
+                                        Some((value.clone(), BTreeSet::new(), BTreeMap::new()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
                         // Any prior stored lambda capturing `name` is invalidated because `name`
                         // is now shadowed by a new binding in this scope!
                         invalidate_lambdas_for_ident(local_lambdas, name);
@@ -228,6 +246,9 @@ impl ClosureMonoCtx {
                                 }
                             }
                             local_lambdas.insert(name.clone(), (value.clone(), caps, cap_tys));
+                            candidate_dead_lam_lets.push((idx, name.clone()));
+                        } else if let Some(alias_entry) = rhs_alias {
+                            local_lambdas.insert(name.clone(), alias_entry);
                             candidate_dead_lam_lets.push((idx, name.clone()));
                         }
                     }
@@ -385,13 +406,17 @@ impl ClosureMonoCtx {
         {
             changed = true;
         }
-        // Drop dead `let f = |...| ...` bindings whose call sites were all monomorphized away.
+        // Drop dead `let f = |...| ...` and `let cb = top_fn` bindings whose call sites were
+        // all monomorphized away (reverse order handles chains like `let cb = f; let g = cb`).
         if changed && !candidate_dead_lam_lets.is_empty() {
             let mut drop_idxs = BTreeSet::new();
-            for (idx, lname) in candidate_dead_lam_lets {
+            for (idx, lname) in candidate_dead_lam_lets.into_iter().rev() {
                 let mut refs = BTreeSet::new();
                 let mut cur_bound = BTreeSet::new();
-                for s in &blk.stmts[idx + 1..] {
+                for (si, s) in blk.stmts.iter().enumerate().skip(idx + 1) {
+                    if drop_idxs.contains(&si) {
+                        continue;
+                    }
                     collect_free_idents_stmt(s, &mut cur_bound, &mut refs);
                 }
                 if let Some(t) = &blk.tail {

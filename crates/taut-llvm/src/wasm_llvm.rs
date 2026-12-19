@@ -377,6 +377,45 @@ pub fn compile_program_to_wasm32_llvm(
         .iter()
         .map(|d| d.fn_name.as_str())
         .collect();
+    let wasm_alias_bases: std::collections::BTreeMap<String, taut_syntax::TypeExpr> = prepared
+        .program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::TypeAlias(ta) if ta.type_params.is_empty() => {
+                Some((ta.name.clone(), ta.base.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let wasm32_narrow_c_cast = |ty: &taut_syntax::TypeExpr| -> Option<&'static str> {
+        let mut cur = ty;
+        for _ in 0..16 {
+            match cur {
+                taut_syntax::TypeExpr::Named { name, args, .. } if args.is_empty() => {
+                    match name.as_str() {
+                        "Int8" | "CChar" | "CSChar" => return Some("(int64_t)(int8_t)"),
+                        "UInt8" | "Byte" | "CUChar" => return Some("(int64_t)(uint8_t)"),
+                        "Int16" | "CShort" => return Some("(int64_t)(int16_t)"),
+                        "UInt16" | "CUShort" => return Some("(int64_t)(uint16_t)"),
+                        "Int32" | "CInt" | "ISize" => return Some("(int64_t)(int32_t)"),
+                        "UInt32" | "CUInt" | "USize" | "CSize" => {
+                            return Some("(int64_t)(uint32_t)");
+                        }
+                        other => {
+                            if let Some(base) = wasm_alias_bases.get(other) {
+                                cur = base;
+                            } else {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
     let mut seen_exports = std::collections::HashSet::<String>::new();
     let mut exported_roots = Vec::<String>::new();
     let mut exports_c = String::new();
@@ -418,7 +457,15 @@ pub fn compile_program_to_wasm32_llvm(
                 let c_params: Vec<String> = (0..f.params.len())
                     .map(|i| format!("int64_t a{}", i))
                     .collect();
-                let c_args: Vec<String> = (0..f.params.len()).map(|i| format!("a{}", i)).collect();
+                let c_args: Vec<String> = f
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| match wasm32_narrow_c_cast(&p.ty) {
+                        Some(cast) => format!("{}a{}", cast, i),
+                        None => format!("a{}", i),
+                    })
+                    .collect();
                 let decl_params = if c_params.is_empty() {
                     "void".into()
                 } else {

@@ -479,6 +479,7 @@ pub struct MirStackArrayMeta {
 pub fn resolve_mir_stack_array_meta(
     ty: &TypeExpr,
     aliases: &BTreeMap<String, TypeExpr>,
+    ptr_width: u8,
 ) -> Option<MirStackArrayMeta> {
     let mut cur = ty;
     for _ in 0..16 {
@@ -517,8 +518,18 @@ pub fn resolve_mir_stack_array_meta(
                     "Int32" | "CInt" => (MirType::Int32, 4, true),
                     "UInt32" | "CUInt" => (MirType::UInt32, 4, false),
                     "Float32" => (MirType::Float32, 4, false),
-                    "Int" | "Int64" | "ISize" => (MirType::Int, 8, true),
-                    "UInt64" | "USize" | "CSize" => (MirType::UInt64, 8, false),
+                    "Int" | "Int64" => (MirType::Int, 8, true),
+                    "ISize" => if ptr_width == 32 {
+                        (MirType::Int32, 4, true)
+                    } else {
+                        (MirType::Int, 8, true)
+                    },
+                    "UInt64" => (MirType::UInt64, 8, false),
+                    "USize" | "CSize" => if ptr_width == 32 {
+                        (MirType::UInt32, 4, false)
+                    } else {
+                        (MirType::UInt64, 8, false)
+                    },
                     "Float" | "Float64" => (MirType::Float, 8, false),
                     "Ptr" | "MutPtr" | "CStr" => (MirType::Int, 8, false),
                     _ => return None,
@@ -673,6 +684,10 @@ pub struct MirStaticGlobal {
     pub is_used: bool,
 }
 
+fn default_mir_pointer_width() -> u8 {
+    64
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MirProgram {
     pub functions: Vec<MirFunction>,
@@ -686,6 +701,9 @@ pub struct MirProgram {
     /// -> `MirProgram` and consumed identically by LLVM AOT, Cranelift JIT, and Kova KIR.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop_impls: Vec<taut_syntax::ResolvedDropImpl>,
+    /// Target pointer width in bits (`32` for Wasm32/RV32/Cortex-M/x86, `64` otherwise).
+    #[serde(default = "default_mir_pointer_width")]
+    pub pointer_width: u8,
 }
 
 impl MirProgram {
@@ -781,14 +799,17 @@ fn resolve_int_cast_spec(
     ty: &TypeExpr,
     aliases: &BTreeMap<String, TypeExpr>,
     refined_aliases: &BTreeSet<String>,
+    ptr_width: u8,
 ) -> Option<(u8, bool)> {
     let mut cur = ty;
     let mut seen = BTreeSet::new();
     for _ in 0..16 {
         match cur {
             TypeExpr::Named { name, args, .. } if args.is_empty() => match name.as_str() {
-                "Int" | "Int64" | "ISize" => return Some((64, true)),
-                "UInt64" | "USize" => return Some((64, false)),
+                "Int" | "Int64" => return Some((64, true)),
+                "ISize" => return Some((if ptr_width == 32 { 32 } else { 64 }, true)),
+                "UInt64" => return Some((64, false)),
+                "USize" | "CSize" => return Some((if ptr_width == 32 { 32 } else { 64 }, false)),
                 "Int32" | "CInt" => return Some((32, true)),
                 "UInt32" | "CUInt" => return Some((32, false)),
                 "Int16" => return Some((16, true)),
@@ -975,20 +996,39 @@ pub(crate) fn resolve_mir_type_with_niches(
     aliases: &BTreeMap<String, TypeExpr>,
     distinct_aliases: &BTreeSet<String>,
     niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+    ptr_width: u8,
 ) -> MirType {
     if let Some(spec) = niche_option_spec_mir(ty, aliases, distinct_aliases, niches) {
         return MirType::from_scalar_kind(spec.scalar);
     }
-    resolve_mir_type(ty, aliases)
+    resolve_mir_type(ty, aliases, ptr_width)
 }
 
-fn resolve_mir_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> MirType {
+fn resolve_mir_type(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    ptr_width: u8,
+) -> MirType {
     let mut cur = ty;
     for _ in 0..16 {
         match cur {
             TypeExpr::Named { name, .. } => match name.as_str() {
-                "Int" | "Int64" | "ISize" | "Ptr" | "MutPtr" | "CStr" => return MirType::Int,
-                "UInt64" | "USize" | "CSize" => return MirType::UInt64,
+                "Int" | "Int64" | "Ptr" | "MutPtr" | "CStr" => return MirType::Int,
+                "ISize" => {
+                    return if ptr_width == 32 {
+                        MirType::Int32
+                    } else {
+                        MirType::Int
+                    };
+                }
+                "UInt64" => return MirType::UInt64,
+                "USize" | "CSize" => {
+                    return if ptr_width == 32 {
+                        MirType::UInt32
+                    } else {
+                        MirType::UInt64
+                    };
+                }
                 "Int8" => return MirType::Int8,
                 "UInt8" | "Byte" => return MirType::UInt8,
                 "Int16" => return MirType::Int16,
@@ -1307,6 +1347,11 @@ fn lower_program_core(
     run_opts: bool,
     include_ghost: bool,
 ) -> MirProgram {
+    let ptr_width: u8 = if program.target_cfg.pointer_width == 32 {
+        32
+    } else {
+        64
+    };
     let has_repr_int_enum = program.items.iter().any(|it| {
         matches!(
             it,
@@ -1479,6 +1524,7 @@ fn lower_program_core(
                             &aliases,
                             &distinct_aliases,
                             &active_niches,
+                            ptr_width,
                         );
                         record_field_types.insert((r.name.clone(), fl.name.clone()), mty);
                         record_field_ast_types
@@ -1528,6 +1574,7 @@ fn lower_program_core(
                                             &aliases,
                                             &distinct_aliases,
                                             &active_niches,
+                                            ptr_width,
                                         ),
                                         fl.ty.clone(),
                                         fl.default.clone(),
@@ -1552,6 +1599,7 @@ fn lower_program_core(
                         &aliases,
                         &distinct_aliases,
                         &active_niches,
+                        ptr_width,
                     );
                     static_global_ast_types.insert(c.name.clone(), c.ty.clone());
                     let is_none = matches!(&c.value.kind, ExprKind::Ident(s) if s == "None")
@@ -1690,6 +1738,7 @@ fn lower_program_core(
                         &aliases,
                         &distinct_aliases,
                         &active_niches,
+                        ptr_width,
                     ))
                 } else {
                     None
@@ -1705,6 +1754,7 @@ fn lower_program_core(
                                 &aliases,
                                 &distinct_aliases,
                                 &active_niches,
+                                ptr_width,
                             )
                         })
                         .collect();
@@ -1728,6 +1778,7 @@ fn lower_program_core(
                             &aliases,
                             &distinct_aliases,
                             &active_niches,
+                            ptr_width,
                         )
                     })
                     .unwrap_or(MirType::Unit);
@@ -1793,6 +1844,7 @@ fn lower_program_core(
                                 &aliases,
                                 &distinct_aliases,
                                 &active_niches,
+                                ptr_width,
                             )
                         })
                         .unwrap_or(MirType::Unit);
@@ -1935,6 +1987,7 @@ fn lower_program_core(
             &program.node_provenance,
             self_record_ty.clone(),
             cur_ret_ast,
+            ptr_width,
         );
         let mut param_types = Vec::with_capacity(f.params.len());
         for p in &f.params {
@@ -1944,6 +1997,7 @@ fn lower_program_core(
                 &aliases,
                 &distinct_aliases,
                 &active_niches,
+                ptr_width,
             );
             param_types.push(pty);
             let slot = lowerer.alloc_local_slot(&p.name, pty);
@@ -1983,7 +2037,13 @@ fn lower_program_core(
             .ret_ty
             .as_ref()
             .map(|t| {
-                resolve_mir_type_with_niches(t, &aliases, &distinct_aliases, &active_niches)
+                resolve_mir_type_with_niches(
+                    t,
+                    &aliases,
+                    &distinct_aliases,
+                    &active_niches,
+                    ptr_width,
+                )
             })
             .unwrap_or(MirType::Unit);
         for a in &f.attrs {
@@ -2086,7 +2146,7 @@ fn lower_program_core(
                 .iter()
                 .filter_map(|(k, t)| {
                     let et = erase_ty_for_mir_meta(t);
-                    resolve_mir_stack_array_meta(&et, &aliases).map(|m| (k.clone(), m))
+                    resolve_mir_stack_array_meta(&et, &aliases, ptr_width).map(|m| (k.clone(), m))
                 })
                 .collect(),
             val_stack_arrays: lowerer
@@ -2094,7 +2154,7 @@ fn lower_program_core(
                 .iter()
                 .filter_map(|(v, t)| {
                     let et = erase_ty_for_mir_meta(t);
-                    resolve_mir_stack_array_meta(&et, &aliases).map(|m| (*v, m))
+                    resolve_mir_stack_array_meta(&et, &aliases, ptr_width).map(|m| (*v, m))
                 })
                 .collect(),
             last_use_move_nodes: BTreeSet::new(),
@@ -2125,6 +2185,7 @@ fn lower_program_core(
         rodata_arrays,
         static_globals,
         drop_impls: hints.drop_impls.clone(),
+        pointer_width: ptr_width,
     }
 }
 
