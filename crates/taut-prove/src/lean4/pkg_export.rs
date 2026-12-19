@@ -201,6 +201,9 @@ pub(super) fn collect_referenced_type_closure(
             Item::Record(rec) if !is_imported_std_fid(rec.span.file_id) => {
                 for f in &rec.fields {
                     collect_type_named_refs(&f.ty, &mut needed);
+                    if let Some(p) = &f.predicate {
+                        collect_expr_type_refs(p, &mut needed);
+                    }
                 }
                 for w in &rec.where_clauses {
                     collect_expr_type_refs(w, &mut needed);
@@ -274,6 +277,9 @@ pub(super) fn collect_referenced_type_closure(
                 Item::Record(rec) if type_in_closure(&rec.name, &needed) => {
                     for f in &rec.fields {
                         collect_type_named_refs(&f.ty, &mut needed);
+                        if let Some(p) = &f.predicate {
+                            collect_expr_type_refs(p, &mut needed);
+                        }
                     }
                     for w in &rec.where_clauses {
                         collect_expr_type_refs(w, &mut needed);
@@ -307,7 +313,7 @@ pub(super) fn collect_package_export_fns(
     let mut records_with_where_inv: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
         if let Item::Record(r) = item
-            && !r.where_clauses.is_empty()
+            && super::record_has_inv(r)
         {
             let short = r.name.rsplit('.').next().unwrap_or(r.name.as_str());
             records_with_where_inv.insert(r.name.clone());

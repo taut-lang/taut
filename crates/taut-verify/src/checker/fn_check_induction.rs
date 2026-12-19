@@ -2049,6 +2049,30 @@ impl CheckerCtx {
                     }
                 }
             }
+        } else if let TypeExpr::Dyn { interface, span, .. } = ty {
+            if var_name != "_" {
+                let dyn_key = format!("__dyn_{}", interface);
+                self.fn_state
+                    .cur_var_type_names
+                    .insert(var_name.to_string(), dyn_key.clone());
+                smt_int_vars.insert(var_name.to_string());
+                let all_bounds = self.expand_supertraits(std::slice::from_ref(interface));
+                self.assume_generic_param_trait_laws(
+                    var_name,
+                    &dyn_key,
+                    &all_bounds,
+                    *span,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
+                if !self.trait_bounds_have_reflexive_eq_law(&all_bounds) {
+                    env.non_reflexive_eq_vars.insert(var_name.to_string());
+                    self.fn_state
+                        .cur_non_reflexive_eq_vars
+                        .insert(var_name.to_string());
+                }
+            }
         }
     }
 

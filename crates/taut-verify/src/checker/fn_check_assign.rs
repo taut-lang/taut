@@ -85,6 +85,8 @@ impl CheckerCtx {
                                                 notes: vec![],
                                                 counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
+                                        } else {
+                                            self.record_dyn_coercion_use(&cdecl.ty, &rhs_ty, value.span);
                                         }
                                         return;
                                     }
@@ -157,6 +159,8 @@ impl CheckerCtx {
                                         notes: vec![],
                                         counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
+                                } else {
+                                    self.record_dyn_coercion_use(&expected_ty, &rhs_ty, value.span);
                                 }
                             }
                             let new_expr = match assign_op_to_binop(*op) {
@@ -1341,6 +1345,8 @@ impl CheckerCtx {
                                                 notes: vec![],
                                                 counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
+                                        } else {
+                                            self.record_dyn_coercion_use(&la[0], &rhs_ty, value.span);
                                         }
                                     } else if !self.types_compatible(&la[0], &rhs_ty) {
                                         self.acc.diagnostics.push(Diagnostic {

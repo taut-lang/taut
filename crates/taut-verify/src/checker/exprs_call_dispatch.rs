@@ -754,6 +754,8 @@ impl CheckerCtx {
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, item_ty.display_name())],
                                             counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
+                                    } else {
+                                        self.record_dyn_coercion_use(&la[0], &item_ty, args[1].value.span);
                                     }
                                 }
                             }

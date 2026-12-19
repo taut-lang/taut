@@ -1458,7 +1458,8 @@ impl CheckerCtx {
                             || (args.len() == 1
                                 && matches!(&callee.kind, ExprKind::Ident(n) if n == "f64_to_bits" || n == "f32_to_bits"))
                             || ((!self.0.fn_state.cur_type_param_bounds.is_empty()
-                                || !self.0.fn_state.cur_law_component_types.is_empty())
+                                || !self.0.fn_state.cur_law_component_types.is_empty()
+                                || self.0.fn_state.cur_var_type_names.values().any(|t| t.starts_with("__dyn_")))
                                 && matches!(
                                     &callee.kind,
                                     ExprKind::Field { field, .. }

@@ -327,3 +327,83 @@ pub fn bad_float_view_ensures(inout xs List[Float], v Float)
         rep6b.diagnostics
     );
 }
+
+#[test]
+fn slice2_branch_merge_list_push_and_list_view_positive_and_negative() {
+    let ok_src = r#"
+import std.proof.{list_view}
+
+pub fn both(inout xs List[Int], v Int, flag Bool)
+    ensures xs.len() == old(xs.len()) + 1
+    ensures forall j in 0..old(xs.len()): xs[j] == old(xs)[j]
+    ensures xs[old(xs.len())] == (if flag { v } else { 3 })
+{
+    if flag { xs.push(v) } else { xs.push(3) }
+}
+
+pub fn choose_stmt(inout xs List[Int], b Bool)
+    ensures forall i in 0..old(xs.len()): xs[i] == old(xs)[i]
+{
+    if b { xs.push(1) } else { xs.push(2) }
+    return
+}
+
+pub fn choose_view(inout xs List[Int], b Bool)
+    ensures list_view(xs) == old(list_view(xs)).push(if b { 1 } else { 2 })
+{
+    if b { xs.push(1) } else { xs.push(2) }
+}
+
+pub fn maybe_push(inout xs List[Int], v Int, do_push Bool)
+    ensures xs.len() == old(xs.len()) + (if do_push { 1 } else { 0 })
+    ensures forall i in 0..old(xs.len()): xs[i] == old(xs)[i]
+    ensures list_view(xs) == (if do_push { old(list_view(xs)).push(v) } else { old(list_view(xs)) })
+{
+    if do_push { xs.push(v) }
+}
+"#;
+    let rep_ok = check_with_std("branch_merge_ok", ok_src);
+    assert!(
+        rep_ok.ok,
+        "branch-merged List.push / list_view obligations must pass, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // Negative 1: wrong pushed value in `else` branch MUST fail closed (`V1004`).
+    let bad_val = r#"
+pub fn both_bad(inout xs List[Int], v Int, flag Bool)
+    ensures xs.len() == old(xs.len()) + 1
+    ensures forall j in 0..old(xs.len()): xs[j] == old(xs)[j]
+    ensures xs[old(xs.len())] == (if flag { v } else { 3 })
+{
+    if flag { xs.push(v) } else { xs.push(4) }
+}
+"#;
+    let rep_bad = check_with_std("branch_merge_bad_val", bad_val);
+    assert!(
+        !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "V1004"),
+        "wrong branch push value MUST fail with V1004, got: {:?}",
+        rep_bad.diagnostics
+    );
+
+    // Negative 2: mutated `xs` MUST NOT retain stale `list_view(xs) == old(list_view(xs))`.
+    let bad_stale_view = r#"
+import std.proof.{list_view}
+
+pub fn stale_view_bad(inout xs List[Int], b Bool)
+    ensures list_view(xs) == old(list_view(xs))
+{
+    if b { xs.push(1) } else { xs.push(2) }
+}
+"#;
+    let rep_stale = check_with_std("branch_merge_stale_view", bad_stale_view);
+    assert!(
+        !rep_stale.ok
+            && rep_stale
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "V1004" || d.code == "V1005"),
+        "stale list_view equality after branch push MUST fail closed (V1004/V1005), got: {:?}",
+        rep_stale.diagnostics
+    );
+}

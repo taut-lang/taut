@@ -536,7 +536,7 @@ pub fn export_program_to_lean4_with_context(
         if can_derive_inhabited {
             lean.push_str("  deriving Inhabited\n");
         }
-        if !rec.where_clauses.is_empty() {
+        if record_has_inv(rec) {
             let mut rec_locals = BTreeMap::new();
             rec_locals.insert("self".to_string(), short.to_string());
             let rec_ctx = LeanRenderCtx {
@@ -553,14 +553,18 @@ pub fn export_program_to_lean4_with_context(
                 ret_enum_hint: None,
                 known_consts: &known_const_names,
             };
-            let inv_preds: Vec<String> = rec
-                .where_clauses
-                .iter()
-                .map(|inv| {
-                    let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
-                    render_lean_expr_with_ctx(&prefixed, true, &rec_ctx)
-                })
-                .collect();
+            let mut inv_preds: Vec<String> = Vec::new();
+            for fld in &rec.fields {
+                if let Some(fpred) = &fld.predicate {
+                    let with_self = subst_ident_in_expr(fpred, "self", &fld.name);
+                    let prefixed = prefix_record_fields_in_expr(&with_self, &rec_field_names);
+                    inv_preds.push(render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+                }
+            }
+            for inv in &rec.where_clauses {
+                let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
+                inv_preds.push(render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+            }
             let ty_app = if rec.type_params.is_empty() {
                 rname.clone()
             } else {
@@ -1056,7 +1060,7 @@ pub fn export_program_to_lean4_with_context(
                     && let Some(rec) = records_by_name
                         .get(rnm.as_str())
                         .or_else(|| records_by_name.get(rnm.rsplit('.').next().unwrap_or(rnm.as_str())))
-                    && !rec.where_clauses.is_empty()
+                    && record_has_inv(rec)
                 {
                     let rsan = sanitize_lean_ident(rnm.rsplit('.').next().unwrap_or(rnm.as_str()));
                     hyps.push(format!("(h_inv_{} : {}.inv {})", pname_raw, rsan, pname_lean));

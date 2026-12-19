@@ -332,29 +332,46 @@ impl CheckerCtx {
             if let Some(texpr) = tail_res_expr {
                 let resolved_body = self.replace_call_ret_syms(texpr);
                 let abs = post_env.eval_abs_int(&resolved_body, None);
+                let is_float_body = post_env.expr_is_float(&resolved_body, None);
                 if abs.interval != Interval::TOP {
                     post_env.set_int("result", abs);
                 }
                 if let Some((flo, fhi)) = post_env.eval_abs_float(&resolved_body, None) {
                     post_env.set_float("result", flo, fhi);
                 }
-                let eq_res = Expr {
-                    kind: ExprKind::Binary {
-                        op: BinOp::Eq,
-                        left: Box::new(Expr {
-                            kind: ExprKind::Ident("result".into()),
-                            span: texpr.span,
-                            id: Default::default(),
-                        }),
-                        right: Box::new(resolved_body),
-                    },
-                    span: texpr.span,
-                    id: Default::default(),
-                };
-                post_env.assume_expr(&eq_res, None);
-                post_env.assume_float_expr(&eq_res, None);
-                if self.expr_smt_encodable(&eq_res) {
-                    post_premises.push((eq_res, BTreeMap::new()));
+                if is_float_body {
+                    if let Some(sk) = post_env.expr_float_scalar(&resolved_body, None) {
+                        post_env.float_precisions.insert("result".into(), sk);
+                        if post_env.eval_is_finite_with_prec(&resolved_body, None, Some(sk)) {
+                            post_env.finite_floats.insert("result".into());
+                        }
+                    }
+                    if let Some(v) = expr_simple_path(&resolved_body)
+                        && post_env.non_nan_floats.contains(&v)
+                    {
+                        post_env.non_nan_floats.insert("result".into());
+                    }
+                } else {
+                    let eq_res = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident("result".into()),
+                                span: texpr.span,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(resolved_body.clone()),
+                        },
+                        span: texpr.span,
+                        id: Default::default(),
+                    };
+                    post_env.assume_expr(&eq_res, None);
+                }
+                if self.expr_smt_encodable(&resolved_body) {
+                    post_premises.push((
+                        Self::make_bind_eq("result".into(), resolved_body, texpr.span),
+                        BTreeMap::new(),
+                    ));
                 }
             }
             for ens in &renamed_lam_enss {

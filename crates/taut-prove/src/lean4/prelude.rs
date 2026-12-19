@@ -863,6 +863,18 @@ theorem tautFloatEq_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautF
 theorem tautFloatEq_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEq x x :=
   ⟨h, h, Or.inl rfl⟩
 
+def tautFloatEqb (a b : Float) : Bool :=
+  !a.isNaN && !b.isNaN &&
+    (a.toBits == b.toBits ||
+      (a.toBits == 0x8000000000000000 && b.toBits == 0) ||
+      (a.toBits == 0 && b.toBits == 0x8000000000000000))
+
+theorem tautFloatEqb_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEqb x x = true := by
+  simp [tautFloatEqb, h]
+
+theorem tautFloatEqb_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautFloatEqb x x = true :=
+  tautFloatEqb_refl_of_non_nan x h.1
+
 "#;
 
 use super::{
@@ -1113,6 +1125,47 @@ pub(super) fn try_synth_d80_proof(
         }
     }
 
+    // 2b. Faithful IEEE-754 Bool float reflexivity (`ensures result == true` for body `v == v`)
+    //     ONLY when `v` has an explicit `Finite`/`UnitInterval`/`is_finite(v)`/`!v.is_nan()` hypothesis.
+    let goal_is_result_true = matches!(
+        &goal.kind,
+        ExprKind::Binary { op: BinOp::Eq, left, right }
+            if (matches!(&left.kind, ExprKind::Ident(n) if n == "result") && matches!(&right.kind, ExprKind::Bool(true)))
+                || (matches!(&right.kind, ExprKind::Ident(n) if n == "result") && matches!(&left.kind, ExprKind::Bool(true)))
+    ) || matches!(&goal.kind, ExprKind::Ident(n) if n == "result");
+    if emitted_def
+        && goal_is_result_true
+        && f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &tail.kind
+        && let (ExprKind::Ident(lv), ExprKind::Ident(rv)) = (&left.kind, &right.kind)
+        && lv == rv
+        && expr_is_lean_float(left, render_ctx)
+    {
+        let has_finite_hyp = f.requires.iter().any(|r| expr_implies_var_finite_or_non_nan(r, lv))
+            || f.params.iter().any(|p| {
+                if p.name != *lv {
+                    return false;
+                }
+                let pdom = domain_resolver.resolve(&p.ty);
+                pdom.refinements.iter().any(|r| {
+                    let s = subst_ident_in_expr(r, "self", lv);
+                    expr_implies_var_finite_or_non_nan(&s, lv)
+                }) || p.predicate.as_ref().is_some_and(|pr| {
+                    let s = subst_ident_in_expr(pr, "self", lv);
+                    expr_implies_var_finite_or_non_nan(&s, lv)
+                })
+            });
+        if has_finite_hyp {
+            let tactic = "first | exact tautFloatEqb_refl_of_finite _ (by assumption) | exact tautFloatEqb_refl_of_non_nan _ (by assumption) | exact tautFloatEqb_refl_of_finite _ (by simp_all [tautFloatIsFinite])";
+            return Some(format!("by\n  dsimp only [{}]\n  {}", fname, tactic));
+        }
+    }
+
     // 3. Direct identity return of a parameter whose refined alias matches the return type
     //    (e.g. `pure fn id_fin(x Finite[Float]) Finite[Float] { x }`).
     if emitted_def
@@ -1133,10 +1186,11 @@ pub(super) fn try_synth_d80_proof(
     }
 
     // 4. Concrete `@verify.law` obligations instantiated for a user `impl Trait for Type`:
-    //    unfold the law def, its target's lifted methods, and any record `.inv` hypotheses,
-    //    then discharge cleanly with core Lean 4 tactics (zero Mathlib, zero `sorry`).
+    //    unfold the law def first, discharge outer `decide`/`&&`/`==`, then unfold lifted methods
+    //    and record `.inv` hypotheses cleanly without breaking `Decidable` instances or emitting
+    //    `No goals to be solved`.
     if emitted_def && f.is_verify_law() {
-        let mut unfold_names: Vec<String> = vec![fname.to_string()];
+        let mut lifted_methods: Vec<String> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         seen.insert(fname.to_string());
         let mut inv_names: Vec<String> = Vec::new();
@@ -1149,7 +1203,7 @@ pub(super) fn try_synth_d80_proof(
                     if tn == short {
                         let sl = sanitize_lean_ident(lifted);
                         if seen.insert(sl.clone()) {
-                            unfold_names.push(sl);
+                            lifted_methods.push(sl);
                         }
                     }
                 }
@@ -1157,7 +1211,7 @@ pub(super) fn try_synth_d80_proof(
                     l.records
                         .get(name.as_str())
                         .or_else(|| l.records.get(short))
-                        .is_some_and(|r| !r.where_clauses.is_empty())
+                        .is_some_and(super::record_has_inv)
                 });
                 if has_rec_inv && seen_inv.insert(san_t.clone()) {
                     inv_names.push(format!("{}.inv", san_t));
@@ -1165,12 +1219,19 @@ pub(super) fn try_synth_d80_proof(
             }
         }
         let mut script = String::from("by\n");
-        script.push_str(&format!("  dsimp only [{}]\n", unfold_names.join(", ")));
+        script.push_str(&format!("  dsimp only [{}]\n", fname));
+        script.push_str("  try simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
+        if !lifted_methods.is_empty() {
+            script.push_str(&format!(
+                "  try simp only [{}]\n",
+                lifted_methods.join(", ")
+            ));
+        }
         for inv in &inv_names {
             script.push_str(&format!("  try simp only [{}] at *\n", inv));
         }
-        script.push_str("  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
-        script.push_str("  repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [beq_iff_eq, decide_eq_true_eq]; exact ⟨Eq.symm, Eq.symm⟩) | exact ⟨by omega, by omega⟩)\n");
+        script.push_str("  try simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
+        script.push_str("  all_goals repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [beq_iff_eq, decide_eq_true_eq]; exact ⟨Eq.symm, Eq.symm⟩) | exact ⟨by omega, by omega⟩)\n");
         script.push_str("  all_goals (try simp_all <;> try omega)");
         return Some(script);
     }
@@ -1518,12 +1579,9 @@ pub(super) fn collect_trait_law_export_fns(
             if !im.is_verify_law() {
                 continue;
             }
-            let override_m = imp.methods.iter().find(|m| m.name == im.name);
-            let body = if let Some(om) = override_m {
-                om.body.clone()
-            } else if let Some(db) = &im.default_body {
-                db.clone()
-            } else {
+            // `@verify.law` obligations are sealed on the trait: ALWAYS export the trait's
+            // canonical law body, NEVER an `impl`-supplied override body.
+            let Some(body) = im.default_body.clone() else {
                 continue;
             };
             let params: Vec<ParamDecl> = im

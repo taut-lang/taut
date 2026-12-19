@@ -388,3 +388,119 @@ pub pure fn get_isize_shift_mask() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn d80_finite_float_lean4_replay_clean_axioms_and_nan_rejection_cli() {
+    let dir = temp_dir("finite_float_lean4");
+    let ref_path = dir.join("ref.taut");
+    let lean_dir = dir.join("lean_ref");
+    let ref_src = r#"
+pub pure fn convert[T UnsignedInt](a T) NonNegative[T] { a }
+pub pure fn clamp(a Int) NonNegative[Int] { if a > 0 { a } else { 0 } }
+pub pure fn finiteOK(f Finite[Float]) Bool
+    ensures f == f
+    ensures result == true
+{ f == f }
+"#;
+    fs::write(&ref_path, ref_src).expect("write ref.taut");
+
+    let exp = Command::new(taut_bin())
+        .args([
+            "check",
+            "--export-lean4",
+            lean_dir.to_str().unwrap(),
+            ref_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --export-lean4 ref.taut");
+    assert!(
+        exp.status.success(),
+        "ref.taut check+export failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let lean_file = lean_dir.join("TautSpec.lean");
+    let lean_txt = fs::read_to_string(&lean_file).expect("read ref TautSpec.lean");
+    assert!(
+        lean_txt.contains("def tautFloatEqb") && !lean_txt.contains("sorry"),
+        "expected zero-sorry tautFloatEqb export for ref.taut:\n{lean_txt}"
+    );
+
+    let lean_bin = std::env::var_os("HOME")
+        .map(|h| {
+            PathBuf::from(h).join(".elan/toolchains/leanprover--lean4---v4.36.0/bin/lean")
+        })
+        .filter(|p| p.is_file());
+    if let Some(lean) = lean_bin {
+        let lean_parent = lean.parent().expect("lean parent");
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let new_path = format!("{}:{}", lean_parent.display(), cur_path);
+        let audit = Command::new(taut_bin())
+            .env("PATH", &new_path)
+            .args(["verify-proofs", lean_dir.to_str().unwrap(), "--solver", "lean4"])
+            .output()
+            .expect("verify-proofs ref.taut");
+        assert!(
+            audit.status.success(),
+            "Lean 4.36.0 audit of ref.taut failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&audit.stdout),
+            String::from_utf8_lossy(&audit.stderr)
+        );
+        let ax_file = dir.join("ref_axioms.lean");
+        fs::write(
+            &ax_file,
+            format!(
+                "{lean_txt}\n#print axioms ref.taut_obl_convert_ret_refinement\n#print axioms ref.taut_obl_clamp_ret_refinement\n#print axioms ref.taut_obl_finiteOK_ensures_0\n#print axioms ref.taut_obl_finiteOK_ensures_1\n"
+            ),
+        )
+        .expect("write ref_axioms.lean");
+        let ax_out = Command::new(&lean)
+            .arg(&ax_file)
+            .output()
+            .expect("lean #print axioms ref");
+        let ax_stdout = String::from_utf8_lossy(&ax_out.stdout);
+        let ax_list_ok = ax_stdout.lines().all(|line| {
+            let Some((_, rhs)) = line.split_once("depends on axioms:") else {
+                return true;
+            };
+            rhs.trim()
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .all(|ax| matches!(ax, "propext" | "Classical.choice" | "Quot.sound"))
+        });
+        assert!(
+            ax_out.status.success() && !ax_stdout.contains("sorryAx") && ax_list_ok,
+            "ref.taut Lean 4 axioms must be sorry-free & strictly standard, got:\nstdout:\n{ax_stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&ax_out.stderr)
+        );
+    }
+
+    // Negative CLI controls: NaN-unsafe float self-equality MUST be rejected with V1004.
+    for (name, src) in [
+        ("nanspec.taut", "pub pure fn fail(x Float) Float ensures x == x { x }\n"),
+        (
+            "fp32.taut",
+            "pub pure fn claim(x Float32) Float32 requires x.is_nan() ensures x == x { x }\n",
+        ),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, src).expect("write nan negative");
+        let out = Command::new(taut_bin())
+            .args(["check", p.to_str().unwrap()])
+            .output()
+            .expect("run taut check nan negative");
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success() && combined.contains("V1004"),
+            "{name} MUST fail with V1004, got:\n{combined}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

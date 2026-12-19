@@ -1688,14 +1688,17 @@ impl L0Env {
                     _ => L0Result::Unknown,
                 };
             }
-            if let Some(&bound) = self.diffs.get(&(a.clone(), b.clone())) {
+            let float_diffs_sound = !is_float_cmp
+                || ((self.eval_is_finite(left, self_var) || self.non_nan_floats.contains(&a))
+                    && (self.eval_is_finite(right, self_var) || self.non_nan_floats.contains(&b)));
+            if float_diffs_sound && let Some(&bound) = self.diffs.get(&(a.clone(), b.clone())) {
                 match op {
                     BinOp::Le if bound <= 0 => return L0Result::Proved,
                     BinOp::Lt if bound <= -1 => return L0Result::Proved,
                     _ => {}
                 }
             }
-            if let Some(&bound) = self.diffs.get(&(b.clone(), a.clone())) {
+            if float_diffs_sound && let Some(&bound) = self.diffs.get(&(b.clone(), a.clone())) {
                 match op {
                     BinOp::Ge if bound <= 0 => return L0Result::Proved,
                     BinOp::Gt if bound <= -1 => return L0Result::Proved,

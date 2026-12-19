@@ -590,7 +590,40 @@ impl CheckerCtx {
                 }
             }
         }
+        for tn in self.fn_state.cur_var_type_names.values() {
+            if let Some(iface) = tn.strip_prefix("__dyn_") {
+                for b in self.expand_supertraits(&[iface.to_string()]) {
+                    if let Some(idecl) = self.defs.interfaces.get(&b)
+                        && idecl.methods.iter().any(|m| {
+                            !m.is_verify_law()
+                                && m.is_pure
+                                && m.params.first().is_some_and(|p| p.name == "self")
+                                && m.name == field
+                        })
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
         false
+    }
+
+    pub(super) fn record_dyn_coercion_use(
+        &mut self,
+        expected: &TypeExpr,
+        actual: &TypeExpr,
+        span: Span,
+    ) {
+        let base_exp = self.resolve_base_type(expected);
+        if let TypeExpr::Dyn { interface, .. } = base_exp
+            && !matches!(self.resolve_base_type(actual), TypeExpr::Dyn { .. })
+            && self.type_implements(actual, &interface)
+        {
+            self.acc
+                .generic_bound_uses
+                .push((interface, type_head_name(actual), span));
+        }
     }
 
     fn smt_sort_str_for_law_param(
@@ -673,6 +706,60 @@ impl CheckerCtx {
                         im.name.clone(),
                         uf_sym,
                         has_self,
+                        param_sorts,
+                        ret_sort,
+                    );
+                }
+            }
+        }
+
+        // Receiver trait-method UFs for `dyn Trait` parameters (`__dyn_<Trait>`).
+        let mut seen_dyn: BTreeSet<String> = BTreeSet::new();
+        for tn in self.fn_state.cur_var_type_names.values() {
+            let Some(iface) = tn.strip_prefix("__dyn_") else {
+                continue;
+            };
+            if !seen_dyn.insert(tn.clone()) {
+                continue;
+            }
+            for b in self.expand_supertraits(&[iface.to_string()]) {
+                let Some(idecl) = self.defs.interfaces.get(&b) else {
+                    continue;
+                };
+                for im in &idecl.methods {
+                    if im.is_verify_law() || !im.is_pure {
+                        continue;
+                    }
+                    let has_self = im.params.first().is_some_and(|p| p.name == "self");
+                    if !has_self {
+                        continue;
+                    }
+                    let Some(rt) = &im.ret_ty else {
+                        continue;
+                    };
+                    let ret_sort = if self.is_bool_ty(rt) {
+                        SmtSort::Bool
+                    } else if self.is_float_ty(rt) {
+                        SmtSort::Float64
+                    } else {
+                        SmtSort::Int
+                    };
+                    let param_sorts: Vec<String> = im
+                        .params
+                        .iter()
+                        .map(|p| self.smt_sort_str_for_law_param(&p.ty, tn, "Int"))
+                        .collect();
+                    let prefix = if ret_sort == SmtSort::Bool {
+                        "__taut_tmb__"
+                    } else {
+                        "__taut_tm__"
+                    };
+                    let uf_sym = format!("{}{}__{}", prefix, tn, im.name);
+                    q.register_trait_method_uf(
+                        tn.clone(),
+                        im.name.clone(),
+                        uf_sym,
+                        true,
                         param_sorts,
                         ret_sort,
                     );
@@ -1582,11 +1669,24 @@ impl CheckerCtx {
                     *rt = subst_type_expr(rt, iface_tp_subst);
                 }
             }
-            let mut law_fn = if let Some(override_m) = provided_map.get(&im.name) {
-                let mut cm = subst_fn_with_assoc(override_m, &imp.target_ty, eff_assoc_bindings);
-                self.check_liskov_method_contract(iname, tname, im, &expected, &mut cm);
-                cm
-            } else if let Some(def_body) = &im.default_body {
+            if let Some(override_m) = provided_map.get(&im.name) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0504".into(),
+                    message: format!(
+                        "cannot override sealed `@verify.law` method `{}` in `impl {} for {}`",
+                        im.name, iname, tname
+                    ),
+                    span: override_m.span,
+                    notes: vec![format!(
+                        "trait `{}` seals `@verify.law` `{}` against concrete `impl` overrides (certificate invalidated); remove `{}` from `impl {} for {}` so the trait's canonical law body is verified",
+                        iname, im.name, im.name, iname, tname
+                    )],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+                any_failed = true;
+            }
+            let mut law_fn = if let Some(def_body) = &im.default_body {
                 let mut lf = expected.clone();
                 lf.body = def_body.clone();
                 lf
@@ -1594,12 +1694,12 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0501".into(),
                     message: format!(
-                        "missing proof body for `@verify.law` method `{}` in `impl {} for {}`",
-                        im.name, iname, tname
+                        "missing canonical body for `@verify.law` method `{}` on trait `{}` (required by `impl {} for {}`)",
+                        im.name, iname, iname, tname
                     ),
                     span: imp.span,
                     notes: vec![format!(
-                        "provide a `@verify.law` proof body for `{}` or add a default body on trait `{}`",
+                        "define the canonical `@verify.law` body for `{}` on trait `{}`",
                         im.name, iname
                     )],
                     counterexample: BTreeMap::new(),

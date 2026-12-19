@@ -1429,6 +1429,8 @@ impl CheckerCtx {
                                     notes: vec![],
                                     counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
+                            } else {
+                                self.record_dyn_coercion_use(ret_ty, &actual_ty, e.span);
                             }
                             self.check_expr_satisfies_type(
                                 e,
