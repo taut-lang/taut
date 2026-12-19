@@ -406,4 +406,67 @@ entry(ptr<as0> %p):
         err.contains("does not exist"),
         "expected missing target error, got: {err}"
     );
+
+    // 6. Stack `agg_slot` (`%aggraw_*` -> `%m1`) loop reuse:
+    //    - Resetting `ptr[-8] = -2` begins a fresh stack lifetime on loop reuse (MUST pass).
+    //    - Dereferencing `%m1` after drop WITHOUT resetting `ptr[-8] = -2` MUST fail closed!
+    let agg_loop_reset_ok = r#"
+fn @taut_fn_good_agg_loop(i64) -> (i64) cc(c) {
+entry(i64 %n):
+    %aggraw_1 = stack_slot.noescape.ptr<as0> 16, align 8
+    %agg1_1 = const.i64 -2
+    store %aggraw_1, %agg1_1, align 8
+    %agg8_1 = const.i64 8
+    %m1 = ptr_add.ptr<as0> %aggraw_1, %agg8_1
+    %z = const.i64 0
+    jmp loop(%z)
+loop(i64 %i):
+    %lt = icmp.slt.i1 %i, %n
+    br %lt, body(), done()
+body():
+    %m8 = const.i64 -8
+    %hp = ptr_add.ptr<as0> %m1, %m8
+    %cm2 = const.i64 -2
+    store %hp, %cm2, align 8
+    store %m1, %i, align 8
+    call.void @__kova_drop_rec_Item(%m1)
+    %c1 = const.i64 1
+    %ni = add.wrap.i64 %i, %c1
+    jmp loop(%ni)
+done():
+    ret %z
+}
+"#;
+    verify_emitted_kir_rc_balance(agg_loop_reset_ok)
+        .expect("stack agg_slot with explicit ptr[-8] = -2 reset on loop reuse must pass");
+
+    let agg_loop_uaf_no_reset = r#"
+fn @taut_fn_bad_agg_loop_uaf(i64) -> (i64) cc(c) {
+entry(i64 %n):
+    %aggraw_1 = stack_slot.noescape.ptr<as0> 16, align 8
+    %agg1_1 = const.i64 -2
+    store %aggraw_1, %agg1_1, align 8
+    %agg8_1 = const.i64 8
+    %m1 = ptr_add.ptr<as0> %aggraw_1, %agg8_1
+    %z = const.i64 0
+    jmp loop(%z)
+loop(i64 %i):
+    %lt = icmp.slt.i1 %i, %n
+    br %lt, body(), done()
+body():
+    store %m1, %i, align 8
+    call.void @__kova_drop_rec_Item(%m1)
+    %c1 = const.i64 1
+    %ni = add.wrap.i64 %i, %c1
+    jmp loop(%ni)
+done():
+    ret %z
+}
+"#;
+    let err = verify_emitted_kir_rc_balance(agg_loop_uaf_no_reset)
+        .expect_err("stack agg_slot reuse WITHOUT ptr[-8] = -2 reset MUST fail closed");
+    assert!(
+        err.contains("use-after-release") && err.contains("%m1"),
+        "expected use-after-release on %m1 without -2 reset, got: {err}"
+    );
 }

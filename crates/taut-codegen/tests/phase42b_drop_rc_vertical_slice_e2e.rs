@@ -764,3 +764,279 @@ pub fn kova_test_entry() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 5. Phase 4.3 B0: `std.sync.Frozen` (`Frozen.new` + `.get()` + `.is_immortal()` +
+///    multithreaded concurrent reads + CoW mutation isolation + `live_objects == 0`)
+///    verified end-to-end across LLVM AOT (`-O0`/`-O3`), Cranelift JIT, and Kova (`-O0`/`-O2`).
+#[test]
+fn phase43_b0_frozen_immortal_three_backend_e2e_and_multithreaded_reads() {
+    let src = r#"
+import std.sync
+
+pub record UnitWorkItem {
+    pub name Text
+    pub cost Int
+}
+
+pub record ConfigBundle {
+    pub label Text
+    pub head  UnitWorkItem
+    pub items List[UnitWorkItem]
+}
+
+pub fn main() Int {
+    // 1. Exact Gantry B0 shape: `Frozen.new(List[UnitWorkItem])` + `.get()` + 4-thread reads + CoW isolation
+    var xs List[UnitWorkItem] = []
+    xs.push(UnitWorkItem { name = "alpha", cost = 10 })
+    xs.push(UnitWorkItem { name = "beta", cost = 20 })
+    xs.push(UnitWorkItem { name = "gamma", cost = 30 })
+    let f_list = sync.Frozen.new(xs)
+    assert(f_list.is_immortal())
+
+    let t0 = sync.thread_start(|| {
+        var acc = 0
+        var i = 0
+        while i < 100 {
+            let g = f_list.get()
+            acc += len(g) + g[0].cost + g[1].cost + g[2].cost
+            i += 1
+        }
+        acc
+    })
+    let t1 = sync.thread_start(|| {
+        var acc = 0
+        var i = 0
+        while i < 100 {
+            let g = f_list.get()
+            acc += g[0].name.len() + g[1].name.len() + g[2].name.len()
+            i += 1
+        }
+        acc
+    })
+    let t2 = sync.thread_start(|| {
+        var acc = 0
+        var i = 0
+        while i < 100 {
+            let g = f_list.get()
+            acc += g[2].cost
+            i += 1
+        }
+        acc
+    })
+    let t3 = sync.thread_start(|| {
+        var acc = 0
+        var i = 0
+        while i < 100 {
+            let g = f_list.get()
+            acc += g[0].cost
+            i += 1
+        }
+        acc
+    })
+    // t0 = 100*(3+10+20+30)=6300, t1 = 100*(5+4+5)=1400, t2 = 3000, t3 = 1000 => sum = 11700
+    let mt_list_sum = t0.join() + t1.join() + t2.join() + t3.join()
+    assert(mt_list_sum == 11700)
+
+    // CoW isolation: mutating a copy obtained from `f_list.get()` must leave frozen DAG untouched!
+    var mut_xs = f_list.get()
+    mut_xs.push(UnitWorkItem { name = "delta", cost = 40 })
+    assert(len(mut_xs) == 4)
+    assert(len(f_list.get()) == 3)
+
+    // 2. Nested record `Frozen.new(ConfigBundle)` + 2-thread reads + CoW mutation
+    let f_cfg = sync.Frozen.new(ConfigBundle {
+        label = "gantry",
+        head = UnitWorkItem { name = "root", cost = 7 },
+        items = [
+            UnitWorkItem { name = "k1", cost = 11 },
+            UnitWorkItem { name = "k2", cost = 19 },
+        ],
+    })
+    assert(f_cfg.is_immortal())
+
+    let c0 = sync.thread_start(|| {
+        var s = 0
+        var i = 0
+        while i < 50 {
+            let c = f_cfg.get()
+            s += c.label.len() + c.head.cost + c.items[0].cost + c.items[1].cost
+            i += 1
+        }
+        s
+    })
+    let c1 = sync.thread_start(|| {
+        var s = 0
+        var i = 0
+        while i < 50 {
+            let c = f_cfg.get()
+            s += len(c.items) + c.head.name.len()
+            i += 1
+        }
+        s
+    })
+    // c0 = 50*(6+7+11+19)=2150, c1 = 50*(2+4)=300 => 2450
+    let mt_cfg_sum = c0.join() + c1.join()
+    assert(mt_cfg_sum == 2450)
+
+    var cfg_copy = f_cfg.get()
+    cfg_copy.items.push(UnitWorkItem { name = "k3", cost = 23 })
+    assert(len(cfg_copy.items) == 3)
+    assert(len(f_cfg.get().items) == 2)
+
+    mt_list_sum + mt_cfg_sum + len(mut_xs) + len(cfg_copy.items)
+}
+
+pub fn kova_test_entry() {
+    assert(main() == 14157)
+}
+"#;
+    let expected = 14_157_i64;
+    let dir = temp_dir("phase43_b0_frozen");
+    let src_path = dir.join("main.taut");
+    fs::write(&src_path, src).expect("write B0 frozen E2E fixture");
+    let prog = load_package(&src_path, LoadMode::Production).expect("load package");
+    let rep = check_program(&prog);
+    assert!(
+        rep.ok,
+        "[phase43_b0_frozen] verification failed: {:?}",
+        rep.diagnostics
+    );
+
+    // 1. LLVM AOT at -O0 and -O3 with TAUT_CHECK_LEAKS=1 (`live_objects=0`)
+    for opt in ["O0", "O3"] {
+        let bin = dir.join(format!("b0_frozen_llvm_{opt}"));
+        let mut opts = BuildOptions {
+            opt_level: opt.into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        compile_with_options(&prog, &bin, &opts)
+            .unwrap_or_else(|e| panic!("[phase43_b0_frozen] LLVM AOT -{opt} compile failed: {e}"));
+        let run = Command::new(&bin)
+            .env("TAUT_CHECK_LEAKS", "1")
+            .output()
+            .unwrap_or_else(|e| panic!("[phase43_b0_frozen] LLVM AOT -{opt} run failed: {e}"));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success()
+                && stdout.contains(&format!("main() => {expected}"))
+                && stdout.contains("live_objects=0"),
+            "[phase43_b0_frozen] LLVM AOT -{opt} mismatch:\nstdout={stdout}\nstderr={stderr}"
+        );
+    }
+
+    // 2. Cranelift JIT (`live_objects == 0`)
+    {
+        let _guard = JIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("[phase43_b0_frozen] Cranelift JIT compile failed");
+        taut_rt::perceus::reset_stats();
+        let ret = jit
+            .call_0("main")
+            .expect("[phase43_b0_frozen] Cranelift JIT main failed");
+        let stats = taut_rt::perceus::snapshot_stats();
+        assert_eq!(ret, expected, "[phase43_b0_frozen] Cranelift JIT return mismatch");
+        assert_eq!(
+            stats.live_objects, 0,
+            "[phase43_b0_frozen] Cranelift JIT leak detected: live_objects={}",
+            stats.live_objects
+        );
+    }
+
+    // 3. Kova KIR structural guard + Kova Native execution at -O0 and -O2 (`live_delta == 0`)
+    let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None)
+        .expect("[phase43_b0_frozen] prepare_ssa_mir_and_meta_for_kova failed");
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "phase43_b0_frozen_kir".into(),
+            checked_overflow: true,
+            root_fns: Some(vec!["main".to_string(), "kova_test_entry".to_string()]),
+            meta: Some(meta.clone()),
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("[phase43_b0_frozen] emit_kir_from_mir must pass rc_verify");
+    verify_emitted_kir_rc_balance(&kir.kir_text)
+        .expect("[phase43_b0_frozen] full emitted KIR must pass verify_emitted_kir_rc_balance");
+    let frozen_new_start = kir
+        .kir_text
+        .find("fn @taut_fn___m__Frozen__new__mono__List__UnitWorkItem(")
+        .unwrap_or_else(|| panic!("missing Frozen.new(List[UnitWorkItem]) in KIR"));
+    let frozen_new_rest = &kir.kir_text[frozen_new_start..];
+    let frozen_new_end = frozen_new_rest
+        .find("\n}\n")
+        .map(|i| i + 3)
+        .unwrap_or(frozen_new_rest.len());
+    let frozen_new_fn = &frozen_new_rest[..frozen_new_end];
+    assert!(
+        frozen_new_fn.contains("@__kova_freeze_rec_Frozen__List__UnitWorkItem(")
+            && !frozen_new_fn.contains("@__kova_drop_"),
+        "Frozen.new(List[UnitWorkItem]) must freeze in place with ZERO drops:\n{frozen_new_fn}"
+    );
+
+    if is_kova_available() {
+        let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+        for opt in ["O0", "O2"] {
+            let out_bin = dir.join(format!("b0_frozen_kova_{opt}{exe_ext}"));
+            let kopts = KovaBuildOptions {
+                module_name: format!("phase43_b0_frozen_{opt}"),
+                opt_level: opt.to_string(),
+                checked_overflow: true,
+                print_return_value: true,
+                meta: Some(meta.clone()),
+                ..KovaBuildOptions::default()
+            };
+            compile_mir_with_kova(&mir, &out_bin, &kopts)
+                .unwrap_or_else(|e| panic!("[phase43_b0_frozen] Kova -{opt} compile failed: {e}"));
+            let run = Command::new(&out_bin)
+                .output()
+                .unwrap_or_else(|e| panic!("[phase43_b0_frozen] Kova -{opt} run failed: {e}"));
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                run.status.success() && stdout.contains(&format!("main() => {expected}")),
+                "[phase43_b0_frozen] Kova -{opt} mismatch (status={:?}):\nstdout={stdout}\nstderr={stderr}",
+                run.status,
+            );
+
+            let test_bin = dir.join(format!("b0_frozen_kova_test_{opt}{exe_ext}"));
+            build_test_harness_with_kova(
+                &mir,
+                &test_bin,
+                &["kova_test_entry".to_string()],
+                &kopts,
+            )
+            .unwrap_or_else(|e| panic!("[phase43_b0_frozen] Kova test harness -{opt} failed: {e}"));
+            let trun = Command::new(&test_bin)
+                .output()
+                .unwrap_or_else(|e| panic!("[phase43_b0_frozen] Kova test run -{opt} failed: {e}"));
+            let tstdout = String::from_utf8_lossy(&trun.stdout);
+            let tstderr = String::from_utf8_lossy(&trun.stderr);
+            let ok_line = tstdout
+                .lines()
+                .find(|l| l.starts_with("@@TAUT_TEST_OK 0 "))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "[phase43_b0_frozen] Kova -{opt} harness missing OK line:\nstdout={tstdout}\nstderr={tstderr}"
+                    )
+                });
+            let parts: Vec<&str> = ok_line.split_whitespace().collect();
+            let live_delta: i64 = parts
+                .get(4)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| panic!("malformed OK line: {ok_line}"));
+            assert!(
+                trun.status.success() && live_delta == 0,
+                "[phase43_b0_frozen] Kova -{opt} leaked objects: live_delta={live_delta} ({ok_line})"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

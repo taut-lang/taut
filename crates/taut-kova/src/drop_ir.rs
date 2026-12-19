@@ -1128,7 +1128,12 @@ pub(crate) fn build_kova_perceus_plan(
     let is_consuming_builtin = |callee: &str| -> bool {
         matches!(
             callee,
-            "push" | "list_push" | "__make_closure" | "__cell_new" | "__cell_set"
+            "push"
+                | "list_push"
+                | "__make_closure"
+                | "__cell_new"
+                | "__cell_set"
+                | "rc_freeze_immortal"
         )
     };
     for bb in &f.blocks {
