@@ -3,6 +3,7 @@
 
 import std.core as types
 import std.core as ops
+import std.verify
 
 pub pure fn str_slice_checked(s Text, start types.NonNegative, end types.NonNegative) Text
     requires start <= end
@@ -185,28 +186,43 @@ impl Text {
         str_slice_checked(self, r.start, r.end)
     }
 
+    @verify.checkfree
     pub pure fn starts_with(self, prefix Text) Bool {
+        let slen = len(self)
         let plen = len(prefix)
-        if plen > len(self) {
+        if plen > slen {
             return false
         }
-        if plen == 0 {
-            return true
+        var i = 0
+        while i < plen
+            invariant 0 <= i && i <= plen
+        {
+            if byte_at(self, i) != byte_at(prefix, i) {
+                return false
+            }
+            i += 1
         }
-        str_slice_checked(self, 0, plen) == prefix
+        true
     }
 
+    @verify.checkfree
     pub pure fn ends_with(self, suffix Text) Bool {
         let slen = len(self)
         let xlen = len(suffix)
         if xlen > slen {
             return false
         }
-        if xlen == 0 {
-            return true
-        }
         let start = slen - xlen
-        str_slice_checked(self, start, slen) == suffix
+        var i = 0
+        while i < xlen
+            invariant 0 <= i && i <= xlen
+        {
+            if byte_at(self, start + i) != byte_at(suffix, i) {
+                return false
+            }
+            i += 1
+        }
+        true
     }
 
     pub pure fn strip_prefix(self, prefix Text) Option[Text] {
@@ -284,6 +300,23 @@ impl Text {
         types.clamp_non_neg(total)
     }
 
+    @verify.checkfree
+    pure fn matches_tail(self, needle Text, cand Int, nlen Int) Bool
+        requires cand >= 0 && nlen >= 1 && cand + nlen <= len(self) && nlen <= len(needle)
+    {
+        var j = 1
+        while j < nlen
+            invariant 1 <= j && j <= nlen
+        {
+            if byte_at(self, cand + j) != byte_at(needle, j) {
+                return false
+            }
+            j += 1
+        }
+        true
+    }
+
+    @verify.checkfree
     pub pure fn find_from(self, needle Text, start types.NonNegative) Option[types.NonNegative] {
         let slen = len(self)
         let nlen = len(needle)
@@ -297,60 +330,50 @@ impl Text {
             return None
         }
         let first = byte_at(needle, 0)
-        var i = start
         let limit = slen - nlen
-        while i <= limit {
-            if slen - i >= 16 {
-                var m = simd_bytes_cmpeq_mask16(self, i, first)
-                while m > 0 {
-                    let off = ctz(m)
-                    if off < 0 || off >= 16 {
-                        break
-                    }
-                    let cand = i + off
-                    if cand > limit {
-                        return None
-                    }
-                    var matched = true
-                    var j = 1
-                    while j < nlen {
-                        if byte_at(self, cand + j) != byte_at(needle, j) {
-                            matched = false
-                            break
-                        }
-                        j += 1
-                    }
-                    if matched {
-                        return Some(types.clamp_non_neg(cand))
-                    }
-                    m = m & (m - 1)
+        if start > limit {
+            return None
+        }
+        var i = start
+        while i <= limit && slen - i >= 16
+            invariant 0 <= i && i <= slen
+        {
+            var m = simd_bytes_cmpeq_mask16(self, i, first)
+            while m > 0 {
+                let off = ctz(m)
+                if off < 0 || off >= 16 {
+                    break
                 }
-                i += 16
-            } else {
-                if byte_at(self, i) == first {
-                    var matched = true
-                    var j = 1
-                    while j < nlen {
-                        if byte_at(self, i + j) != byte_at(needle, j) {
-                            matched = false
-                            break
-                        }
-                        j += 1
-                    }
-                    if matched {
-                        return Some(types.clamp_non_neg(i))
-                    }
+                let cand = i + off
+                if cand > limit {
+                    return None
                 }
-                i += 1
+                if self.matches_tail(needle, cand, nlen) {
+                    return Some(types.clamp_non_neg(cand))
+                }
+                m = m & (m - 1)
             }
+            i += 16
+        }
+        while i <= limit
+            invariant 0 <= i && i <= slen
+        {
+            if byte_at(self, i) == first {
+                if self.matches_tail(needle, i, nlen) {
+                    return Some(types.clamp_non_neg(i))
+                }
+            }
+            i += 1
         }
         None
     }
 
+    @verify.checkfree
     pub pure fn find(self, needle Text) Option[types.NonNegative] {
         self.find_from(needle, 0)
     }
 
+    @verify.checkfree
     pub pure fn contains(self, needle Text) Bool {
         self.find(needle).is_some()
     }
