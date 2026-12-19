@@ -561,6 +561,24 @@ impl RecordDropGraph {
         self.enum_descriptors.contains_key(&nkey).then_some(nkey)
     }
 
+    /// True iff enum drop descriptor `ekey` has NO custom `Drop` and every droppable payload
+    /// is purely a flat-shell POD record (so a stack-only `PodSret`/`agg_slot` local holding
+    /// this enum needs zero `@__kova_drop_enum_*` cleanup).
+    pub(crate) fn enum_is_flat_pod_only(&self, ekey: &str) -> bool {
+        let Some(edesc) = self.enum_descriptors.get(ekey) else {
+            return false;
+        };
+        edesc.custom_drop.is_none()
+            && edesc.variant_arms.iter().all(|(_, fields)| {
+                fields.iter().all(|(_, kind)| {
+                    matches!(
+                        kind,
+                        super::rc_cleanup::EnumPayloadDropKind::Rec(rk) if rk == FLAT_SHELL_DROP_KEY
+                    )
+                })
+            })
+    }
+
     /// Emits pure-KIR definitions for all referenced `@__kova_drop_rec_<Rec>` helpers (closing
     /// transitively over nested child records) and registers only `@kova_taut_rc_dec` and
     /// `@kova_taut_free_words` in `extern_decls`.
@@ -1003,30 +1021,44 @@ pub(crate) fn build_kova_perceus_plan(
                 }
                 MirInst::MethodCall {
                     dst,
+                    receiver,
+                    method,
                     inout_slot,
                     inout_field,
                     ..
                 } => {
+                    let msig = resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    );
                     if let Some(sn) = inout_slot {
                         mutated_locals.insert(sn.clone());
-                        local_has_non_stack_store.insert(sn.clone());
+                        if !msig.is_some_and(|s| s.param_is_non_escaping_inplace_inout(0)) {
+                            local_has_non_stack_store.insert(sn.clone());
+                        }
                     }
                     if let Some((sn, _)) = inout_field {
                         mutated_locals.insert(sn.clone());
                         local_has_non_stack_store.insert(sn.clone());
                     }
                     if let Some(pairs) = f.call_inout_writebacks.get(dst) {
-                        for (_, sn) in pairs {
+                        for (ai, sn) in pairs {
                             mutated_locals.insert(sn.clone());
-                            local_has_non_stack_store.insert(sn.clone());
+                            if !msig.is_some_and(|s| s.param_is_non_escaping_inplace_inout(*ai)) {
+                                local_has_non_stack_store.insert(sn.clone());
+                            }
                         }
                     }
                 }
-                MirInst::Call { dst, .. } => {
+                MirInst::Call { dst, callee, .. } => {
                     if let Some(pairs) = f.call_inout_writebacks.get(dst) {
-                        for (_, sn) in pairs {
+                        let csig = sigs.get(callee);
+                        for (ai, sn) in pairs {
                             mutated_locals.insert(sn.clone());
-                            local_has_non_stack_store.insert(sn.clone());
+                            if !csig.is_some_and(|s| s.param_is_non_escaping_inplace_inout(*ai)) {
+                                local_has_non_stack_store.insert(sn.clone());
+                            }
                         }
                     }
                 }
@@ -1279,8 +1311,12 @@ pub(crate) fn build_kova_perceus_plan(
                 MirOwnKind::OwnedRecord(desc.canonical_name.clone()),
             );
         } else if let Some(ekey) = record_drop_graph.enum_drop_key_for(tn) {
-            env.local_own_kind
-                .insert(name.clone(), MirOwnKind::OwnedRecord(ekey));
+            if !record_drop_graph.enum_is_flat_pod_only(&ekey)
+                || local_has_non_stack_store.contains(name)
+            {
+                env.local_own_kind
+                    .insert(name.clone(), MirOwnKind::OwnedRecord(ekey));
+            }
         } else if (record_drop_graph.is_flat_shell_record(tn)
             || layouts.is_known_heap_record_or_enum(tn, unboxed_scalar_records))
             && local_has_non_stack_store.contains(name)

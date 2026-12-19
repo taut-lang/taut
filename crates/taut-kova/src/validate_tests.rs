@@ -1875,6 +1875,8 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
             raw_ptr_return_param_mask: 0,
             pure_raw_ptr_return_mask: 0,
             raw_ptr_escape_param_mask: 0,
+            non_escaping_inplace_inout_param_mask: 0,
+            pod_sret: None,
         },
     );
     sigs.insert(
@@ -1893,6 +1895,8 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
             raw_ptr_return_param_mask: 0,
             pure_raw_ptr_return_mask: 0,
             raw_ptr_escape_param_mask: 0,
+            non_escaping_inplace_inout_param_mask: 0,
+            pod_sret: None,
         },
     );
     let inf_id = (

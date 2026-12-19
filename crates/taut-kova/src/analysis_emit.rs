@@ -948,6 +948,7 @@ pub(crate) fn emit_chain_terminator(
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
     sig_ret: KirRet,
+    sig_pod_sret: Option<&super::pod_sret::PodSretKind>,
     sig_ret_ty_name: Option<&str>,
     push_loops: &super::containers::UniquePushLoopPlan,
     promoted_push_cur: &BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
@@ -1814,6 +1815,47 @@ pub(crate) fn emit_chain_terminator(
                         let _ = writeln!(out, "    call.void @kova_taut_arena_exit({})", mv);
                     }
                 };
+                if let Some(sret_kind) = sig_pod_sret {
+                    if let Some(rv) = opt_val {
+                        let have = emitted_tys.get(rv).copied().unwrap_or(KirScalar::Ptr);
+                        let rco = coerce_reg(
+                            body_out,
+                            &mut |p| next_tmp(p),
+                            used_bcast,
+                            reg_name(*rv),
+                            have,
+                            KirScalar::Ptr,
+                        );
+                        super::pod_sret::emit_pod_sret_copy_out(
+                            body_out,
+                            next_tmp,
+                            split_counter,
+                            tail_blk.id.0,
+                            sret_kind,
+                            &rco,
+                            uses_taut_rt,
+                        );
+                        emit_before_term_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            extern_decls,
+                            needed_rec_drop_helpers,
+                        );
+                        emit_exit_frees(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            split_counter,
+                            extern_decls,
+                            needed_rec_drop_helpers,
+                            None,
+                        );
+                        let _ = writeln!(body_out, "    ret");
+                    } else {
+                        let _ = writeln!(body_out, "    trap 2");
+                    }
+                } else {
                 match sig_ret {
                     KirRet::Void => {
                         emit_before_term_drops(
@@ -1900,6 +1942,7 @@ pub(crate) fn emit_chain_terminator(
                             let _ = writeln!(body_out, "    trap 2");
                         }
                     }
+                }
                 }
             }
             MirTerminator::Unreachable => {

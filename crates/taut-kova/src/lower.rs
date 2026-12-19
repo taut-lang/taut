@@ -187,6 +187,8 @@ pub(crate) fn prepare_kova_module<'a>(
                 raw_ptr_return_param_mask: 0,
                 pure_raw_ptr_return_mask: 0,
                 raw_ptr_escape_param_mask: 0,
+                non_escaping_inplace_inout_param_mask: 0,
+                pod_sret: None,
             },
         );
     }
@@ -253,6 +255,112 @@ pub(crate) fn prepare_kova_module<'a>(
         &flat_enums,
         opts.meta.as_ref(),
     );
+    let indirect_or_exported_fns =
+        super::rc_cleanup::compute_indirect_or_exported_fns(&funcs, opts.meta.as_ref());
+    let dead_return_fns =
+        compute_dead_return_fns(&funcs, &inferred_funcs, &sigs, opts.meta.as_ref(), uses_taut_rt);
+    super::pod_sret::compute_non_escaping_inplace_inout_params(
+        &funcs,
+        &inferred_funcs,
+        &mut sigs,
+        &layouts,
+        &unboxed_scalar_records,
+        opts.meta.as_ref(),
+    );
+    super::pod_sret::compute_pod_sret_fns(
+        &funcs,
+        &inferred_funcs,
+        &mut sigs,
+        &layouts,
+        &unboxed_scalar_records,
+        &flat_pod_enabled,
+        &indirect_or_exported_fns,
+        &dead_return_fns,
+        opts.meta.as_ref(),
+    );
+    // Soundness guard when `!uses_taut_rt`: if any reachable function has an escaping
+    // `AllocRecord`/`AllocTuple`/`AllocEnum` (for example storing a fresh record into an
+    // `inout` parameter while returning `Unit`), enable `uses_taut_rt` so it NEVER allocates
+    // on a dying stack frame (prevents use-after-return in `lower_par.rs`).
+    if !uses_taut_rt {
+        'chk_esc_rt: for (fi, f) in funcs.iter().enumerate() {
+            let (_, _, val_ty_names, local_ty_names) = &inferred_funcs[fi];
+            let mut val_loc: BTreeMap<MirVal, String> = BTreeMap::new();
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let MirInst::LoadLocal { dst, name, .. } = inst {
+                        val_loc.insert(*dst, name.clone());
+                    }
+                }
+            }
+            let mut esc_locs: BTreeSet<String> = BTreeSet::new();
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        MirInst::AddrOfLocal { name, .. } => {
+                            esc_locs.insert(name.clone());
+                        }
+                        MirInst::Call { callee, args, .. }
+                            if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                                && args.len() == 1 =>
+                        {
+                            if let Some(ln) = val_loc.get(&args[0]) {
+                                esc_locs.insert(ln.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let inout_map: BTreeMap<String, usize> = f
+                .inout_params
+                .iter()
+                .filter_map(|&pi| f.params.get(pi).map(|(n, _)| (n.clone(), pi)))
+                .collect();
+            let reachable = compute_reachable_block_ids(f);
+            let fn_loops = super::pod_sret::compute_loop_blocks_for_fn(f, &reachable);
+            let ptr_of_pod = super::pod_sret::compute_stack_promoted_ptr_of_pod_locals(
+                f,
+                local_ty_names,
+                &esc_locs,
+                &inout_map,
+                &fn_loops,
+                &layouts,
+                &unboxed_scalar_records,
+                opts.meta.as_ref(),
+            );
+            let fn_is_sret = sigs.get(&f.name).is_some_and(|s| s.pod_sret.is_some());
+            let (esc_vals, _) = compute_escaped_vals(
+                f,
+                &sigs,
+                val_ty_names,
+                local_ty_names,
+                &flat_pod_enabled,
+                &esc_locs,
+                &inout_map,
+                fn_is_sret,
+                &ptr_of_pod,
+            );
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    let escapes_alloc = match inst {
+                        MirInst::AllocRecord { dst, record, .. } => {
+                            esc_vals.contains(dst)
+                                && !is_unboxed_scalar_rec(record, &unboxed_scalar_records)
+                        }
+                        MirInst::AllocTuple { dst, .. } | MirInst::AllocEnum { dst, .. } => {
+                            esc_vals.contains(dst)
+                        }
+                        _ => false,
+                    };
+                    if escapes_alloc {
+                        uses_taut_rt = true;
+                        break 'chk_esc_rt;
+                    }
+                }
+            }
+        }
+    }
     let fresh_record_return_fns = compute_fresh_record_return_fns(
         &funcs,
         &inferred_funcs,
@@ -281,8 +389,6 @@ pub(crate) fn prepare_kova_module<'a>(
     {
         uses_taut_rt = true;
     }
-    let indirect_or_exported_fns =
-        super::rc_cleanup::compute_indirect_or_exported_fns(&funcs, opts.meta.as_ref());
     for f in &funcs {
         let raw_first_bb_targeted = f.blocks.first().is_some_and(|fb0| {
             f.blocks.iter().any(|bb| match &bb.term {
@@ -299,7 +405,6 @@ pub(crate) fn prepare_kova_module<'a>(
             }
         }
     }
-    let dead_return_fns = compute_dead_return_fns(&funcs, &inferred_funcs, &sigs, opts.meta.as_ref(), uses_taut_rt);
     let fresh_enum_return_fns = compute_fresh_enum_return_fns(&funcs, &sigs, &dead_return_fns);
     let fresh_cow_return_fns = super::rc_cleanup::compute_fresh_cow_return_fns(
         &funcs,
@@ -521,10 +626,15 @@ pub(crate) fn lower_fn_subset_to_kir(
             .expect("missing pre-emit analysis plan for non-list-pop function");
         let first_bb = &f.blocks[0];
 
-        let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
-        let ret_str = match sig.ret {
-            KirRet::Void => String::new(),
-            KirRet::Scalar(s) => s.kir_name().to_string(),
+        let mut param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
+        let ret_str = if sig.pod_sret.is_some() {
+            param_list.push("ptr<as0>");
+            String::new()
+        } else {
+            match sig.ret {
+                KirRet::Void => String::new(),
+                KirRet::Scalar(s) => s.kir_name().to_string(),
+            }
         };
         let mut fn_kw = String::from("fn");
         if f.is_naked {
@@ -550,7 +660,7 @@ pub(crate) fn lower_fn_subset_to_kir(
             ret_str
         );
 
-        let entry_params: Vec<String> = sig
+        let mut entry_params: Vec<String> = sig
             .params
             .iter()
             .enumerate()
@@ -562,6 +672,9 @@ pub(crate) fn lower_fn_subset_to_kir(
                 }
             })
             .collect();
+        if sig.pod_sret.is_some() {
+            entry_params.push("noalias ptr<as0> %sret_out".to_string());
+        }
         let _ = writeln!(body_out, "entry({}):", entry_params.join(", "));
         precond_assumes += super::proof_opts::emit_entry_precond_assumes(&mut body_out, f, &sig, opts);
 
@@ -592,11 +705,27 @@ pub(crate) fn lower_fn_subset_to_kir(
             }
         }
 
+        let mut inout_passed_locals: BTreeSet<String> = BTreeSet::new();
+        for pairs in f.call_inout_writebacks.values() {
+            for (_, sn) in pairs {
+                inout_passed_locals.insert(sn.clone());
+            }
+        }
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let MirInst::MethodCall { inout_slot: Some(sn), .. } = inst {
+                    inout_passed_locals.insert(sn.clone());
+                }
+            }
+        }
         let mut slot_regs: BTreeMap<String, (String, KirScalar)> = BTreeMap::new();
         for (slot_idx, (lname, &lty)) in local_tys.iter().enumerate() {
             if let Some(&spec) = stack_arrays.locals.get(lname) {
                 let sreg = format!("%sarr_{}", slot_idx);
-                let ne_flag = if emit_dbg || escaping_locals.contains(lname) {
+                let ne_flag = if emit_dbg
+                    || escaping_locals.contains(lname)
+                    || inout_passed_locals.contains(lname)
+                {
                     ""
                 } else {
                     ".noescape"
@@ -627,8 +756,11 @@ pub(crate) fn lower_fn_subset_to_kir(
                 // ZERO `stack_slot` emitted!
             } else {
                 let sreg = format!("%slot{}", slot_idx);
-                if emit_dbg || escaping_locals.contains(lname) {
-                    // Address taken via `ptr_of`/`mut_ptr_of`, or `-g` debug frame pin: MUST NOT be `.noescape`!
+                if emit_dbg
+                    || escaping_locals.contains(lname)
+                    || inout_passed_locals.contains(lname)
+                {
+                    // Address taken via `ptr_of`/`mut_ptr_of`, passed to `inout`, or `-g` debug frame pin: MUST NOT be `.noescape`!
                     let _ = writeln!(body_out, "    {} = stack_slot.ptr<as0> 8, align 8", sreg);
                 } else {
                     let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", sreg);
@@ -759,6 +891,14 @@ pub(crate) fn lower_fn_subset_to_kir(
             }
         }
 
+        let pod_sret_call_slots = super::pod_sret::emit_pod_sret_call_slots(
+            &emitted_blocks,
+            &sigs,
+            &val_ty_names,
+            uses_taut_rt,
+            &mut body_out,
+        );
+
         if uses_taut_rt {
             super::rec_rc::emit_cow_carrier_slot_inits(&mut body_out, &mut next_tmp, &fresh_cow_temp_plan);
         }
@@ -870,11 +1010,12 @@ pub(crate) fn lower_fn_subset_to_kir(
 
         // DEF-139 / DEF-143: Forbid `tailcall` when any escaping `stack_slot` (including local
         // `inout` call/method slots) lives in the caller frame.
-        let has_escaping_stack_slot = super::validate_module::fn_has_escaping_stack_slot(
-            f, &sigs, &val_ty_names, &escaping_locals, &ptr_of_spill_slots,
-            &inout_spill_slots, &agg_slots, &flat_load_slots,
-            &call_passed_vals, &escaped_vals, uses_taut_rt,
-        );
+        let has_escaping_stack_slot = !pod_sret_call_slots.is_empty()
+            || super::validate_module::fn_has_escaping_stack_slot(
+                f, &sigs, &val_ty_names, &escaping_locals, &ptr_of_spill_slots,
+                &inout_spill_slots, &agg_slots, &flat_load_slots,
+                &call_passed_vals, &escaped_vals, uses_taut_rt,
+            );
 
         for chain in &chain_plan.chains {
             let head_blk = blk_by_id[&chain.head_bb];
@@ -936,8 +1077,9 @@ pub(crate) fn lower_fn_subset_to_kir(
                 let is_final_step =
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
-                // Detect tail-call opportunity (never tailcall across inout params, exit frees, escaping stack slots, active `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
+                // Detect tail-call opportunity (never tailcall across inout params, PodSret, exit frees, escaping stack slots, active `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
                 let tailcall_idx: Option<usize> = if is_final_step
+                    && sig.pod_sret.is_none()
                     && !has_escaping_stack_slot
                     && !(emit_no_cow_guard || (uses_taut_rt && f.is_arena))
                 {
@@ -959,6 +1101,7 @@ pub(crate) fn lower_fn_subset_to_kir(
                                     && !inline_unit_enum_eq_fns.contains(callee)
                                     && sigs.get(callee).is_some_and(|csig| {
                                         csig.inout_indices.is_empty()
+                                            && csig.pod_sret.is_none()
                                             && csig.ret == sig.ret
                                             && args.iter().enumerate().all(|(ai, _)| {
                                                 !(csig.params.get(ai) == Some(&KirScalar::Ptr)
@@ -1649,6 +1792,7 @@ pub(crate) fn lower_fn_subset_to_kir(
                             slot_regs: &slot_regs,
                             inout_spill_slots: &inout_spill_slots,
                             ptr_of_spill_slots: &ptr_of_spill_slots,
+                            pod_sret_call_slots: &pod_sret_call_slots,
                             extern_decls: &mut extern_decls,
                             microkernels: &mut microkernels,
                             body_out: &mut body_out,
@@ -1785,7 +1929,7 @@ pub(crate) fn lower_fn_subset_to_kir(
                     &rec_rc, &fresh_cow_temp_plan, &freeable_enum_plan, &agg_slots, &mut split_counter,
                     &mut needed_rec_drop_helpers, &val_live_local_copy, &mvs_cow, &layouts,
                     &unboxed_scalar_records, &borrowed_flat_loads, &flat_pod_enabled,
-                    opts.meta.as_ref(), uses_taut_rt, sig.ret,
+                    opts.meta.as_ref(), uses_taut_rt, sig.ret, sig.pod_sret.as_ref(),
                     (!sig.ret_ty_name.is_empty()).then_some(sig.ret_ty_name.as_str()),
                     &push_loops, &promoted_push_cur,
                     emit_no_cow_guard, arena_mark_slot.as_deref(),

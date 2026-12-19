@@ -157,6 +157,7 @@ pub(crate) fn compute_rec_rc_plan(
     inline_pod_fields: &BTreeMap<MirVal, Vec<MirVal>>,
     agg_slots: &BTreeMap<MirVal, String>,
     stack_array_init_allocs: &BTreeSet<MirVal>,
+    stack_only_flat_vals: &BTreeSet<MirVal>,
     record_drop_graph: &RecordDropGraph,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
@@ -277,7 +278,7 @@ pub(crate) fn compute_rec_rc_plan(
 
     // 1. Collect all raw `+1` owned heap-record / boxed-enum definitions.
     let mut raw_owned: BTreeMap<MirVal, (BlockId, Option<usize>)> = BTreeMap::new();
-    let mut static_unit_enums: BTreeSet<MirVal> = BTreeSet::new();
+    let mut static_unit_enums: BTreeSet<MirVal> = stack_only_flat_vals.clone();
     let extern_fns = meta.map(|m| &m.extern_fns);
     for bb in &f.blocks {
         for (ii, inst) in bb.insts.iter().enumerate() {
@@ -293,8 +294,21 @@ pub(crate) fn compute_rec_rc_plan(
                 }
                 MirInst::AllocEnum { dst, fields, .. } if is_rc_rec_enum_val(*dst) => {
                     let tn = val_ty_names.get(dst).map(String::as_str);
-                    if fields.is_empty() && !super::moving_enum::ty_has_custom_drop(tn, meta) {
-                        // Static `.rodata` singleton (`hdr = 0`): never needs `rec_rc_inc` or drop.
+                    let stack_pod_enum = agg_slots.contains_key(dst)
+                        && !super::moving_enum::ty_has_custom_drop(tn, meta)
+                        && fields.iter().all(|fv| {
+                            val_tys.get(fv) != Some(&KirScalar::Ptr)
+                                || stack_only_flat_vals.contains(fv)
+                                || static_unit_enums.contains(fv)
+                                || (agg_slots.contains_key(fv)
+                                    && !has_droppable_children(
+                                        val_ty_names.get(fv).map(String::as_str),
+                                    ))
+                        });
+                    if (fields.is_empty() && !super::moving_enum::ty_has_custom_drop(tn, meta))
+                        || stack_pod_enum
+                    {
+                        // Static `.rodata` singleton (`hdr = 0`) or stack-only POD enum: never needs `rec_rc_inc` or drop.
                         static_unit_enums.insert(*dst);
                     } else if !agg_slots.contains_key(dst) || has_droppable_children(tn) {
                         raw_owned.insert(*dst, (bb.id, Some(ii)));
@@ -315,40 +329,62 @@ pub(crate) fn compute_rec_rc_plan(
                         && !matches!(callee.as_str(), "__closure_get" | "__cell_get")
                         && extern_fns.is_none_or(|ef| !ef.contains_key(callee)) =>
                 {
-                    if callee == "rc_freeze_immortal" {
-                        // `rc_freeze_immortal` freezes `args[0]` in place (`ptr[-8] = -4`) and
-                        // returns the same pointer via `freeze.ptr<as0>`. Marking `*dst` immortal
-                        // (rather than `+1` `raw_owned`) prevents both wasted `rec_rc_inc`s and
-                        // spurious post-use drops (which would alias-UAF `%arg0` after
-                        // `eliminate_kir_freezes`).
+                    if callee == "rc_freeze_immortal"
+                        || sigs.get(callee).is_some_and(|s| s.pod_sret.is_some())
+                    {
+                        // `rc_freeze_immortal` (`ptr[-8] == -4`) or zero-heap `PodSret` stack
+                        // out-buffer (`ptr[-8] == 0`): never needs `rec_rc_inc` or drop.
                         static_unit_enums.insert(*dst);
                         plan.immortal_vals.insert(*dst);
                     } else {
                         raw_owned.insert(*dst, (bb.id, Some(ii)));
                     }
                 }
-                MirInst::MethodCall { dst, .. } if is_rc_rec_enum_val(*dst) => {
-                    raw_owned.insert(*dst, (bb.id, Some(ii)));
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    ..
+                } if is_rc_rec_enum_val(*dst) => {
+                    let is_pod_sret = resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    )
+                    .is_some_and(|s| s.pod_sret.is_some());
+                    if is_pod_sret {
+                        static_unit_enums.insert(*dst);
+                        plan.immortal_vals.insert(*dst);
+                    } else {
+                        raw_owned.insert(*dst, (bb.id, Some(ii)));
+                    }
                 }
-                MirInst::FieldStore { dst, .. } if is_rc_rec_enum_val(*dst) => {
+                MirInst::FieldStore { dst, .. }
+                    if is_rc_rec_enum_val(*dst) && !stack_only_flat_vals.contains(dst) =>
+                {
                     raw_owned.insert(*dst, (bb.id, Some(ii)));
                 }
                 MirInst::LoadLocal { dst, .. }
                     if is_rc_rec_enum_val(*dst)
+                        && !stack_only_flat_vals.contains(dst)
                         && perceus_plan.dead_move_zero_sites.contains(dst) =>
                 {
                     raw_owned.insert(*dst, (bb.id, Some(ii)));
                 }
                 MirInst::FieldLoad { dst, .. }
                     if is_rc_rec_enum_val(*dst)
+                        && !stack_only_flat_vals.contains(dst)
                         && mvs_cow.kova_move_out_loads.contains_key(dst) =>
                 {
                     raw_owned.insert(*dst, (bb.id, Some(ii)));
                 }
-                MirInst::EnumFieldLoad { dst, .. }
-                    if is_rc_rec_enum_val(*dst) && mvs_cow.moving_enum_unwraps.contains(dst) =>
-                {
-                    raw_owned.insert(*dst, (bb.id, Some(ii)));
+                MirInst::EnumFieldLoad { dst, .. } if is_rc_rec_enum_val(*dst) => {
+                    if stack_only_flat_vals.contains(dst) {
+                        static_unit_enums.insert(*dst);
+                        plan.immortal_vals.insert(*dst);
+                    } else if mvs_cow.moving_enum_unwraps.contains(dst) {
+                        raw_owned.insert(*dst, (bb.id, Some(ii)));
+                    }
                 }
                 MirInst::TupleLoad { dst, .. }
                     if is_rc_rec_enum_val(*dst) && mvs_cow.moving_tuple_unwraps.contains(dst) =>
