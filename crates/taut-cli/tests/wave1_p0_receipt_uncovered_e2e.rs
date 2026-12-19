@@ -6,6 +6,16 @@ use taut_verify::{
     VerificationReceipt, verify_receipt_integrity,
 };
 
+const UNCOVERED_FLOAT_SLICE_SRC: &str = r#"pub pure fn touch_float_slice(inout xs List[Float64], idx Int, val Float64) Int
+    requires 0 <= idx && idx < len(xs)
+    ensures len(xs) == old(len(xs))
+    ensures result == len(xs)
+{
+    xs[idx] = val
+    len(xs)
+}
+"#;
+
 const REPLACE_WORDS_SRC: &str = r#"pub pure fn replace_words(inout words List[UInt64], place Int, other Int, value UInt64) UInt64
     requires 0 <= place && place < other && other < len(words)
     ensures len(words) == old(len(words))
@@ -45,28 +55,29 @@ fn load_receipt(path: &std::path::Path) -> VerificationReceipt {
 }
 
 #[test]
-fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
+fn test1_cross_layer_lean4_export_gap_detected_and_replace_words_covered() {
     let taut_bin = env!("CARGO_BIN_EXE_taut");
-    let dir = temp_dir("replace_words_lean4");
-    let src_path = dir.join("replace_words.taut");
-    let lean_dir = dir.join("lean_export");
-    let rec_path = dir.join("receipt.json");
-    fs::write(&src_path, REPLACE_WORDS_SRC).expect("write replace_words.taut");
+    let dir = temp_dir("cross_layer_lean4");
 
-    // Without `--strict-coverage`: exits 0 (normal dev workflow preserved),
-    // yet truthfully records `frontend_smt` Covered (4 ensures) and `lean4_export` Uncovered!
+    // 1. Genuinely unsupported `inout List[Float64]` slice: exits 0 without `--strict-coverage`,
+    //    truthfully records `frontend_smt` Covered and `lean4_export` Uncovered (`0` exported)!
+    let unc_path = dir.join("touch_float_slice.taut");
+    let unc_lean = dir.join("unc_lean_export");
+    let unc_rec = dir.join("unc_receipt.json");
+    fs::write(&unc_path, UNCOVERED_FLOAT_SLICE_SRC).expect("write touch_float_slice.taut");
+
     let out = Command::new(taut_bin)
         .env("TAUT_NO_CACHE", "1")
         .args([
             "check",
-            src_path.to_str().unwrap(),
+            unc_path.to_str().unwrap(),
             "--export-lean4",
-            lean_dir.to_str().unwrap(),
+            unc_lean.to_str().unwrap(),
             "--receipt-out",
-            rec_path.to_str().unwrap(),
+            unc_rec.to_str().unwrap(),
         ])
         .output()
-        .expect("run taut check replace_words");
+        .expect("run taut check touch_float_slice");
     assert!(
         out.status.success(),
         "default check without --strict-coverage should exit 0:\nstdout:\n{}\nstderr:\n{}",
@@ -74,15 +85,15 @@ fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let receipt = load_receipt(&rec_path);
+    let receipt = load_receipt(&unc_rec);
     let smt = receipt
         .layer_coverage
         .iter()
         .find(|e| e.layer == "frontend_smt")
         .expect("frontend_smt layer present");
     assert_eq!(smt.verdict, CoverageVerdict::Covered);
-    assert_eq!(smt.expected_obligations, 4);
-    assert_eq!(smt.verified_obligations, 4);
+    assert_eq!(smt.expected_obligations, 2);
+    assert_eq!(smt.verified_obligations, 2);
     assert_eq!(smt.endpoint, ProofEndpoint::Hir);
 
     let lean = receipt
@@ -91,13 +102,13 @@ fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
         .find(|e| e.layer == "lean4_export")
         .expect("lean4_export layer present");
     assert_eq!(lean.verdict, CoverageVerdict::Uncovered);
-    assert!(lean.expected_obligations >= 4);
+    assert!(lean.expected_obligations >= 2);
     assert_eq!(lean.generated_obligations, 0);
     assert!(
         lean.skipped
             .iter()
-            .any(|s| s.fn_name == "replace_words" && s.reason == "inout_list_not_exported"),
-        "expected replace_words skipped with inout_list_not_exported, got: {:?}",
+            .any(|s| s.fn_name == "touch_float_slice" && s.reason == "inout_list_not_exported"),
+        "expected touch_float_slice skipped with inout_list_not_exported, got: {:?}",
         lean.skipped
     );
 
@@ -106,9 +117,9 @@ fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
         .env("TAUT_NO_CACHE", "1")
         .args([
             "check",
-            src_path.to_str().unwrap(),
+            unc_path.to_str().unwrap(),
             "--export-lean4",
-            dir.join("lean_export_strict").to_str().unwrap(),
+            dir.join("unc_lean_strict").to_str().unwrap(),
             "--strict-coverage",
         ])
         .output()
@@ -121,25 +132,25 @@ fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
     assert!(
         strict_err.contains("UNCOVERED")
             && strict_err.contains("lean4_export")
-            && strict_err.contains("replace_words"),
+            && strict_err.contains("touch_float_slice"),
         "expected crisp UNCOVERED diagnostic, got:\n{strict_err}"
     );
 
     // `taut receipt verify --require-covered` MUST fail closed on the saved receipt.
     let verify_out = Command::new(taut_bin)
-        .args(["receipt", "verify", rec_path.to_str().unwrap(), "--require-covered"])
+        .args(["receipt", "verify", unc_rec.to_str().unwrap(), "--require-covered"])
         .output()
         .expect("run taut receipt verify --require-covered");
     assert!(!verify_out.status.success());
     let verify_err = String::from_utf8_lossy(&verify_out.stderr);
     assert!(
-        verify_err.contains("UNCOVERED") && verify_err.contains("replace_words"),
+        verify_err.contains("UNCOVERED") && verify_err.contains("touch_float_slice"),
         "expected UNCOVERED in receipt verify stderr, got:\n{verify_err}"
     );
 
     // `taut receipt inspect` surfaces the uncovered layer and skip reason cleanly.
     let inspect_out = Command::new(taut_bin)
-        .args(["receipt", "inspect", rec_path.to_str().unwrap()])
+        .args(["receipt", "inspect", unc_rec.to_str().unwrap()])
         .output()
         .expect("run taut receipt inspect");
     assert!(inspect_out.status.success());
@@ -150,6 +161,42 @@ fn test1_replace_words_cross_layer_lean4_export_gap_detected_and_gated() {
             && inspect_txt.contains("inout_list_not_exported"),
         "inspect output missing coverage details:\n{inspect_txt}"
     );
+
+    // 2. Canonical `replace_words` (closed by Phase 4.3 Wave 1 P0-2): ALL 4 Lean obligations
+    //    export cleanly and pass `--strict-coverage` with verdict `Covered`!
+    let rw_path = dir.join("replace_words.taut");
+    let rw_lean = dir.join("rw_lean_export");
+    let rw_rec = dir.join("rw_receipt.json");
+    fs::write(&rw_path, REPLACE_WORDS_SRC).expect("write replace_words.taut");
+    let rw_out = Command::new(taut_bin)
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "check",
+            rw_path.to_str().unwrap(),
+            "--export-lean4",
+            rw_lean.to_str().unwrap(),
+            "--receipt-out",
+            rw_rec.to_str().unwrap(),
+            "--strict-coverage",
+        ])
+        .output()
+        .expect("run taut check replace_words --strict-coverage");
+    assert!(
+        rw_out.status.success(),
+        "replace_words must pass --export-lean4 --strict-coverage after P0-2:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&rw_out.stdout),
+        String::from_utf8_lossy(&rw_out.stderr)
+    );
+    let rw_receipt = load_receipt(&rw_rec);
+    let rw_lean_cov = rw_receipt
+        .layer_coverage
+        .iter()
+        .find(|e| e.layer == "lean4_export")
+        .expect("lean4_export layer present for replace_words");
+    assert_eq!(rw_lean_cov.verdict, CoverageVerdict::Covered);
+    assert_eq!(rw_lean_cov.expected_obligations, 4);
+    assert_eq!(rw_lean_cov.generated_obligations, 4);
+    assert!(rw_lean_cov.skipped.is_empty());
 }
 
 #[test]
@@ -232,21 +279,25 @@ fn test2_scalar_max_u8_lean4_export_passes_strict_coverage_and_endpoint_gate() {
 fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverage() {
     let taut_bin = env!("CARGO_BIN_EXE_taut");
     let dir = temp_dir("kova_tv");
+    let unc_path = dir.join("touch_float_slice.taut");
+    let unc_obj = dir.join("touch_float_slice.o");
+    let unc_rec = dir.join("touch_float_slice_tv_receipt.json");
+    fs::write(&unc_path, UNCOVERED_FLOAT_SLICE_SRC).expect("write touch_float_slice.taut");
     let rw_path = dir.join("replace_words.taut");
-    let rw_obj = dir.join("replace_words.o");
-    let rw_rec = dir.join("replace_words_tv_receipt.json");
     fs::write(&rw_path, REPLACE_WORDS_SRC).expect("write replace_words.taut");
+    let max_path = dir.join("max_u8.taut");
+    fs::write(&max_path, MAX_U8_SRC).expect("write max_u8.taut");
 
     if !taut_kova::is_kova_available() {
-        // CI runner without external `kova` binary: verify live `--backend llvm --validate-lowering`
-        // receipt + strict-coverage gate on `replace_words` (skipped non-scalar -> `Uncovered`) and
-        // `max_u8` (`Covered` at `mir`).
-        let rw_ll_rec = dir.join("replace_words_llvm_tv.json");
-        let rw_out = Command::new(taut_bin)
+        // CI runner without external `kova` binary:
+        // 1. Live `--backend llvm --validate-lowering --strict-coverage --require-endpoint mir`
+        //    succeeds on scalar `max_u8`.
+        let max_ll_rec = dir.join("max_u8_llvm_tv.json");
+        let max_out = Command::new(taut_bin)
             .env("TAUT_NO_CACHE", "1")
             .args([
                 "build",
-                rw_path.to_str().unwrap(),
+                max_path.to_str().unwrap(),
                 "--backend",
                 "llvm",
                 "--lib",
@@ -254,58 +305,67 @@ fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverag
                 "--no-runtime",
                 "--validate-lowering",
                 "--receipt-out",
-                rw_ll_rec.to_str().unwrap(),
-                "-o",
-                rw_obj.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run taut build replace_words --backend llvm --validate-lowering");
-        assert!(
-            rw_out.status.success(),
-            "normal llvm build without --strict-coverage should exit 0:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&rw_out.stdout),
-            String::from_utf8_lossy(&rw_out.stderr)
-        );
-        let rw_receipt = load_receipt(&rw_ll_rec);
-        let ltv = rw_receipt
-            .layer_coverage
-            .iter()
-            .find(|e| e.layer == "llvm_mir_ir_tv")
-            .expect("llvm_mir_ir_tv layer present");
-        assert_eq!(ltv.endpoint, ProofEndpoint::Mir);
-        assert_eq!(ltv.verdict, CoverageVerdict::Uncovered);
-
-        let rw_strict = Command::new(taut_bin)
-            .env("TAUT_NO_CACHE", "1")
-            .args([
-                "build",
-                rw_path.to_str().unwrap(),
-                "--backend",
-                "llvm",
-                "--lib",
-                "obj",
-                "--no-runtime",
-                "--validate-lowering",
+                max_ll_rec.to_str().unwrap(),
                 "--strict-coverage",
+                "--require-endpoint",
+                "mir",
                 "-o",
-                dir.join("replace_words_strict.o").to_str().unwrap(),
+                dir.join("max_u8_llvm.o").to_str().unwrap(),
             ])
             .output()
-            .expect("run taut build replace_words --backend llvm --strict-coverage");
+            .expect("run taut build max_u8 --backend llvm --validate-lowering");
         assert!(
-            !rw_strict.status.success(),
-            "llvm build --validate-lowering --strict-coverage MUST fail closed on skipped fn"
+            max_out.status.success(),
+            "scalar max_u8 llvm TV --strict-coverage --require-endpoint mir must pass:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&max_out.stdout),
+            String::from_utf8_lossy(&max_out.stderr)
         );
+        let max_receipt = load_receipt(&max_ll_rec);
+        assert_eq!(max_receipt.achieved_endpoint(), Some(ProofEndpoint::Mir));
+
+        // 2. Non-scalar Kova TV skip sealed into receipt stays `Uncovered`, does NOT inflate
+        //    `achieved_endpoint()` to `Kir`, and fails `taut receipt verify --require-covered`.
+        let mut unc_receipt = max_receipt.clone();
+        let fn_list = vec!["touch_float_slice".to_string()];
+        unc_receipt.append_layer_coverage(taut_verify::build_kova_tv_coverage(
+            1,
+            0,
+            1,
+            0,
+            1,
+            0,
+            &fn_list,
+            &fn_list,
+            "touch_float_slice",
+            &dir.join("max_u8_llvm.o"),
+        ));
+        let unc_ktv_path = dir.join("unc_kova_tv_synth.json");
+        fs::write(&unc_ktv_path, serde_json::to_string_pretty(&unc_receipt).unwrap()).unwrap();
+        assert_eq!(unc_receipt.achieved_endpoint(), Some(ProofEndpoint::Mir));
+        let vfail = Command::new(taut_bin)
+            .args([
+                "receipt",
+                "verify",
+                unc_ktv_path.to_str().unwrap(),
+                "--require-covered",
+                "--require-endpoint",
+                "kir",
+            ])
+            .output()
+            .expect("run taut receipt verify uncovered kir");
+        assert!(!vfail.status.success());
+        let verr = String::from_utf8_lossy(&vfail.stderr);
+        assert!(verr.contains("UNCOVERED") && verr.contains("non_scalar"), "stderr:\n{verr}");
         return;
     }
 
-    // 1. `replace_words` without `--strict-coverage`: compiles object cleanly (exit 0)
+    // 1. `touch_float_slice` without `--strict-coverage`: compiles object cleanly (exit 0)
     //    and records `kova_mir_kir_tv` skipped `non_scalar` (`Uncovered`).
-    let rw_out = Command::new(taut_bin)
+    let unc_out = Command::new(taut_bin)
         .env("TAUT_NO_CACHE", "1")
         .args([
             "build",
-            rw_path.to_str().unwrap(),
+            unc_path.to_str().unwrap(),
             "--backend",
             "kova",
             "--opt",
@@ -315,21 +375,21 @@ fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverag
             "--no-runtime",
             "--validate-lowering",
             "--receipt-out",
-            rw_rec.to_str().unwrap(),
+            unc_rec.to_str().unwrap(),
             "-o",
-            rw_obj.to_str().unwrap(),
+            unc_obj.to_str().unwrap(),
         ])
         .output()
-        .expect("run taut build replace_words --backend kova --validate-lowering");
+        .expect("run taut build touch_float_slice --backend kova --validate-lowering");
     assert!(
-        rw_out.status.success(),
+        unc_out.status.success(),
         "normal kova build without --strict-coverage should exit 0:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&rw_out.stdout),
-        String::from_utf8_lossy(&rw_out.stderr)
+        String::from_utf8_lossy(&unc_out.stdout),
+        String::from_utf8_lossy(&unc_out.stderr)
     );
 
-    let rw_receipt = load_receipt(&rw_rec);
-    let ktv = rw_receipt
+    let unc_receipt = load_receipt(&unc_rec);
+    let ktv = unc_receipt
         .layer_coverage
         .iter()
         .find(|e| e.layer == "kova_mir_kir_tv")
@@ -340,19 +400,19 @@ fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverag
     assert!(
         ktv.skipped
             .iter()
-            .any(|s| s.fn_name == "replace_words" && s.reason == "non_scalar"),
-        "expected replace_words skipped with non_scalar, got: {:?}",
+            .any(|s| s.fn_name == "touch_float_slice" && s.reason == "non_scalar"),
+        "expected touch_float_slice skipped with non_scalar, got: {:?}",
         ktv.skipped
     );
     // Uncovered KIR layer MUST NOT inflate achieved endpoint above HIR!
-    assert_eq!(rw_receipt.achieved_endpoint(), Some(ProofEndpoint::Hir));
+    assert_eq!(unc_receipt.achieved_endpoint(), Some(ProofEndpoint::Hir));
 
     // 2. Same Kova build WITH `--strict-coverage`: MUST fail closed!
-    let rw_strict = Command::new(taut_bin)
+    let unc_strict = Command::new(taut_bin)
         .env("TAUT_NO_CACHE", "1")
         .args([
             "build",
-            rw_path.to_str().unwrap(),
+            unc_path.to_str().unwrap(),
             "--backend",
             "kova",
             "--opt",
@@ -363,82 +423,82 @@ fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverag
             "--validate-lowering",
             "--strict-coverage",
             "-o",
-            dir.join("replace_words_strict.o").to_str().unwrap(),
+            dir.join("touch_float_slice_strict.o").to_str().unwrap(),
         ])
         .output()
-        .expect("run taut build replace_words --strict-coverage");
+        .expect("run taut build touch_float_slice --strict-coverage");
     assert!(
-        !rw_strict.status.success(),
+        !unc_strict.status.success(),
         "kova build --validate-lowering --strict-coverage MUST fail closed on non_scalar skip"
     );
-    let rw_strict_err = String::from_utf8_lossy(&rw_strict.stderr);
+    let unc_strict_err = String::from_utf8_lossy(&unc_strict.stderr);
     assert!(
-        rw_strict_err.contains("UNCOVERED")
-            && rw_strict_err.contains("kova_mir_kir_tv")
-            && rw_strict_err.contains("non_scalar"),
-        "expected UNCOVERED + non_scalar diagnostic, got:\n{rw_strict_err}"
+        unc_strict_err.contains("UNCOVERED")
+            && unc_strict_err.contains("kova_mir_kir_tv")
+            && unc_strict_err.contains("non_scalar"),
+        "expected UNCOVERED + non_scalar diagnostic, got:\n{unc_strict_err}"
     );
 
-    // 3. Positive control: scalar `max_u8` passes Kova TV with `--strict-coverage --require-endpoint kir`!
-    let max_path = dir.join("max_u8.taut");
-    let max_obj = dir.join("max_u8.o");
-    let max_rec = dir.join("max_u8_tv_receipt.json");
-    fs::write(&max_path, MAX_U8_SRC).expect("write max_u8.taut");
+    // 3. Positive controls: BOTH `replace_words` (P0-2!) AND scalar `max_u8` pass Kova TV
+    //    with `--strict-coverage --require-endpoint kir`!
+    for (tag, src_p) in [("replace_words", &rw_path), ("max_u8", &max_path)] {
+        let obj_p = dir.join(format!("{tag}.o"));
+        let rec_p = dir.join(format!("{tag}_tv_receipt.json"));
+        let out = Command::new(taut_bin)
+            .env("TAUT_NO_CACHE", "1")
+            .args([
+                "build",
+                src_p.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "--opt",
+                "O3",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "--validate-lowering",
+                "--receipt-out",
+                rec_p.to_str().unwrap(),
+                "--strict-coverage",
+                "--require-endpoint",
+                "kir",
+                "-o",
+                obj_p.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run taut build --backend kova --validate-lowering --strict-coverage");
+        assert!(
+            out.status.success(),
+            "{tag} must pass kova TV --strict-coverage --require-endpoint kir:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
 
-    let max_out = Command::new(taut_bin)
-        .env("TAUT_NO_CACHE", "1")
-        .args([
-            "build",
-            max_path.to_str().unwrap(),
-            "--backend",
-            "kova",
-            "--opt",
-            "O3",
-            "--lib",
-            "obj",
-            "--no-runtime",
-            "--validate-lowering",
-            "--receipt-out",
-            max_rec.to_str().unwrap(),
-            "--strict-coverage",
-            "--require-endpoint",
-            "kir",
-            "-o",
-            max_obj.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run taut build max_u8 --backend kova --validate-lowering --strict-coverage");
-    assert!(
-        max_out.status.success(),
-        "scalar max_u8 must pass kova TV --strict-coverage --require-endpoint kir:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&max_out.stdout),
-        String::from_utf8_lossy(&max_out.stderr)
-    );
+        let rec = load_receipt(&rec_p);
+        let cov = rec
+            .layer_coverage
+            .iter()
+            .find(|e| e.layer == "kova_mir_kir_tv")
+            .expect("kova_mir_kir_tv layer present");
+        assert_eq!(cov.verdict, CoverageVerdict::Covered);
+        assert!(cov.verified_obligations >= 1);
+        assert!(cov.skipped.is_empty());
+        assert!(cov.artifact_digest.is_some());
+        assert_eq!(rec.achieved_endpoint(), Some(ProofEndpoint::Kir));
 
-    let max_receipt = load_receipt(&max_rec);
-    let max_ktv = max_receipt
-        .layer_coverage
-        .iter()
-        .find(|e| e.layer == "kova_mir_kir_tv")
-        .expect("kova_mir_kir_tv layer present");
-    assert_eq!(max_ktv.verdict, CoverageVerdict::Covered);
-    assert!(max_ktv.verified_obligations >= 1);
-    assert!(max_ktv.skipped.is_empty());
-    assert!(max_ktv.artifact_digest.is_some());
-    assert_eq!(max_receipt.achieved_endpoint(), Some(ProofEndpoint::Kir));
-
-    let verify_kir = Command::new(taut_bin)
-        .args([
-            "receipt",
-            "verify",
-            max_rec.to_str().unwrap(),
-            "--require-covered",
-            "--require-endpoint",
-            "kir",
-        ])
-        .output()
-        .expect("run taut receipt verify max_u8 kir");
-    assert!(verify_kir.status.success());
+        let verify_kir = Command::new(taut_bin)
+            .args([
+                "receipt",
+                "verify",
+                rec_p.to_str().unwrap(),
+                "--require-covered",
+                "--require-endpoint",
+                "kir",
+            ])
+            .output()
+            .expect("run taut receipt verify kir");
+        assert!(verify_kir.status.success());
+    }
 }
 
 #[test]
