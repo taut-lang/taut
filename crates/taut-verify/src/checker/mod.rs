@@ -4,6 +4,7 @@ mod builtin_methods;
 mod comptime_type;
 mod contracts;
 mod contracts_collections;
+use contracts_collections::{expr_mentions_list_view, fn_uses_list_view, is_list_view_call_expr};
 mod contracts_post;
 mod contracts_phi;
 mod contracts_bounds;

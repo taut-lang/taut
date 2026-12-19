@@ -60,6 +60,28 @@ theorem tautIdx_tautSet_ne [Inhabited α] (xs : List α) (i j : Int) (v : α)
   have hnat : i.toNat ≠ j.toNat := by omega
   simp [hni, hnj, List.getD_eq_getElem?_getD, List.getElem?_set_ne hnat]
 
+def tautListView (xs : List α) : List α := xs
+
+theorem tautIdx_append_left [Inhabited α] (xs : List α) (v : α) (k : Int)
+    (h0 : 0 ≤ k) (hlt : k < (xs.length : Int)) :
+    tautIdx (xs ++ [v]) k = tautIdx xs k := by
+  unfold tautIdx
+  have hnn : ¬ (k < 0) := by omega
+  have hnat : k.toNat < xs.length := by omega
+  simp [hnn, List.getD_eq_getElem?_getD, List.getElem?_append_left hnat]
+
+theorem tautIdx_append_self [Inhabited α] (xs : List α) (v : α) :
+    tautIdx (xs ++ [v]) (xs.length : Int) = v := by
+  unfold tautIdx
+  have hnn : ¬ ((xs.length : Int) < 0) := by omega
+  simp [hnn, List.getD_eq_getElem?_getD]
+
+theorem tautIdx_append_eq [Inhabited α] (xs : List α) (v : α) (k : Int)
+    (heq : k = (xs.length : Int)) :
+    tautIdx (xs ++ [v]) k = v := by
+  subst heq
+  exact tautIdx_append_self xs v
+
 "#;
 
 pub(super) const LEAN4_BITWISE_PRELUDE: &str = r#"-- Taut 64-bit Two's-Complement Bitwise Prelude (0 sorry, 0 Mathlib, pure Lean 4 kernel)

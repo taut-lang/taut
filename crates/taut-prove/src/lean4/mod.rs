@@ -1222,6 +1222,20 @@ pub(super) fn render_lean_expr_with_ctx(
             render_lean_block_with_ctx(&rewritten, prop_mode, ctx)
         }
         ExprKind::Call { callee, args } => {
+            if args.len() == 1 {
+                let head = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                    _ => callee.as_ref(),
+                };
+                if matches!(&head.kind, ExprKind::Ident(n) if n == "list_view")
+                    || matches!(&head.kind, ExprKind::Field { field, .. } if field == "list_view")
+                {
+                    return format!(
+                        "(tautListView {})",
+                        render_lean_expr_with_ctx(&args[0].value, false, ctx)
+                    );
+                }
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw"
                     && args.is_empty()

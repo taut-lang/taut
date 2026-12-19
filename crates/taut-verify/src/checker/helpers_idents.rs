@@ -157,6 +157,12 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                         let flat = lp.replace('.', "__");
                         self.out.insert(format!("__arr__{}__f_{}", flat, field));
                         self.out.insert(format!("__len__{}", flat));
+                    } else if let ExprKind::Old(inner_t) = &arr_t.kind
+                        && let Some(lp) = expr_simple_path(inner_t)
+                    {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__arr__old__{}__f_{}", flat, field));
+                        self.out.insert(format!("__len__old__{}", flat));
                     }
                     self.visit_expr(arr_t);
                     self.visit_expr(index);
@@ -202,6 +208,12 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                         } else {
                             self.out.insert(format!("__set__old__{}", rest));
                         }
+                    } else if let Some(rest) = r.strip_prefix("__view__") {
+                        if rest.starts_with("old__") {
+                            self.out.insert(r);
+                        } else {
+                            self.out.insert(format!("__view__old__{}", rest));
+                        }
                     } else if r.starts_with("old__") {
                         self.out.insert(r);
                     } else {
@@ -211,6 +223,21 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                 }
             }
             ExprKind::Call { callee, args } => {
+                if is_list_view_call_expr(callee, args.len()) {
+                    if let ExprKind::Old(inner_t) = &args[0].value.kind
+                        && let Some(lp) = expr_simple_path(inner_t)
+                    {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__view__old__{}", flat));
+                        self.out.insert(format!("__arr__old__{}", flat));
+                        self.out.insert(format!("__len__old__{}", flat));
+                    } else if let Some(lp) = expr_simple_path(&args[0].value) {
+                        let flat = lp.replace('.', "__");
+                        self.out.insert(format!("__view__{}", flat));
+                        self.out.insert(format!("__arr__{}", flat));
+                        self.out.insert(format!("__len__{}", flat));
+                    }
+                }
                 if matches!(&callee.kind, ExprKind::Ident(f) if f == "len" || f == "bytes_len")
                     && args.len() == 1
                 {
@@ -272,6 +299,12 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                         format!("__arr__{}", lp.replace('.', "__"))
                     };
                     self.out.insert(ak);
+                } else if let ExprKind::Old(inner_t) = &target.kind
+                    && let Some(lp) = expr_simple_path(inner_t)
+                {
+                    let flat = lp.replace('.', "__");
+                    self.out.insert(format!("__arr__old__{}", flat));
+                    self.out.insert(format!("__len__old__{}", flat));
                 }
                 self.visit_expr(target);
                 self.visit_expr(index);

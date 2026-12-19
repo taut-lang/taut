@@ -945,6 +945,13 @@ fn resolve_expr_type_name_inner(
                 fn_ret_types,
             )
         }
+        ExprKind::Old(inner) => resolve_expr_type_name_inner(
+            inner,
+            local_types,
+            record_field_types,
+            repr_tag_fns,
+            fn_ret_types,
+        ),
         ExprKind::GenericInst { expr: inner, .. } => resolve_expr_type_name_inner(
             inner,
             local_types,
@@ -981,6 +988,17 @@ fn resolve_expr_type_name_inner(
             None
         }
         ExprKind::Call { callee, args } => {
+            if args.len() == 1 {
+                let head = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                    _ => callee.as_ref(),
+                };
+                if matches!(&head.kind, ExprKind::Ident(n) if n == "list_view")
+                    || matches!(&head.kind, ExprKind::Field { field, .. } if field == "list_view")
+                {
+                    return Some("GhostSeq".to_string());
+                }
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if args.is_empty() && (field == "raw" || field == "tag") {
                     return resolve_expr_type_name_inner(

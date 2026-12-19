@@ -7,7 +7,7 @@ impl CheckerCtx {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn track_let_list_length(
-        &self,
+        &mut self,
         name: &str,
         value: &Expr,
         effective_ty: &TypeExpr,
@@ -83,6 +83,58 @@ impl CheckerCtx {
                      id: Default::default() },
                     BTreeMap::new(),
                 ));
+                let esort = self.container_smt_array_elem_sort(effective_ty);
+                let ak = format!("__arr__{}", name);
+                if let Some(ref es) = esort
+                    && matches!(
+                        es,
+                        crate::smt::SmtArrayElemSort::Int
+                            | crate::smt::SmtArrayElemSort::Bool
+                            | crate::smt::SmtArrayElemSort::Adt(_)
+                    )
+                    && elems.len() <= 16
+                {
+                    for (idx, el) in elems.iter().enumerate() {
+                        if self.expr_smt_encodable(el) {
+                            smt_premises.push((
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Eq,
+                                        left: Box::new(Expr {
+                                            kind: ExprKind::Index {
+                                                target: Box::new(Expr { kind: ExprKind::Ident(ak.clone()), span, id: Default::default() }),
+                                                index: Box::new(Expr { kind: ExprKind::Int(idx as i64), span, id: Default::default() }),
+                                            },
+                                            span,
+                                            id: Default::default(),
+                                        }),
+                                        right: Box::new(el.clone()),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                },
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                }
+                if self.fn_state.cur_uses_list_view
+                    && esort == Some(crate::smt::SmtArrayElemSort::Int)
+                {
+                    let vk = format!("__view__{}", name);
+                    self.fn_state
+                        .cur_ghost_view_sorts
+                        .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                    if elems.len() <= 16 && elems.iter().all(|e| self.expr_smt_encodable(e)) {
+                        let mut seq_expr = Self::make_ghost_seq_empty_expr(span);
+                        for el in elems {
+                            seq_expr = Self::make_ghost_seq_push_expr(seq_expr, el.clone(), span);
+                        }
+                        smt_premises.push((Self::make_bind_eq(vk, seq_expr, span), BTreeMap::new()));
+                    } else {
+                        self.seed_list_view_bridge(name, effective_ty, span, smt_int_vars, smt_premises);
+                    }
+                }
             }
             ExprKind::Call { callee, args }
                 if is_bytes_new_callee(callee)
@@ -549,6 +601,7 @@ impl CheckerCtx {
         let flat = lpath.replace('.', "__");
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
+        let vk = format!("__view__{}", flat);
         let sk = format!("__set__{}", flat);
         let map_ak = format!("__arr__map__{}", flat);
         let elem_ty = match &recv_ty {
@@ -565,8 +618,10 @@ impl CheckerCtx {
             .filter(|(p, s)| {
                 premise_mentions_target(p, s, &lk)
                     || premise_mentions_target(p, s, &ak)
+                    || premise_mentions_target(p, s, &vk)
                     || premise_mentions_target(p, s, &lpath)
                     || expr_mentions_ident(p, &ak)
+                    || expr_mentions_ident(p, &vk)
                     || (is_map
                         && (premise_mentions_target(p, s, &sk)
                             || premise_mentions_target(p, s, &map_ak)
@@ -652,6 +707,7 @@ impl CheckerCtx {
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
+        self.clear_abstract_var(lpath);
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
@@ -714,6 +770,23 @@ impl CheckerCtx {
         rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
         rename_ident_in_premises(smt_premises, &lk, &prev_l);
         rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+        let view_update: Option<(String, String)> = if self.fn_state.cur_uses_list_view
+            && elem_esort == crate::smt::SmtArrayElemSort::Int
+        {
+            let vk = format!("__view__{}", flat);
+            let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+            self.fn_state
+                .cur_ghost_view_sorts
+                .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+            self.fn_state
+                .cur_ghost_view_sorts
+                .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+            rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+            rename_ident_in_premises(&mut saved_premises, &vk, &prev_vk);
+            Some((vk, prev_vk))
+        } else {
+            None
+        };
         smt_premises.extend(saved_premises);
         smt_premises.push((
             Expr {
@@ -755,6 +828,15 @@ impl CheckerCtx {
             let mut val_ren = push_val;
             rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
             rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
+            if let Some((ref vk, ref prev_vk)) = view_update {
+                rename_ident_in_expr(&mut val_ren, vk, prev_vk);
+                let push_seq = Self::make_ghost_seq_push_expr(
+                    Expr { kind: ExprKind::Ident(prev_vk.clone()), span, id: Default::default() },
+                    val_ren.clone(),
+                    span,
+                );
+                smt_premises.push((Self::make_bind_eq(vk.clone(), push_seq, span), BTreeMap::new()));
+            }
             smt_premises.push((
                 Self::make_bind_eq(
                     ak,
@@ -850,6 +932,7 @@ impl CheckerCtx {
             );
             return;
         }
+        self.clear_abstract_var(&lpath);
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
@@ -915,6 +998,24 @@ impl CheckerCtx {
                 rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
                 rename_ident_in_premises(smt_premises, &lk, &prev_l);
                 rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                if self.fn_state.cur_uses_list_view
+                    && matches!(
+                        self.fn_state.cur_array_elem_sorts.get(&ak),
+                        Some(crate::smt::SmtArrayElemSort::Int)
+                    )
+                {
+                    let vk = format!("__view__{}", flat);
+                    let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+                    self.fn_state
+                        .cur_ghost_view_sorts
+                        .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                    self.fn_state
+                        .cur_ghost_view_sorts
+                        .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+                    rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+                    rename_ident_in_premises(&mut saved_premises, &vk, &prev_vk);
+                    self.seed_list_view_bridge_raw(&vk, &ak, &lk, span, smt_int_vars, smt_premises);
+                }
                 smt_premises.extend(saved_premises);
                 // Pop preserves all remaining prefix elements (guarded by `< lk`).
                 if !matches!(
@@ -1169,6 +1270,24 @@ impl CheckerCtx {
                 rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
                 rename_ident_in_premises(smt_premises, &lk, &prev_l);
                 rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                if self.fn_state.cur_uses_list_view
+                    && matches!(
+                        self.fn_state.cur_array_elem_sorts.get(&ak),
+                        Some(crate::smt::SmtArrayElemSort::Int)
+                    )
+                {
+                    let vk = format!("__view__{}", flat);
+                    let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+                    self.fn_state
+                        .cur_ghost_view_sorts
+                        .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                    self.fn_state
+                        .cur_ghost_view_sorts
+                        .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+                    rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+                    rename_ident_in_premises(&mut saved_premises, &vk, &prev_vk);
+                    self.seed_list_view_bridge_raw(&vk, &ak, &lk, span, smt_int_vars, smt_premises);
+                }
                 smt_premises.extend(saved_premises);
                 smt_premises.push((
                     Expr {
@@ -1363,6 +1482,281 @@ impl CheckerCtx {
             );
         }
     }
+
+    pub(super) fn make_ghost_seq_empty_expr(span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(Expr { kind: ExprKind::Ident("GhostSeq".into()), span, id: Default::default() }),
+                        field: "empty".into(),
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+                args: Vec::new(),
+            },
+            span,
+            id: Default::default(),
+        }
+    }
+
+    pub(super) fn make_ghost_seq_push_expr(seq_expr: Expr, val_expr: Expr, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(seq_expr),
+                        field: "push".into(),
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg { name: None, value: val_expr }],
+            },
+            span,
+            id: Default::default(),
+        }
+    }
+
+    pub(super) fn make_ghost_seq_set_expr(seq_expr: Expr, idx_expr: Expr, val_expr: Expr, span: Span) -> Expr {
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(seq_expr),
+                        field: "set".into(),
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+                args: vec![
+                    CallArg { name: None, value: idx_expr },
+                    CallArg { name: None, value: val_expr },
+                ],
+            },
+            span,
+            id: Default::default(),
+        }
+    }
+
+    /// Seeds the sound definitional bridge linking `__view__<flat>` (`GhostSeq`) to
+    /// `(__arr__<flat>, __len__<flat>)` via `len(vk) == lk` and
+    /// `forall __vk in 0..lk: vk.get(__vk) == ak[__vk]`.
+    pub(super) fn seed_list_view_bridge_raw(
+        &mut self,
+        vk: &str,
+        ak: &str,
+        lk: &str,
+        span: Span,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        self.fn_state
+            .cur_ghost_view_sorts
+            .insert(vk.to_string(), crate::smt::SmtSort::IntSeq);
+        self.fn_state
+            .cur_array_elem_sorts
+            .entry(ak.to_string())
+            .or_insert(crate::smt::SmtArrayElemSort::Int);
+        smt_int_vars.insert(lk.to_string());
+        let len_eq = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Eq,
+                left: Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr { kind: ExprKind::Ident("len".into()), span, id: Default::default() }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr { kind: ExprKind::Ident(vk.to_string()), span, id: Default::default() },
+                        }],
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr { kind: ExprKind::Ident(lk.to_string()), span, id: Default::default() }),
+            },
+            span,
+            id: Default::default(),
+        };
+        let elem_bridge = Expr {
+            kind: ExprKind::Quantifier {
+                is_forall: true,
+                var: "__vk".into(),
+                var_ty: None,
+                triggers: Vec::new(),
+                lo: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                hi: Box::new(Expr { kind: ExprKind::Ident(lk.to_string()), span, id: Default::default() }),
+                body: Box::new(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new(Expr { kind: ExprKind::Ident(vk.to_string()), span, id: Default::default() }),
+                                        field: "get".into(),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr { kind: ExprKind::Ident("__vk".into()), span, id: Default::default() },
+                                }],
+                            },
+                            span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Index {
+                                target: Box::new(Expr { kind: ExprKind::Ident(ak.to_string()), span, id: Default::default() }),
+                                index: Box::new(Expr { kind: ExprKind::Ident("__vk".into()), span, id: Default::default() }),
+                            },
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+            },
+            span,
+            id: Default::default(),
+        };
+        smt_premises.push((len_eq, BTreeMap::new()));
+        smt_premises.push((elem_bridge, BTreeMap::new()));
+    }
+
+    pub(super) fn seed_list_view_bridge(
+        &mut self,
+        var_path: &str,
+        ty: &TypeExpr,
+        span: Span,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        if self.container_smt_array_elem_sort(ty) != Some(crate::smt::SmtArrayElemSort::Int) {
+            return;
+        }
+        let flat = var_path.replace('.', "__");
+        let vk = format!("__view__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let lk = format!("__len__{}", flat);
+        self.seed_list_view_bridge_raw(&vk, &ak, &lk, span, smt_int_vars, smt_premises);
+    }
+
+    pub(super) fn seed_list_view_old_snapshot(
+        &mut self,
+        flat_path: &str,
+        ty: &TypeExpr,
+        span: Span,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        if !self.fn_state.cur_uses_list_view
+            || self.container_smt_array_elem_sort(ty) != Some(crate::smt::SmtArrayElemSort::Int)
+        {
+            return;
+        }
+        let vk = format!("__view__{}", flat_path);
+        let old_vk = format!("__view__old__{}", flat_path);
+        self.fn_state.cur_used_idents.insert(old_vk.clone());
+        self.fn_state
+            .cur_ghost_view_sorts
+            .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+        self.fn_state
+            .cur_ghost_view_sorts
+            .insert(old_vk.clone(), crate::smt::SmtSort::IntSeq);
+        smt_premises.push((
+            Self::make_bind_eq(
+                old_vk,
+                Expr { kind: ExprKind::Ident(vk), span, id: Default::default() },
+                span,
+            ),
+            BTreeMap::new(),
+        ));
+    }
+}
+
+pub(super) fn is_list_view_call_expr(callee: &Expr, argc: usize) -> bool {
+    if argc != 1 {
+        return false;
+    }
+    let head = match &callee.kind {
+        ExprKind::GenericInst { expr, .. } => expr.as_ref(),
+        _ => callee,
+    };
+    match &head.kind {
+        ExprKind::Ident(n) => n == "list_view",
+        ExprKind::Field { field, .. } => field == "list_view",
+        _ => false,
+    }
+}
+
+pub(super) fn expr_mentions_list_view(expr: &Expr) -> bool {
+    struct ViewFinder(bool);
+    impl<'ast> AstVisitor<'ast> for ViewFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if let ExprKind::Call { callee, args } = &e.kind
+                && is_list_view_call_expr(callee, args.len())
+            {
+                self.0 = true;
+                return;
+            }
+            if matches!(
+                e.kind,
+                ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_)
+            ) {
+                return;
+            }
+            walk_expr(self, e);
+        }
+    }
+    let mut f = ViewFinder(false);
+    f.visit_expr(expr);
+    f.0
+}
+
+pub(super) fn fn_uses_list_view(f: &FnDecl) -> bool {
+    if f.name == "list_view" || f.name == "list_view_prefix" {
+        return false;
+    }
+    if f.requires.iter().any(expr_mentions_list_view)
+        || f.ensures.iter().any(expr_mentions_list_view)
+    {
+        return true;
+    }
+    struct BlockViewFinder(bool);
+    impl<'ast> AstVisitor<'ast> for BlockViewFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if let ExprKind::Call { callee, args } = &e.kind
+                && is_list_view_call_expr(callee, args.len())
+            {
+                self.0 = true;
+                return;
+            }
+            if matches!(
+                e.kind,
+                ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_)
+            ) {
+                return;
+            }
+            walk_expr(self, e);
+        }
+    }
+    let mut bf = BlockViewFinder(false);
+    bf.visit_block(&f.body);
+    bf.0
 }
 
 

@@ -155,6 +155,10 @@ impl CheckerCtx {
         }) && !self.fn_state.cur_revealed_fns.contains(&fdecl.name)
             && !self.fn_state.cur_revealed_fns.contains(label);
 
+        let callee_uses_list_view = fdecl.ensures.iter().any(expr_mentions_list_view);
+        if callee_uses_list_view {
+            self.fn_state.cur_uses_list_view = true;
+        }
         let mut inout_prev_map: BTreeMap<String, String> = BTreeMap::new();
         for (v, pty) in mutated_inout_targets {
             // Automatic precise `modifies` frame inference (F5): look up the conservatively
@@ -340,8 +344,35 @@ impl CheckerCtx {
                                 BTreeMap::new(),
                             ));
                         }
-                        inout_prev_map.insert(lk, prev_lk);
-                        inout_prev_map.insert(ak, prev_ak);
+                        inout_prev_map.insert(lk.clone(), prev_lk.clone());
+                        inout_prev_map.insert(ak.clone(), prev_ak.clone());
+                        if self.fn_state.cur_uses_list_view
+                            && rname == "List"
+                            && self.container_smt_array_elem_sort(pty)
+                                == Some(crate::smt::SmtArrayElemSort::Int)
+                        {
+                            let vk = format!("__view__{}", flat);
+                            let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+                            let had_view = self.fn_state.cur_ghost_view_sorts.contains_key(&vk);
+                            self.fn_state
+                                .cur_ghost_view_sorts
+                                .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                            self.fn_state
+                                .cur_ghost_view_sorts
+                                .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+                            rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+                            if !had_view {
+                                self.seed_list_view_bridge_raw(
+                                    &prev_vk,
+                                    &prev_ak,
+                                    &prev_lk,
+                                    span,
+                                    smt_int_vars,
+                                    smt_premises,
+                                );
+                            }
+                            inout_prev_map.insert(vk, prev_vk);
+                        }
                     }
                 }
                 smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, v));
@@ -830,7 +861,11 @@ impl CheckerCtx {
             && (self.smt.smt_pure_span_to_key.contains_key(&fdecl.span)
                 || self.smt.smt_pure_fns.contains_key(label)
                 || self.smt.smt_pure_fns.contains_key(&fdecl.name));
-        let abstract_reason = if !returns_value {
+        let is_builtin_modeled = label.ends_with(".len")
+            || label.ends_with(".byte_len")
+            || label.ends_with(".is_empty")
+            || fdecl.name == "list_view";
+        let abstract_reason = if !returns_value || is_builtin_modeled {
             None
         } else if is_opaque_callee {
             Some(AbstractCalleeReason::Opaque)
@@ -1113,7 +1148,7 @@ impl CheckerCtx {
                         if is_unmodified && ak_supported {
                             preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
                         }
-                        inout_prev_map.insert(ak, prev_ak);
+                        inout_prev_map.insert(ak.clone(), prev_ak);
                     }
                     if need_lk {
                         let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
@@ -1137,7 +1172,49 @@ impl CheckerCtx {
                         if is_unmodified {
                             preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
                         }
-                        inout_prev_map.insert(lk, prev_lk);
+                        inout_prev_map.insert(lk.clone(), prev_lk.clone());
+                    }
+                    if self.fn_state.cur_uses_list_view
+                        && fty_name == "List"
+                        && self.container_smt_array_elem_sort(&fld.ty)
+                            == Some(crate::smt::SmtArrayElemSort::Int)
+                    {
+                        let vk = format!("__view__{}", flat);
+                        let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+                        let had_view = self.fn_state.cur_ghost_view_sorts.contains_key(&vk);
+                        self.fn_state
+                            .cur_ghost_view_sorts
+                            .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                        self.fn_state
+                            .cur_ghost_view_sorts
+                            .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+                        rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+                        if !had_view
+                            && let (Some(prev_ak_ref), Some(prev_lk_ref)) =
+                                (inout_prev_map.get(&ak).cloned(), inout_prev_map.get(&lk).cloned())
+                        {
+                            self.seed_list_view_bridge_raw(
+                                &prev_vk,
+                                &prev_ak_ref,
+                                &prev_lk_ref,
+                                span,
+                                smt_int_vars,
+                                smt_premises,
+                            );
+                        }
+                        if is_unmodified {
+                            preserved_frame_eqs.push((vk.clone(), prev_vk.clone()));
+                        } else {
+                            self.seed_list_view_bridge_raw(
+                                &vk,
+                                &ak,
+                                &lk,
+                                span,
+                                smt_int_vars,
+                                smt_premises,
+                            );
+                        }
+                        inout_prev_map.insert(vk, prev_vk);
                     }
                 } else if self.is_std_int_map_ty(&fld.ty) {
                     let flat = fk.replace('.', "__");

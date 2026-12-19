@@ -46,10 +46,13 @@ impl CheckerCtx {
                         .any(|b| b == iface_name);
                 }
                 if matches!(iface_name, "PartialEq" | "Eq" | "Hash" | "Display") {
-                    if name == "Option" || name == "List" {
+                    if matches!(
+                        name.as_str(),
+                        "Option" | "List" | "GhostSeq" | "GhostSet" | "GhostMultiset"
+                    ) {
                         return args.first().map_or(true, |a| self.type_implements(a, iface_name));
                     }
-                    if name == "Result" {
+                    if name == "Result" || name == "GhostMap" {
                         let ok_ok = args.first().map_or(true, |a| self.type_implements(a, iface_name));
                         let err_ok = args.get(1).map_or(true, |a| self.type_implements(a, iface_name));
                         return ok_ok && err_ok;

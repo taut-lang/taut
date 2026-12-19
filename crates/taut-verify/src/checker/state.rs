@@ -417,6 +417,8 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_immutable_vars: BTreeSet<String>,
     /// Entry-state array snapshots (`__arr__old__*`) declared as `SmtSort::IntArray` in `SmtQuery`.
     pub(crate) cur_old_arr_vars: BTreeSet<String>,
+    /// True when the active function (or a callee contract it instantiated) uses `list_view(...)`.
+    pub(crate) cur_uses_list_view: bool,
     /// Variant-conditional `ensures` (`match result { Ok(v) => P, Err(_) => Q }`) keyed by call-ret
     /// symbol or bound `Result`/`Option` local variable name (`DEF-233`).
     pub(crate) cur_variant_ensures: BTreeMap<String, Vec<(String, Option<String>, Expr)>>,
@@ -482,6 +484,7 @@ impl FnCheckState {
         self.cur_old_roots.clear();
         self.cur_immutable_vars.clear();
         self.cur_old_arr_vars.clear();
+        self.cur_uses_list_view = false;
         self.cur_variant_ensures.clear();
         self.cur_try_unwrapped_preds.clear();
     }

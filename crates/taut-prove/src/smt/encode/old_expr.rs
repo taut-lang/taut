@@ -101,7 +101,13 @@ pub(in crate::smt) fn derive_old_roots(
         }
     };
     for k in vars.keys().chain(adt_vars.keys()) {
-        for pfx in ["__len__old__", "__arr__old__", "__set__old__", "old__"] {
+        for pfx in [
+            "__len__old__",
+            "__arr__old__",
+            "__set__old__",
+            "__view__old__",
+            "old__",
+        ] {
             if let Some(rest) = k.strip_prefix(pfx) {
                 add_from_rest(rest);
                 break;
@@ -240,6 +246,7 @@ fn rewrite_expr_rec(
                 || s.starts_with("__len__old__")
                 || s.starts_with("__arr__old__")
                 || s.starts_with("__set__old__")
+                || s.starts_with("__view__old__")
             {
                 return Ok(expr.clone());
             }
@@ -450,25 +457,29 @@ fn rewrite_expr_rec(
             }))
         }
         ExprKind::Call { callee, args } => {
-            let new_callee = match &callee.kind {
-                ExprKind::Ident(_) => (**callee).clone(),
-                ExprKind::Field { target, field } => {
-                    if is_static_type_or_ctor_call(target, field, args.len(), type_aliases) {
-                        (**callee).clone()
-                    } else {
-                        let nt = rewrite_expr_rec(target, subst, type_aliases, scope, local_bound)?;
-                        Expr {
-                            kind: ExprKind::Field {
-                                target: Box::new(nt),
-                                field: field.clone(),
-                            },
-                            span: callee.span,
-                            id: callee.id,
+            let new_callee = if is_list_view_call(callee, args.len()) {
+                (**callee).clone()
+            } else {
+                match &callee.kind {
+                    ExprKind::Ident(_) => (**callee).clone(),
+                    ExprKind::Field { target, field } => {
+                        if is_static_type_or_ctor_call(target, field, args.len(), type_aliases) {
+                            (**callee).clone()
+                        } else {
+                            let nt = rewrite_expr_rec(target, subst, type_aliases, scope, local_bound)?;
+                            Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(nt),
+                                    field: field.clone(),
+                                },
+                                span: callee.span,
+                                id: callee.id,
+                            }
                         }
                     }
-                }
-                _ => {
-                    return Err("unsupported indirect call inside `old(...)` in SMT".into());
+                    _ => {
+                        return Err("unsupported indirect call inside `old(...)` in SMT".into());
+                    }
                 }
             };
             let mut nargs = Vec::with_capacity(args.len());
@@ -601,6 +612,7 @@ fn validate_rewritten_old_snapshots(
                 || s.starts_with("__len__old__")
                 || s.starts_with("__arr__old__")
                 || s.starts_with("__set__old__")
+                || s.starts_with("__view__old__")
             {
                 if !scope_has_declared(scope, s) {
                     return Err(format!(
@@ -670,6 +682,21 @@ fn validate_rewritten_old_snapshots(
             validate_rewritten_old_snapshots(index, subst, scope)
         }
         ExprKind::Call { callee, args } => {
+            if is_list_view_call(callee, args.len()) {
+                if let Some(flat) = flatten_smt_field_path(&args[0].value, subst)
+                    && flat.starts_with("old__")
+                {
+                    let vk = format!("__view__{}", flat);
+                    if !scope_has_declared(scope, &vk) {
+                        return Err(format!(
+                            "missing entry-state view snapshot `{}` for `old(...)` in SMT",
+                            vk
+                        ));
+                    }
+                    return Ok(());
+                }
+                return validate_rewritten_old_snapshots(&args[0].value, subst, scope);
+            }
             // Handle `len(old__x)`, `old__x.len()`, `old__x.is_empty()`, `old__x.read_u*`, `old__x.get(...)`
             // without falsely requiring a bare scalar `old__x` declaration for container targets.
             if let ExprKind::Ident(fname) = &callee.kind

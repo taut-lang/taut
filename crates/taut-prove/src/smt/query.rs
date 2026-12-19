@@ -1136,6 +1136,7 @@ impl SmtQuery {
                 }
                 ok
             }
+            ExprKind::Call { callee, args } if is_list_view_call(callee, args.len()) => is_list_view_arg_declared(&args[0].value, &self.vars, subst),
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if args.is_empty() && matches!(field.as_str(), "raw" | "tag" | "is_finite" | "is_nan" | "is_infinite") {
@@ -2129,6 +2130,7 @@ impl<'ast> AstVisitor<'ast> for UndefinedCalleeFinder<'_> {
             return;
         }
         match &expr.kind {
+            ExprKind::Call { callee, args } if is_list_view_call(callee, args.len()) => self.visit_expr(&args[0].value),
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if (field == "raw" || field == "tag") && args.is_empty() {

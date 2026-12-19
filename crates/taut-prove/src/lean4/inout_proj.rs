@@ -247,6 +247,17 @@ pub(super) fn resolve_inout_state_kind<'a>(
                         lean_ty: render_lean_type_erased(param_ty, refined_aliases),
                     });
                 }
+                if eargs.is_empty()
+                    && let Some(&erec) = records_by_name
+                        .get(en.as_str())
+                        .or_else(|| records_by_name.get(eshort))
+                    && erec.type_params.is_empty()
+                    && !erec.fields.iter().any(|f| is_forbidden_state_field_ty(&f.ty))
+                {
+                    return Ok(InoutStateKind::List {
+                        lean_ty: render_lean_type_erased(param_ty, refined_aliases),
+                    });
+                }
             }
         }
     }
@@ -506,10 +517,7 @@ pub(super) fn extract_inout_list_push<'a>(
     expr: &'a Expr,
     state_name: &str,
     state_kind: &InoutStateKind<'_>,
-) -> Option<(&'a str, &'a Expr)> {
-    let InoutStateKind::Record { list_fields, .. } = state_kind else {
-        return None;
-    };
+) -> Option<(Option<&'a str>, &'a Expr)> {
     let ExprKind::Call { callee, args } = &expr.kind else {
         return None;
     };
@@ -522,17 +530,31 @@ pub(super) fn extract_inout_list_push<'a>(
     if field != "push" {
         return None;
     }
-    let ExprKind::Field {
-        target: obj,
-        field: list_fld,
-    } = &target.kind
-    else {
-        return None;
-    };
-    if matches!(&obj.kind, ExprKind::Ident(s) if s == state_name) && list_fields.contains(list_fld) {
-        Some((list_fld.as_str(), &args[0].value))
-    } else {
-        None
+    match state_kind {
+        InoutStateKind::List { .. } => {
+            if matches!(&target.kind, ExprKind::Ident(s) if s == state_name) {
+                Some((None, &args[0].value))
+            } else {
+                None
+            }
+        }
+        InoutStateKind::Record { list_fields, .. } => {
+            let ExprKind::Field {
+                target: obj,
+                field: list_fld,
+            } = &target.kind
+            else {
+                return None;
+            };
+            if matches!(&obj.kind, ExprKind::Ident(s) if s == state_name)
+                && list_fields.contains(list_fld)
+            {
+                Some((Some(list_fld.as_str()), &args[0].value))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

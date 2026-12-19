@@ -943,14 +943,14 @@ impl CheckerCtx {
                                 ) {
                                     let dst_ak = format!("__arr__{}", dst_flat);
                                     let src_ak = format!("__arr__{}", src_flat);
-                                    if let Some(esort) = seq_sort {
+                                    if let Some(ref esort) = seq_sort {
                                         self.fn_state
                                             .cur_array_elem_sorts
                                             .insert(dst_ak.clone(), esort.clone());
                                         self.fn_state
                                             .cur_array_elem_sorts
                                             .entry(src_ak.clone())
-                                            .or_insert(esort);
+                                            .or_insert_with(|| esort.clone());
                                     }
                                     smt_premises.push((
                                         Self::make_bind_eq(
@@ -960,6 +960,26 @@ impl CheckerCtx {
                                         ),
                                         BTreeMap::new(),
                                     ));
+                                    if self.fn_state.cur_uses_list_view
+                                        && seq_sort == Some(crate::smt::SmtArrayElemSort::Int)
+                                    {
+                                        let dst_vk = format!("__view__{}", dst_flat);
+                                        let src_vk = format!("__view__{}", src_flat);
+                                        self.fn_state
+                                            .cur_ghost_view_sorts
+                                            .insert(dst_vk.clone(), crate::smt::SmtSort::IntSeq);
+                                        self.fn_state
+                                            .cur_ghost_view_sorts
+                                            .insert(src_vk.clone(), crate::smt::SmtSort::IntSeq);
+                                        smt_premises.push((
+                                            Self::make_bind_eq(
+                                                dst_vk,
+                                                Expr { kind: ExprKind::Ident(src_vk), span: *span, id: Default::default() },
+                                                *span,
+                                            ),
+                                            BTreeMap::new(),
+                                        ));
+                                    }
                                 }
                                 // Propagate SoA record-element arrays `__arr__{flat}__f_{ef}` for `List[Record]`!
                                 for (ef_name, ef_sort) in self.list_elem_record_soa_fields(&fty) {
