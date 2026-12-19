@@ -251,7 +251,7 @@ impl CheckerCtx {
                 if self.is_int_ty(&cdecl.ty) {
                     smt_int_vars.insert(eff_cname.clone());
                     if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&cdecl.ty)
-                        && let Some(sk) = ScalarKind::from_name(&tname)
+                        && let Some(sk) = self.target_scalar_kind(&tname)
                         && sk.is_int()
                     {
                         env.int_kinds.insert(eff_cname.clone(), sk);
@@ -270,7 +270,7 @@ impl CheckerCtx {
             if let Some(n) = iv {
                 env.set_int(&eff_cname, AbsInt::exact(n as i128));
                 if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&cdecl.ty)
-                    && let Some(sk) = ScalarKind::from_name(&tname)
+                    && let Some(sk) = self.target_scalar_kind(&tname)
                     && sk.is_int()
                 {
                     env.int_kinds.insert(eff_cname.clone(), sk);

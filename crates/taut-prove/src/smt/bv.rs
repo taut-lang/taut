@@ -199,6 +199,12 @@ impl<'a> BvEncoder<'a> {
         };
         match name.as_str() {
             "Bool" => Ok(BvSort::Bool),
+            "USize" if self.q.ptr_width_bits == 32 => {
+                Ok(BvSort::BvInt { bits: 32, signed: false })
+            }
+            "ISize" if self.q.ptr_width_bits == 32 => {
+                Ok(BvSort::BvInt { bits: 32, signed: true })
+            }
             "UInt64" | "USize" | "U64" => Ok(BvSort::U64),
             "Int" | "Int64" | "ISize" | "I64" => Ok(BvSort::I64),
             "UInt32" | "U32" => Ok(BvSort::BvInt { bits: 32, signed: false }),
@@ -738,6 +744,14 @@ impl<'a> BvEncoder<'a> {
                     BvSort::Bool => format!("(ite {} {} {})", is, Self::fmt_bv64(1), Self::fmt_bv64(0)),
                 };
                 match tname.as_str() {
+                    "ISize" if self.q.ptr_width_bits == 32 => Ok((
+                        format!("((_ sign_extend 32) ((_ extract 31 0) {}))", as_bv),
+                        BvSort::BvInt { bits: 32, signed: true },
+                    )),
+                    "USize" if self.q.ptr_width_bits == 32 => Ok((
+                        format!("(bvand {} #x00000000ffffffff)", as_bv),
+                        BvSort::BvInt { bits: 32, signed: false },
+                    )),
                     "Int" | "Int64" | "ISize" | "I64" => Ok((as_bv, BvSort::I64)),
                     "UInt64" | "USize" | "U64" => Ok((as_bv, BvSort::U64)),
                     "UInt32" | "U32" => Ok((

@@ -1544,15 +1544,17 @@ fn const_expr_scalar_kind(
         ExprKind::Int(_) => Some(ScalarKind::I64),
         ExprKind::Ident(s) => {
             let (cdecl, _, _) = consts.get(s)?;
+            let pw = if layout.pointer_width == 32 { 32 } else { 64 };
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(&cdecl.ty) {
-                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+                ScalarKind::from_name_for_ptr_width(&name, pw).filter(|sk| sk.is_int())
             } else {
                 None
             }
         }
         ExprKind::Cast { ty, .. } => {
+            let pw = if layout.pointer_width == 32 { 32 } else { 64 };
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
-                ScalarKind::from_name(&name).filter(|sk| sk.is_int())
+                ScalarKind::from_name_for_ptr_width(&name, pw).filter(|sk| sk.is_int())
             } else {
                 None
             }
@@ -1630,9 +1632,10 @@ pub(super) fn eval_const_int(
             let tail = blk.tail.as_deref()?;
             // DEF-180: Support `wrapping { (0xFFF8000000000000u64).as(Int) }` bit-reinterpretation
             // where the inner `u64` literal exceeds `i64::MAX`.
+            let pw = if layout.pointer_width == 32 { 32 } else { 64 };
             if let ExprKind::Cast { expr: inner, ty, .. } = &tail.kind
                 && let TypeExpr::Named { name, .. } = layout.resolve_alias(ty)
-                && let Some(dst_sk) = ScalarKind::from_name(&name)
+                && let Some(dst_sk) = ScalarKind::from_name_for_ptr_width(&name, pw)
                 && dst_sk.is_int()
                 && let ExprKind::Cast {
                     expr: lit,
@@ -1641,17 +1644,21 @@ pub(super) fn eval_const_int(
                 } = &inner.kind
                 && let ExprKind::Int(raw_bits) = lit.kind
                 && let TypeExpr::Named { name: src_name, .. } = layout.resolve_alias(src_ty)
-                && matches!(ScalarKind::from_name(&src_name), Some(ScalarKind::U64))
+                && matches!(
+                    ScalarKind::from_name_for_ptr_width(&src_name, pw),
+                    Some(ScalarKind::U64)
+                )
             {
                 return truncate_const_i64(raw_bits, dst_sk);
             }
             eval_const_int(tail, consts, layout)
         }
         ExprKind::Cast { expr: inner, ty, mode } => {
+            let pw = if layout.pointer_width == 32 { 32 } else { 64 };
             // DEF-180 + D-76: Support `(0xFFF8000000000000u64).wrapping_as(Int)` bit-reinterpretation.
             if *mode == taut_syntax::CastMode::Wrapping
                 && let TypeExpr::Named { name, .. } = layout.resolve_alias(ty)
-                && let Some(dst_sk) = ScalarKind::from_name(&name)
+                && let Some(dst_sk) = ScalarKind::from_name_for_ptr_width(&name, pw)
                 && dst_sk.is_int()
                 && let ExprKind::Cast {
                     expr: lit,
@@ -1660,13 +1667,16 @@ pub(super) fn eval_const_int(
                 } = &inner.kind
                 && let ExprKind::Int(raw_bits) = lit.kind
                 && let TypeExpr::Named { name: src_name, .. } = layout.resolve_alias(src_ty)
-                && matches!(ScalarKind::from_name(&src_name), Some(ScalarKind::U64))
+                && matches!(
+                    ScalarKind::from_name_for_ptr_width(&src_name, pw),
+                    Some(ScalarKind::U64)
+                )
             {
                 return truncate_const_i64(raw_bits, dst_sk);
             }
             let v = eval_const_int(inner, consts, layout)?;
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
-                if let Some(sk) = ScalarKind::from_name(&name)
+                if let Some(sk) = ScalarKind::from_name_for_ptr_width(&name, pw)
                     && sk.is_int()
                 {
                     return truncate_const_i64(v, sk);

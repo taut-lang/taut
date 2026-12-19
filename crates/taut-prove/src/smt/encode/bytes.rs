@@ -97,6 +97,7 @@ pub(in crate::smt) fn extract_smt_pow2_bitand_modulus(expr: &Expr) -> Option<u12
                 "UInt8" => (m as u8) as u64,
                 "UInt16" => (m as u16) as u64,
                 "UInt32" => (m as u32) as u64,
+                "USize" if active_smt_ptr_width_bits() == 32 => (m as u32) as u64,
                 "UInt64" | "USize" => m as u64,
                 "Int" | "Int64" if m >= 0 => m as u64,
                 _ => return None,

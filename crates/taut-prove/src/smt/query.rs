@@ -67,12 +67,13 @@ impl SmtQuery {
                 .or_else(|| param_vars.values().copied().find(|s| s.is_fp()))
                 .or(Some(SmtSort::Float64));
             let mut fn_int_kinds = (*self.const_int_kinds).clone();
-            fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
-            let fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = f
-                .params
-                .iter()
-                .filter_map(|p| resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases).map(|k| (p.name.clone(), k)))
-                .collect();
+            fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases, self.ptr_width_bits));
+            let fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = with_active_ptr_width_bits(self.ptr_width_bits, || {
+                f.params
+                    .iter()
+                    .filter_map(|p| resolve_smt_elem_scalar_kind(&p.ty, &self.type_aliases).map(|k| (p.name.clone(), k)))
+                    .collect()
+            });
             let fn_adt_vars: BTreeMap<String, String> = f
                 .params
                 .iter()
@@ -99,7 +100,7 @@ impl SmtQuery {
                 &fn_scoped_sorts,
                 &fn_scoped_tys,
             );
-            let body_smt = with_active_adt_vars(&fn_adt_vars, || {
+            let body_smt = with_active_ptr_width_bits(self.ptr_width_bits, || with_active_adt_vars(&fn_adt_vars, || {
                 with_active_bound_vars(&fn_bound_vars, || {
                     with_active_int_var_kinds(&fn_int_kinds, || {
                         with_active_elem_int_kinds(&fn_elem_kinds, || {
@@ -109,7 +110,7 @@ impl SmtQuery {
                         })
                     })
                 })
-            })?;
+            }))?;
             let lhs = if enc_args.is_empty() {
                 smt_ident(&f.name)
             } else {
@@ -1489,7 +1490,7 @@ impl SmtQuery {
             let float_fns = self.float_fn_sorts();
             let fn_param_sorts = self.fn_param_sorts();
             let mut emitted = BTreeSet::new();
-            with_active_adt_registry(&self.adt_registry, || {
+            with_active_ptr_width_bits(self.ptr_width_bits, || with_active_adt_registry(&self.adt_registry, || {
                 for f in ordered {
                     if self.is_effectively_opaque(&f) {
                         let is_auto = self.auto_opaque_fns.contains(&f.name)
@@ -1554,7 +1555,7 @@ impl SmtQuery {
                         continue;
                     }
                     let mut fn_int_kinds = (*self.const_int_kinds).clone();
-                    fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases));
+                    fn_int_kinds.extend(collect_fn_param_int_kinds(&f, &self.type_aliases, self.ptr_width_bits));
                     let fn_bound_vars: BTreeSet<String> =
                         f.params.iter().map(|p| p.name.clone()).collect();
                     if !is_rec {
@@ -1588,7 +1589,7 @@ impl SmtQuery {
                         emitted.insert(f.name.clone());
                     }
                 }
-            });
+            }));
             emitted_pure_fns = emitted;
         }
 
