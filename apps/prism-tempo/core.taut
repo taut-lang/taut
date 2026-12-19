@@ -17,7 +17,7 @@ pub alias ArenaId = Int where 1 <= self && self <= 5
 pub alias HealthPts = Int where 0 <= self && self <= 10
 pub alias AmmoPts = Int where 0 <= self && self <= 8
 
-pub const TOTAL_ARENAS types.Positive = 5
+pub const TOTAL_ARENAS types.Positive[Int] = 5
 
 pub const WEAPON_FISTS   Int = 0
 pub const WEAPON_PISTOL  Int = 1
@@ -356,13 +356,13 @@ pub record PlayerState {
     pub invuln     Float
     pub recoil     Float
     pub flash      Float
-    pub combo      types.NonNegative
+    pub combo      types.NonNegative[Int]
     pub combo_t    Float
-    pub score      types.NonNegative
-    pub kills      types.NonNegative
-    pub catches    types.NonNegative
-    pub shattered  types.NonNegative
-    pub sliced     types.NonNegative
+    pub score      types.NonNegative[Int]
+    pub kills      types.NonNegative[Int]
+    pub catches    types.NonNegative[Int]
+    pub shattered  types.NonNegative[Int]
+    pub sliced     types.NonNegative[Int]
 }
 
 pub record PrismWorld {
@@ -525,11 +525,11 @@ pub pure fn make_pedestal_weapon(id Int, kind Int, x Float, y Float, z Float) Wo
 pub pure fn build_arena_world(
     seed Int,
     arena ArenaId,
-    prev_score types.NonNegative,
-    prev_kills types.NonNegative,
-    prev_catches types.NonNegative,
-    prev_shattered types.NonNegative,
-    prev_sliced types.NonNegative,
+    prev_score types.NonNegative[Int],
+    prev_kills types.NonNegative[Int],
+    prev_catches types.NonNegative[Int],
+    prev_shattered types.NonNegative[Int],
+    prev_sliced types.NonNegative[Int],
     relics Int,
 ) PrismWorld {
     var half_w = 8.0
@@ -706,8 +706,8 @@ pub pure fn prism_new_world(seed Int, start_arena ArenaId) PrismWorld {
     build_arena_world(seed, start_arena, 0, 0, 0, 0, 0, 0)
 }
 
-pub pure fn prism_alive_enemies(enemies List[EnemyUnit]) types.NonNegative {
-    var cnt types.NonNegative = 0
+pub pure fn prism_alive_enemies(enemies List[EnemyUnit]) types.NonNegative[Int] {
+    var cnt types.NonNegative[Int] = 0
     var i = 0
     while i < len(enemies) {
         if enemies[i].alive { cnt += 1 }

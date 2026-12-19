@@ -23,7 +23,7 @@ pub alias PromptTokensPts = Int where self >= 0 && self <= 1048576
 pub record InferenceBudget {
     max_tokens       MaxTokensPts
     prompt_tokens    PromptTokensPts
-    generated_tokens types.NonNegative
+    generated_tokens types.NonNegative[Int]
     where generated_tokens <= max_tokens
 }
 
@@ -34,13 +34,13 @@ impl InferenceBudget {
         InferenceBudget { max_tokens, prompt_tokens, generated_tokens = 0 }
     }
 
-    pub pure fn remaining(self) types.NonNegative
+    pub pure fn remaining(self) types.NonNegative[Int]
         ensures result == self.max_tokens - self.generated_tokens && result >= 0
     {
         self.max_tokens - self.generated_tokens
     }
 
-    pub pure fn total_tokens(self) types.NonNegative
+    pub pure fn total_tokens(self) types.NonNegative[Int]
         ensures result == self.prompt_tokens + self.generated_tokens
     {
         self.prompt_tokens + self.generated_tokens
@@ -74,7 +74,7 @@ pub pure fn clamp_step_count(raw Int) StepCountPts
 pub pure fn compute_total_tokens(
     prompt_toks PromptTokensPts,
     gen_toks MaxTokensPts,
-) types.Positive
+) types.Positive[Int]
     ensures result == prompt_toks + gen_toks && result >= prompt_toks && result >= gen_toks
 {
     prompt_toks + gen_toks
@@ -225,7 +225,7 @@ pub pure fn parse_chat_payload(body Text) (Text, Text, MaxTokensPts, Bool, Text)
     match jv.get("messages") {
         Some(arr_v) => {
             let n_msgs = arr_v.len()
-            var i types.NonNegative = 0
+            var i types.NonNegative[Int] = 0
             while i < n_msgs {
                 match arr_v.at(i) {
                     Some(item) => {

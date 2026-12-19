@@ -244,7 +244,7 @@ fn run_self_benchmark(app web.WebApp) Int {
         ji += 1
     }
     let dt_ms = types.clamp_non_neg((time.monotonic_ns() - t0) / 1000000)
-    let safe_ms types.Positive = if dt_ms > 0 { dt_ms } else { 1 }
+    let safe_ms types.Positive[Int] = if dt_ms > 0 { dt_ms } else { 1 }
     let total = ok_cnt.load(sync.ORDER_SEQ_CST)
     let rps = (total * 1000) / safe_ms
     io.println("[taut-forge bench] completed=" ++ text.from_int(total) ++ "/2000 reqs in " ++

@@ -40,7 +40,7 @@ pub enum TriMultiEvent {
     TransferPair(Port, Text)
 }
 
-@derive(Eq, Serialize, Deserialize)
+@derive(PartialEq, Serialize, Deserialize)
 pub record ServiceConfig {
     @serde.rename("service_name")
     name     Text

@@ -43,7 +43,7 @@ pub record PngFrameSpec {
 }
 
 /// Computes exact RFC 2083 raw scanline byte size (`height * (1 + width * 3)`), statically proved positive.
-pub pure fn png_raw_scanline_bytes(width ImageDim, height ImageDim) types.Positive
+pub pure fn png_raw_scanline_bytes(width ImageDim, height ImageDim) types.Positive[Int]
     requires 64 <= width && width <= 512
     requires 64 <= height && height <= 512
     ensures result == height * (1 + width * 3) && result >= 12352
