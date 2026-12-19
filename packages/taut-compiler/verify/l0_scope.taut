@@ -555,5 +555,8 @@ impl L0Env {
             }
             ni = v_inc(ni)
         }
+
+        // 8. Commit path-scoped `defer` queue registered inside the child block
+        self.defers = child.defers
     }
 }

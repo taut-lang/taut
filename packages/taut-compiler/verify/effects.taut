@@ -12,8 +12,8 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const EFFECT_MAX_DEPTH Int = 24
-pub const EFFECT_MAX_FIXPOINT_ITERS Int = 16
+pub const EFFECT_MAX_DEPTH Int = 64
+pub const EFFECT_MAX_FIXPOINT_ITERS Int = 64
 
 // ============================================================================
 // 1. Canonical Effect Mask, Alias Representation & Function Effect Summaries
@@ -170,6 +170,7 @@ pub record FnEffectSummary {
     pub is_pure            Bool
     pub effect_params      List[Text]
     pub declared_effects   List[Text]
+    pub all_param_names    List[Text]
     pub fn_param_names     List[Text]
     pub fn_param_idxs      List[Int]
     pub fn_param_eff_vars  List[Text]
@@ -189,6 +190,7 @@ impl FnEffectSummary {
             is_pure = false
             effect_params = []
             declared_effects = []
+            all_param_names = []
             fn_param_names = []
             fn_param_idxs = []
             fn_param_eff_vars = []
@@ -373,8 +375,15 @@ impl EffectAnalyzer {
         }
 
         // Pass 2: Monotone fixed-point interprocedural + polymorphic HOF effect propagation
+        // Scales dynamically with program size and FAILS CLOSED if convergence is not reached.
+        let max_iters = if len(self.summaries) + 8 > EFFECT_MAX_FIXPOINT_ITERS {
+            len(self.summaries) + 8
+        } else {
+            EFFECT_MAX_FIXPOINT_ITERS
+        }
+        var converged = false
         var iter = 0
-        while iter < EFFECT_MAX_FIXPOINT_ITERS {
+        while iter < max_iters {
             var changed = false
             var fi = 0
             while fi < len(decl_ids) && fi < len(self.summaries) {
@@ -409,9 +418,18 @@ impl EffectAnalyzer {
                 fi = v_inc(fi)
             }
             if !changed {
+                converged = true
                 break
             }
             iter = v_inc(iter)
+        }
+        if !converged {
+            var ufi = 0
+            while ufi < len(self.summaries) {
+                self.summaries[ufi].direct_effects = EffectMask.all()
+                self.summaries[ufi].total_effects = EffectMask.all()
+                ufi = v_inc(ufi)
+            }
         }
 
         // Pass 3: Finalize `is_nounwind` & enforce fail-closed `@mem.no_heap` (`E0701`) / `@verify.checkfree` (`E0622`)
@@ -429,12 +447,13 @@ impl EffectAnalyzer {
                         "remove heap allocations and ensure all direct, aliased, and higher-order callbacks are heap-free",
                         s.span
                     )
-                } else if len(s.invoked_param_idxs) > 0 && len(s.effect_params) == 0 {
-                    // Unconstrained callback invoked directly inside a non-polymorphic `@mem.no_heap` function
+                } else if len(s.invoked_param_idxs) > 0 {
+                    // Any function unconditionally claiming `@mem.no_heap` MUST NOT invoke an arbitrary callback parameter
+                    // (polymorphic HOFs omit `@mem.no_heap` and propagate callback effects to their callers).
                     self.add_diag(
                         DiagCode.E0701,
-                        "`@mem.no_heap` contract violated in `" ++ s.fn_name ++ "`: invokes unconstrained callback parameter that may allocate",
-                        "mark function effect-polymorphic `[effect E]` or pass a statically heap-free callback",
+                        "`@mem.no_heap` contract violated in `" ++ s.fn_name ++ "`: invokes callback parameter that may allocate",
+                        "remove `@mem.no_heap` from the polymorphic HOF (let callers enforce `@mem.no_heap`) or pass a concrete heap-free callback",
                         s.span
                     )
                 }
@@ -447,11 +466,11 @@ impl EffectAnalyzer {
                         "bound arithmetic/divisors/indices with contracts, use `wrapping { ... }`, and ensure all callbacks are checkfree",
                         s.span
                     )
-                } else if len(s.invoked_param_idxs) > 0 && len(s.effect_params) == 0 {
+                } else if len(s.invoked_param_idxs) > 0 {
                     self.add_diag(
                         DiagCode.E0622,
-                        "`@verify.checkfree` contract violated in `" ++ s.fn_name ++ "`: invokes unconstrained callback parameter that may trap",
-                        "mark function effect-polymorphic `[effect E]` or pass a statically checkfree callback",
+                        "`@verify.checkfree` contract violated in `" ++ s.fn_name ++ "`: invokes callback parameter that may trap",
+                        "remove `@verify.checkfree` from the polymorphic HOF (let callers enforce `@verify.checkfree`) or pass a concrete checkfree callback",
                         s.span
                     )
                 }
@@ -482,10 +501,11 @@ impl EffectAnalyzer {
             }
             None => {}
         }
-        // Record function-typed parameters and their declared effect variables (`f fn(Int) Int / E`)
+        // Record all parameter names (for named-argument reordering) & function-typed parameters
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            s.all_param_names.push(p.name)
             if p.ty.is_some() {
                 let tidx = p.ty.raw() - 1
                 if tidx >= 0 && tidx < len(arena.types) {
@@ -602,6 +622,8 @@ impl EffectAnalyzer {
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         if depth > EFFECT_MAX_DEPTH {
+            // Fail closed on AST depth cap!
+            discard res.mask.union_with(EffectMask.all())
             return res
         }
         var i = 0
@@ -665,10 +687,12 @@ impl EffectAnalyzer {
                         if len(st.body) > 0 {
                             var sub_al = effect_clone_aliases(aliases)
                             res.merge_with(self.analyze_stmts(arena, st.body, fn_idx, has_l0, in_wrapping, sub_al, v_inc(depth)))
+                            effect_merge_aliases(aliases, sub_al)
                         }
                         if len(st.else_body) > 0 {
                             var else_al = effect_clone_aliases(aliases)
                             res.merge_with(self.analyze_stmts(arena, st.else_body, fn_idx, has_l0, in_wrapping, else_al, v_inc(depth)))
+                            effect_merge_aliases(aliases, else_al)
                         }
                     }
                 }
@@ -690,7 +714,12 @@ impl EffectAnalyzer {
         depth Int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
-        if depth > EFFECT_MAX_DEPTH || !eid.is_some() {
+        if !eid.is_some() {
+            return res
+        }
+        if depth > EFFECT_MAX_DEPTH {
+            // Fail closed on AST depth cap!
+            discard res.mask.union_with(EffectMask.all())
             return res
         }
         let en = match arena_get_expr(arena, eid) {
@@ -700,7 +729,9 @@ impl EffectAnalyzer {
         // `wrapping { ... }` suppresses integer overflow traps inside its scope
         if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
             var w_al = effect_clone_aliases(aliases)
-            return self.analyze_stmts(arena, en.stmts, fn_idx, has_l0, true, w_al, v_inc(depth))
+            let w_res = self.analyze_stmts(arena, en.stmts, fn_idx, has_l0, true, w_al, v_inc(depth))
+            effect_merge_aliases(aliases, w_al)
+            return w_res
         }
         // Lambda literal creation itself does not execute its body until invoked
         if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
@@ -739,7 +770,13 @@ impl EffectAnalyzer {
             res.merge_with(self.analyze_expr(arena, en.lhs, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
         }
         if en.rhs.is_some() {
-            res.merge_with(self.analyze_expr(arena, en.rhs, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
+            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                var rhs_al = effect_clone_aliases(aliases)
+                res.merge_with(self.analyze_expr(arena, en.rhs, fn_idx, has_l0, in_wrapping, rhs_al, v_inc(depth)))
+                effect_merge_aliases(aliases, rhs_al)
+            } else {
+                res.merge_with(self.analyze_expr(arena, en.rhs, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
+            }
         }
         if en.cond.is_some() {
             res.merge_with(self.analyze_expr(arena, en.cond, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
@@ -752,6 +789,7 @@ impl EffectAnalyzer {
         if len(en.stmts) > 0 {
             var sub_al = effect_clone_aliases(aliases)
             res.merge_with(self.analyze_stmts(arena, en.stmts, fn_idx, has_l0, in_wrapping, sub_al, v_inc(depth)))
+            effect_merge_aliases(aliases, sub_al)
         }
         var ami = 0
         while ami < len(en.arms) {
@@ -759,11 +797,13 @@ impl EffectAnalyzer {
                 res.merge_with(self.analyze_expr(arena, en.arms[ami].guard, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
             }
             if en.arms[ami].body.is_some() {
-                res.merge_with(self.analyze_expr(arena, en.arms[ami].body, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
+                var arm_al = effect_clone_aliases(aliases)
+                res.merge_with(self.analyze_expr(arena, en.arms[ami].body, fn_idx, has_l0, in_wrapping, arm_al, v_inc(depth)))
+                effect_merge_aliases(aliases, arm_al)
             }
             ami = v_inc(ami)
         }
-        // Method call effects (`.push`, `.concat`, `List.new`, `Bytes.new`, `TextBuilder.new`, etc.)
+        // Method call effects (`.push`, `.concat`, `List.new`, `Box.go`, user `impl` methods, etc.)
         if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
             let mname = en.text
             if effect_is_allocating_method(mname) {
@@ -772,26 +812,69 @@ impl EffectAnalyzer {
             if mname == "unwrap" || mname == "expect" {
                 res.mask.may_trap = true
             }
-            // Check if receiver is a known type (`Type.method(...)`) or std module (`io.println`, `fs.*`, `text.from_int`)
+            var resolved_static = false
             match arena_get_expr(arena, en.lhs) {
                 Some(recv) => {
                     if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         if recv.text.match("io" | "fs" | "net" | "os" | "process") {
                             res.mask.io = true
                             res.mask.heap_alloc = true
+                            resolved_static = true
                         } else if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "text")
                             && effect_is_allocating_static_call(mname) {
                             res.mask.heap_alloc = true
+                            resolved_static = true
                         } else {
                             let qn = recv.text ++ "." ++ mname
                             let cidx = self.find_idx(qn)
                             if cidx >= 0 && cidx < len(self.summaries) {
-                                res.merge_with(self.apply_call_effects(arena, cidx, en.args, fn_idx, has_l0, in_wrapping, aliases, depth))
+                                res.merge_with(
+                                    self.apply_call_effects(
+                                        arena,
+                                        cidx,
+                                        en.args,
+                                        en.arg_names,
+                                        false,
+                                        fn_idx,
+                                        has_l0,
+                                        in_wrapping,
+                                        aliases,
+                                        depth
+                                    )
+                                )
+                                resolved_static = true
                             }
                         }
                     }
                 }
                 None => {}
+            }
+            if !resolved_static {
+                // Instance method call (e.g. `b.go(x)`): conservatively union effects of ALL matching
+                // user-defined `impl` methods `*.<mname>` in the program!
+                let suffix = "." ++ mname
+                var si = 0
+                while si < len(self.summaries) {
+                    if self.summaries[si].fn_name.ends_with(suffix) {
+                        let has_self = len(self.summaries[si].all_param_names) > 0
+                            && self.summaries[si].all_param_names[0] == "self"
+                        res.merge_with(
+                            self.apply_call_effects(
+                                arena,
+                                si,
+                                en.args,
+                                en.arg_names,
+                                has_self,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                aliases,
+                                depth
+                            )
+                        )
+                    }
+                    si = v_inc(si)
+                }
             }
         }
         // Direct, aliased, higher-order, or built-in function call (`ExCall`)
@@ -814,9 +897,12 @@ impl EffectAnalyzer {
         var res = ExprEffectRes.empty()
         let cal = match arena_get_expr(arena, en.lhs) {
             Some(c) => c
-            None => { return res }
+            None => {
+                discard res.mask.union_with(EffectMask.all())
+                return res
+            }
         }
-        // Qualified static call `Mod.fn(...)` or `Type.method(...)`
+        // Qualified static call `Mod.fn(...)` / `Type.method(...)` OR indirect field call `(b.f)(x)`
         if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
             match arena_get_expr(arena, cal.lhs) {
                 Some(base) => {
@@ -838,6 +924,8 @@ impl EffectAnalyzer {
                                 arena,
                                 cidx,
                                 en.args,
+                                en.arg_names,
+                                false,
                                 fn_idx,
                                 has_l0,
                                 in_wrapping,
@@ -849,6 +937,9 @@ impl EffectAnalyzer {
                 }
                 None => {}
             }
+            // Indirect field projection call `(b.f)(x)` or unknown qualified callee -> FAIL CLOSED!
+            res.merge_with(self.analyze_expr(arena, en.lhs, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
+            discard res.mask.union_with(EffectMask.all())
             return res
         }
         if cal.kind.tag() != syntax.ExprKind.ExIdent.tag() {
@@ -858,23 +949,7 @@ impl EffectAnalyzer {
             return res
         }
         let cname = cal.text
-        // Built-in pure/effectful intrinsics
-        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max") {
-            return res
-        }
-        if cname.match("panic" | "unreachable" | "assert") {
-            res.mask.may_trap = true
-            return res
-        }
-        if cname.match("print" | "println" | "eprintln") {
-            res.mask.io = true
-            return res
-        }
-        if cname.match("alloc" | "List" | "Bytes") {
-            res.mask.heap_alloc = true
-            return res
-        }
-        // 1. Local function alias (`let f = ...; f(x)`)
+        // 1. Local function alias (`let f = ...; f(x)`) — MUST take precedence over builtins!
         match EffectAnalyzer.lookup_alias(aliases, cname) {
             Some(al) => {
                 if al.kind.tag() == AliasKind.AliasFn.tag() {
@@ -884,6 +959,8 @@ impl EffectAnalyzer {
                             arena,
                             cidx,
                             en.args,
+                            en.arg_names,
+                            false,
                             fn_idx,
                             has_l0,
                             in_wrapping,
@@ -921,12 +998,39 @@ impl EffectAnalyzer {
                 return res
             }
         }
-        // 3. Direct call to a known top-level function (with HOF polymorphic argument instantiation!)
+        // 3. Direct call to a user-defined top-level function — MUST take precedence over builtin names!
         let cidx = self.find_idx(cname)
         if cidx >= 0 && cidx < len(self.summaries) {
-            return self.apply_call_effects(arena, cidx, en.args, fn_idx, has_l0, in_wrapping, aliases, depth)
+            return self.apply_call_effects(
+                arena,
+                cidx,
+                en.args,
+                en.arg_names,
+                false,
+                fn_idx,
+                has_l0,
+                in_wrapping,
+                aliases,
+                depth
+            )
         }
-        // 4. Unknown/external callee: if it starts with uppercase, it's an enum variant constructor (pure, no heap)
+        // 4. Built-in pure/effectful intrinsics (only when NOT shadowed by a local alias, param, or user fn!)
+        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max") {
+            return res
+        }
+        if cname.match("panic" | "unreachable" | "assert") {
+            res.mask.may_trap = true
+            return res
+        }
+        if cname.match("print" | "println" | "eprintln") {
+            res.mask.io = true
+            return res
+        }
+        if cname.match("alloc" | "List" | "Bytes") {
+            res.mask.heap_alloc = true
+            return res
+        }
+        // 5. Unknown/external callee: if it starts with uppercase, it's an enum variant constructor (pure, no heap)
         if !cname.is_empty() && effect_is_upper_ascii(cname.byte_at(0)) {
             return res
         }
@@ -935,7 +1039,8 @@ impl EffectAnalyzer {
         res
     }
 
-    /// Instantiates a call to `summaries[callee_idx]` at `call_args`:
+    /// Instantiates a call to `summaries[callee_idx]` at `call_args` (supporting named argument
+    /// reordering via `call_arg_names` and failing closed on unknown/missing callback arguments):
     /// propagates `callee.direct_effects` PLUS the effects of each concrete callback passed to
     /// `callee.invoked_param_idxs` (polymorphic `[effect E]` instantiation!).
     pure fn apply_call_effects(
@@ -943,6 +1048,8 @@ impl EffectAnalyzer {
         arena syntax.AstArena,
         callee_idx Int,
         call_args List[syntax.ExprId],
+        call_arg_names List[Text],
+        has_self Bool,
         caller_fn_idx Int,
         has_l0 Bool,
         in_wrapping Bool,
@@ -956,44 +1063,57 @@ impl EffectAnalyzer {
         }
         let callee = self.summaries[callee_idx]
         discard res.mask.union_with(callee.direct_effects)
+        // Fail closed if any named argument does not match a known callee parameter
+        var ani = 0
+        while ani < len(call_arg_names) {
+            let an = call_arg_names[ani]
+            if !an.is_empty() && !list_has_text(callee.all_param_names, an) {
+                discard res.mask.union_with(EffectMask.all())
+                return res
+            }
+            ani = v_inc(ani)
+        }
         var ci = 0
         while ci < len(callee.invoked_param_idxs) {
             let pidx = callee.invoked_param_idxs[ci]
-            if pidx >= 0 && pidx < len(call_args) {
-                let arg_eid = call_args[pidx]
-                let cb = self.classify_callable_expr(
-                    arena,
-                    arg_eid,
-                    caller_fn_idx,
-                    has_l0,
-                    in_wrapping,
-                    aliases,
-                    v_inc(depth)
-                )
-                if cb.kind.tag() == AliasKind.AliasFn.tag() {
-                    let arg_fn_idx = self.find_idx(cb.target_fn)
-                    if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
-                        discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
+            let arg_opt = effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, pidx, has_self)
+            match arg_opt {
+                Some(arg_eid) => {
+                    let cb = self.classify_callable_expr(
+                        arena,
+                        arg_eid,
+                        caller_fn_idx,
+                        has_l0,
+                        in_wrapping,
+                        aliases,
+                        v_inc(depth)
+                    )
+                    if cb.kind.tag() == AliasKind.AliasFn.tag() {
+                        let arg_fn_idx = self.find_idx(cb.target_fn)
+                        if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                            discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
+                        } else {
+                            discard res.mask.union_with(EffectMask.all())
+                        }
+                    } else if cb.kind.tag() == AliasKind.AliasParam.tag() {
+                        // Transitive HOF forwarding (`wrap(xs, f)` calling `apply_all(xs, f)`)
+                        res.add_param(cb.param_idx)
+                    } else if cb.kind.tag() == AliasKind.AliasLambda.tag() {
+                        discard res.mask.union_with(cb.lambda_effects)
+                        var ui = 0
+                        while ui < len(cb.lambda_used_params) {
+                            res.add_param(cb.lambda_used_params[ui])
+                            ui = v_inc(ui)
+                        }
                     } else {
+                        // Unknown/dynamic callback argument -> fail closed!
                         discard res.mask.union_with(EffectMask.all())
                     }
-                } else if cb.kind.tag() == AliasKind.AliasParam.tag() {
-                    // Transitive HOF forwarding (`wrap(xs, f)` calling `apply_all(xs, f)`)
-                    res.add_param(cb.param_idx)
-                } else if cb.kind.tag() == AliasKind.AliasLambda.tag() {
-                    discard res.mask.union_with(cb.lambda_effects)
-                    var ui = 0
-                    while ui < len(cb.lambda_used_params) {
-                        res.add_param(cb.lambda_used_params[ui])
-                        ui = v_inc(ui)
-                    }
-                } else {
-                    // Unknown/dynamic callback argument -> fail closed!
+                }
+                None => {
+                    // Missing/unresolvable callback argument -> fail closed!
                     discard res.mask.union_with(EffectMask.all())
                 }
-            } else {
-                // Missing callback argument -> fail closed!
-                discard res.mask.union_with(EffectMask.all())
             }
             ci = v_inc(ci)
         }
@@ -1004,6 +1124,62 @@ impl EffectAnalyzer {
 // ============================================================================
 // 3. Pure Helpers
 // ============================================================================
+
+/// Resolves the call argument expression corresponding to callee parameter `pidx`,
+/// handling named argument reordering (`choose(g = good, f = bad)`) and `self` offset.
+pure fn effect_resolve_call_arg(
+    call_args List[syntax.ExprId],
+    call_arg_names List[Text],
+    param_names List[Text],
+    pidx Int,
+    has_self Bool
+) Option[syntax.ExprId] {
+    if pidx < 0 || pidx >= len(param_names) {
+        return None
+    }
+    let pname = param_names[pidx]
+    // 1. Named argument lookup by parameter name
+    var ai = 0
+    while ai < len(call_args) && ai < len(call_arg_names) {
+        if call_arg_names[ai] == pname {
+            return Some(call_args[ai])
+        }
+        ai = v_inc(ai)
+    }
+    // 2. Positional fallback (only when that positional slot is unnamed)
+    let pos = if has_self { v_dec(pidx) } else { pidx }
+    if has_self && pidx == 0 {
+        return None
+    }
+    if pos >= 0 && pos < len(call_args) {
+        let slot_named = pos < len(call_arg_names) && !call_arg_names[pos].is_empty()
+        if !slot_named {
+            return Some(call_args[pos])
+        }
+    }
+    None
+}
+
+/// Conservatively merges alias mutations from a child branch back into `dst`:
+/// any outer alias whose binding changed in `branch` is widened to `AliasUnknown` (fail-closed!).
+pure fn effect_merge_aliases(inout dst List[LocalFnAlias], branch List[LocalFnAlias]) {
+    var i = 0
+    while i < len(dst) {
+        let cur = dst[i]
+        match EffectAnalyzer.lookup_alias(branch, cur.var_name) {
+            Some(ba) => {
+                if ba.kind.tag() != cur.kind.tag()
+                    || ba.target_fn != cur.target_fn
+                    || ba.param_idx != cur.param_idx
+                    || !ba.lambda_effects.equals(cur.lambda_effects) {
+                    dst[i] = LocalFnAlias.unknown(cur.var_name)
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
 
 pure fn effect_decl_impl_owner(arena syntax.AstArena, d syntax.DeclNode) Text {
     if !d.name.is_empty() {

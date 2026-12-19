@@ -1603,3 +1603,159 @@ pub fn test_codex_formal_review_8_soundness_and_lean4_export_regressions() {
     testing.assert_true(lean_col.contains("def Pair_reset_frame_digest"), "Codex #8: first Pair_reset digest emitted")
     testing.assert_true(lean_col.contains("def Pair_reset_1_frame_digest"), "Codex #8: colliding Pair_reset disambiguated as Pair_reset_1")
 }
+
+@test
+pub fn test_codex_425_10_soundness_regressions() {
+    // Group A #1: Tail `ExMatch` mutating `inout` directly or via call MUST fail closed
+    let r_m1 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { match flag { true => { p.x = 0 }, false => { p.x = 1 } } }\n",
+        false
+    )
+    testing.assert_true(!r_m1.ok && r_m1.clauses_proved == 0, "Codex-425 #1a: tail ExMatch inout write must fail")
+
+    let r_m2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { a.x = 0 }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { match flag { true => reset(p), false => reset(p) } }\n",
+        false
+    )
+    testing.assert_true(!r_m2.ok && r_m2.clauses_proved == 0, "Codex-425 #1b: tail ExMatch inout call must fail")
+
+    // Group A #2: Path-conditional `defer` must NEVER leak to non-taken branches (while LIFO positive control passes)
+    let r_pd1 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { if flag { defer { p.x = 7 } } else { p.x = 0 } }\n",
+        false
+    )
+    testing.assert_true(!r_pd1.ok, "Codex-425 #2a: path-conditional defer must not leak to else branch")
+
+    let r_pd2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { if flag { defer { p.x = 7 }; return }; p.x = 0 }\n",
+        false
+    )
+    testing.assert_true(!r_pd2.ok, "Codex-425 #2b: early-return defer must not leak to fallthrough path")
+
+    let r_pd3 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { p.x = 0; if flag { defer { p.x = 7 } } }\n",
+        false
+    )
+    testing.assert_true(!r_pd3.ok, "Codex-425 #2c: 1-arm conditional defer must not hide fallthrough p.x = 0")
+
+    let r_lifo_ok = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 7 }; defer { p.x = 0 } }\n",
+        false
+    )
+    testing.assert_true(r_lifo_ok.ok && r_lifo_ok.clauses_proved == 1, "Codex-425 #2d: unconditional LIFO defer positive control must pass")
+
+    // Group A #3: `defer { assert false }` MUST be verified and rejected fail-closed
+    let r_da1 = PureVerifier.check_source("pub fn probe() { defer { assert false } }\n", false)
+    testing.assert_true(!r_da1.ok && r_da1.has_code(DiagCode.E0414), "Codex-425 #3a: defer { assert false } must fail with E0414")
+
+    let r_da2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { defer { assert false } }\n",
+        false
+    )
+    testing.assert_true(!r_da2.ok && r_da2.has_code(DiagCode.E0414), "Codex-425 #3b: defer { assert false } with ensures must fail with E0414")
+
+    // Group B #4: Indirect calls through record fields `(b.f)(x)` MUST fail closed under both `@mem.no_heap` and `@verify.checkfree`
+    let r_fh = PureVerifier.check_source(
+        "pub record Box { pub f fn(Int) Int }\n@mem.no_heap\npub fn probe(b Box, x Int) Int { (b.f)(x) }\n",
+        false
+    )
+    testing.assert_true(!r_fh.ok && r_fh.has_code(DiagCode.E0701), "Codex-425 #4a: indirect field call (b.f)(x) must fail @mem.no_heap")
+
+    let r_ft = PureVerifier.check_source(
+        "pub record Box { pub f fn(Int) Int }\n@verify.checkfree\npub fn probe(b Box, x Int) Int { (b.f)(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ft.ok && r_ft.has_code(DiagCode.E0622), "Codex-425 #4b: indirect field call (b.f)(x) must fail @verify.checkfree")
+
+    // Group B #5: User `impl` method calls `b.go(x)` MUST propagate heap/trap effects (positive + negative)
+    let r_ih_bad = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { len([x]) } }\n@mem.no_heap\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ih_bad.ok && r_ih_bad.has_code(DiagCode.E0701), "Codex-425 #5a: allocating impl method b.go(x) must fail @mem.no_heap")
+
+    let r_it_bad = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { x + 1 } }\n@verify.checkfree\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(!r_it_bad.ok && r_it_bad.has_code(DiagCode.E0622), "Codex-425 #5b: trapping impl method b.go(x) must fail @verify.checkfree")
+
+    let r_i_ok = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { x } }\n@mem.no_heap\n@verify.checkfree\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(r_i_ok.ok, "Codex-425 #5c: pure checkfree impl method b.go(x) must pass")
+
+    // Group B #6: Reassigned `var` function aliases across branches MUST fail closed
+    let r_rh = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int, flag Bool) Int { var h = good; if flag { h = bad }; h(x) }\n",
+        false
+    )
+    testing.assert_true(!r_rh.ok && r_rh.has_code(DiagCode.E0701), "Codex-425 #6a: reassigned fn alias across branch must fail @mem.no_heap")
+
+    let r_rt = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { x + 1 }\n@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var h = good; if flag { h = bad }; h(x) }\n",
+        false
+    )
+    testing.assert_true(!r_rt.ok && r_rt.has_code(DiagCode.E0622), "Codex-425 #6b: reassigned fn alias across branch must fail @verify.checkfree")
+
+    // Group B #7: Named argument reordering in HOF calls `choose(g = good, f = bad)` MUST resolve by name
+    let r_nh = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\npub fn choose(f fn(Int) Int, g fn(Int) Int) Int { f(2) }\n@mem.no_heap\npub fn probe(x Int) Int { choose(g = good, f = bad) }\n",
+        false
+    )
+    testing.assert_true(!r_nh.ok && r_nh.has_code(DiagCode.E0701), "Codex-425 #7a: named HOF arg reordering must fail @mem.no_heap")
+
+    let r_nt = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { x + 1 }\npub fn choose(f fn(Int) Int, g fn(Int) Int) Int { f(2) }\n@verify.checkfree\npub fn probe(x Int) Int { choose(g = good, f = bad) }\n",
+        false
+    )
+    testing.assert_true(!r_nt.ok && r_nt.has_code(DiagCode.E0622), "Codex-425 #7b: named HOF arg reordering must fail @verify.checkfree")
+
+    // Group B #8: Long 18-hop call chain & deep 13-level nesting MUST converge or fail closed (never fail open)
+    let chain_src = "@mem.no_heap\npub fn f0(x Int) Int { f1(x) }\npub fn f1(x Int) Int { f2(x) }\npub fn f2(x Int) Int { f3(x) }\npub fn f3(x Int) Int { f4(x) }\npub fn f4(x Int) Int { f5(x) }\npub fn f5(x Int) Int { f6(x) }\npub fn f6(x Int) Int { f7(x) }\npub fn f7(x Int) Int { f8(x) }\npub fn f8(x Int) Int { f9(x) }\npub fn f9(x Int) Int { f10(x) }\npub fn f10(x Int) Int { f11(x) }\npub fn f11(x Int) Int { f12(x) }\npub fn f12(x Int) Int { f13(x) }\npub fn f13(x Int) Int { f14(x) }\npub fn f14(x Int) Int { f15(x) }\npub fn f15(x Int) Int { f16(x) }\npub fn f16(x Int) Int { f17(x) }\npub fn f17(x Int) Int { len([x]) }\n"
+    let r_ch = PureVerifier.check_source(chain_src, false)
+    testing.assert_true(!r_ch.ok && r_ch.has_code(DiagCode.E0701), "Codex-425 #8a: 18-hop call chain must propagate E0701")
+
+    let deep_src = "@mem.no_heap\npub fn probe(x Int) Int { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { discard len([x]) } } } } } } } } } } } } }; x }\n"
+    let r_dp = PureVerifier.check_source(deep_src, false)
+    testing.assert_true(!r_dp.ok && r_dp.has_code(DiagCode.E0701), "Codex-425 #8b: deep nested heap alloc must fail @mem.no_heap")
+
+    // Group B #9: User fn shadowing builtin `min` & `defer` trap checks MUST fail closed
+    let r_bh = PureVerifier.check_source(
+        "pub fn min(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int) Int { min(x) }\n",
+        false
+    )
+    testing.assert_true(!r_bh.ok && r_bh.has_code(DiagCode.E0701), "Codex-425 #9a: user fn shadowing builtin min must fail @mem.no_heap")
+
+    let r_bt = PureVerifier.check_source(
+        "pub fn min(x Int) Int { x + 1 }\n@verify.checkfree\npub fn probe(x Int) Int { min(x) }\n",
+        false
+    )
+    testing.assert_true(!r_bt.ok && r_bt.has_code(DiagCode.E0622), "Codex-425 #9b: user fn shadowing builtin min must fail @verify.checkfree")
+
+    let r_td = PureVerifier.check_source(
+        "@verify.checkfree\npub fn probe(x Int) Int { defer { discard x + 1 }; x }\n",
+        false
+    )
+    testing.assert_true(!r_td.ok && r_td.has_code(DiagCode.E0622), "Codex-425 #9c: defer { discard x + 1 } must fail @verify.checkfree")
+
+    // Group B #10: `@mem.no_heap` / `@verify.checkfree` on `[effect E]` functions invoking callback MUST fail closed
+    let r_ub_h = PureVerifier.check_source(
+        "@mem.no_heap\npub fn probe[effect E](x Int, f fn(Int) Int) Int { f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ub_h.ok && r_ub_h.has_code(DiagCode.E0701), "Codex-425 #10a: @mem.no_heap fn calling callback param must fail E0701")
+
+    let r_pc_h = PureVerifier.check_source(
+        "pub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }\npub fn probe(x Int) Int { apply(x, bad) }\n",
+        false
+    )
+    testing.assert_true(!r_pc_h.ok && r_pc_h.has_code(DiagCode.E0701), "Codex-425 #10b: @mem.no_heap on polymorphic [effect E] apply calling f must fail E0701")
+
+    let r_pc_t = PureVerifier.check_source(
+        "pub fn bad(x Int) Int { x + 1 }\n@verify.checkfree\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }\npub fn probe(x Int) Int { apply(x, bad) }\n",
+        false
+    )
+    testing.assert_true(!r_pc_t.ok && r_pc_t.has_code(DiagCode.E0622), "Codex-425 #10c: @verify.checkfree on polymorphic [effect E] apply calling f must fail E0622")
+}

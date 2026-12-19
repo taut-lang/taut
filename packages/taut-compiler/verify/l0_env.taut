@@ -24,6 +24,11 @@ pub record VarNeConst {
     pub val  Int
 }
 
+pub record DeferEntry {
+    pub stmt        syntax.StmtId
+    pub conditional Bool
+}
+
 pub record L0Env {
     pub bindings     List[EnvBinding]
     pub len_map      List[EnvBinding]
@@ -35,6 +40,7 @@ pub record L0Env {
     pub ne_consts    List[VarNeConst]
     pub mutated_vars List[Text]
     pub const_names  List[Text]
+    pub defers       List[DeferEntry]
     pub unreachable  Bool
 }
 
@@ -51,8 +57,13 @@ impl L0Env {
             ne_consts = []
             mutated_vars = []
             const_names = []
+            defers = []
             unreachable = false
         }
+    }
+
+    pub pure fn push_defer(inout self, sid syntax.StmtId) {
+        self.defers.push(DeferEntry { stmt = sid, conditional = false })
     }
 
     pub pure fn add_const_name(inout self, name Text) {
@@ -137,6 +148,12 @@ impl L0Env {
             cns.push(self.const_names[ci])
             ci = v_inc(ci)
         }
+        var dfs List[DeferEntry] = []
+        var di = 0
+        while di < len(self.defers) {
+            dfs.push(self.defers[di])
+            di = v_inc(di)
+        }
         L0Env {
             bindings = bs
             len_map = ls
@@ -148,6 +165,7 @@ impl L0Env {
             ne_consts = nes
             mutated_vars = muts
             const_names = cns
+            defers = dfs
             unreachable = self.unreachable
         }
     }
@@ -660,6 +678,7 @@ impl L0Env {
         out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
+        out.defers = merge_defer_entries(self.defers, other.defers)
         out.unreachable = false
         out
     }
@@ -694,9 +713,52 @@ impl L0Env {
         out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)
+        out.defers = merge_defer_entries(self.defers, next.defers)
         out.unreachable = self.unreachable && next.unreachable
         out
     }
+}
+
+/// Sound path-sensitive join for `defer` queues:
+/// - Common prefix entries keep `conditional = a.conditional || b.conditional`.
+/// - Branch-only entries are marked `conditional = true` so they NEVER overwrite sibling paths
+///   while still participating in exit joins and diagnostic verification.
+pub pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEntry] {
+    var out List[DeferEntry] = []
+    var k = 0
+    while k < len(a) && k < len(b) && a[k].stmt.raw() == b[k].stmt.raw() {
+        out.push(DeferEntry { stmt = a[k].stmt, conditional = a[k].conditional || b[k].conditional })
+        k = v_inc(k)
+    }
+    var ai = k
+    while ai < len(a) {
+        let sid = a[ai].stmt
+        var dup = false
+        var oi = 0
+        while oi < len(out) {
+            if out[oi].stmt.raw() == sid.raw() { dup = true }
+            oi = v_inc(oi)
+        }
+        if !dup {
+            out.push(DeferEntry { stmt = sid, conditional = true })
+        }
+        ai = v_inc(ai)
+    }
+    var bi = k
+    while bi < len(b) {
+        let sid = b[bi].stmt
+        var dup = false
+        var oi = 0
+        while oi < len(out) {
+            if out[oi].stmt.raw() == sid.raw() { dup = true }
+            oi = v_inc(oi)
+        }
+        if !dup {
+            out.push(DeferEntry { stmt = sid, conditional = true })
+        }
+        bi = v_inc(bi)
+    }
+    out
 }
 
 /// Checks if an AST expression references an identifier `target`.

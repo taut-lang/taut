@@ -42,7 +42,6 @@ pub record L0Verifier {
     pub active_entry_env    L0Env
     pub active_non_refl     List[Text]
     pub active_finite_vars  List[Text]
-    pub active_defer_stmts  List[syntax.StmtId]
     pub has_loop_break      Bool
     pub has_loop_break_lbl  Bool
     pub loop_break_env      L0Env
@@ -91,7 +90,6 @@ impl L0Verifier {
             active_entry_env = L0Env.new()
             active_non_refl = []
             active_finite_vars = []
-            active_defer_stmts = []
             has_loop_break = false
             has_loop_break_lbl = false
             loop_break_env = L0Env.new()
@@ -108,30 +106,45 @@ impl L0Verifier {
         self.frame_summaries = frames
     }
 
-    /// Applies all active `defer` blocks in LIFO order onto `env` before checking `ensures`
-    /// at function exit (`return` or fallthrough).
-    pub pure fn apply_active_defers(
+    /// Applies path-scoped `env.defers` in LIFO order onto `env` before checking `ensures`
+    /// or exiting a function (`return` or fallthrough). Conditional defers (registered only on
+    /// one arm of a prior branch) join `env` with the post-defer state so they never overwrite
+    /// sibling paths. When `check_diags` is true, assertions/traps/bounds inside `defer` bodies
+    /// are fully verified (catching `defer { assert false }` and `defer { discard x + 1 }`).
+    pub pure fn apply_env_defers(
         inout self,
         arena syntax.AstArena,
         inout env L0Env,
-        types TypeTable
+        types TypeTable,
+        check_diags Bool
     ) {
-        if len(self.active_defer_stmts) == 0 {
+        if len(env.defers) == 0 {
             return
         }
-        let saved = self.active_defer_stmts
-        self.active_defer_stmts = []
+        let saved = env.defers
+        env.defers = []
         let prev_sup = self.suppress_diags
-        self.suppress_diags = true
+        self.suppress_diags = !check_diags
         var i = len(saved)
         while i > 0 {
             let idx = v_dec(i)
-            match arena_get_stmt(arena, saved[idx]) {
+            let de = saved[idx]
+            match arena_get_stmt(arena, de.stmt) {
                 Some(dst) => {
-                    if len(dst.body) > 0 {
-                        discard self.eval_stmt_list(arena, dst.body, env, types, 0)
-                    } else if dst.expr.is_some() {
-                        discard self.eval_expr(arena, dst.expr, env, types, 0)
+                    if !de.conditional {
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, env, types, 0)
+                        }
+                    } else {
+                        var d_env = env.clone_env()
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, d_env, types, 0)
+                        }
+                        env = env.join(d_env)
                     }
                 }
                 None => {}
@@ -139,7 +152,6 @@ impl L0Verifier {
             i = idx
         }
         self.suppress_diags = prev_sup
-        self.active_defer_stmts = saved
     }
 
     /// Applies `fsum`'s parameter frames to call arguments `args` with optional named-argument
@@ -423,7 +435,6 @@ impl L0Verifier {
         }
         self.active_fn_name = d.name
         self.active_may_trap = false
-        self.active_defer_stmts = []
         self.active_in_test = attrs_has(d.attrs, "test")
         self.in_ghost = d.is_ghost
         self.active_body = d.body
@@ -487,8 +498,12 @@ impl L0Verifier {
             pre_tail_env = env.clone_env()
         }
 
-        // 5. Verify fallthrough return value against return refinement & EVERY `ensures` clause fail-closed
-        if !stmt_list_returns_all_paths(arena, d.body, 0) {
+        // 5. Verify fallthrough exit: ALWAYS run path-scoped `defer` blocks with full diagnostics
+        //    (catching `defer { assert false }` and traps even when `ensures` is empty), then check
+        //    return refinement & EVERY `ensures` clause fail-closed.
+        if !stmt_list_returns_all_paths(arena, d.body, 0) && !env.is_unreachable() {
+            var exit_env = env.clone_env()
+            self.apply_env_defers(arena, exit_env, types, true)
             if !ret_bounds.is_top() {
                 self.check_return_refinement(
                     arena,
@@ -497,12 +512,12 @@ impl L0Verifier {
                     ret_bounds,
                     res_iv,
                     tail_eid,
-                    env,
+                    exit_env,
                     d.span
                 )
             }
 
-            let ens_env = if tail_is_branching { pre_tail_env } else { env }
+            let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
             var ei = 0
             while ei < len(ens_clauses) {
                 let ecid = ens_clauses[ei]
@@ -533,7 +548,6 @@ impl L0Verifier {
         // Clear active function context
         self.active_fn_name = ""
         self.active_may_trap = false
-        self.active_defer_stmts = []
         self.active_in_test = false
         self.in_ghost = false
         self.active_body = []
@@ -1056,7 +1070,7 @@ impl L0Verifier {
                         }
                         env.unreachable = true
                     } else if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
-                        self.active_defer_stmts.push(stmts[i])
+                        env.push_defer(stmts[i])
                     } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
                         var r_iv = Interval.top()
                         if st.expr.is_some() {
@@ -1066,7 +1080,7 @@ impl L0Verifier {
                         }
                         if !self.suppress_diags && !self.active_fn_name.is_empty() {
                             var ret_env = env.clone_env()
-                            self.apply_active_defers(arena, ret_env, types)
+                            self.apply_env_defers(arena, ret_env, types, true)
                             let act_fn = self.active_fn_name
                             let act_ret_ty = self.active_ret_ty_name
                             let act_ret_b = self.active_ret_bounds
@@ -1238,11 +1252,37 @@ impl L0Verifier {
                                     }
                                 }
                             } else if !self.active_in_test {
-                                // Runtime `assert P`: traps at runtime if false (Rust parity). Never emit spurious E0411
-                                // on runtime assertions (e.g. `main()`), and ONLY refine `env` when statically proved
-                                // so unproved runtime `assert`s can NEVER poison `env` to bypass `ensures`!
-                                if self.try_prove_runtime_assert(arena, st.expr, env, types) {
+                                // Runtime `assert P`: traps at runtime if false.
+                                // - If statically PROVED: refine `env` (no runtime trap).
+                                // - If statically REFUTED (e.g. `assert false` / `defer { assert false }`)
+                                //   on a reachable path: emit `E0414` fail-closed!
+                                // - If UNPROVED (`Unsupported`): mark `active_may_trap = true` without
+                                //   emitting spurious `E0411` or poisoning `env`.
+                                let ares = self.verify_pred_expr(
+                                    arena,
+                                    st.expr,
+                                    true,
+                                    env,
+                                    syntax.ExprId.none(),
+                                    Interval.top(),
+                                    false,
+                                    types,
+                                    0
+                                )
+                                if ares.status.tag() == ClauseStatus.Proved.tag() {
                                     refine_env_from_cond(arena, st.expr, true, env, 0)
+                                } else {
+                                    self.active_may_trap = true
+                                    if ares.status.tag() == ClauseStatus.Refuted.tag()
+                                        && !self.suppress_diags && !env.is_unreachable() {
+                                        let afn = self.active_fn_name
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
+                                            "fix the assertion condition or remove unreachable failing `assert`",
+                                            st.span
+                                        )
+                                    }
                                 }
                             }
                         }
