@@ -499,3 +499,223 @@ pub pure fn pair_sum_alloc(a Int, b Int) Int
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn d0_async_optimal_within_and_bounded_gap_emit_full_calibrated_receipt_json() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let dir = temp_dir("d0_async_calibrated");
+    let src_path = dir.join("d0_async_suite.taut");
+    let opt_path = dir.join("d0_opt.json");
+    let rec_path = dir.join("d0_receipt.json");
+
+    fs::write(
+        &src_path,
+        r#"
+pub async fn leaf_step(x Int) Int {
+    x + 1
+}
+
+pub async fn make_text(s Text) Text {
+    discard leaf_step(0).await
+    s
+}
+
+pub async fn empty_async() Int {
+    42
+}
+
+pub async fn two_phase_rc_and_scalar(host Text, port Int, timeout_ms Int) Int {
+    let ips = make_text(host).await
+    let deadline = timeout_ms + 100
+    discard leaf_step(port).await
+    discard leaf_step(deadline).await
+    len(ips) + port
+}
+
+pub async fn odd_cycle_c5(seed Int, branch Int) Int {
+    let v0 = seed + 1
+    let v1 = seed + 2
+    let v2 = seed + 3
+    let v3 = seed + 4
+    let v4 = seed + 5
+    if branch == 0 {
+        let r = leaf_step(v0).await
+        r + v0 + v1
+    } else if branch == 1 {
+        let r = leaf_step(v1).await
+        r + v1 + v2
+    } else if branch == 2 {
+        let r = leaf_step(v2).await
+        r + v2 + v3
+    } else if branch == 3 {
+        let r = leaf_step(v3).await
+        r + v3 + v4
+    } else {
+        let r = leaf_step(v4).await
+        r + v4 + v0
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Run `taut check --audit-optimality --json --opt-out ... --receipt-out ...`.
+    let out = Command::new(taut_bin)
+        .args([
+            "check",
+            "--audit-optimality",
+            "--json",
+            "--opt-out",
+            opt_path.to_str().unwrap(),
+            "--receipt-out",
+            rec_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run D0 async optimality audit");
+    assert!(
+        out.status.success(),
+        "D0 async --audit-optimality failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let opt_file_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&opt_path).unwrap()).unwrap();
+    assert_eq!(parsed["optimality"], opt_file_json);
+
+    // Ensure `--opt-out` still deserializes cleanly into `OptimalityAuditSection` and validates.
+    let decoded_section: taut_verify::OptimalityAuditSection =
+        serde_json::from_value(opt_file_json.clone()).expect("deserialize OptimalityAuditSection");
+    taut_verify::validate_optimality_section(&decoded_section)
+        .expect("decoded OptimalityAuditSection must validate");
+
+    let obls = opt_file_json["obligations"].as_array().expect("obligations");
+    let receipts = opt_file_json["async_frame_receipts"]
+        .as_array()
+        .expect("async_frame_receipts");
+    assert_eq!(receipts.len(), obls.len());
+
+    let find_obl = |name: &str| {
+        obls.iter()
+            .find(|o| o["symbol"] == name)
+            .unwrap_or_else(|| panic!("missing obligation `{name}`"))
+    };
+    let assert_required_d0_fields = |o: &serde_json::Value| {
+        for key in [
+            "raw_lower_bound_l",
+            "candidate_u",
+            "baseline_c0",
+            "header_bytes",
+            "unit",
+            "alignment_bytes",
+            "gc_partition_model",
+            "search_space",
+            "used_fallback",
+            "witness_verified",
+            "lower_bound_proof_engine",
+            "state",
+        ] {
+            assert!(o.get(key).is_some(), "missing D0 field `{key}` in {o}");
+        }
+        assert_eq!(o["header_bytes"], 32);
+        assert_eq!(o["unit"], "frame_bytes");
+        assert_eq!(o["alignment_bytes"], 8);
+        assert_eq!(o["gc_partition_model"], "rc_vs_non_rc_disjoint");
+        assert_eq!(o["search_space"], "coro_frame:static_rc_mask_partition");
+        assert_eq!(o["used_fallback"], false);
+        assert_eq!(o["witness_verified"], true);
+        assert_eq!(o["feasibility_verified"], true);
+        assert_eq!(o["lower_bound_proof_engine"], "l0_kernel");
+    };
+
+    // Positive control A: `empty_async` -> U = 32B, L_raw = 32B -> OptimalWithin(0).
+    let empty_o = find_obl("empty_async");
+    assert_required_d0_fields(empty_o);
+    assert_eq!(empty_o["raw_lower_bound_l"], 32);
+    assert_eq!(empty_o["candidate_u"], 32);
+    assert_eq!(empty_o["baseline_c0"], 32);
+    assert_eq!(empty_o["state"]["state"], "optimal_within");
+    assert_eq!(empty_o["state"]["epsilon_abs"], 0);
+
+    // Positive control B: `two_phase_rc_and_scalar` -> RC=1, NonRC=2, ptrdata=40B, U=56B, L_raw=56B -> OptimalWithin(0).
+    let two_o = find_obl("two_phase_rc_and_scalar");
+    assert_required_d0_fields(two_o);
+    assert_eq!(two_o["raw_lower_bound_l"], 56);
+    assert_eq!(two_o["candidate_u"], 56);
+    assert_eq!(two_o["ptrdata_bytes"], 40);
+    assert_eq!(two_o["async_frame_evidence"]["rc_slot_count"], 1);
+    assert_eq!(two_o["async_frame_evidence"]["nonrc_slot_count"], 2);
+    assert!(two_o["naive_baseline_bytes"].as_u64().unwrap() > 56);
+    assert_eq!(two_o["state"]["state"], "optimal_within");
+    assert_eq!(two_o["state"]["epsilon_abs"], 0);
+
+    // Positive control C: `odd_cycle_c5` -> ω(C5)=2 (L_raw=48B) < χ(C5)=3 (U=56B) -> BoundedGap(8)!
+    let c5_o = find_obl("odd_cycle_c5");
+    assert_required_d0_fields(c5_o);
+    assert_eq!(c5_o["raw_lower_bound_l"], 48);
+    assert_eq!(c5_o["lower_bound_l"], 48);
+    assert_eq!(c5_o["candidate_u"], 56);
+    assert_eq!(c5_o["baseline_c0"], 56);
+    assert_eq!(c5_o["async_frame_evidence"]["rc_slot_count"], 0);
+    assert_eq!(c5_o["async_frame_evidence"]["nonrc_slot_count"], 3);
+    assert_eq!(c5_o["state"]["state"], "bounded_gap");
+    assert_eq!(c5_o["state"]["gap_upper_bound"], 8);
+
+    // 2. Human-readable table exposes calibration/witness metadata cleanly.
+    let txt_out = Command::new(taut_bin)
+        .args(["check", "--audit-optimality", src_path.to_str().unwrap()])
+        .output()
+        .expect("run text --audit-optimality");
+    assert!(txt_out.status.success());
+    let txt_stdout = String::from_utf8_lossy(&txt_out.stdout);
+    assert!(
+        txt_stdout.contains("hdr=32B align=8B") && txt_stdout.contains("witness_verified=true"),
+        "expected async calibration metadata in table:\n{txt_stdout}"
+    );
+
+    // 3. Sealed receipt verifies cleanly via `taut receipt verify`.
+    let ver = Command::new(taut_bin)
+        .args(["receipt", "verify", rec_path.to_str().unwrap()])
+        .output()
+        .expect("verify D0 async receipt");
+    assert!(
+        ver.status.success(),
+        "D0 async receipt failed verify: {}",
+        String::from_utf8_lossy(&ver.stderr)
+    );
+
+    // 4. Exact `evidence/bound-negative.smt2` negative control on sealed receipt:
+    //    Re-sealing `empty_async` (U=32) with contradictory `L_raw=40` MUST fail `taut receipt verify`!
+    let raw_rec = fs::read_to_string(&rec_path).unwrap();
+    let mut forged: VerificationReceipt = serde_json::from_str(&raw_rec).unwrap();
+    let empty_obl = forged
+        .optimality
+        .as_mut()
+        .unwrap()
+        .obligations
+        .iter_mut()
+        .find(|o| o.symbol == "empty_async")
+        .expect("empty_async in receipt");
+    assert_eq!(empty_obl.candidate_u, 32);
+    empty_obl.lower_bound_l = Some(40);
+    forged.receipt_sha256 = compute_receipt_sha256(&forged);
+    let forged_path = dir.join("forged_l40_u32_receipt.json");
+    fs::write(&forged_path, serde_json::to_string_pretty(&forged).unwrap()).unwrap();
+    let fail_ver = Command::new(taut_bin)
+        .args(["receipt", "verify", forged_path.to_str().unwrap()])
+        .output()
+        .expect("verify forged L=40 vs U=32 receipt");
+    assert!(
+        !fail_ver.status.success(),
+        "re-sealed L_raw=40 vs U=32 MUST fail closed in `taut receipt verify`"
+    );
+    let err = String::from_utf8_lossy(&fail_ver.stderr);
+    assert!(
+        err.contains("lower_bound_l (40) > candidate_u (32)"),
+        "expected explicit L=40 > U=32 rejection, got:\n{err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

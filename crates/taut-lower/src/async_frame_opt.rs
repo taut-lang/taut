@@ -22,11 +22,45 @@ use taut_syntax::ast_visit::{
 };
 use taut_syntax::*;
 
-use crate::async_cfg::{AsyncCfgBlock, AsyncCfgTerm};
+use crate::async_cfg::{AsyncCfg, AsyncCfgBlock, AsyncCfgTerm};
 use crate::layout::RcBitmap;
 
 /// Fixed 4-word (32B) async frame header: `[state, poll_fn_ptr, result, active_child_frame]`.
 pub const ASYNC_HEADER_SLOTS: i64 = 4;
+
+/// Uniform Taut async frame slot width in bytes (`TautObj.fields[]` 8-byte words).
+pub const ASYNC_SLOT_BYTES: u64 = 8;
+
+/// Fixed async frame header size in bytes (`4 * 8 = 32`).
+pub const ASYNC_HEADER_BYTES: u64 = (ASYNC_HEADER_SLOTS as u64) * ASYNC_SLOT_BYTES;
+
+/// Async frame slot & frame alignment in bytes.
+pub const ASYNC_FRAME_ALIGN_BYTES: u64 = 8;
+
+/// Canonical cost unit recorded in async optimality receipts.
+pub const ASYNC_FRAME_UNIT: &str = "frame_bytes";
+
+/// Canonical GC/RC slot partition model recorded in async optimality receipts.
+pub const ASYNC_GC_PARTITION_MODEL: &str = "rc_vs_non_rc_disjoint";
+
+/// Canonical search space identifier (aligned with `taut-prove::optimality` calibration).
+pub const ASYNC_SEARCH_SPACE: &str = "coro_frame:static_rc_mask_partition";
+
+/// Canonical cost model identifier (aligned with `taut-kit/coro_kit/packer.taut`).
+pub const ASYNC_COST_MODEL: &str = "cost-v1:frame_bytes";
+
+/// Fallback reason when suspend state count exceeds `MAX_EXACT_SUSPEND_STATES`.
+pub const ASYNC_FALLBACK_REASON_STATE_LIMIT: &str = "suspend_state_count_exceeds_exact_limit";
+
+/// Fallback reason when an optimized frame plan fails internal fail-closed verification.
+pub const ASYNC_FALLBACK_REASON_PLAN_VERIFY_FAILED: &str =
+    "frame_plan_invariant_verification_failed";
+
+/// Lower-bound proof engine identifier for exact clique lower bounds verified by the L0 verifier.
+pub const ASYNC_LB_ENGINE_L0_KERNEL: &str = "l0_kernel";
+
+/// Lower-bound proof engine identifier when no verified lower-bound witness exists.
+pub const ASYNC_LB_ENGINE_NONE: &str = "none";
 
 /// Safety cap for exact bitset liveness & O(V^2) coloring; coroutines exceeding this fall back
 /// cleanly to conservative sequential non-overlapping slots (never panic or silently truncate).
@@ -118,26 +152,164 @@ impl StateBitSet {
 }
 
 /// Measured cost-model clamping statistics (`L_part <= total_slots <= naive_slots`).
+///
+/// When `fallback_sequential == true`, NO lower bound is claimed (`raw_lower_bound_partitioned == None`,
+/// `lower_bound_partitioned == -1`), preventing unsound promotion of conservative fallback layouts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AsyncFrameOptStats {
     pub naive_slots: i64,
     pub total_slots: i64,
+    /// Unclipped partitioned clique lower bound in slots (`-1` when `fallback_sequential == true`).
     pub lower_bound_partitioned: i64,
+    /// Unclipped unpartitioned clique lower bound in slots (`-1` when `fallback_sequential == true`).
     pub lower_bound_relaxed: i64,
+    /// Unclipped raw partitioned clique lower bound in slots (`None` when `fallback_sequential == true`).
+    pub raw_lower_bound_partitioned: Option<i64>,
+    /// Unclipped raw unpartitioned clique lower bound in slots (`None` when `fallback_sequential == true`).
+    pub raw_lower_bound_relaxed: Option<i64>,
+    pub header_bytes: u64,
+    pub slot_bytes: u64,
+    pub alignment_bytes: u64,
     pub rc_slot_count: i64,
     pub nonrc_slot_count: i64,
+    pub max_rc_live: usize,
+    pub max_nonrc_live: usize,
+    pub max_all_live: usize,
+    /// Suspend state ID realizing `max_rc_live` (`None` when `fallback_sequential == true`).
+    pub rc_witness_state_id: Option<usize>,
+    /// Suspend state ID realizing `max_nonrc_live` (`None` when `fallback_sequential == true`).
+    pub nonrc_witness_state_id: Option<usize>,
+    /// Suspend state ID realizing `max_all_live` (`None` when `fallback_sequential == true`).
+    pub relaxed_witness_state_id: Option<usize>,
     pub stack_only_vars: usize,
     pub spilled_vars: usize,
     pub suspend_state_count: usize,
     pub fallback_sequential: bool,
+    pub fallback_reason: Option<&'static str>,
 }
 
 impl AsyncFrameOptStats {
+    #[inline]
+    pub fn effective_slot_bytes(&self) -> u64 {
+        if self.slot_bytes == 0 {
+            ASYNC_SLOT_BYTES
+        } else {
+            self.slot_bytes
+        }
+    }
+
+    #[inline]
+    pub fn effective_header_bytes(&self) -> u64 {
+        if self.header_bytes == 0 {
+            ASYNC_HEADER_BYTES
+        } else {
+            self.header_bytes
+        }
+    }
+
+    #[inline]
+    pub fn effective_alignment_bytes(&self) -> u64 {
+        if self.alignment_bytes == 0 {
+            ASYNC_FRAME_ALIGN_BYTES
+        } else {
+            self.alignment_bytes
+        }
+    }
+
+    /// Actual packed frame size `U` in bytes.
+    #[inline]
+    pub fn candidate_frame_bytes(&self) -> u64 {
+        (self.total_slots.max(0) as u64).saturating_mul(self.effective_slot_bytes())
+    }
+
+    /// Naive unoptimized frame size (`4 + num_vars` slots) in bytes.
+    #[inline]
+    pub fn naive_frame_bytes(&self) -> u64 {
+        (self.naive_slots.max(0) as u64).saturating_mul(self.effective_slot_bytes())
+    }
+
+    /// Contiguous RC partition prefix end offset (`header_bytes + rc_slot_count * slot_bytes`),
+    /// matching `taut-kit/coro_kit/packer.taut`'s `ptrdata_bytes`.
+    #[inline]
+    pub fn ptrdata_bytes(&self) -> u64 {
+        self.effective_header_bytes().saturating_add(
+            (self.rc_slot_count.max(0) as u64).saturating_mul(self.effective_slot_bytes()),
+        )
+    }
+
+    /// Unclipped raw partitioned clique lower bound `L_raw` in bytes (`None` on fallback).
+    /// NEVER clamped to `candidate_frame_bytes()` or `naive_frame_bytes()`.
+    #[inline]
+    pub fn raw_lower_bound_bytes(&self) -> Option<u64> {
+        self.raw_lower_bound_partitioned
+            .and_then(|s| (s >= 0).then_some((s as u64).saturating_mul(self.effective_slot_bytes())))
+    }
+
+    /// Unclipped raw unpartitioned (relaxed) clique lower bound in bytes (`None` on fallback).
+    #[inline]
+    pub fn raw_relaxed_lower_bound_bytes(&self) -> Option<u64> {
+        self.raw_lower_bound_relaxed
+            .and_then(|s| (s >= 0).then_some((s as u64).saturating_mul(self.effective_slot_bytes())))
+    }
+
+    /// Maximum simultaneously live payload bytes across suspension states (`None` on fallback).
+    #[inline]
+    pub fn max_live_state_bytes(&self) -> Option<u64> {
+        (!self.fallback_sequential)
+            .then_some((self.max_all_live as u64).saturating_mul(self.effective_slot_bytes()))
+    }
+
     /// Returns `true` iff exact partitioned optimization achieved the clique lower bound (`OptimalWithin(0)`).
     #[inline]
     pub fn is_exact_optimal(&self) -> bool {
-        !self.fallback_sequential && self.total_slots == self.lower_bound_partitioned
+        !self.fallback_sequential
+            && self.total_slots >= ASYNC_HEADER_SLOTS
+            && self.raw_lower_bound_partitioned == Some(self.total_slots)
     }
+}
+
+/// One packed variable slot inside an async coroutine frame (aligned with `coro_kit::PackedSlot`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncPackedSlotWitness {
+    pub var_name: String,
+    pub slot_index: i64,
+    pub offset_bytes: u64,
+    pub size_bytes: u64,
+    pub align_bytes: u64,
+    pub is_rc: bool,
+    pub live_states: Vec<usize>,
+}
+
+/// Complete production layout, partition & liveness witness exported directly from `AsyncCfg`
+/// for independent fail-closed feasibility and lower-bound verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsyncFrameLayoutWitness {
+    pub header_bytes: u64,
+    pub slot_bytes: u64,
+    pub alignment_bytes: u64,
+    pub ptrdata_bytes: u64,
+    pub candidate_u_bytes: u64,
+    pub naive_baseline_bytes: u64,
+    pub raw_lower_bound_bytes: Option<u64>,
+    pub raw_relaxed_lower_bound_bytes: Option<u64>,
+    pub max_live_state_bytes: Option<u64>,
+    pub rc_slot_count: u64,
+    pub nonrc_slot_count: u64,
+    pub stack_only_var_count: usize,
+    pub spilled_var_count: usize,
+    pub suspend_state_count: usize,
+    pub used_fallback: bool,
+    pub fallback_reason: Option<String>,
+    pub rc_witness_state_id: Option<usize>,
+    pub nonrc_witness_state_id: Option<usize>,
+    pub relaxed_witness_state_id: Option<usize>,
+    pub packed_slots: Vec<AsyncPackedSlotWitness>,
+    pub live_at_state: Vec<Vec<String>>,
+    pub rc_vars: BTreeSet<String>,
+    pub rc_mask: u64,
+    pub rc_mask_words: Vec<u64>,
+    pub await_state_bind_vars: BTreeMap<usize, String>,
+    pub conflict_edge_count: usize,
 }
 
 /// Complete optimized frame-slot layout and per-state liveness plan for one `AsyncCfg`.
@@ -469,6 +641,7 @@ pub fn optimize_async_frame(
             preempt_states,
             num_states,
             naive_slots,
+            ASYNC_FALLBACK_REASON_STATE_LIMIT,
         );
     }
 
@@ -704,11 +877,15 @@ pub fn optimize_async_frame(
         }
     }
 
-    // Exact clique lower bounds (partitioned under static `rc_mask`, plus relaxed unpartitioned).
+    // Exact unclipped clique lower bounds (partitioned under static `rc_mask`, plus relaxed unpartitioned)
+    // along with explicit witness suspend-state IDs for independent verification.
     let mut max_rc_live = 0usize;
     let mut max_nonrc_live = 0usize;
     let mut max_all_live = 0usize;
-    for svars in &state_live_vars {
+    let mut rc_witness_state_id = 0usize;
+    let mut nonrc_witness_state_id = 0usize;
+    let mut relaxed_witness_state_id = 0usize;
+    for (state_id, svars) in state_live_vars.iter().enumerate() {
         let mut rc_c = 0usize;
         let mut nonrc_c = 0usize;
         for (vid, vname) in var_names.iter().enumerate() {
@@ -720,9 +897,18 @@ pub fn optimize_async_frame(
                 }
             }
         }
-        max_rc_live = max_rc_live.max(rc_c);
-        max_nonrc_live = max_nonrc_live.max(nonrc_c);
-        max_all_live = max_all_live.max(rc_c + nonrc_c);
+        if rc_c > max_rc_live {
+            max_rc_live = rc_c;
+            rc_witness_state_id = state_id;
+        }
+        if nonrc_c > max_nonrc_live {
+            max_nonrc_live = nonrc_c;
+            nonrc_witness_state_id = state_id;
+        }
+        if rc_c + nonrc_c > max_all_live {
+            max_all_live = rc_c + nonrc_c;
+            relaxed_witness_state_id = state_id;
+        }
     }
     let lower_bound_partitioned = ASYNC_HEADER_SLOTS + (max_rc_live as i64) + (max_nonrc_live as i64);
     let lower_bound_relaxed = ASYNC_HEADER_SLOTS + (max_all_live as i64);
@@ -774,12 +960,24 @@ pub fn optimize_async_frame(
             total_slots,
             lower_bound_partitioned,
             lower_bound_relaxed,
+            raw_lower_bound_partitioned: Some(lower_bound_partitioned),
+            raw_lower_bound_relaxed: Some(lower_bound_relaxed),
+            header_bytes: ASYNC_HEADER_BYTES,
+            slot_bytes: ASYNC_SLOT_BYTES,
+            alignment_bytes: ASYNC_FRAME_ALIGN_BYTES,
             rc_slot_count,
             nonrc_slot_count,
+            max_rc_live,
+            max_nonrc_live,
+            max_all_live,
+            rc_witness_state_id: Some(rc_witness_state_id),
+            nonrc_witness_state_id: Some(nonrc_witness_state_id),
+            relaxed_witness_state_id: Some(relaxed_witness_state_id),
             stack_only_vars: num_vars - (rc_spilled.len() + nonrc_spilled.len()),
             spilled_vars: rc_spilled.len() + nonrc_spilled.len(),
             suspend_state_count: num_states,
             fallback_sequential: false,
+            fallback_reason: None,
         },
     };
 
@@ -796,6 +994,7 @@ pub fn optimize_async_frame(
             plan.preempt_states,
             num_states,
             naive_slots,
+            ASYNC_FALLBACK_REASON_PLAN_VERIFY_FAILED,
         );
     }
 
@@ -847,7 +1046,11 @@ fn pack_partition(
     buckets.len() as i64
 }
 
-/// Fail-closed sequential non-overlapping fallback when suspend states exceed `MAX_EXACT_SUSPEND_STATES`.
+/// Fail-closed sequential non-overlapping fallback when suspend states exceed `MAX_EXACT_SUSPEND_STATES`
+/// or an optimized plan fails internal verification.
+///
+/// Never fabricates a lower bound (`lower_bound_partitioned = -1`, `raw_lower_bound_partitioned = None`),
+/// matching `taut-kit/coro_kit/packer.taut` fail-closed fallback semantics.
 #[allow(clippy::too_many_arguments)]
 fn build_sequential_fallback_plan(
     blocks: &[AsyncCfgBlock],
@@ -859,6 +1062,7 @@ fn build_sequential_fallback_plan(
     preempt_states: BTreeMap<usize, usize>,
     num_states: usize,
     naive_slots: i64,
+    fallback_reason: &'static str,
 ) -> AsyncFramePlan {
     let mut frame_slots = BTreeMap::new();
     let mut rc_names: Vec<String> = Vec::new();
@@ -941,14 +1145,26 @@ fn build_sequential_fallback_plan(
         stats: AsyncFrameOptStats {
             naive_slots,
             total_slots,
-            lower_bound_partitioned: total_slots,
-            lower_bound_relaxed: total_slots,
+            lower_bound_partitioned: -1,
+            lower_bound_relaxed: -1,
+            raw_lower_bound_partitioned: None,
+            raw_lower_bound_relaxed: None,
+            header_bytes: ASYNC_HEADER_BYTES,
+            slot_bytes: ASYNC_SLOT_BYTES,
+            alignment_bytes: ASYNC_FRAME_ALIGN_BYTES,
             rc_slot_count,
             nonrc_slot_count,
+            max_rc_live: 0,
+            max_nonrc_live: 0,
+            max_all_live: 0,
+            rc_witness_state_id: None,
+            nonrc_witness_state_id: None,
+            relaxed_witness_state_id: None,
             stack_only_vars: 0,
             spilled_vars: var_names.len(),
             suspend_state_count: num_states,
             fallback_sequential: true,
+            fallback_reason: Some(fallback_reason),
         },
     }
 }
@@ -960,13 +1176,19 @@ pub fn verify_async_frame_plan(
     rc_vars: &BTreeSet<String>,
 ) -> Result<(), String> {
     if plan.total_slots < ASYNC_HEADER_SLOTS {
-        return Err(format!("total_slots {} < header {}", plan.total_slots, ASYNC_HEADER_SLOTS));
-    }
-    if plan.stats.total_slots < plan.stats.lower_bound_partitioned {
         return Err(format!(
-            "total_slots {} < L_part {}",
-            plan.stats.total_slots, plan.stats.lower_bound_partitioned
+            "total_slots {} < header {}",
+            plan.total_slots, ASYNC_HEADER_SLOTS
         ));
+    }
+    if plan.stats.total_slots != plan.total_slots {
+        return Err(format!(
+            "stats.total_slots {} != plan.total_slots {}",
+            plan.stats.total_slots, plan.total_slots
+        ));
+    }
+    if plan.stats.rc_slot_count < 0 || plan.stats.nonrc_slot_count < 0 {
+        return Err("negative RC/NonRC partition slot count".to_string());
     }
     if plan.stats.total_slots > plan.stats.naive_slots {
         return Err(format!(
@@ -977,6 +1199,108 @@ pub fn verify_async_frame_plan(
     let rc_end = ASYNC_HEADER_SLOTS + plan.stats.rc_slot_count;
     if rc_end + plan.stats.nonrc_slot_count != plan.total_slots {
         return Err("RC + NonRC partition sizes do not sum to total_slots".to_string());
+    }
+
+    // 0. Verify lower-bound invariants & witness states without clamping.
+    if plan.stats.fallback_sequential {
+        if plan.stats.raw_lower_bound_partitioned.is_some()
+            || plan.stats.lower_bound_partitioned != -1
+            || plan.stats.raw_lower_bound_relaxed.is_some()
+            || plan.stats.lower_bound_relaxed != -1
+        {
+            return Err(
+                "fallback sequential plan must not claim an exact lower bound (expected None / -1)"
+                    .to_string(),
+            );
+        }
+        if plan.stats.fallback_reason.is_none() {
+            return Err("fallback sequential plan must record a fallback_reason".to_string());
+        }
+        // Strict total slot disjointness across all variables in sequential fallback mode.
+        let mut used_slots: BTreeMap<i64, &str> = BTreeMap::new();
+        for (vname, &slot) in &plan.frame_slots {
+            if let Some(prev) = used_slots.insert(slot, vname.as_str()) {
+                return Err(format!(
+                    "fallback plan slot collision: `{prev}` and `{vname}` share slot {slot}"
+                ));
+            }
+        }
+    } else {
+        let Some(lb_part) = plan.stats.raw_lower_bound_partitioned else {
+            return Err("non-fallback plan missing raw_lower_bound_partitioned".to_string());
+        };
+        let Some(lb_rel) = plan.stats.raw_lower_bound_relaxed else {
+            return Err("non-fallback plan missing raw_lower_bound_relaxed".to_string());
+        };
+        if lb_part != plan.stats.lower_bound_partitioned || lb_rel != plan.stats.lower_bound_relaxed
+        {
+            return Err("raw_lower_bound_* disagrees with lower_bound_*".to_string());
+        }
+        if lb_part < ASYNC_HEADER_SLOTS || lb_rel < ASYNC_HEADER_SLOTS {
+            return Err(format!(
+                "lower bound below header slots: L_part={lb_part}, L_rel={lb_rel}"
+            ));
+        }
+        if lb_rel > lb_part {
+            return Err(format!(
+                "relaxed lower bound {lb_rel} exceeds partitioned lower bound {lb_part}"
+            ));
+        }
+        if lb_part > plan.stats.total_slots {
+            return Err(format!(
+                "contradictory raw lower bound: L_part ({lb_part}) > total_slots ({})",
+                plan.stats.total_slots
+            ));
+        }
+        // Independently re-derive clique counts from witness suspend states.
+        let (Some(rc_w), Some(nonrc_w), Some(rel_w)) = (
+            plan.stats.rc_witness_state_id,
+            plan.stats.nonrc_witness_state_id,
+            plan.stats.relaxed_witness_state_id,
+        ) else {
+            return Err("non-fallback plan missing witness state IDs".to_string());
+        };
+        let count_state_cliques = |sid: usize| -> Result<(usize, usize, usize), String> {
+            let live = plan.live_at_state.get(sid).ok_or_else(|| {
+                format!(
+                    "witness state {sid} out of bounds for live_at_state (len {})",
+                    plan.live_at_state.len()
+                )
+            })?;
+            let mut seen = BTreeSet::new();
+            let mut rc_c = 0usize;
+            let mut nonrc_c = 0usize;
+            for v in live {
+                if !seen.insert(v.as_str()) {
+                    return Err(format!("duplicate live var `{v}` at state {sid}"));
+                }
+                if rc_vars.contains(v) {
+                    rc_c += 1;
+                } else {
+                    nonrc_c += 1;
+                }
+            }
+            Ok((rc_c, nonrc_c, rc_c + nonrc_c))
+        };
+        let (rc_c, _, _) = count_state_cliques(rc_w)?;
+        let (_, nonrc_c, _) = count_state_cliques(nonrc_w)?;
+        let (_, _, all_c) = count_state_cliques(rel_w)?;
+        if rc_c != plan.stats.max_rc_live
+            || nonrc_c != plan.stats.max_nonrc_live
+            || all_c != plan.stats.max_all_live
+        {
+            return Err(format!(
+                "witness state clique mismatch: witnessed (rc={rc_c}, nonrc={nonrc_c}, all={all_c}) != recorded ({}, {}, {})",
+                plan.stats.max_rc_live, plan.stats.max_nonrc_live, plan.stats.max_all_live
+            ));
+        }
+        let expected_lb_part = ASYNC_HEADER_SLOTS + (rc_c as i64) + (nonrc_c as i64);
+        let expected_lb_rel = ASYNC_HEADER_SLOTS + (all_c as i64);
+        if lb_part != expected_lb_part || lb_rel != expected_lb_rel {
+            return Err(format!(
+                "claimed lower bounds ({lb_part}, {lb_rel}) != witness-derived ({expected_lb_part}, {expected_lb_rel})"
+            ));
+        }
     }
 
     // 1. Check bounds & zero RC/NonRC slot mixing.
@@ -1053,6 +1377,96 @@ pub fn verify_async_frame_plan(
         }
     }
     Ok(())
+}
+
+/// Extracts a self-contained production layout, partition, conflict-graph & liveness witness
+/// directly from an `AsyncCfg` emitted by production lowering (`build_async_cfg*`).
+pub fn extract_async_frame_witness(cfg: &AsyncCfg) -> AsyncFrameLayoutWitness {
+    let slot_bytes = cfg.opt_stats.effective_slot_bytes();
+    let header_bytes = cfg.opt_stats.effective_header_bytes();
+    let alignment_bytes = cfg.opt_stats.effective_alignment_bytes();
+    let rc_slot_count = cfg.opt_stats.rc_slot_count.max(0) as u64;
+    let nonrc_slot_count = cfg.opt_stats.nonrc_slot_count.max(0) as u64;
+    let ptrdata_bytes = cfg.opt_stats.ptrdata_bytes();
+    let candidate_u_bytes = (cfg.total_slots.max(0) as u64).saturating_mul(slot_bytes);
+    let naive_baseline_bytes = cfg.opt_stats.naive_frame_bytes();
+
+    // Map each variable to its sorted list of live suspend states and count undirected conflict edges.
+    let mut var_states: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut conflict_pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for (sid, live_vars) in cfg.live_at_state.iter().enumerate() {
+        for (i, v) in live_vars.iter().enumerate() {
+            var_states.entry(v.as_str()).or_default().push(sid);
+            for u in &live_vars[(i + 1)..] {
+                let pair = if v.as_str() <= u.as_str() {
+                    (v.as_str(), u.as_str())
+                } else {
+                    (u.as_str(), v.as_str())
+                };
+                conflict_pairs.insert(pair);
+            }
+        }
+    }
+
+    let mut packed_slots: Vec<AsyncPackedSlotWitness> = cfg
+        .frame_slots
+        .iter()
+        .map(|(vname, &slot_idx)| AsyncPackedSlotWitness {
+            var_name: vname.clone(),
+            slot_index: slot_idx,
+            offset_bytes: (slot_idx.max(0) as u64).saturating_mul(slot_bytes),
+            size_bytes: slot_bytes,
+            align_bytes: alignment_bytes,
+            is_rc: cfg.rc_vars.contains(vname),
+            live_states: var_states.remove(vname.as_str()).unwrap_or_default(),
+        })
+        .collect();
+    packed_slots.sort_by(|a, b| {
+        a.offset_bytes
+            .cmp(&b.offset_bytes)
+            .then_with(|| a.var_name.cmp(&b.var_name))
+    });
+
+    let mut await_state_bind_vars: BTreeMap<usize, String> = BTreeMap::new();
+    for (&bi, &pstate) in &cfg.await_states {
+        if let Some(blk) = cfg.blocks.get(bi)
+            && let AsyncCfgTerm::Await {
+                bind_var: Some(bname),
+                ..
+            } = &blk.term
+        {
+            await_state_bind_vars.insert(pstate, bname.clone());
+        }
+    }
+
+    AsyncFrameLayoutWitness {
+        header_bytes,
+        slot_bytes,
+        alignment_bytes,
+        ptrdata_bytes,
+        candidate_u_bytes,
+        naive_baseline_bytes,
+        raw_lower_bound_bytes: cfg.opt_stats.raw_lower_bound_bytes(),
+        raw_relaxed_lower_bound_bytes: cfg.opt_stats.raw_relaxed_lower_bound_bytes(),
+        max_live_state_bytes: cfg.opt_stats.max_live_state_bytes(),
+        rc_slot_count,
+        nonrc_slot_count,
+        stack_only_var_count: cfg.opt_stats.stack_only_vars,
+        spilled_var_count: cfg.opt_stats.spilled_vars,
+        suspend_state_count: cfg.opt_stats.suspend_state_count,
+        used_fallback: cfg.opt_stats.fallback_sequential,
+        fallback_reason: cfg.opt_stats.fallback_reason.map(str::to_string),
+        rc_witness_state_id: cfg.opt_stats.rc_witness_state_id,
+        nonrc_witness_state_id: cfg.opt_stats.nonrc_witness_state_id,
+        relaxed_witness_state_id: cfg.opt_stats.relaxed_witness_state_id,
+        packed_slots,
+        live_at_state: cfg.live_at_state.clone(),
+        rc_vars: cfg.rc_vars.clone(),
+        rc_mask: cfg.rc_mask,
+        rc_mask_words: cfg.rc_mask_words.clone(),
+        await_state_bind_vars,
+        conflict_edge_count: conflict_pairs.len(),
+    }
 }
 
 #[cfg(test)]
@@ -1251,8 +1665,12 @@ pub async fn two_awaits_in_loop(seed Int, label Text) Int {
             cfg.preempt_states.clone(),
             num_states,
             naive_slots,
+            ASYNC_FALLBACK_REASON_STATE_LIMIT,
         );
         assert!(plan.stats.fallback_sequential);
+        assert_eq!(plan.stats.raw_lower_bound_partitioned, None);
+        assert_eq!(plan.stats.lower_bound_partitioned, -1);
+        assert!(!plan.stats.is_exact_optimal());
         verify_async_frame_plan(&plan, &cfg.blocks, &cfg.rc_vars)
             .expect("sequential fallback plan must pass verifier");
 
@@ -1295,5 +1713,96 @@ pub async fn two_awaits_in_loop(seed Int, label Text) Int {
             err.contains("bind_var") && err.contains(&bad_bind),
             "unexpected verifier error: {err}"
         );
+    }
+
+    #[test]
+    fn extract_witness_exposes_real_layout_and_odd_cycle_bounded_gap_without_clamping() {
+        let src = r#"
+pub async fn leaf_step(x Int) Int {
+    x + 1
+}
+
+pub async fn odd_cycle_c5(seed Int, branch Int) Int {
+    let v0 = seed + 1
+    let v1 = seed + 2
+    let v2 = seed + 3
+    let v3 = seed + 4
+    let v4 = seed + 5
+    if branch == 0 {
+        let r = leaf_step(v0).await
+        r + v0 + v1
+    } else if branch == 1 {
+        let r = leaf_step(v1).await
+        r + v1 + v2
+    } else if branch == 2 {
+        let r = leaf_step(v2).await
+        r + v2 + v3
+    } else if branch == 3 {
+        let r = leaf_step(v3).await
+        r + v3 + v4
+    } else {
+        let r = leaf_step(v4).await
+        r + v4 + v0
+    }
+}
+"#;
+        let cfg = build_cfg_for_fn(src, "odd_cycle_c5");
+        let w = extract_async_frame_witness(&cfg);
+        assert_eq!(w.header_bytes, 32);
+        assert_eq!(w.slot_bytes, 8);
+        assert_eq!(w.alignment_bytes, 8);
+        assert!(!w.used_fallback);
+        // C5 conflict graph: clique number ω(C5)=2 => L_raw = 32 + 2*8 = 48B; chromatic number χ(C5)=3 => U = 32 + 3*8 = 56B!
+        assert_eq!(w.raw_lower_bound_bytes, Some(48));
+        assert_eq!(w.candidate_u_bytes, 56);
+        assert!(w.naive_baseline_bytes >= 88);
+        assert_eq!(w.rc_slot_count, 0);
+        assert_eq!(w.nonrc_slot_count, 3);
+        assert!(w.rc_witness_state_id.is_some());
+        assert!(w.nonrc_witness_state_id.is_some());
+        assert!(!cfg.opt_stats.is_exact_optimal());
+        assert!(w.conflict_edge_count >= 5, "C5 has at least 5 conflict edges, got {}", w.conflict_edge_count);
+    }
+
+    #[test]
+    fn verifier_rejects_contradictory_raw_lb_and_fallback_fake_lb() {
+        let src = r#"
+pub async fn empty_async() Int {
+    42
+}
+"#;
+        let cfg = build_cfg_for_fn(src, "empty_async");
+        assert_eq!(cfg.total_slots, 4);
+        assert_eq!(cfg.opt_stats.raw_lower_bound_bytes(), Some(32));
+        assert_eq!(cfg.opt_stats.candidate_frame_bytes(), 32);
+
+        // Negative control 1 (bound-negative.smt2): L_raw = 5 slots (40B) > total_slots = 4 (32B) MUST fail closed!
+        let mut bad_plan = AsyncFramePlan {
+            frame_slots: cfg.frame_slots.clone(),
+            stack_only_vars: cfg.stack_only_vars.clone(),
+            referenced_vars: cfg.referenced_vars.clone(),
+            await_states: cfg.await_states.clone(),
+            preempt_states: cfg.preempt_states.clone(),
+            live_at_state: cfg.live_at_state.clone(),
+            rc_mask: cfg.rc_mask,
+            rc_mask_words: cfg.rc_mask_words.clone(),
+            total_slots: cfg.total_slots,
+            stats: cfg.opt_stats.clone(),
+        };
+        bad_plan.stats.raw_lower_bound_partitioned = Some(5);
+        bad_plan.stats.lower_bound_partitioned = 5;
+        let err = verify_async_frame_plan(&bad_plan, &cfg.blocks, &cfg.rc_vars)
+            .expect_err("L_raw (5) > total_slots (4) MUST fail closed");
+        assert!(err.contains("contradictory raw lower bound"), "err={err}");
+
+        // Negative control 2: fallback plan claiming an exact lower bound MUST fail closed!
+        let mut bad_fb = bad_plan;
+        bad_fb.stats.fallback_sequential = true;
+        bad_fb.stats.fallback_reason = Some(ASYNC_FALLBACK_REASON_STATE_LIMIT);
+        bad_fb.stats.raw_lower_bound_partitioned = Some(4);
+        bad_fb.stats.lower_bound_partitioned = 4;
+        let err_fb = verify_async_frame_plan(&bad_fb, &cfg.blocks, &cfg.rc_vars)
+            .expect_err("fallback plan claiming lower bound MUST fail closed");
+        assert!(err_fb.contains("fallback sequential plan must not claim"), "err={err_fb}");
     }
 }
