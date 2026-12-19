@@ -96,6 +96,65 @@ fn test_farkas_positive_and_adversarial_negative() {
     testing.assert_true(!checker.verify(bad_zero_w).is_verified(), "all-zero weights must be rejected")
 }
 
+@test
+fn test_farkas_obligation_binding_and_correspondence_controls() {
+    let checker = FarkasChecker.new()
+
+    // Obligation: premises { x - y <= 3, y <= 2 }, goal: x <= 5 (negated goal: -x <= -6)
+    let p1 = FarkasRow.new([FarkasTerm.named("x", 1), FarkasTerm.named("y", -1)], 3)
+    let p2 = FarkasRow.new([FarkasTerm.named("y", 1)], 2)
+    let neg_goal = FarkasRow.new([FarkasTerm.named("x", -1)], -6)
+    let premises = [p1, p2]
+
+    // Positive 1: Valid obligation-bound proof of goal (`1*p1 + 1*p2 + 1*neg_goal => 0 <= -1`)
+    let valid_cert = FarkasCert.new([p1, p2, neg_goal], [1, 1, 1])
+    let ok_res = checker.verify_obligation(premises, Some(neg_goal), valid_cert)
+    testing.assert_true(ok_res.is_verified(), "valid premise+neg_goal Farkas certificate must verify")
+    testing.assert_eq_int(ok_res.checks, 3, "obligation row count")
+
+    // Positive 2: Valid contradiction branch (`neg_goal = None`, premises directly unsat)
+    let unsat_p1 = FarkasRow.new([FarkasTerm.named("x", 1)], 5)
+    let unsat_p2 = FarkasRow.new([FarkasTerm.named("x", -1)], -6)
+    let unsat_cert = FarkasCert.new([unsat_p1, unsat_p2], [1, 1])
+    testing.assert_true(
+        checker.verify_obligation([unsat_p1, unsat_p2], None, unsat_cert).is_verified(),
+        "contradiction branch (neg_goal = None) must verify",
+    )
+
+    // Negative Control 1: Forged foreign row NOT in `premises ∪ {neg_goal}` MUST fail closed!
+    let forged_row = FarkasRow.new([FarkasTerm.named("x", -1)], -10)
+    let forged_cert = FarkasCert.new([p1, p2, forged_row], [1, 1, 1])
+    let r_forged = checker.verify_obligation(premises, Some(neg_goal), forged_cert)
+    testing.assert_true(!r_forged.is_verified(), "forged foreign row must be rejected")
+    match r_forged.error {
+        Some(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "expected InvalidInput for forged row")
+        None => testing.assert_true(false, "expected error payload for forged row")
+    }
+
+    // Negative Control 2: Empty variable name MUST fail closed (`InvalidInput`)
+    let empty_var_row = FarkasRow.new([FarkasTerm.named("", 1)], -1)
+    let r_empty = checker.verify_obligation([empty_var_row], None, FarkasCert.new([empty_var_row], [1]))
+    testing.assert_true(!r_empty.is_verified(), "empty variable name must be rejected")
+    match r_empty.error {
+        Some(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "expected InvalidInput for empty var name")
+        None => testing.assert_true(false, "expected error payload for empty var name")
+    }
+
+    // Negative Control 3: Negative weight in obligation-bound cert MUST fail closed
+    let r_neg = checker.verify_obligation(premises, Some(neg_goal), FarkasCert.new([p1, p2, neg_goal], [-1, 1, 1]))
+    testing.assert_true(!r_neg.is_verified(), "negative weight must be rejected")
+
+    // Negative Control 4: Non-cancelling residual in obligation-bound cert MUST fail closed
+    let r_res = checker.verify_obligation(premises, Some(neg_goal), FarkasCert.new([p1, p2, neg_goal], [2, 1, 1]))
+    testing.assert_true(!r_res.is_verified(), "non-cancelling column must be rejected")
+
+    // Negative Control 5: i64 overflow in obligation-bound cert MUST fail closed
+    let ovf_p1 = FarkasRow.new([FarkasTerm.named("x", KERNEL_I64_MAX)], -1)
+    let ovf_p2 = FarkasRow.new([FarkasTerm.named("x", -KERNEL_I64_MAX)], -1)
+    let r_ovf = checker.verify_obligation([ovf_p1, ovf_p2], None, FarkasCert.new([ovf_p1, ovf_p2], [2, 2]))
+    testing.assert_true(!r_ovf.is_verified(), "i64 overflow must be rejected")
+}
+
 // =========================================================================
 // 2. EUF Congruence Closure Tests (Positive + Adversarial)
 // =========================================================================

@@ -89,6 +89,10 @@ impl FarkasTerm {
             coeff,
         }
     }
+
+    pub pure fn eq_exact(self, other FarkasTerm) Bool {
+        self.var_name == other.var_name && self.coeff == other.coeff
+    }
 }
 
 pub record FarkasRow {
@@ -99,6 +103,23 @@ pub record FarkasRow {
 impl FarkasRow {
     pub pure fn new(terms List[FarkasTerm], rhs Int) FarkasRow {
         FarkasRow { terms, rhs }
+    }
+
+    /// Exact structural equality on a linear inequality `sum_j a_j * x_j <= rhs`
+    /// (used for premise-to-row binding so forged/foreign rows cannot enter a certificate).
+    pub pure fn matches_exact(self, other FarkasRow) Bool {
+        if self.rhs != other.rhs || self.terms.len() != other.terms.len() {
+            return false
+        }
+        let n = self.terms.len()
+        var i = 0
+        while i < n {
+            if !self.terms[i].eq_exact(other.terms[i]) {
+                return false
+            }
+            i = step_inc(i)
+        }
+        true
     }
 }
 
@@ -247,6 +268,12 @@ impl FarkasChecker {
                 var j = 0
                 while j < tlen {
                     let term = row.terms[j]
+                    if term.var_name.len() == 0 {
+                        return CheckResult.rejected(
+                            KernelErrCode.InvalidInput,
+                            "Farkas variable name cannot be empty"
+                        )
+                    }
                     match I64Math.checked_mul(w, term.coeff) {
                         None => {
                             return CheckResult.rejected(
@@ -326,5 +353,55 @@ impl FarkasChecker {
         }
 
         CheckResult.verified(m)
+    }
+
+    /// Returns `true` iff `row` appears verbatim in `premises` or equals `neg_goal`.
+    pure fn row_in_obligation(self, premises List[FarkasRow], neg_goal Option[FarkasRow], row FarkasRow) Bool {
+        let plen = premises.len()
+        var i = 0
+        while i < plen {
+            if row.matches_exact(premises[i]) {
+                return true
+            }
+            i = step_inc(i)
+        }
+        match neg_goal {
+            Some(ng) => row.matches_exact(ng)
+            None => false
+        }
+    }
+
+    /// Production obligation-bound Farkas checker: verifies EVERY row in `cert.rows` belongs
+    /// to `premises ∪ {neg_goal}` before checking non-negative weights, checked 64-bit
+    /// integer arithmetic, exact variable cancellation, and strict RHS contradiction.
+    /// Rejects forged/foreign rows, empty variable names, negative weights, non-cancelling
+    /// residuals, non-negative RHS, and arithmetic overflow (fail-closed).
+    pub pure fn verify_obligation(
+        self,
+        premises List[FarkasRow],
+        neg_goal Option[FarkasRow],
+        cert FarkasCert
+    ) CheckResult {
+        let m = cert.rows.len()
+        if m == 0 {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate has zero rows")
+        }
+        if m > self.max_rows {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate exceeds row limit")
+        }
+        if cert.weights.len() != m {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas rows/weights length mismatch")
+        }
+        var i = 0
+        while i < m {
+            if !self.row_in_obligation(premises, neg_goal, cert.rows[i]) {
+                return CheckResult.rejected(
+                    KernelErrCode.InvalidInput,
+                    "Farkas row " ++ text.from_int(i) ++ " is not bound to obligation premises or negated goal"
+                )
+            }
+            i = step_inc(i)
+        }
+        self.verify(cert)
     }
 }
