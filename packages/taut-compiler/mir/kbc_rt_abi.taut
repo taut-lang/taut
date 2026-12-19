@@ -3,6 +3,8 @@
 // backed strictly by standard libc (`malloc`, `realloc`, `memcpy`, `strlen`, `puts`, `putchar`)
 // so compiled `.kbc` modules link natively with zero external C shims!
 
+pub const KBC_RT_HELPER_COUNT Int = 28
+
 pub record KbcRtSyms {
     pub malloc_idx     Int
     pub realloc_idx    Int

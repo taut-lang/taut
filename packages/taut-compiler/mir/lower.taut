@@ -184,7 +184,7 @@ impl AstLowerer {
             return MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
         }
         let didx = self.module.find_distinct(tname)
-        if didx >= 0 {
+        if didx >= 0 && didx < len(self.module.distincts) {
             let dd = self.module.distincts[didx]
             return MirType {
                 kind = dd.base_ty.kind
@@ -195,7 +195,7 @@ impl AstLowerer {
             }
         }
         let ridx = self.module.find_record(tname)
-        if ridx >= 0 {
+        if ridx >= 0 && ridx < len(self.module.records) {
             let nfields = len(self.module.records[ridx].field_names)
             return MirType.record_ty(tname, if nfields < 1 { 1 } else { nfields })
         }
@@ -218,6 +218,42 @@ impl AstLowerer {
         MirType.int64()
     }
 
+    pub pure fn mir_type_key(t MirType) Text {
+        if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
+            return "List[" ++ t.elem_name ++ "]"
+        }
+        if t.name == "Option" && !t.elem_name.is_empty() {
+            return "Option[" ++ t.elem_name ++ "]"
+        }
+        t.name
+    }
+
+    pub pure fn tuple_elem_type(self, tty MirType, idx Int) MirType {
+        if idx < 0 || tty.elem_name.is_empty() {
+            return MirType.int64()
+        }
+        let s = tty.elem_name
+        var cur = 0
+        var start = 0
+        var i = 0
+        while i <= s.len() {
+            let at_end = i == s.len()
+            let is_sep = if !at_end { s.byte_at(i) == b';' } else { true }
+            if is_sep {
+                if cur == idx {
+                    if i > start {
+                        return self.resolve_type_name(s[start..i])
+                    }
+                    return MirType.int64()
+                }
+                cur = mir_inc(cur)
+                start = mir_inc(i)
+            }
+            i = mir_inc(i)
+        }
+        MirType.int64()
+    }
+
     pub pure fn resolve_type_id(self, tid syntax.TypeId) MirType {
         if !tid.is_some() {
             return MirType.unit()
@@ -231,7 +267,19 @@ impl AstLowerer {
             return self.resolve_type_name(self.self_type)
         }
         if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() {
-            return MirType.tuple_ty(len(tn.args))
+            let b = text.TextBuilder.new()
+            var ti = 0
+            while ti < len(tn.args) {
+                if ti > 0 {
+                    b.push(";")
+                }
+                let et = self.resolve_type_id(tn.args[ti])
+                b.push(AstLowerer.mir_type_key(et))
+                ti = mir_inc(ti)
+            }
+            var tty = MirType.tuple_ty(len(tn.args))
+            tty.elem_name = b.finish()
+            return tty
         }
         if (tn.name == "List" || tn.name == "Option" || tn.name == "Result") && len(tn.args) > 0 {
             let inner = self.resolve_type_id(tn.args[0])
@@ -401,6 +449,39 @@ impl AstLowerer {
             }
             ti0 = mir_inc(ti0)
         }
+        // Sub-pass 1a: pre-register all non-ghost record & enum names so cross-file / forward references resolve.
+        var ti1 = 0
+        while ti1 < len(decls) {
+            let did1 = decls[ti1]
+            if did1.is_some() {
+                let idx1 = did1.raw() - 1
+                if idx1 >= 0 && idx1 < len(self.arena.decls) {
+                    let d1 = self.arena.decls[idx1]
+                    if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
+                        if self.module.find_record(d1.name) < 0 {
+                            self.module.records.push(MirRecordDef {
+                                    name = d1.name
+                                    field_names = []
+                                    field_tys = []
+                            })
+                        }
+                    } else if d1.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        if self.module.find_enum(d1.name) < 0 {
+                            self.module.enums.push(MirEnumDef {
+                                    name = d1.name
+                                    variant_names = []
+                                    variant_tags = []
+                                    has_payload = []
+                                    payload_tys = []
+                                    is_ffi_repr = AstLowerer.attrs_contain(d1.attrs, "ffi.repr")
+                            })
+                        }
+                    }
+                }
+            }
+            ti1 = mir_inc(ti1)
+        }
+        // Sub-pass 1b: populate record fields, enum variants, and integer constants.
         var i = 0
         while i < len(decls) {
             let did = decls[i]
@@ -424,11 +505,20 @@ impl AstLowerer {
                                 }
                                 fi = mir_inc(fi)
                             }
-                            self.module.records.push(MirRecordDef {
+                            let ridx = self.module.find_record(d.name)
+                            if ridx >= 0 && ridx < len(self.module.records) {
+                                self.module.records[ridx] = MirRecordDef {
                                     name = d.name
                                     field_names = fnames
                                     field_tys = ftys
-                            })
+                                }
+                            } else {
+                                self.module.records.push(MirRecordDef {
+                                        name = d.name
+                                        field_names = fnames
+                                        field_tys = ftys
+                                })
+                            }
                         }
                         syntax.DeclKind.DkEnum => {
                             var vnames List[Text] = []
@@ -455,14 +545,20 @@ impl AstLowerer {
                                 }
                                 vi = mir_inc(vi)
                             }
-                            self.module.enums.push(MirEnumDef {
-                                    name = d.name
-                                    variant_names = vnames
-                                    variant_tags = vtags
-                                    has_payload = vpay
-                                    payload_tys = vptys
-                                    is_ffi_repr = AstLowerer.attrs_contain(d.attrs, "ffi.repr")
-                            })
+                            let eidx = self.module.find_enum(d.name)
+                            let edef = MirEnumDef {
+                                name = d.name
+                                variant_names = vnames
+                                variant_tags = vtags
+                                has_payload = vpay
+                                payload_tys = vptys
+                                is_ffi_repr = AstLowerer.attrs_contain(d.attrs, "ffi.repr")
+                            }
+                            if eidx >= 0 && eidx < len(self.module.enums) {
+                                self.module.enums[eidx] = edef
+                            } else {
+                                self.module.enums.push(edef)
+                            }
                         }
                         syntax.DeclKind.DkConst => {
                             if d.expr.is_some() {
@@ -532,6 +628,29 @@ impl AstLowerer {
                             }
                         }
                         _ => {}
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        // Third sub-pass: register synthesized `@derive(EnumName)` / `@derive(Name)` `.name(self) Text` methods
+        i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        && (self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")) {
+                        let mname = d.name ++ "__name"
+                        if self.module.find_func(mname) < 0 {
+                            let fid = MirFuncId.from(len(self.module.funcs))
+                            var f = MirFunc.new(fid, mname, MirType.text_ty(), false)
+                            let pv = f.alloc_val()
+                            f.params.push(MirParam { name = "self", ty = MirType.enum_ty(d.name, 2), val = pv })
+                            self.module.funcs.push(f)
+                        }
                     }
                 }
             }
@@ -612,12 +731,36 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
+        // Emit bodies for synthesized `@derive(EnumName)` / `@derive(Name)` `.name(self) Text` methods
+        i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        && (self.attrs_has_derive(d.attrs, "EnumName") || self.attrs_has_derive(d.attrs, "Name")) {
+                        let eidx = self.module.find_enum(d.name)
+                        if eidx >= 0 && eidx < len(self.module.enums) {
+                            let fidx = self.module.find_func(d.name ++ "__name")
+                            if fidx >= 0 && fidx < len(self.module.funcs) && len(self.module.funcs[fidx].blocks) > 0
+                                && len(self.module.funcs[fidx].blocks[0].insts) == 0 {
+                                let ed_copy = self.module.enums[eidx]
+                                self.emit_enum_name_fn(ed_copy)
+                            }
+                        }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
         Ok(true)
     }
 
     pure fn lower_fn_body(inout self, d syntax.DeclNode, full_name Text, owner_ty Text) Result[Bool, Text] {
         let fidx = self.module.find_func(full_name)
-        if fidx < 0 {
+        if fidx < 0 || fidx >= len(self.module.funcs) {
             return Err("internal error: unregistered function `" ++ full_name ++ "`")
         }
         self.cur_fn = self.module.funcs[fidx]
@@ -658,14 +801,16 @@ impl AstLowerer {
                 self.emit_term(MirTerm.ret(rv))
             }
         }
-        self.module.funcs[fidx] = self.cur_fn
+        if fidx < len(self.module.funcs) {
+            self.module.funcs[fidx] = self.cur_fn
+        }
         self.self_type = ""
         Ok(true)
     }
 
     pub pure fn record_field_index(self, rec_name Text, field_name Text) Int {
         let ridx = self.module.find_record(rec_name)
-        if ridx < 0 {
+        if ridx < 0 || ridx >= len(self.module.records) {
             return -1
         }
         let rec = self.module.records[ridx]
@@ -681,7 +826,8 @@ impl AstLowerer {
 
     pub pure fn record_field_type(self, rec_name Text, fidx Int) MirType {
         let ridx = self.module.find_record(rec_name)
-        if ridx >= 0 && fidx >= 0 && fidx < len(self.module.records[ridx].field_tys) {
+        if ridx >= 0 && ridx < len(self.module.records) && fidx >= 0
+            && fidx < len(self.module.records[ridx].field_tys) {
             self.module.records[ridx].field_tys[fidx]
         } else {
             MirType.int64()

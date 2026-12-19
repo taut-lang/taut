@@ -151,13 +151,14 @@ impl AstLowerer {
                             if sidx >= 0 && sidx < len(self.arena.pats) {
                                 let spn = self.arena.pats[sidx]
                                 if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
-                                    let fval = self.fresh_val(MirType.int64())
-                                    var fg = MirInst.make(fval, MirOpKind.OpFieldGet, MirType.int64())
+                                    let ety = self.tuple_elem_type(self.val_type(rhs), ti)
+                                    let fval = self.fresh_val(ety)
+                                    var fg = MirInst.make(fval, MirOpKind.OpFieldGet, ety)
                                     fg.a0 = rhs
                                     fg.imm_int = ti
                                     self.emit_inst(fg)
-                                    let lid = self.bind_local(spn.name, MirType.int64(), is_mut)
-                                    var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+                                    let lid = self.bind_local(spn.name, ety, is_mut)
+                                    var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ety)
                                     st.local_id = lid
                                     st.a0 = fval
                                     self.emit_inst(st)
@@ -271,7 +272,7 @@ impl AstLowerer {
         }
         // Local variable store: `x = rhs` or `x += rhs`
         let loc_i = self.find_local(lhs_node.text)
-        if loc_i < 0 {
+        if loc_i < 0 || loc_i >= len(self.cur_fn.locals) {
             return Err("assignment to undefined local `" ++ lhs_node.text ++ "`")
         }
         let lid = MirLocalId.from(loc_i)

@@ -136,7 +136,7 @@ impl MirModule {
                 match tm.kind {
                     MirTermKind.TermJump => {
                         let tb = tm.target.raw()
-                        if !ssa_target_valid(tb, nb) {
+                        if tb < 0 || tb >= len(f.blocks) || !ssa_target_valid(tb, nb) {
                             return Err("SSA error in `" ++ f.name ++ "`: jump target out of range")
                         }
                         if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {
@@ -157,7 +157,8 @@ impl MirModule {
                         }
                         let tb = tm.target.raw()
                         let eb = tm.else_target.raw()
-                        if !ssa_target_valid(tb, nb) || !ssa_target_valid(eb, nb) {
+                        if tb < 0 || tb >= len(f.blocks) || eb < 0 || eb >= len(f.blocks)
+                            || !ssa_target_valid(tb, nb) || !ssa_target_valid(eb, nb) {
                             return Err("SSA error in `" ++ f.name ++ "`: branch target out of range")
                         }
                         if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {

@@ -283,13 +283,13 @@ pub fn main() Int {
         assert b1[i] == b2[i]
         i = mir.mir_inc(i)
     }
-    // Header validation passes (2 user fns + 25 built-in KBC runtime helpers = 27)
+    // Header validation passes (2 user fns + built-in KBC runtime helpers)
     match mir.KbcEmitter.validate_header(b1) {
         Err(_) => { assert false }
         Ok(hdr) => {
             assert hdr.version == 1
             assert hdr.flags == 1
-            assert hdr.fn_count == 27
+            assert hdr.fn_count == 2 + mir.KBC_RT_HELPER_COUNT
         }
     }
     // Negative controls: truncated and corrupted magic fail closed
@@ -359,7 +359,7 @@ pub fn main() Int {
             match mir.KbcEmitter.validate_header(kbc) {
                 Ok(hdr) => {
                     assert hdr.version == 1
-                    assert hdr.fn_count == 26
+                    assert hdr.fn_count == 1 + mir.KBC_RT_HELPER_COUNT
                 }
                 Err(_) => { assert false }
             }
@@ -579,7 +579,7 @@ pub fn main() Int {
         Ok(kbc) => {
             match mir.KbcEmitter.validate_header(kbc) {
                 Ok(hdr) => {
-                    assert hdr.fn_count == 27
+                    assert hdr.fn_count == 2 + mir.KBC_RT_HELPER_COUNT
                 }
                 Err(_) => { assert false }
             }

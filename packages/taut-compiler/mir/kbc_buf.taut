@@ -153,8 +153,10 @@ impl KbcFnBuf {
         while pi < len(param_tys) {
             let vid = b.next_vid.raw()
             b.next_vid = KirValId.from(mir_inc(vid))
-            b.blk_param_tys[0].push(param_tys[pi])
-            b.blk_param_vids[0].push(vid)
+            if len(b.blk_param_tys) > 0 && len(b.blk_param_vids) > 0 {
+                b.blk_param_tys[0].push(param_tys[pi])
+                b.blk_param_vids[0].push(vid)
+            }
             pi = mir_inc(pi)
         }
         b
@@ -190,7 +192,7 @@ impl KbcFnBuf {
     pure fn add_bb_param(inout self, bid Int, ty Int) Int {
         let vid = self.next_vid.raw()
         self.next_vid = KirValId.from(mir_inc(vid))
-        if bid >= 0 && bid < len(self.blk_param_tys) {
+        if bid >= 0 && bid < len(self.blk_param_tys) && bid < len(self.blk_param_vids) {
             self.blk_param_tys[bid].push(ty)
             self.blk_param_vids[bid].push(vid)
         }
@@ -353,7 +355,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     var b_pcounts List[Int] = []
     var flat_n = 0
     bi = 0
-    while bi < nb {
+    while bi < nb && bi < len(fb.blk_param_vids) {
         let start_n = flat_n
         b_starts.push(start_n)
         let pvs = fb.blk_param_vids[bi]
@@ -388,7 +390,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     let icap = if flat_n > 0 && flat_n <= 1000000 { flat_n * 16 } else { 16 }
     var ibytes = Bytes.with_capacity(icap)
     bi = 0
-    while bi < nb {
+    while bi < nb && bi < len(fb.blk_param_tys) {
         let ptys = fb.blk_param_tys[bi]
         var pi = 0
         while pi < len(ptys) {
@@ -505,7 +507,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     }
     kbc_push_u32_le(out, nb)
     bi = 0
-    while bi < nb {
+    while bi < nb && bi < len(b_starts) && bi < len(b_counts) && bi < len(b_pcounts) {
         kbc_push_u32_le(out, b_starts[bi])
         kbc_push_u32_le(out, b_counts[bi])
         kbc_push_u32_le(out, b_pcounts[bi])

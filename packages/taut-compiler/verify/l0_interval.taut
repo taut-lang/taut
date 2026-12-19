@@ -188,11 +188,15 @@ impl Interval {
         Interval.range(iv_inter_lo(self.lo, other.lo), iv_inter_hi(self.hi, other.hi))
     }
 
-    /// Standard widening operator for guaranteed loop convergence.
+    /// Standard threshold widening operator (threshold `0`) for guaranteed loop convergence.
     pub pure fn widen(self, next Interval) Interval {
         if self.empty { return next }
         if next.empty { return self }
-        let lo = if next.lo < self.lo { VERIFY_I64_MIN } else { self.lo }
+        let lo = if next.lo < self.lo {
+            if next.lo >= 0 { 0 } else { VERIFY_I64_MIN }
+        } else {
+            self.lo
+        }
         let hi = if next.hi > self.hi { VERIFY_I64_MAX } else { self.hi }
         Interval.range(lo, hi)
     }
