@@ -166,7 +166,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     if fsz == 0 {
         // Guard against directories (read on a directory fd fails with EISDIR).
         var probe UInt8 = 0u8
-        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64.as(USize)).as(Int) }
+        let rd = unsafe { read(fd, mut_ptr_of(probe), 1usize).as(Int) }
         unsafe { discard close(fd) }
         if rd < 0 {
             return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
@@ -175,7 +175,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     }
     let p = unsafe { mmap(0.as(MutPtr[UInt8]), fsz.as(USize), 1i32, 2i32, fd, 0).as(Int) }
     unsafe { discard close(fd) }
-    if p == 0 || (p.as(ISize)) == ((-1).as(ISize)) {
+    if p == 0 || p.wrapping_as(ISize) == -1isize {
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
     VmemMapResult { base = p, byte_len = fsz }
@@ -306,27 +306,27 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     if fd < 0i32 {
         return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
     }
-    let fsz = unsafe { lseek(fd, 0.as(ISize), 2i32).as(Int) }
-    if fsz < 0 {
+    let fsz_i = unsafe { lseek(fd, 0isize, 2i32) }
+    if fsz_i < 0isize {
         unsafe { discard close(fd) }
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
-    if fsz == 0 {
+    if fsz_i == 0isize {
         // Guard against directories (read on a directory fd fails with EISDIR).
         var probe UInt8 = 0u8
-        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64.as(USize)).as(Int) }
+        let rd = unsafe { read(fd, mut_ptr_of(probe), 1usize).as(Int) }
         unsafe { discard close(fd) }
         if rd < 0 {
             return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
         }
         return VmemMapResult { base = 0, byte_len = 0 }
     }
-    let p = unsafe { mmap(0.as(MutPtr[UInt8]), fsz.as(USize), 1i32, 2i32, fd, 0).as(Int) }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), fsz_i.as(USize), 1i32, 2i32, fd, 0).as(Int) }
     unsafe { discard close(fd) }
-    if p == 0 || (p.as(ISize)) == ((-1).as(ISize)) {
+    if p == 0 || p.wrapping_as(ISize) == -1isize {
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
-    VmemMapResult { base = p, byte_len = fsz }
+    VmemMapResult { base = p, byte_len = fsz_i.as(Int) }
 }
 
 @target(os = "linux")
@@ -435,7 +435,7 @@ fn _vmem_seal_code_raw(base Int, mapped Int) Int {
 fn _vmem_unmap_raw(base Int, mapped Int) Int {
     discard mapped
     // MEM_RELEASE = 0x8000 (32768); Windows requires dwSize == 0 for MEM_RELEASE
-    let ok = unsafe { VirtualFree(base.as(MutPtr[UInt8]), 0u64.as(USize), 32768u32) }
+    let ok = unsafe { VirtualFree(base.as(MutPtr[UInt8]), 0usize, 32768u32) }
     if ok != 0i32 { 0 } else { -1 }
 }
 
@@ -474,7 +474,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
         CreateFileA(path, 2147483648u32, 1u32, 0.as(MutPtr[UInt8]), 3u32, 128u32, 0.as(MutPtr[UInt8]))
     }
     let hf = hfile.as(Int)
-    if hf == 0 || (hf.as(ISize)) == ((-1).as(ISize)) {
+    if hf == 0 || hf.wrapping_as(ISize) == -1isize {
         return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
     }
     var sz_box = WinI64Box { val = 0 }
@@ -494,7 +494,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
         unsafe { discard CloseHandle(hfile) }
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
-    let view = unsafe { MapViewOfFile(hmap, 4u32, 0u32, 0u32, 0u64.as(USize)).as(Int) }
+    let view = unsafe { MapViewOfFile(hmap, 4u32, 0u32, 0u32, 0usize).as(Int) }
     unsafe {
         discard CloseHandle(hmap)
         discard CloseHandle(hfile)
