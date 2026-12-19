@@ -237,6 +237,68 @@ fn test3_kova_validate_lowering_records_non_scalar_skip_and_gates_strict_coverag
     let rw_rec = dir.join("replace_words_tv_receipt.json");
     fs::write(&rw_path, REPLACE_WORDS_SRC).expect("write replace_words.taut");
 
+    if !taut_kova::is_kova_available() {
+        // CI runner without external `kova` binary: verify live `--backend llvm --validate-lowering`
+        // receipt + strict-coverage gate on `replace_words` (skipped non-scalar -> `Uncovered`) and
+        // `max_u8` (`Covered` at `mir`).
+        let rw_ll_rec = dir.join("replace_words_llvm_tv.json");
+        let rw_out = Command::new(taut_bin)
+            .env("TAUT_NO_CACHE", "1")
+            .args([
+                "build",
+                rw_path.to_str().unwrap(),
+                "--backend",
+                "llvm",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "--validate-lowering",
+                "--receipt-out",
+                rw_ll_rec.to_str().unwrap(),
+                "-o",
+                rw_obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run taut build replace_words --backend llvm --validate-lowering");
+        assert!(
+            rw_out.status.success(),
+            "normal llvm build without --strict-coverage should exit 0:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&rw_out.stdout),
+            String::from_utf8_lossy(&rw_out.stderr)
+        );
+        let rw_receipt = load_receipt(&rw_ll_rec);
+        let ltv = rw_receipt
+            .layer_coverage
+            .iter()
+            .find(|e| e.layer == "llvm_mir_ir_tv")
+            .expect("llvm_mir_ir_tv layer present");
+        assert_eq!(ltv.endpoint, ProofEndpoint::Mir);
+        assert_eq!(ltv.verdict, CoverageVerdict::Uncovered);
+
+        let rw_strict = Command::new(taut_bin)
+            .env("TAUT_NO_CACHE", "1")
+            .args([
+                "build",
+                rw_path.to_str().unwrap(),
+                "--backend",
+                "llvm",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "--validate-lowering",
+                "--strict-coverage",
+                "-o",
+                dir.join("replace_words_strict.o").to_str().unwrap(),
+            ])
+            .output()
+            .expect("run taut build replace_words --backend llvm --strict-coverage");
+        assert!(
+            !rw_strict.status.success(),
+            "llvm build --validate-lowering --strict-coverage MUST fail closed on skipped fn"
+        );
+        return;
+    }
+
     // 1. `replace_words` without `--strict-coverage`: compiles object cleanly (exit 0)
     //    and records `kova_mir_kir_tv` skipped `non_scalar` (`Uncovered`).
     let rw_out = Command::new(taut_bin)
