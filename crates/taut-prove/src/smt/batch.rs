@@ -142,61 +142,134 @@ impl Z3BatchSession {
             return Err("z3 batch session poisoned".into());
         }
         let mode = taut_lean_smt::active_smt_engine();
+        let mut tl_attempt: Option<taut_lean_smt::TautLeanAttempt> = None;
+        let mut skip_reason = "forced_z3";
         if self.try_taut_lean_first {
             match mode {
                 taut_lean_smt::SmtEngineMode::TautLean => {
                     let script =
                         format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
-                    return Ok(taut_lean_smt::solve_smt_script(
+                    return Ok(taut_lean_smt::solve_smt_script_with_ctx(
                         &script,
                         vars,
                         fetch_model,
                         shrink,
                         false,
+                        false,
+                        telemetry::TelemetryQueryCtx::new("session_goal", false, fetch_model, 0),
                     ));
                 }
                 taut_lean_smt::SmtEngineMode::Auto => {
-                    if taut_lean_smt::is_preamble_eligible_for_taut_lean(&self.preamble)
-                        && taut_lean_smt::is_goal_eligible_for_taut_lean(goal_smt)
-                        && taut_lean_smt::taut_lean_smt_available()
-                    {
+                    if !taut_lean_smt::is_preamble_eligible_for_taut_lean(&self.preamble) {
+                        skip_reason =
+                            taut_lean_smt::classify_preamble_ineligibility_reason(&self.preamble);
+                    } else if !taut_lean_smt::is_goal_eligible_for_taut_lean(goal_smt) {
+                        skip_reason = taut_lean_smt::classify_goal_ineligibility_reason(goal_smt);
+                    } else if !taut_lean_smt::taut_lean_smt_available() {
+                        skip_reason = "taut_lean_unavailable";
+                    } else {
                         let script = format!(
                             "{}(assert (not {}))\n(check-sat)\n",
                             self.preamble, goal_smt
                         );
-                        if let Some(out) = taut_lean_smt::try_solve_script_with_taut_lean_only(
+                        let attempt = taut_lean_smt::try_solve_script_with_taut_lean_detailed(
                             &script,
                             vars,
                             fetch_model,
                             shrink,
                             false,
-                        ) {
+                            false,
+                        );
+                        if let Some(out) = attempt.outcome.clone() {
+                            taut_lean_smt::record_attempt_telemetry(
+                                &script,
+                                telemetry::TelemetryQueryCtx::new(
+                                    "session_goal",
+                                    false,
+                                    fetch_model,
+                                    0,
+                                ),
+                                &attempt,
+                                0,
+                                0,
+                                &out,
+                                Some("taut_lean"),
+                            );
                             return Ok(out);
                         }
+                        skip_reason = attempt.prefilter_reason;
+                        tl_attempt = Some(attempt);
                     }
                 }
-                taut_lean_smt::SmtEngineMode::Z3 | taut_lean_smt::SmtEngineMode::Both => {}
+                taut_lean_smt::SmtEngineMode::Z3 => {
+                    skip_reason = "forced_z3";
+                }
+                taut_lean_smt::SmtEngineMode::Both => {
+                    skip_reason = "both_mode";
+                }
             }
         }
 
+        let (outcome, z3_ipc_us, z3_solve_us) =
+            self.check_goal_z3_timed(goal_smt, vars, fetch_model, shrink)?;
+        if telemetry::is_telemetry_enabled() && self.try_taut_lean_first {
+            let script = format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
+            if let Some(ref attempt) = tl_attempt {
+                taut_lean_smt::record_attempt_telemetry(
+                    &script,
+                    telemetry::TelemetryQueryCtx::new("session_goal", false, fetch_model, 0),
+                    attempt,
+                    z3_ipc_us,
+                    z3_solve_us,
+                    &outcome,
+                    None,
+                );
+            } else {
+                taut_lean_smt::record_direct_z3_telemetry(
+                    &script,
+                    "session_goal",
+                    false,
+                    fetch_model,
+                    skip_reason,
+                    0,
+                    z3_ipc_us,
+                    z3_solve_us,
+                    &outcome,
+                );
+            }
+        }
+        if self.try_taut_lean_first && mode == taut_lean_smt::SmtEngineMode::Both {
+            let script = format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
+            taut_lean_smt::cross_check_script_with_taut_lean_both(&script, &outcome);
+        }
+        Ok(outcome)
+    }
+
+    pub(super) fn check_goal_z3_timed(
+        &mut self,
+        goal_smt: &str,
+        vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
+    ) -> Result<(SmtOutcome, u64, u64), String> {
+        if self.poisoned {
+            return Err("z3 batch session poisoned".into());
+        }
+        let t_chk = telemetry::start_timer_if_enabled();
         if let Err(e) = self.ensure_z3() {
             self.poisoned = true;
             return Err(e);
         }
+        let z3_ipc_us = telemetry::elapsed_us(t_chk);
         taut_lean_smt::record_z3_call();
+        let t_q = telemetry::start_timer_if_enabled();
         let res = {
             let checkout = self.checkout.as_mut().expect("checkout ensured above");
             checkout.check_scoped_goal(&self.preamble, goal_smt, vars, fetch_model, shrink)
         };
+        let z3_solve_us = telemetry::elapsed_us(t_q);
         match res {
-            Ok(outcome) => {
-                if self.try_taut_lean_first && mode == taut_lean_smt::SmtEngineMode::Both {
-                    let script =
-                        format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
-                    taut_lean_smt::cross_check_script_with_taut_lean_both(&script, &outcome);
-                }
-                Ok(outcome)
-            }
+            Ok(outcome) => Ok((outcome, z3_ipc_us, z3_solve_us)),
             Err(e) => {
                 self.poisoned = true;
                 if let Some(mut c) = self.checkout.take() {
@@ -262,10 +335,55 @@ struct ConjCtx<'a> {
     goals: &'a [String],
     hashes: &'a [String],
     vars: &'a BTreeMap<String, SmtSort>,
+    speculative: bool,
     accept_sat_directly: bool,
     accept_unknown_directly: bool,
     results: &'a mut [Option<SmtOutcome>],
     needs_fallback: &'a mut Vec<usize>,
+    tl_misses: &'a mut [Option<taut_lean_smt::TautLeanAttempt>],
+    skip_reasons: &'a [&'static str],
+    pending_session_load_us: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_batch_z3_goal_telemetry(
+    preamble: &str,
+    goal_smt: &str,
+    kind: &'static str,
+    speculative: bool,
+    attempt_opt: Option<taut_lean_smt::TautLeanAttempt>,
+    skip_reason: &'static str,
+    z3_ipc_us: u64,
+    z3_solve_us: u64,
+    outcome: &SmtOutcome,
+) {
+    if !telemetry::is_telemetry_enabled() {
+        return;
+    }
+    let script = format!("{}(assert (not {}))\n(check-sat)\n", preamble, goal_smt);
+    if let Some(attempt) = attempt_opt {
+        taut_lean_smt::record_attempt_telemetry(
+            &script,
+            telemetry::TelemetryQueryCtx::new(kind, speculative, false, 0),
+            &attempt,
+            z3_ipc_us,
+            z3_solve_us,
+            outcome,
+            None,
+        );
+    } else {
+        taut_lean_smt::record_direct_z3_telemetry(
+            &script,
+            kind,
+            speculative,
+            false,
+            skip_reason,
+            0,
+            z3_ipc_us,
+            z3_solve_us,
+            outcome,
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -279,25 +397,43 @@ fn solve_conj_slice(
     }
     if slice.len() == 1 {
         let g_idx = slice[0];
-        match session.check_goal(&ctx.goals[g_idx], ctx.vars, false, false) {
-            Ok(SmtOutcome::Proved) => {
-                ctx.results[g_idx] = Some(SmtOutcome::Proved);
-                insert_vc_cache(ctx.hashes[g_idx].clone(), SmtOutcome::Proved);
-                return true;
-            }
-            Ok(SmtOutcome::Counterexample(_)) if ctx.accept_sat_directly => {
-                let ce = SmtOutcome::Counterexample(BTreeMap::new());
-                ctx.results[g_idx] = Some(ce.clone());
-                insert_vc_cache(format!("nm:{}", ctx.hashes[g_idx]), ce);
-                return true;
-            }
-            Ok(SmtOutcome::Unknown(msg)) if ctx.accept_unknown_directly => {
-                ctx.results[g_idx] = Some(SmtOutcome::Unknown(msg));
-                return true;
-            }
-            Ok(_) => {
-                ctx.needs_fallback.push(g_idx);
-                return true;
+        let load_us = std::mem::take(&mut ctx.pending_session_load_us);
+        match session.check_goal_z3_timed(&ctx.goals[g_idx], ctx.vars, false, false) {
+            Ok((out, ipc_us, z3_us)) => {
+                let attempt = ctx.tl_misses.get_mut(g_idx).and_then(Option::take);
+                let skip_r = ctx.skip_reasons.get(g_idx).copied().unwrap_or("batch_z3");
+                emit_batch_z3_goal_telemetry(
+                    &session.preamble,
+                    &ctx.goals[g_idx],
+                    "batch_goal",
+                    ctx.speculative,
+                    attempt,
+                    skip_r,
+                    ipc_us.saturating_add(load_us),
+                    z3_us,
+                    &out,
+                );
+                match out {
+                    SmtOutcome::Proved => {
+                        ctx.results[g_idx] = Some(SmtOutcome::Proved);
+                        insert_vc_cache(ctx.hashes[g_idx].clone(), SmtOutcome::Proved);
+                        return true;
+                    }
+                    SmtOutcome::Counterexample(_) if ctx.accept_sat_directly => {
+                        let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                        ctx.results[g_idx] = Some(ce.clone());
+                        insert_vc_cache(format!("nm:{}", ctx.hashes[g_idx]), ce);
+                        return true;
+                    }
+                    SmtOutcome::Unknown(msg) if ctx.accept_unknown_directly => {
+                        ctx.results[g_idx] = Some(SmtOutcome::Unknown(msg));
+                        return true;
+                    }
+                    _ => {
+                        ctx.needs_fallback.push(g_idx);
+                        return true;
+                    }
+                }
             }
             Err(_) => {
                 ctx.needs_fallback.push(g_idx);
@@ -314,16 +450,50 @@ fn solve_conj_slice(
     }
     conj.push(')');
 
-    match session.check_goal(&conj, ctx.vars, false, false) {
-        Ok(SmtOutcome::Proved) => {
+    let load_us = std::mem::take(&mut ctx.pending_session_load_us);
+    match session.check_goal_z3_timed(&conj, ctx.vars, false, false) {
+        Ok((SmtOutcome::Proved, ipc_us, z3_us)) => {
             Z3_BATCH_CONJ_PROVED.fetch_add(slice.len(), std::sync::atomic::Ordering::Relaxed);
-            for &g_idx in slice {
+            let n = slice.len() as u64;
+            let per_z3 = z3_us / n;
+            let rem_z3 = z3_us % n;
+            let total_ipc = ipc_us.saturating_add(load_us);
+            let per_ipc = total_ipc / n;
+            let rem_ipc = total_ipc % n;
+            for (pos, &g_idx) in slice.iter().enumerate() {
+                let attempt = ctx.tl_misses.get_mut(g_idx).and_then(Option::take);
+                let skip_r = ctx.skip_reasons.get(g_idx).copied().unwrap_or("batch_z3");
+                emit_batch_z3_goal_telemetry(
+                    &session.preamble,
+                    &ctx.goals[g_idx],
+                    "batch_conj",
+                    ctx.speculative,
+                    attempt,
+                    skip_r,
+                    per_ipc + if pos == 0 { rem_ipc } else { 0 },
+                    per_z3 + if pos == 0 { rem_z3 } else { 0 },
+                    &SmtOutcome::Proved,
+                );
                 ctx.results[g_idx] = Some(SmtOutcome::Proved);
                 insert_vc_cache(ctx.hashes[g_idx].clone(), SmtOutcome::Proved);
             }
             true
         }
-        Ok(SmtOutcome::Counterexample(_)) | Ok(SmtOutcome::Unknown(_)) => {
+        Ok((out @ (SmtOutcome::Counterexample(_) | SmtOutcome::Unknown(_)), ipc_us, z3_us)) => {
+            if telemetry::is_telemetry_enabled() {
+                let script = format!("{}(assert (not {}))\n(check-sat)\n", session.preamble, conj);
+                taut_lean_smt::record_direct_z3_telemetry(
+                    &script,
+                    "batch_conj_split",
+                    ctx.speculative,
+                    false,
+                    "conj_bisect",
+                    0,
+                    ipc_us.saturating_add(load_us),
+                    z3_us,
+                    &out,
+                );
+            }
             let mid = slice.len() / 2;
             if !solve_conj_slice(session, ctx, &slice[..mid]) {
                 ctx.needs_fallback.extend_from_slice(&slice[mid..]);
@@ -534,10 +704,12 @@ fn run_sliced_batch_group(
     }
     let abstracted = !sliced_base.auto_opaque_fns.is_empty();
 
+    let t_enc = telemetry::start_timer_if_enabled();
     let Ok(preamble) = sliced_base.render_smtlib_preamble_for_goals(&group_goal_strs) else {
         special_indices.extend_from_slice(group_indices);
         return;
     };
+    let preamble_enc_us = telemetry::elapsed_us(t_enc);
 
     let mut hashes: Vec<String> = vec![String::new(); goals.len()];
     let mut todo: Vec<usize> = Vec::with_capacity(group_indices.len());
@@ -608,25 +780,87 @@ fn run_sliced_batch_group(
         //    clause-splitting blowup) BEFORE opening a Z3 batch session. If all goals discharge on
         //    `taut-lean`, ZERO Z3 processes are spawned or queried!
         let mut z3_todo: Vec<usize> = Vec::new();
+        let telem_on = telemetry::is_telemetry_enabled();
+        let mut tl_misses: Vec<Option<taut_lean_smt::TautLeanAttempt>> = if telem_on {
+            (0..goals.len()).map(|_| None).collect()
+        } else {
+            Vec::new()
+        };
+        let mut skip_reasons: Vec<&'static str> = if telem_on {
+            vec!["batch_z3"; goals.len()]
+        } else {
+            Vec::new()
+        };
+        let mut pending_enc_us = preamble_enc_us;
         match engine_mode {
             taut_lean_smt::SmtEngineMode::Z3 | taut_lean_smt::SmtEngineMode::Both => {
+                if telem_on {
+                    let r = if engine_mode == taut_lean_smt::SmtEngineMode::Z3 {
+                        "forced_z3"
+                    } else {
+                        "both_mode"
+                    };
+                    for &g_idx in &todo {
+                        skip_reasons[g_idx] = r;
+                    }
+                }
                 z3_todo = todo;
             }
             taut_lean_smt::SmtEngineMode::TautLean => {
                 let preamble_ok = taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble);
                 for g_idx in todo {
+                    let script =
+                        format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
+                    let enc_us = std::mem::take(&mut pending_enc_us);
                     let solved = if preamble_ok
                         && taut_lean_smt::is_goal_eligible_for_taut_lean(&goals[g_idx])
                     {
-                        let script =
-                            format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
-                        taut_lean_smt::try_solve_script_with_taut_lean_only(
+                        let attempt = taut_lean_smt::try_solve_script_with_taut_lean_detailed(
                             &script,
                             &sliced_base.vars,
                             false,
                             false,
                             base.speculative,
-                        )
+                            false,
+                        );
+                        if let Some(ref out) = attempt.outcome {
+                            taut_lean_smt::record_attempt_telemetry(
+                                &script,
+                                telemetry::TelemetryQueryCtx::new(
+                                    "batch_goal",
+                                    base.speculative,
+                                    false,
+                                    enc_us,
+                                ),
+                                &attempt,
+                                0,
+                                0,
+                                out,
+                                Some("taut_lean"),
+                            );
+                        } else if telem_on {
+                            let unk = SmtOutcome::Unknown(
+                                attempt
+                                    .fallback_reason
+                                    .clone()
+                                    .unwrap_or_else(|| "unknown".into()),
+                            );
+                            taut_lean_smt::record_attempt_telemetry(
+                                &script,
+                                telemetry::TelemetryQueryCtx::new(
+                                    "batch_goal",
+                                    base.speculative,
+                                    false,
+                                    enc_us,
+                                ),
+                                &attempt,
+                                0,
+                                0,
+                                &unk,
+                                Some("taut_lean"),
+                            );
+                        }
+                        attempt.outcome
                     } else {
                         None
                     };
@@ -655,35 +889,89 @@ fn run_sliced_batch_group(
                 }
             }
             taut_lean_smt::SmtEngineMode::Auto => {
-                if taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble)
+                // Speculative array batches with >8 goals or >2KiB preambles benefit from Z3's
+                // single-reset `(push 1)/(pop 1)` + conjunctive batching instead of repeating full
+                // preamble NDJSON serialization & O(N^2) array axiom instantiation per goal.
+                let skip_spec_array_batch = base.speculative
+                    && preamble.contains("(Array ")
+                    && (todo.len() > 8 || preamble.len() > 2_048);
+                if skip_spec_array_batch {
+                    if telem_on {
+                        for &g_idx in &todo {
+                            skip_reasons[g_idx] = "speculative_batch";
+                        }
+                    }
+                    z3_todo = todo;
+                } else if taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble)
                     && taut_lean_smt::taut_lean_smt_available()
                 {
+                    const BATCH_AUTO_TL_TIME_BUDGET_US: u64 = 40_000;
                     let mut tl_hits = 0usize;
                     let mut tl_consecutive_misses = 0usize;
+                    let mut tl_total_misses = 0usize;
+                    let mut batch_tl_us = 0u64;
                     for (pos, &g_idx) in todo.iter().enumerate() {
-                        // Circuit breaker: if the shared preamble itself causes `taut-lean` to
-                        // miss on the first 2 goals with 0 hits, hand the rest straight to 1-reset
-                        // Z3 batching instead of paying repeated CDCL(T) round-budget fallbacks!
-                        if tl_hits == 0 && tl_consecutive_misses >= 2 {
+                        // Circuit breaker: hand remaining goals straight to 1-reset Z3 batching
+                        // if `taut-lean` misses repeatedly OR exceeds the per-batch 40ms budget!
+                        if (tl_hits == 0 && tl_consecutive_misses >= 2)
+                            || tl_consecutive_misses >= 3
+                            || tl_total_misses >= 4
+                            || batch_tl_us >= BATCH_AUTO_TL_TIME_BUDGET_US
+                        {
+                            if telem_on {
+                                let r = if batch_tl_us >= BATCH_AUTO_TL_TIME_BUDGET_US {
+                                    "budget_exceeded"
+                                } else {
+                                    "batch_circuit_breaker"
+                                };
+                                for &rem_idx in &todo[pos..] {
+                                    skip_reasons[rem_idx] = r;
+                                }
+                            }
                             z3_todo.extend_from_slice(&todo[pos..]);
                             break;
                         }
                         if !taut_lean_smt::is_goal_eligible_for_taut_lean(&goals[g_idx]) {
+                            if telem_on {
+                                skip_reasons[g_idx] =
+                                    taut_lean_smt::classify_goal_ineligibility_reason(&goals[g_idx]);
+                            }
                             z3_todo.push(g_idx);
                             continue;
                         }
                         let script =
                             format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
-                        match taut_lean_smt::try_solve_script_with_taut_lean_only(
+                        let enc_us = std::mem::take(&mut pending_enc_us);
+                        let attempt = taut_lean_smt::try_solve_script_with_taut_lean_detailed(
                             &script,
                             &sliced_base.vars,
                             false,
                             false,
                             base.speculative,
-                        ) {
+                            false,
+                        );
+                        batch_tl_us = batch_tl_us
+                            .saturating_add(attempt.solve_us)
+                            .saturating_add(attempt.cert_us)
+                            .saturating_add(attempt.ipc_wait_us);
+                        match attempt.outcome.clone() {
                             Some(SmtOutcome::Proved) => {
                                 tl_hits += 1;
                                 tl_consecutive_misses = 0;
+                                taut_lean_smt::record_attempt_telemetry(
+                                    &script,
+                                    telemetry::TelemetryQueryCtx::new(
+                                        "batch_goal",
+                                        base.speculative,
+                                        false,
+                                        enc_us,
+                                    ),
+                                    &attempt,
+                                    0,
+                                    0,
+                                    &SmtOutcome::Proved,
+                                    Some("taut_lean"),
+                                );
                                 results[g_idx] = Some(SmtOutcome::Proved);
                                 insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
                             }
@@ -691,22 +979,66 @@ fn run_sliced_batch_group(
                                 tl_hits += 1;
                                 tl_consecutive_misses = 0;
                                 let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                                taut_lean_smt::record_attempt_telemetry(
+                                    &script,
+                                    telemetry::TelemetryQueryCtx::new(
+                                        "batch_goal",
+                                        base.speculative,
+                                        false,
+                                        enc_us,
+                                    ),
+                                    &attempt,
+                                    0,
+                                    0,
+                                    &ce,
+                                    Some("taut_lean"),
+                                );
                                 results[g_idx] = Some(ce.clone());
                                 insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
                             }
                             Some(SmtOutcome::Counterexample(_)) => {
                                 tl_hits += 1;
                                 tl_consecutive_misses = 0;
+                                let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                                taut_lean_smt::record_attempt_telemetry(
+                                    &script,
+                                    telemetry::TelemetryQueryCtx::new(
+                                        "batch_goal",
+                                        base.speculative,
+                                        false,
+                                        enc_us,
+                                    ),
+                                    &attempt,
+                                    0,
+                                    0,
+                                    &ce,
+                                    Some("taut_lean"),
+                                );
                                 // Needs full unsliced premises or shrunk counterexample model.
                                 needs_fallback.push(g_idx);
                             }
                             _ => {
                                 tl_consecutive_misses += 1;
+                                tl_total_misses += 1;
+                                if telem_on {
+                                    skip_reasons[g_idx] = attempt.prefilter_reason;
+                                    tl_misses[g_idx] = Some(attempt);
+                                }
                                 z3_todo.push(g_idx);
                             }
                         }
                     }
                 } else {
+                    if telem_on {
+                        let r = if !taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble) {
+                            taut_lean_smt::classify_preamble_ineligibility_reason(&preamble)
+                        } else {
+                            "taut_lean_unavailable"
+                        };
+                        for &g_idx in &todo {
+                            skip_reasons[g_idx] = r;
+                        }
+                    }
                     z3_todo = todo;
                 }
             }
@@ -717,36 +1049,70 @@ fn run_sliced_batch_group(
         } else if z3_todo.len() >= 2 {
             let preamble_for_both = (engine_mode == taut_lean_smt::SmtEngineMode::Both)
                 .then(|| preamble.clone());
-            match Z3BatchSession::new_z3_only(preamble) {
+            let t_load = telemetry::start_timer_if_enabled();
+            match Z3BatchSession::new_z3_only(preamble.clone()) {
                 Ok(mut session) => {
+                    let mut load_us = telemetry::elapsed_us(t_load)
+                        .saturating_add(std::mem::take(&mut pending_enc_us));
                     if opts.conjunctive {
                         let mut ctx = ConjCtx {
                             goals,
                             hashes: &hashes,
                             vars: &sliced_base.vars,
+                            speculative: base.speculative,
                             accept_sat_directly,
                             accept_unknown_directly,
                             results,
                             needs_fallback: &mut needs_fallback,
+                            tl_misses: &mut tl_misses,
+                            skip_reasons: &skip_reasons,
+                            pending_session_load_us: load_us,
                         };
                         solve_conj_slice(&mut session, &mut ctx, &z3_todo);
                     } else {
                         for (pos, &g_idx) in z3_todo.iter().enumerate() {
-                            match session.check_goal(&goals[g_idx], &sliced_base.vars, false, false) {
-                                Ok(SmtOutcome::Proved) => {
-                                    results[g_idx] = Some(SmtOutcome::Proved);
-                                    insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
-                                }
-                                Ok(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
-                                    let ce = SmtOutcome::Counterexample(BTreeMap::new());
-                                    results[g_idx] = Some(ce.clone());
-                                    insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
-                                }
-                                Ok(SmtOutcome::Unknown(msg)) if accept_unknown_directly => {
-                                    results[g_idx] = Some(SmtOutcome::Unknown(msg));
-                                }
-                                Ok(_) => {
-                                    needs_fallback.push(g_idx);
+                            let l_us = std::mem::take(&mut load_us);
+                            match session.check_goal_z3_timed(
+                                &goals[g_idx],
+                                &sliced_base.vars,
+                                false,
+                                false,
+                            ) {
+                                Ok((out, ipc_us, z3_us)) => {
+                                    let attempt = tl_misses.get_mut(g_idx).and_then(Option::take);
+                                    let skip_r =
+                                        skip_reasons.get(g_idx).copied().unwrap_or("batch_z3");
+                                    emit_batch_z3_goal_telemetry(
+                                        &session.preamble,
+                                        &goals[g_idx],
+                                        "batch_goal",
+                                        base.speculative,
+                                        attempt,
+                                        skip_r,
+                                        ipc_us.saturating_add(l_us),
+                                        z3_us,
+                                        &out,
+                                    );
+                                    match out {
+                                        SmtOutcome::Proved => {
+                                            results[g_idx] = Some(SmtOutcome::Proved);
+                                            insert_vc_cache(
+                                                hashes[g_idx].clone(),
+                                                SmtOutcome::Proved,
+                                            );
+                                        }
+                                        SmtOutcome::Counterexample(_) if accept_sat_directly => {
+                                            let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                                            results[g_idx] = Some(ce.clone());
+                                            insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
+                                        }
+                                        SmtOutcome::Unknown(msg) if accept_unknown_directly => {
+                                            results[g_idx] = Some(SmtOutcome::Unknown(msg));
+                                        }
+                                        _ => {
+                                            needs_fallback.push(g_idx);
+                                        }
+                                    }
                                 }
                                 Err(_) => {
                                     needs_fallback.extend_from_slice(&z3_todo[pos..]);
@@ -773,6 +1139,36 @@ fn run_sliced_batch_group(
                 }
                 Err(_) => {
                     needs_fallback.extend(z3_todo);
+                }
+            }
+        }
+        if telem_on {
+            for (g_idx, miss_slot) in tl_misses.into_iter().enumerate() {
+                if let Some(attempt) = miss_slot
+                    && attempt.attempted
+                {
+                    let script =
+                        format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
+                    let unk = SmtOutcome::Unknown(
+                        attempt
+                            .fallback_reason
+                            .clone()
+                            .unwrap_or_else(|| "batch_prepass_miss".into()),
+                    );
+                    taut_lean_smt::record_attempt_telemetry(
+                        &script,
+                        telemetry::TelemetryQueryCtx::new(
+                            "batch_prepass_miss",
+                            base.speculative,
+                            false,
+                            0,
+                        ),
+                        &attempt,
+                        0,
+                        0,
+                        &unk,
+                        Some("taut_lean_fallback_z3"),
+                    );
                 }
             }
         }

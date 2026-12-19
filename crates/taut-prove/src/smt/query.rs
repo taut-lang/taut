@@ -2009,15 +2009,15 @@ impl SmtQuery {
     }
 
     pub(super) fn solve_rendered(&self) -> SmtOutcome {
+        let t_enc = telemetry::start_timer_if_enabled();
         let script = match self.render_smtlib() {
             Ok(s) => s,
             Err(e) => return SmtOutcome::Unknown(format!("SMT encoding unsupported: {}", e)),
         };
-
+        let enc_us = telemetry::elapsed_us(t_enc);
         let mut hasher = Sha256::new();
         hasher.update(script.as_bytes());
         let hash = format!("{:x}", hasher.finalize());
-
         let fetch_model = self.need_model && !self.speculative;
         let mode = taut_lean_smt::active_smt_engine();
         let cache_key = taut_lean_smt::vc_cache_key_for_mode(&hash, mode);
@@ -2049,14 +2049,14 @@ impl SmtQuery {
             return outcome;
         }
 
-        let shrink = fetch_model;
-        let initial_outcome = taut_lean_smt::solve_smt_script_with_opts(
+        let initial_outcome = taut_lean_smt::solve_smt_script_with_ctx(
             &script,
             &self.vars,
             fetch_model,
-            shrink,
+            fetch_model,
             self.speculative,
             self.skip_z3_on_weakened_sat,
+            telemetry::TelemetryQueryCtx::new("single", self.speculative, fetch_model, enc_us),
         );
         if taut_lean_smt::is_stage1_weakened_sat_outcome(&initial_outcome) {
             return initial_outcome;
@@ -2073,7 +2073,7 @@ impl SmtQuery {
             &script,
             &self.vars,
             fetch_model,
-            shrink,
+            fetch_model,
             self.speculative,
             &self.goal,
             initial_outcome,

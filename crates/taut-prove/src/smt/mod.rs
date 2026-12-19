@@ -1033,6 +1033,7 @@ impl SmtQuery {
 mod adt;
 mod auto_opaque;
 mod batch;
+pub mod budget;
 mod bv;
 mod call_canon;
 mod encode;
@@ -1044,16 +1045,22 @@ mod slice;
 pub mod spacer_chc;
 mod taut_lean_ground;
 mod taut_lean_smt;
+pub mod telemetry;
 mod vacuity;
 mod z3_driver;
 
 pub use adt::*;
 pub use auto_opaque::auto_summary_stats;
 pub use batch::{BatchSolveOpts, Z3BatchSession, check_smt_batch};
+pub use budget::{AutoBudgetConfig, AutoBudgetSnapshot, auto_budget_snapshot};
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
 pub use taut_lean_smt::{
     SmtEngineMode, SmtEngineStats, active_smt_engine, opt_prescreen_skipped_count, smt_engine_stats,
+};
+pub use telemetry::{
+    SmtTelemetryRecord, SmtTelemetrySummary, flush_smt_telemetry, is_telemetry_enabled,
+    smt_telemetry_summary, summarize_records,
 };
 pub use z3_driver::{
     run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats, z3_query_stats,
