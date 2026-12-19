@@ -243,6 +243,762 @@ theorem thm_farkas_matrix_sound (w : List Int) (rows : List (List Int)) (rhs x :
   omega
 
 -- =========================================================================
+-- 2b. End-to-End Production Farkas Checker Correspondence
+--     (Decoding + VarMap + Premise Binding + Checked i64/i128 + Matrix Reuse)
+-- =========================================================================
+
+/-- Closed signed integer range predicate `[lo, hi]` for checked finite arithmetic. -/
+def inIntRange (lo hi v : Int) : Bool :=
+  decide (lo ≤ v ∧ v ≤ hi)
+
+/-- Overflow-checked finite integer addition: returns `some (a + b)` iff in `[lo, hi]`, else `none`. -/
+def checkedAdd (lo hi a b : Int) : Option Int :=
+  if inIntRange lo hi (a + b) then some (a + b) else none
+
+/-- Overflow-checked finite integer multiplication: returns `some (a * b)` iff in `[lo, hi]`, else `none`. -/
+def checkedMul (lo hi a b : Int) : Option Int :=
+  if inIntRange lo hi (a * b) then some (a * b) else none
+
+def I64_MIN : Int := -9223372036854775808
+def I64_MAX : Int := 9223372036854775807
+def I128_MIN : Int := -170141183460469231731687303715884105728
+def I128_MAX : Int := 170141183460469231731687303715884105727
+
+theorem thm_checkedAdd_sound {lo hi a b v : Int}
+    (h : checkedAdd lo hi a b = some v) :
+    v = a + b ∧ lo ≤ v ∧ v ≤ hi := by
+  unfold checkedAdd inIntRange at h
+  split at h
+  · rename_i hr
+    injection h with hv
+    subst hv
+    have hrange := of_decide_eq_true hr
+    exact ⟨rfl, hrange.1, hrange.2⟩
+  · cases h
+
+theorem thm_checkedMul_sound {lo hi a b v : Int}
+    (h : checkedMul lo hi a b = some v) :
+    v = a * b ∧ lo ≤ v ∧ v ≤ hi := by
+  unfold checkedMul inIntRange at h
+  split at h
+  · rename_i hr
+    injection h with hv
+    subst hv
+    have hrange := of_decide_eq_true hr
+    exact ⟨rfl, hrange.1, hrange.2⟩
+  · cases h
+
+theorem thm_i64_checkedAdd_of_kernel_safe {a b : Int}
+    (ha : I64_MIN ≤ a ∧ a ≤ I64_MAX)
+    (hb : I64_MIN ≤ b ∧ b ≤ I64_MAX)
+    (hsafe : kernel_i64_add_safe a b = true) :
+    checkedAdd I64_MIN I64_MAX a b = some (a + b) := by
+  have hbounds := thm_i64_add_safe_sound a b ha hb hsafe
+  unfold checkedAdd inIntRange I64_MIN I64_MAX
+  simp [hbounds]
+
+/-- Sparse named linear term `coeff * varName` (mirrors `FarkasTerm` & Rust `proof_kernel`). -/
+structure ProdFarkasTerm where
+  varName : String
+  coeff   : Int
+  deriving DecidableEq
+
+/-- Sparse linear inequality `∑ (t.coeff * env t.varName) ≤ rhs` (mirrors `FarkasRow`). -/
+structure ProdFarkasRow where
+  terms : List ProdFarkasTerm
+  rhs   : Int
+  deriving DecidableEq
+
+/-- Production Farkas certificate `(rows, weights)` (mirrors `FarkasCert`). -/
+structure ProdFarkasCert where
+  rows    : List ProdFarkasRow
+  weights : List Int
+  deriving DecidableEq
+
+/-- Fail-closed verdict for the production Farkas checker. -/
+inductive ProdFarkasVerdict where
+  | certified
+  | uncertified (reason : String)
+  deriving DecidableEq
+
+/-- Exact mathematical evaluation of sparse linear terms under `env : String → Int`. -/
+def evalProdTerms (terms : List ProdFarkasTerm) (env : String → Int) : Int :=
+  match terms with
+  | [] => 0
+  | t :: ts => t.coeff * env t.varName + evalProdTerms ts env
+
+/-- Semantic satisfaction of a sparse linear inequality under `env`. -/
+def holdsProdRow (row : ProdFarkasRow) (env : String → Int) : Prop :=
+  evalProdTerms row.terms env ≤ row.rhs
+
+/-- Premise-to-row binding predicate: `r ∈ premises ∪ {negGoal}`. -/
+def rowAllowed (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
+    (r : ProdFarkasRow) : Bool :=
+  premises.contains r || (match negGoal with | some ng => decide (r = ng) | none => false)
+
+/-- Row well-formedness: every term carries a non-empty variable name. -/
+def rowWellFormed (r : ProdFarkasRow) : Bool :=
+  r.terms.all (fun t => !t.varName.isEmpty)
+
+/-- Zero-Mathlib duplicate-free list predicate for the decoded `varMap` column table. -/
+inductive NoDupList {α : Type} : List α → Prop where
+  | nil : NoDupList []
+  | cons {a : α} {as : List α} : a ∉ as → NoDupList as → NoDupList (a :: as)
+
+/-- Insert `v` into `vars` preserving duplicate-freedom (`varMap` construction). -/
+def insertVarUnique (vars : List String) (v : String) : List String :=
+  if vars.contains v then vars else v :: vars
+
+def collectRowVars (row : ProdFarkasRow) (acc : List String) : List String :=
+  row.terms.foldl (fun vs t => insertVarUnique vs t.varName) acc
+
+def collectCertVars (rows : List ProdFarkasRow) : List String :=
+  rows.foldl (fun vs r => collectRowVars r vs) []
+
+/-- Exact total coefficient of variable `v` in a sparse term list. -/
+def termsVarCoeff (terms : List ProdFarkasTerm) (v : String) : Int :=
+  match terms with
+  | [] => 0
+  | t :: ts => (if t.varName == v then t.coeff else 0) + termsVarCoeff ts v
+
+def rowVarCoeff (row : ProdFarkasRow) (v : String) : Int :=
+  termsVarCoeff row.terms v
+
+/-- Dense matrix row projection along `vars` (`varMap` column order). -/
+def encodeDenseRow (vars : List String) (row : ProdFarkasRow) : List Int :=
+  vars.map (rowVarCoeff row)
+
+/-- Lookup in the sparse association-list accumulator (0 when absent). -/
+def accumLookup (acc : List (String × Int)) (v : String) : Int :=
+  match acc with
+  | [] => 0
+  | (k, val) :: rest => if k == v then val else accumLookup rest v
+
+/-- Overflow-checked update of variable `v` by `delta` in the sparse accumulator. -/
+def checkedAccumAdd (lo hi : Int) (v : String) (delta : Int)
+    (acc : List (String × Int)) : Option (List (String × Int)) :=
+  match acc with
+  | [] =>
+    if inIntRange lo hi delta then some [(v, delta)] else none
+  | (k, val) :: rest =>
+    if k == v then
+      match checkedAdd lo hi val delta with
+      | some nextVal => some ((k, nextVal) :: rest)
+      | none => none
+    else
+      match checkedAccumAdd lo hi v delta rest with
+      | some rest' => some ((k, val) :: rest')
+      | none => none
+
+/-- Overflow-checked accumulation of all terms in one row scaled by `w`. -/
+def checkedAccumTerms (lo hi w : Int) (terms : List ProdFarkasTerm)
+    (acc : List (String × Int)) : Option (List (String × Int)) :=
+  match terms with
+  | [] => some acc
+  | t :: ts =>
+    match checkedMul lo hi w t.coeff with
+    | none => none
+    | some wc =>
+      match checkedAccumAdd lo hi t.varName wc acc with
+      | none => none
+      | some acc1 => checkedAccumTerms lo hi w ts acc1
+
+/-- Overflow-checked accumulation across all `(row, weight)` pairs (mirrors `FarkasChecker.verify`
+    and `taut-prove::proof_kernel::KernelRule::FarkasUnsat`). -/
+def checkedAccumRows (lo hi : Int) (rows : List ProdFarkasRow) (weights : List Int)
+    (acc : List (String × Int)) (rhsSum : Int) :
+    Option (List (String × Int) × Int) :=
+  match rows, weights with
+  | [], [] => some (acc, rhsSum)
+  | r :: rs, w :: ws =>
+    if !farkas_weight_nonneg w then
+      none
+    else
+      match checkedMul lo hi w r.rhs with
+      | none => none
+      | some wr =>
+        match checkedAdd lo hi rhsSum wr with
+        | none => none
+        | some rhs1 =>
+          match checkedAccumTerms lo hi w r.terms acc with
+          | none => none
+          | some acc1 => checkedAccumRows lo hi rs ws acc1 rhs1
+  | _, _ => none
+
+/-- Full executable production Farkas certificate checker parameterized by signed integer bounds `[lo, hi]`. -/
+def checkProdFarkasCert (lo hi : Int)
+    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
+    (cert : ProdFarkasCert) : ProdFarkasVerdict :=
+  if cert.rows.isEmpty then
+    .uncertified "empty_rows"
+  else if cert.rows.length != cert.weights.length then
+    .uncertified "dimension_mismatch"
+  else if !cert.rows.all (rowAllowed premises negGoal) then
+    .uncertified "unbound_foreign_row"
+  else if !cert.rows.all rowWellFormed then
+    .uncertified "empty_var_name"
+  else
+    match checkedAccumRows lo hi cert.rows cert.weights [] 0 with
+    | none => .uncertified "negative_weight_or_overflow"
+    | some (acc, rhsSum) =>
+      if !acc.all (fun p => p.2 == 0) then
+        .uncertified "nonzero_residual"
+      else if !farkas_rhs_contradiction rhsSum then
+        .uncertified "rhs_nonnegative"
+      else
+        .certified
+
+/-- Checked 64-bit production specialization (matches `packages/taut-kernel/farkas.taut`). -/
+def checkProdFarkasCertI64 := checkProdFarkasCert I64_MIN I64_MAX
+
+/-- Checked 128-bit production specialization (matches `crates/taut-prove/src/proof_kernel.rs`). -/
+def checkProdFarkasCertI128 := checkProdFarkasCert I128_MIN I128_MAX
+
+private theorem insertVarUnique_nodup {vars : List String} {v : String}
+    (hnd : NoDupList vars) : NoDupList (insertVarUnique vars v) := by
+  unfold insertVarUnique
+  split
+  · exact hnd
+  · rename_i hnc
+    refine NoDupList.cons ?_ hnd
+    intro hmem
+    exact hnc (List.contains_iff_mem.mpr hmem)
+
+private theorem insertVarUnique_mem_self (vars : List String) (v : String) :
+    v ∈ insertVarUnique vars v := by
+  unfold insertVarUnique
+  split
+  · rename_i hc
+    exact List.contains_iff_mem.mp hc
+  · exact List.Mem.head vars
+
+private theorem insertVarUnique_mem_of_mem {vars : List String} {v u : String}
+    (hu : u ∈ vars) : u ∈ insertVarUnique vars v := by
+  unfold insertVarUnique
+  split
+  · exact hu
+  · exact List.Mem.tail v hu
+
+private theorem foldl_insertVar_nodup (terms : List ProdFarkasTerm) (acc : List String)
+    (hnd : NoDupList acc) :
+    NoDupList (terms.foldl (fun vs t => insertVarUnique vs t.varName) acc) := by
+  induction terms generalizing acc with
+  | nil => exact hnd
+  | cons t ts ih =>
+    simp only [List.foldl_cons]
+    exact ih _ (insertVarUnique_nodup hnd)
+
+private theorem foldl_insertVar_mono (terms : List ProdFarkasTerm) (acc : List String) {u : String}
+    (hu : u ∈ acc) :
+    u ∈ terms.foldl (fun vs t => insertVarUnique vs t.varName) acc := by
+  induction terms generalizing acc with
+  | nil => exact hu
+  | cons t ts ih =>
+    simp only [List.foldl_cons]
+    exact ih _ (insertVarUnique_mem_of_mem hu)
+
+private theorem foldl_insertVar_mem (terms : List ProdFarkasTerm) (acc : List String)
+    {t : ProdFarkasTerm} (ht : t ∈ terms) :
+    t.varName ∈ terms.foldl (fun vs t => insertVarUnique vs t.varName) acc := by
+  induction terms generalizing acc with
+  | nil => cases ht
+  | cons t0 ts ih =>
+    simp only [List.foldl_cons]
+    cases ht with
+    | head => exact foldl_insertVar_mono ts _ (insertVarUnique_mem_self acc t.varName)
+    | tail _ hmem => exact ih _ hmem
+
+private theorem foldl_collectRows_nodup (rows : List ProdFarkasRow) (acc : List String)
+    (hnd : NoDupList acc) :
+    NoDupList (rows.foldl (fun vs r => collectRowVars r vs) acc) := by
+  induction rows generalizing acc with
+  | nil => exact hnd
+  | cons r rs ih =>
+    simp only [List.foldl_cons]
+    exact ih _ (foldl_insertVar_nodup r.terms acc hnd)
+
+private theorem foldl_collectRows_mono (rows : List ProdFarkasRow) (acc : List String) {u : String}
+    (hu : u ∈ acc) :
+    u ∈ rows.foldl (fun vs r => collectRowVars r vs) acc := by
+  induction rows generalizing acc with
+  | nil => exact hu
+  | cons r rs ih =>
+    simp only [List.foldl_cons]
+    exact ih _ (foldl_insertVar_mono r.terms acc hu)
+
+private theorem foldl_collectRows_mem (rows : List ProdFarkasRow) (acc : List String)
+    {r : ProdFarkasRow} (hr : r ∈ rows) {t : ProdFarkasTerm} (ht : t ∈ r.terms) :
+    t.varName ∈ rows.foldl (fun vs r => collectRowVars r vs) acc := by
+  induction rows generalizing acc with
+  | nil => cases hr
+  | cons r0 rs ih =>
+    simp only [List.foldl_cons]
+    cases hr with
+    | head => exact foldl_collectRows_mono rs _ (foldl_insertVar_mem r.terms acc ht)
+    | tail _ hmem => exact ih _ hmem
+
+private theorem dotInt_indicator_not_mem (vars : List String) (name : String) (coeff : Int)
+    (env : String → Int) (hnm : name ∉ vars) :
+    dotInt (vars.map (fun v => if name == v then coeff else 0)) (vars.map env) = 0 := by
+  induction vars with
+  | nil => simp [dotInt]
+  | cons v0 vs ih =>
+    simp only [List.map_cons, dotInt]
+    have hne : (name == v0) = false := by
+      rw [beq_eq_false_iff_ne]
+      intro heq
+      subst heq
+      exact hnm (List.Mem.head vs)
+    have hnm' : name ∉ vs := fun hm => hnm (List.Mem.tail v0 hm)
+    rw [hne]
+    simp only [Bool.false_eq_true, ↓reduceIte, Int.zero_mul, Int.zero_add]
+    exact ih hnm'
+
+private theorem dotInt_indicator_mem (vars : List String) (name : String) (coeff : Int)
+    (env : String → Int) (hnd : NoDupList vars) (hmem : name ∈ vars) :
+    dotInt (vars.map (fun v => if name == v then coeff else 0)) (vars.map env) = coeff * env name := by
+  induction hnd with
+  | nil => cases hmem
+  | @cons v0 vs hnot _ ih =>
+    simp only [List.map_cons, dotInt]
+    cases hmem with
+    | head =>
+      have hrest := dotInt_indicator_not_mem vs name coeff env hnot
+      simp only [beq_self_eq_true, ↓reduceIte]
+      rw [hrest]
+      omega
+    | tail _ hmem' =>
+      have hne : (name == v0) = false := by
+        rw [beq_eq_false_iff_ne]
+        intro heq
+        subst heq
+        exact hnot hmem'
+      rw [hne]
+      simp only [Bool.false_eq_true, ↓reduceIte, Int.zero_mul, Int.zero_add]
+      exact ih hmem'
+
+private theorem vecAdd_nil_right (xs : List Int) : vecAdd xs [] = xs := by
+  cases xs <;> rfl
+
+private theorem vecAdd_map_same {α : Type} (xs : List α) (f g : α → Int) :
+    vecAdd (xs.map f) (xs.map g) = xs.map (fun x => f x + g x) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [vecAdd, ih]
+
+private theorem vecScale_map_same {α : Type} (w : Int) (xs : List α) (f : α → Int) :
+    vecScale w (xs.map f) = xs.map (fun x => w * f x) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs _ => simp [vecScale]
+
+private theorem evalProdTerms_eq_dotInt_encode (vars : List String) (terms : List ProdFarkasTerm)
+    (env : String → Int) (hnd : NoDupList vars) (hcov : ∀ t ∈ terms, t.varName ∈ vars) :
+    evalProdTerms terms env = dotInt (vars.map (termsVarCoeff terms)) (vars.map env) := by
+  induction terms with
+  | nil =>
+    have hz : ∀ c ∈ vars.map (termsVarCoeff []), c = 0 := by
+      intro c hc
+      rcases List.mem_map.mp hc with ⟨v, _, rfl⟩
+      rfl
+    simp [evalProdTerms, dotInt_all_zeros _ _ hz]
+  | cons t ts ih =>
+    have hcov_t : t.varName ∈ vars := hcov t (List.Mem.head ts)
+    have hcov_ts : ∀ t' ∈ ts, t'.varName ∈ vars := fun t' ht' => hcov t' (List.Mem.tail t ht')
+    have hmap :
+        vars.map (termsVarCoeff (t :: ts)) =
+          vecAdd (vars.map (fun v => if t.varName == v then t.coeff else 0))
+                 (vars.map (termsVarCoeff ts)) := by
+      rw [vecAdd_map_same]
+      rfl
+    rw [hmap, dotInt_vecAdd, dotInt_indicator_mem vars t.varName t.coeff env hnd hcov_t, ← ih hcov_ts]
+    rfl
+
+private theorem checkedAccumAdd_lookup (lo hi : Int) (v : String) (delta : Int)
+    (acc acc' : List (String × Int))
+    (h : checkedAccumAdd lo hi v delta acc = some acc') :
+    ∀ u, accumLookup acc' u = (if v == u then delta else 0) + accumLookup acc u := by
+  induction acc generalizing acc' with
+  | nil =>
+    unfold checkedAccumAdd at h
+    split at h
+    · injection h with hacc
+      subst hacc
+      intro u
+      simp [accumLookup]
+    · cases h
+  | cons kv rest ih =>
+    rcases kv with ⟨k, val⟩
+    unfold checkedAccumAdd at h
+    split at h
+    · rename_i hkv
+      cases hadd : checkedAdd lo hi val delta with
+      | none => simp [hadd] at h
+      | some nextVal =>
+        simp [hadd] at h
+        subst h
+        have hsum := (thm_checkedAdd_sound hadd).1
+        have hkeq : k = v := beq_iff_eq.mp hkv
+        subst hkeq
+        intro u
+        simp only [accumLookup]
+        by_cases hku : (k == u) = true
+        · simp [hku, hsum]; omega
+        · have hku' : (k == u) = false := Bool.eq_false_iff.mpr hku
+          simp [hku']
+    · rename_i hknv
+      cases hrec : checkedAccumAdd lo hi v delta rest with
+      | none => simp [hrec] at h
+      | some rest' =>
+        simp [hrec] at h
+        subst h
+        have hih := ih rest' hrec
+        intro u
+        simp only [accumLookup]
+        by_cases hku : (k == u) = true
+        · have hvu : (v == u) = false := by
+            rw [beq_eq_false_iff_ne]
+            intro hveq
+            have hkeq : k = u := beq_iff_eq.mp hku
+            exact hknv (beq_iff_eq.mpr (hkeq.trans hveq.symm))
+          simp [hku, hvu]
+        · have hku' : (k == u) = false := Bool.eq_false_iff.mpr hku
+          simp [hku', hih u]
+
+private theorem checkedAccumTerms_lookup (lo hi w : Int) (terms : List ProdFarkasTerm)
+    (acc acc' : List (String × Int))
+    (h : checkedAccumTerms lo hi w terms acc = some acc') :
+    ∀ u, accumLookup acc' u = w * termsVarCoeff terms u + accumLookup acc u := by
+  induction terms generalizing acc acc' with
+  | nil =>
+    unfold checkedAccumTerms at h
+    injection h with heq
+    subst heq
+    intro u
+    simp [termsVarCoeff]
+  | cons t ts ih =>
+    unfold checkedAccumTerms at h
+    cases hmul : checkedMul lo hi w t.coeff with
+    | none => simp [hmul] at h
+    | some wc =>
+      simp only [hmul] at h
+      cases hadd : checkedAccumAdd lo hi t.varName wc acc with
+      | none => simp [hadd] at h
+      | some acc1 =>
+        simp only [hadd] at h
+        have hwc := (thm_checkedMul_sound hmul).1
+        have h1 := checkedAccumAdd_lookup lo hi t.varName wc acc acc1 hadd
+        have h2 := ih acc1 acc' h
+        intro u
+        rw [h2 u, h1 u, hwc]
+        simp only [termsVarCoeff]
+        by_cases htu : (t.varName == u) = true
+        · simp [htu, Int.mul_add]; omega
+        · have htu' : (t.varName == u) = false := Bool.eq_false_iff.mpr htu
+          simp [htu']
+
+private theorem checkedAccumRows_sound (lo hi : Int) (rows : List ProdFarkasRow)
+    (weights : List Int) (acc : List (String × Int)) (rhsSum : Int)
+    (acc' : List (String × Int)) (rhsFinal : Int)
+    (h : checkedAccumRows lo hi rows weights acc rhsSum = some (acc', rhsFinal)) :
+    rows.length = weights.length ∧
+    (∀ wi ∈ weights, 0 ≤ wi) ∧
+    rhsFinal = rhsSum + dotInt weights (rows.map ProdFarkasRow.rhs) ∧
+    (∀ u, accumLookup acc' u = dotInt weights (rows.map (fun r => rowVarCoeff r u)) + accumLookup acc u) := by
+  induction rows generalizing weights acc rhsSum acc' rhsFinal with
+  | nil =>
+    cases weights with
+    | nil =>
+      unfold checkedAccumRows at h
+      injection h with hp
+      injection hp with ha hr
+      subst ha; subst hr
+      refine ⟨rfl, ?_, by simp [dotInt], ?_⟩
+      · intro wi hwi; cases hwi
+      · intro u; simp [dotInt]
+    | cons _ _ =>
+      unfold checkedAccumRows at h
+      cases h
+  | cons r rs ih =>
+    cases weights with
+    | nil =>
+      unfold checkedAccumRows at h
+      cases h
+    | cons w ws =>
+      unfold checkedAccumRows at h
+      by_cases hw : farkas_weight_nonneg w = true
+      · simp only [hw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+        cases hmul : checkedMul lo hi w r.rhs with
+        | none => simp [hmul] at h
+        | some wr =>
+          simp only [hmul] at h
+          cases hadd : checkedAdd lo hi rhsSum wr with
+          | none => simp [hadd] at h
+          | some rhs1 =>
+            simp only [hadd] at h
+            cases hterms : checkedAccumTerms lo hi w r.terms acc with
+            | none => simp [hterms] at h
+            | some acc1 =>
+              simp only [hterms] at h
+              have hw0 : 0 ≤ w := (thm_farkas_weight_nonneg w).mp hw
+              have hwr := (thm_checkedMul_sound hmul).1
+              have hr1 := (thm_checkedAdd_sound hadd).1
+              have hacc1 := checkedAccumTerms_lookup lo hi w r.terms acc acc1 hterms
+              rcases ih ws acc1 rhs1 acc' rhsFinal h with ⟨hlen, hws, hrhs_tail, hacc_tail⟩
+              refine ⟨by simp [hlen], ?_, ?_, ?_⟩
+              · intro wi hwi
+                cases hwi with
+                | head => exact hw0
+                | tail _ hm => exact hws wi hm
+              · simp only [List.map_cons, dotInt]
+                omega
+              · intro u
+                simp only [List.map_cons, dotInt]
+                rw [hacc_tail u, hacc1 u]
+                change dotInt ws (List.map (fun r => rowVarCoeff r u) rs) +
+                    (w * rowVarCoeff r u + accumLookup acc u) =
+                  w * rowVarCoeff r u + dotInt ws (List.map (fun r => rowVarCoeff r u) rs) +
+                    accumLookup acc u
+                omega
+      · have hwf : farkas_weight_nonneg w = false := Bool.eq_false_iff.mpr hw
+        simp [hwf] at h
+
+private theorem accumLookup_zero_of_all_zero (acc : List (String × Int))
+    (hall : acc.all (fun p => p.2 == 0) = true) :
+    ∀ u, accumLookup acc u = 0 := by
+  induction acc with
+  | nil => intro u; rfl
+  | cons kv rest ih =>
+    rcases kv with ⟨k, val⟩
+    simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at hall
+    rcases hall with ⟨hval, hrest⟩
+    intro u
+    simp only [accumLookup]
+    split
+    · exact hval
+    · exact ih hrest u
+
+private theorem weightedRowSum_encodeDenseRows_eq (vars : List String)
+    (ws : List Int) (rs : List ProdFarkasRow)
+    (hlen : ws.length = rs.length) (hne : ws ≠ []) :
+    weightedRowSum ws (rs.map (encodeDenseRow vars)) =
+      vars.map (fun v => dotInt ws (rs.map (fun r => rowVarCoeff r v))) := by
+  induction ws generalizing rs with
+  | nil => exact absurd rfl hne
+  | cons w ws ih =>
+    cases rs with
+    | nil => simp at hlen
+    | cons r rs =>
+      cases ws with
+      | nil =>
+        cases rs with
+        | nil =>
+          simp only [List.map_cons, List.map_nil, weightedRowSum, encodeDenseRow,
+            vecScale_map_same, dotInt]
+          rw [vecAdd_nil_right]
+          apply List.map_congr_left
+          intro v _
+          omega
+        | cons _ _ => simp at hlen
+      | cons w2 ws2 =>
+        have hlen' : (w2 :: ws2).length = rs.length := by simpa using hlen
+        have hih := ih rs hlen' (by simp)
+        simp only [List.map_cons, weightedRowSum]
+        rw [hih, encodeDenseRow, vecScale_map_same, vecAdd_map_same]
+        apply List.map_congr_left
+        intro v _
+        simp [dotInt]
+
+private theorem allPairs_evalRows_of_holds (vars : List String) (rows : List ProdFarkasRow)
+    (env : String → Int)
+    (hnd : NoDupList vars)
+    (hcov : ∀ r ∈ rows, ∀ t ∈ r.terms, t.varName ∈ vars)
+    (hsat : ∀ r ∈ rows, holdsProdRow r env) :
+    AllPairs (· ≤ ·) (evalRows (rows.map (encodeDenseRow vars)) (vars.map env))
+      (rows.map ProdFarkasRow.rhs) := by
+  induction rows with
+  | nil => exact AllPairs.nil
+  | cons r rs ih =>
+    simp only [List.map_cons, evalRows]
+    refine AllPairs.cons ?_ ?_
+    · have hr_sat : evalProdTerms r.terms env ≤ r.rhs := hsat r (List.Mem.head rs)
+      have hr_cov : ∀ t ∈ r.terms, t.varName ∈ vars := hcov r (List.Mem.head rs)
+      have heq := evalProdTerms_eq_dotInt_encode vars r.terms env hnd hr_cov
+      show dotInt (encodeDenseRow vars r) (vars.map env) ≤ r.rhs
+      unfold encodeDenseRow rowVarCoeff
+      rw [← heq]
+      exact hr_sat
+    · exact ih
+        (fun r' hr' => hcov r' (List.Mem.tail r hr'))
+        (fun r' hr' => hsat r' (List.Mem.tail r hr'))
+
+/-- Core Production Farkas Soundness (reusing `thm_farkas_matrix_sound` directly):
+    whenever `checkProdFarkasCert` returns `.certified`, NO environment `env : String → Int`
+    can simultaneously satisfy every row in `premises ∪ {negGoal}`. -/
+theorem thm_prod_farkas_core_unsat (lo hi : Int)
+    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
+    (cert : ProdFarkasCert) (env : String → Int)
+    (hcert : checkProdFarkasCert lo hi premises negGoal cert = .certified)
+    (hprem : ∀ p ∈ premises, holdsProdRow p env)
+    (hneg : ∀ ng, negGoal = some ng → holdsProdRow ng env) :
+    False := by
+  unfold checkProdFarkasCert at hcert
+  split at hcert; · cases hcert
+  rename_i hnonempty
+  split at hcert; · cases hcert
+  rename_i hlen_ne
+  split at hcert; · cases hcert
+  rename_i hbound_not
+  split at hcert; · cases hcert
+  rename_i hwf_not
+  cases hacc : checkedAccumRows lo hi cert.rows cert.weights [] 0 with
+  | none => simp [hacc] at hcert
+  | some pair =>
+    rcases pair with ⟨acc, rhsSum⟩
+    simp only [hacc] at hcert
+    split at hcert; · cases hcert
+    rename_i hres_not
+    split at hcert; · cases hcert
+    rename_i hrhs_not
+    have hall_bound : cert.rows.all (rowAllowed premises negGoal) = true := by
+      cases h : cert.rows.all (rowAllowed premises negGoal)
+      · exact absurd (by simp [h]) hbound_not
+      · rfl
+    have hall_zero : acc.all (fun p => p.2 == 0) = true := by
+      cases h : acc.all (fun p => p.2 == 0)
+      · exact absurd (by simp [h]) hres_not
+      · rfl
+    have hrhs_neg_bool : farkas_rhs_contradiction rhsSum = true := by
+      cases h : farkas_rhs_contradiction rhsSum
+      · exact absurd (by simp [h]) hrhs_not
+      · rfl
+    rcases checkedAccumRows_sound lo hi cert.rows cert.weights [] 0 acc rhsSum hacc with
+      ⟨hlen, hw, hrhs_eq, hacc_eq⟩
+    have hrhs_lt : dotInt cert.weights (cert.rows.map ProdFarkasRow.rhs) < 0 := by
+      have hlt : rhsSum < 0 := (thm_farkas_rhs_contradiction rhsSum).mp hrhs_neg_bool
+      omega
+    have hweights_ne : cert.weights ≠ [] := by
+      intro hw_nil
+      rw [hw_nil] at hlen
+      cases hrows : cert.rows with
+      | nil => exact hnonempty (by simp [hrows])
+      | cons _ _ => simp [hrows] at hlen
+    let vars := collectCertVars cert.rows
+    have hnd : NoDupList vars := foldl_collectRows_nodup cert.rows [] NoDupList.nil
+    have hcov : ∀ r ∈ cert.rows, ∀ t ∈ r.terms, t.varName ∈ vars :=
+      fun r hr t ht => foldl_collectRows_mem cert.rows [] hr ht
+    have hcol_zero : ∀ u, dotInt cert.weights (cert.rows.map (fun r => rowVarCoeff r u)) = 0 := by
+      intro u
+      have hz := accumLookup_zero_of_all_zero acc hall_zero u
+      have heq := hacc_eq u
+      simp only [accumLookup] at heq
+      omega
+    have hcancel : ∀ c ∈ weightedRowSum cert.weights (cert.rows.map (encodeDenseRow vars)), c = 0 := by
+      rw [weightedRowSum_encodeDenseRows_eq vars cert.weights cert.rows hlen.symm hweights_ne]
+      intro c hc
+      rcases List.mem_map.mp hc with ⟨v, _, rfl⟩
+      exact hcol_zero v
+    have hcert_sat : ∀ r ∈ cert.rows, holdsProdRow r env := by
+      intro r hr
+      have hall := List.all_eq_true.mp hall_bound r hr
+      unfold rowAllowed at hall
+      rw [Bool.or_eq_true] at hall
+      cases hall with
+      | inl hpm => exact hprem r (List.contains_iff_mem.mp hpm)
+      | inr hng =>
+        cases hopt : negGoal with
+        | none => simp [hopt] at hng
+        | some ng =>
+          simp only [hopt, decide_eq_true_eq] at hng
+          subst hng
+          exact hneg r hopt
+    have hsat_pairs := allPairs_evalRows_of_holds vars cert.rows env hnd hcov hcert_sat
+    exact thm_farkas_matrix_sound
+      cert.weights
+      (cert.rows.map (encodeDenseRow vars))
+      (cert.rows.map ProdFarkasRow.rhs)
+      (vars.map env)
+      hw hcancel hrhs_lt hsat_pairs
+
+/-- Main End-to-End Production Farkas Checker Soundness Theorem (Goal Refutation Branch):
+    if `checkProdFarkasCert` accepts a certificate bound to `premises ∪ {negGoal}`, then for
+    EVERY integer environment `env : String → Int` satisfying all `premises`, `negGoal` is FALSE
+    (equivalently, the obligation's goal holds). -/
+theorem thm_prod_farkas_checker_sound (lo hi : Int)
+    (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow)
+    (cert : ProdFarkasCert) (env : String → Int)
+    (hcert : checkProdFarkasCert lo hi premises (some negGoal) cert = .certified)
+    (hprem : ∀ p ∈ premises, holdsProdRow p env) :
+    ¬ holdsProdRow negGoal env := by
+  intro hng
+  exact thm_prod_farkas_core_unsat lo hi premises (some negGoal) cert env hcert hprem
+    (fun _ heq => by injection heq with h; subst h; exact hng)
+
+/-- Contradiction Branch Specialization (`negGoal = none`):
+    if `checkProdFarkasCert` accepts a certificate bound solely to `premises`, then `premises`
+    are unsatisfiable over `String → Int`. -/
+theorem thm_prod_farkas_unsat_sound (lo hi : Int)
+    (premises : List ProdFarkasRow) (cert : ProdFarkasCert) (env : String → Int)
+    (hcert : checkProdFarkasCert lo hi premises none cert = .certified) :
+    ¬ (∀ p ∈ premises, holdsProdRow p env) := by
+  intro hprem
+  exact thm_prod_farkas_core_unsat lo hi premises none cert env hcert hprem
+    (fun _ heq => by cases heq)
+
+/-- Concrete `i64` production checker soundness (`packages/taut-kernel/farkas.taut`). -/
+theorem thm_prod_farkas_i64_sound
+    (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow)
+    (cert : ProdFarkasCert) (env : String → Int)
+    (hcert : checkProdFarkasCertI64 premises (some negGoal) cert = .certified)
+    (hprem : ∀ p ∈ premises, holdsProdRow p env) :
+    ¬ holdsProdRow negGoal env :=
+  thm_prod_farkas_checker_sound I64_MIN I64_MAX premises negGoal cert env hcert hprem
+
+/-- Concrete `i128` production checker soundness (`crates/taut-prove/src/proof_kernel.rs`). -/
+theorem thm_prod_farkas_i128_sound
+    (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow)
+    (cert : ProdFarkasCert) (env : String → Int)
+    (hcert : checkProdFarkasCertI128 premises (some negGoal) cert = .certified)
+    (hprem : ∀ p ∈ premises, holdsProdRow p env) :
+    ¬ holdsProdRow negGoal env :=
+  thm_prod_farkas_checker_sound I128_MIN I128_MAX premises negGoal cert env hcert hprem
+
+-- Negative-Control Theorems (Fail-Closed Rejection Witnesses)
+
+private def ncRowP1 : ProdFarkasRow :=
+  { terms := [{ varName := "x", coeff := 1 }, { varName := "y", coeff := -1 }], rhs := 3 }
+
+private def ncRowP2 : ProdFarkasRow :=
+  { terms := [{ varName := "y", coeff := 1 }], rhs := 2 }
+
+private def ncRowNegGoal : ProdFarkasRow :=
+  { terms := [{ varName := "x", coeff := -1 }], rhs := -6 }
+
+private def ncRowForged : ProdFarkasRow :=
+  { terms := [{ varName := "x", coeff := -1 }], rhs := -10 }
+
+theorem thm_prod_farkas_rejects_foreign_row :
+    checkProdFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
+      { rows := [ncRowP1, ncRowP2, ncRowForged], weights := [1, 1, 1] } ≠ .certified := by
+  decide
+
+theorem thm_prod_farkas_rejects_negative_weight :
+    checkProdFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
+      { rows := [ncRowP1, ncRowP2, ncRowNegGoal], weights := [-1, 1, 1] } ≠ .certified := by
+  decide
+
+theorem thm_prod_farkas_rejects_nonzero_residual :
+    checkProdFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
+      { rows := [ncRowP1, ncRowP2, ncRowNegGoal], weights := [2, 1, 1] } ≠ .certified := by
+  decide
+
+theorem thm_prod_farkas_rejects_i64_overflow :
+    let r1 : ProdFarkasRow := { terms := [{ varName := "x", coeff := I64_MAX }], rhs := -1 }
+    let r2 : ProdFarkasRow := { terms := [{ varName := "x", coeff := -I64_MAX }], rhs := -1 }
+    checkProdFarkasCertI64 [r1, r2] none { rows := [r1, r2], weights := [2, 2] } ≠ .certified := by
+  decide
+
+-- =========================================================================
 -- 3. EUF Congruence Closure Soundness (`euf.taut`)
 -- =========================================================================
 
