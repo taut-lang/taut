@@ -546,4 +546,26 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
 - Types that manually wrote `impl Eq for T { pub pure fn eq(...) ... }` now implement `impl PartialEq for T { pub pure fn eq(...) ... }` plus `impl Eq for T {}`. Types using `@derive(Eq)` or `@derive(Eq, Ord)` continue working unchanged (derives automatically synthesize `PartialEq`/`PartialOrd` supertrait impls when absent and reject float fields under `Eq`/`Ord`).
 - Sorting `Float` values uses `Float.total_cmp` / `Float32.total_cmp` rather than `Ord`.
 
+---
+
+## 2026-12-20 · `D-81`–`D-84` Provable Optimality, Auto-Formalization Stack, Cross-Language Boundaries & Unified Execution Governance
+
+### Context & Rationale
+1. **Why Formalize `D-81`–`D-84` & `docs/roadmap-tracker.md` Now**:
+   - Across December 2026 design reviews (Provable Optimality Lean counterexample & Kova register-move optimality, Rattle/Truss/Bend 2/Rocq4All four-way empirical audit, Go-vs-Rust-vs-Taut formalization study, and earlier approved language/runtime ergonomics), multiple architectural decisions were finalized in engineering reviews and partially implemented across 120+ cross-repo PRs (`#386`–`#422`, `kova#54`–`#60`, `gantry#43`–`#45`, `keel#22`/`#26`), while several follow-up items (`Wrapping[T]`, `*` keyword-only params, `dyn Trait` representation upgrades, 5-tier allocation promotion, Pure-Taut `Reads/Writes` Frame Inference, MVS-to-RC/CoW refinement proof, `taut-lean` website integration) risked slipping between rounds during `D-78`/`D-79` freeze transitions.
+   - **Decision**: Codify all finalized architectural principles normatively in `D-81`–`D-84` (`docs/DECISIONS.md`), archive the code-verified Go-vs-Rust-vs-Taut calibration study in `docs/research/2026-12-20-go-rust-taut-formalization-and-roadmap.md`, and maintain `docs/roadmap-tracker.md` as the single living closure ledger so every future round updates explicit status (`LANDED` / `IN_PROGRESS` / `QUEUED_NEXT`) rather than re-discovering uncompleted prior decisions.
+2. **Upper/Lower Bound Convergence (`D-81`) Over Naive `Delta = C(P) - L`**:
+   - A mechanized Lean 4 counterexample (6 unit tasks in two 3-task barrier layers on 2 processors) proved that naive `L = max(work/p, critical_path) = 3` leaves `Delta = 1` even at true `OPT = 4`. Therefore `D-81` replaces `Delta > 0 => defect` with `L <= OPT <= U <= C_0`, separating lower-bound tightening from implementation improvement and forbidding `min(L, U)` clamping in receipts.
+   - Four-way external verification audits (Rattle, Truss, Bend 2, Rocq4All) exposed two concrete production gaps: (a) a build could report green while Lean export emitted `0` obligations and Kova MIR->KIR TV skipped a non-scalar function (`replace_words`), and (b) weak specs passed identity/constant implementations (`Bend 2` parallel sort; `Pivot` 8/15 ABI functions under `@verify.unique_result`). `D-81` makes end-to-end proof terminus reporting and `--audit-specs` degenerate probes mandatory.
+3. **Calibrating the Go vs Rust vs Taut Study Against `taut@4ddbd3cc` (`D-82`)**:
+   - Independent review confirmed that mutable aliasing is the #1 formalization separator (`write_pair` passes in Go with aliasing bug, fails `E0499` in Rust, fails `E0501` in Taut + proves postconditions via L1-Z3), and highlighted **Frame Inference** and **MVS-to-RC/CoW refinement** as highest-leverage P0 items.
+   - Direct source inspection of `taut@4ddbd3cc` showed that Stage-0 Rust `crates/taut-verify/src/checker/modifies.rs` and `contracts_post.rs` ALREADY implement interprocedural field-level `Writes` inference (`ParamModifies::Fields`) + SMT `v.fld == old(v.fld)` frame equalities + incremental digest hashing (`db_fn_index.rs`, `pkg_digest.rs`), AND Slices 1/2/3a (`@verify.law`, `List.push` `View`, `@mem.no_heap`/`@verify.checkfree` local fn-alias tracking) already landed in `#414`, `#417`, `#420`, `#421`.
+   - **Real Remaining Gaps**: (1) Pure-Taut `packages/taut-compiler/` has `0` frame inference yet (`D-79` requires landing the unified `Reads/Writes` design directly in Pure-Taut rather than expanding frozen `crates/`), (2) `fn_modifies` is not yet exported into Lean 4 / `VerifiedHir` / Kova IPA, and (3) end-to-end MVS-to-Perceus-RC/CoW refinement remains open.
+4. **Direction Pivot After Current Active Round**:
+   - Keep all 6 active parallel tracks running to clean completion for the current round (`taut#422` Gate C1 24-module self-hosting, `kova` Track K4 `-O3` autovec/loop codegen, `gantry` Wave 7 cache/perf/compat, `pivot` Tier-2 JIT/SIMD recovery, `taut-lean` `--strict` tactic parity, `llgo2` 5-dim benchmark & Kova-vs-LLVM-LTO optimization).
+   - Immediately upon completion of the current round:
+     - **Taut next round**: Advance Gate C1 full self-hosting while landing `D-82` Slice 4 (Pure-Taut unified `Reads/Writes` Frame Inference -> `VerifiedHir` -> Lean 4 export) and Slice 5 (MVS-to-RC/CoW refinement theorem) + Slice 3b (`[effect E]` HOF propagation).
+     - **Kova next round (Track K5)**: Close remaining `llgo2`-disassembly gaps to surpass `LLVM-LTO`, bind `D-81` optimality witnesses (`emit_parallel_reg_moves` / calling-convention selection + AArch64/RV64 machine-code leaf proof), and consume `D-82` `Reads/Writes` frame facts + MVS/RC lowering refinement.
+
+
 

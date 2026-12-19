@@ -1,0 +1,57 @@
+# Taut Ecosystem — Canonical Decision Closure & Execution Tracker
+
+> **Purpose**: Single living source of truth tracking every finalized architectural decision (`D-76`–`D-84`), pre-freeze approved language/runtime upgrades, and active cross-repo competitive + formal milestones so no previously agreed decision is ever dropped between rounds.
+>
+> **Last Audited**: `2026-12-20` against clean `main` heads (`taut@4ddbd3cc`, `kova@49d42e0`, `gantry@d9cd587`, `keel@c050c5b`, `carve@4834f88`, `pivot@46ea5bc`, `taut-lean@0d36356`, `taut-kit@5aa97b8`, `p9ir@7feb145`, `wasmvm@9cb34f2`, `goplus/llgo2@a8a8c46`).
+
+---
+
+## 1. Decision & Earlier-Agreed Feature Closure Matrix
+
+Every finalized decision MUST sit in one of three explicit states: `LANDED` (with PR/commit), `IN_PROGRESS` (active branch/track), or `QUEUED_NEXT` (with concrete next-round owner and acceptance gate).
+
+| ID / Topic | Decision Ref | Status | Verified Evidence / Concrete Next Gate |
+| :--- | :--- | :--- | :--- |
+| Chained postfix ergonomics (`.await`, `.as`/`.as?`/`.as!`/`.wrapping_as`, `.match`, `T.type.*`) & legacy syntax retirement (`E0452`–`E0458`) | `D-76`, `D-77` | **LANDED** | `taut@main` (`std/prelude/prelude.taut`, `crates/taut-syntax/src/prelude.rs`); 0 retired `@verify.{pin,strict_match,induct}` across ecosystem. |
+| Canonical `std.prelude` single source of truth + `@derive` consolidation | `D-76`, `D-80` | **LANDED** | `std/prelude/prelude.taut` + `crates/taut-syntax/src/prelude.rs` + LSP jump-to-definition (`crates/taut-cli/src/lsp/nav.rs`). |
+| Bootstrap syntax freeze (`D-78`) & Stage-0 hard freeze (`D-79`) | `D-78`, `D-79` | **LANDED (ACTIVE)** | `stage0-v0.6.1-frozen`; `crates/` frozen to P0 soundness/self-host blockers only; new compiler/verifier work lands in `packages/taut-compiler/`. |
+| Formal law-carrying typeclasses (`PartialEq`/`Eq`, `PartialOrd`/`Ord`, `Numeric`/`Integer`/`UnsignedInt`/`Floating`/`Bitwise`/`Pod`), `ISize`/`USize` 32/64-bit completeness & unified `NonNegative[T]`/`Finite[T]` | `D-80` | **LANDED** | `taut#405`, `#418`, `#419`, `#420`, `#421` (`4ddbd3cc`); 32-bit Wasm32/MCU32 lowering & `shift32` Lean 4 proofs verified; 10/10 repos synced. |
+| Ecosystem strong-typing style governance (`S001`–`S048`), 6/6 P0 FFI pointer cleanups & 10/10 incremental `lint_style` PR CI gates | `D-77`, `D-83` | **LANDED** | `10/10` repos pinned to `taut-kit@5aa97b8` with strict incremental `lint_style` CI gates; 8-item Agent Style Review Checklist in [`docs/style-guide.md`](style-guide.md). |
+| Declarative multi-arch C-ABI lowering layer inside Kova | `D-83` | **LANDED** | `kova#54` (`a243b55`); frontends declare ABI signatures without re-implementing C-ABI struct/register lowering. |
+| `D-82` Slice 1: Sealed `@verify.law` trait laws & zero-whitelist generic caller reuse | `D-82` | **LANDED (v1)** | `taut#417`, `#420` (`9b8d3b79`). **Queued v2**: `Ord`/`Eq` consistency & `Bounded` order law. |
+| `D-82` Slice 2: Mathematical container `View` (`List.push` + branch-merge + Lean 4.36.0 replay) | `D-82` | **LANDED (v1)** | `taut#414`, `#420` (`9b8d3b79`). **Queued v2**: `List.set`/`pop`/`slice` & `Map` (`Option` missing-key semantics). |
+| `D-82` Slice 3a: `@mem.no_heap` / `@verify.checkfree` callback & local fn-alias fail-closed tracking | `D-82` | **LANDED** | `taut#421` (`4ddbd3cc`, 20/20 Codex negative controls PASS). |
+| `D-82` Slice 3b: Full `[effect E]` polymorphic propagation on higher-order combinators (`map`/`filter`/`fold`) | `D-82` | **QUEUED_NEXT** | Owner: **Taut Pure-Taut next round** (`packages/taut-compiler/verify/`). Gate: HOF pure/no-heap/checkfree propagation tests + negative controls. |
+| `D-82` Slice 4: Unified Pure-Taut `Reads/Writes` Field-Level Frame Inference -> `VerifiedHir` -> Lean 4 export / Cross-Pkg / Kova IPA | `D-82` | **QUEUED_NEXT (P0)** | Owner: **Taut Pure-Taut next round** (after `#422` merges). Stage-0 already has `Writes`-only `modifies.rs`; Pure-Taut builds unified `Reads/Writes` feeding all 5 consumers including `replace_words` Lean 4 export. |
+| `D-82` Slice 5: End-to-end MVS ↔ Perceus RC / CoW / In-Place Reuse Refinement Proof + Branded Resource Identity | `D-82` | **QUEUED_NEXT (P0)** | Owner: **Taut + Kova next round**. Gate: mechanized Lean 4 refinement theorem connecting MVS value independence to actual MIR/Kova RC/CoW lowering + close/reopen handle-reuse negative control. |
+| `D-81` Provable Optimality (`L <= OPT <= U <= C_0`), raw `L` retention, `L > U` fail-closed rejection, witness binding & machine-code leaf proof | `D-81` | **IN_PROGRESS** | Raw `L` retention & `L > U` rejection + Kova `3*min(a,b)` & binary-reduction Lean theorems landed; **Next (Kova Track K5)**: production adoption of calling-convention witness + AArch64/RV64 object-file leaf proof + `coro_kit -> Gantry` cross-package proof reuse. |
+| `D-81` Proof Coverage Receipts & `--audit-specs --probe-degenerate` | `D-81` | **LANDED (v1)** | `taut#399`, `#400`, `#401`. **Next**: fail-closed release gate rejecting 0-obligation/non-scalar-skip silent passes across Lean export and Kova TV. |
+| `D-84` `Wrapping[T]` wrapper type in `std/core` (alongside landed `wrapping { ... }`, `wrapping_*`, `.wrapping_as(T)`) | `D-84` | **QUEUED_NEXT** | Owner: **Taut stdlib/Pure-Taut wave**. Gate: `Wrapping[T Integer]` with `Add`/`Sub`/`Mul`/`Eq`/`Ord` + formal modular arithmetic laws + `taut api check` update. |
+| `D-84` Keyword-only `*` parameter separator & strict all-named positional call mode | `D-84` | **QUEUED_NEXT (Post-C1)** | Deferred by `D-78` syntax freeze; lands in Pure-Taut parser/checker (`packages/taut-compiler/`) immediately after Gate C1/C2 cutover. |
+| `D-84` 4-item `dyn Trait` representation upgrade (SBO inline storage, thin/fat layout, devirtualization, non-escaping zero-RC) | `D-84` | **QUEUED_NEXT** | Owner: **Pure-Taut MIR + Kova lowering wave**. Gate: 0-heap non-escaping `dyn Trait` dispatch + 5-dim bench proving C++-parity cost. |
+| `D-84` 5-tier allocation hierarchy (formal escape-driven stack/inline promotion & slab/pool allocators) | `D-84` | **PARTIAL** | Tiers 1–3 (`[T; N]`, `Span[T]`, `ScratchArena` B+C) landed (`D-51`). **Next**: formal escape-to-stack/inline promotion + slab/pool in Pure-Taut runtime/MIR. |
+| `D-84` Formalized closure capability tiers (zero-heap non-escaping, `inout` capture, single-shot HOF proofs) | `D-84` | **PARTIAL** | Single-shot HOF slots & `@mem.no_heap` alias checks landed. **Next**: zero-heap non-escaping closure proof & `inout` capture lowering in Pure-Taut + Kova. |
+| `D-84` Inline conditional expression ergonomics (`select` / concise expression-level `if`) | `D-84` | **QUEUED_NEXT** | Owner: **Taut stdlib (`std/prelude`) / Post-C1**. Zero-keyword library combinator (`Bool.then` / `select`) can land without touching `D-78` grammar. |
+| `D-84` Unified 5-Dimension Benchmark Dashboard + `taut-lean` first-class showcase on `taut/site/` | `D-81`, `D-84` | **QUEUED_NEXT** | Triggered as soon as active `taut-lean` / `kova` / `gantry` / `pivot` / `llgo2` benchmark rounds merge. |
+
+---
+
+## 2. Active 6-Track Parallel Execution Board (Current Round -> Next-Round Pivot)
+
+| # | Track / Repo | Current Active Round (Finish Cleanly First) | Next-Round Direction Pivot (Upon Current Round Merge) | Target Competitive / Formal Goal |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | **Taut** (`packages/taut-compiler/`) | **PR `#422` in CI**: Gate C1 self-hosting jumped **2 -> 24** production compiler modules (11/11 `syntax/` + 12/12 `mir/` + `ddc_spec.taut`), Stage-1 == Stage-2 bit-exact `.kbc`, 0 `crates/` diff. | **Pivot immediately after `#422` merges**: Advance Gate C1 to full `verify/` + `driver/` self-hosting **AND** land `D-82` Slice 4 (Pure-Taut unified `Reads/Writes` Frame Inference -> `VerifiedHir` -> Lean 4 export) + Slice 3b (`[effect E]`) + Slice 5 (MVS→RC/CoW refinement). | Pure-Taut DDC fixed point (`C1` -> `C2` -> `C3`) + end-to-end auto-formalization with 0 cross-layer proof gaps. |
+| **2** | **Kova** (`kova`) | **Track K4 in progress** (off `49d42e0`, after `#60` crushed OOM 13.61 GB -> 711 MB): cold-guard NEON auto-vectorization, call-loop `OP_SYM_ADDR` hoisting, 0-nop/backedge coalescing, dominator IPA pure-call hoisting. | **Pivot immediately after Track K4 merges & installs**: (a) Close remaining `llgo2`-disassembly Kova gaps so `llgo2 + Kova > llgo2 + LLVM-LTO`; (b) `D-81` production calling-convention optimality witness + AArch64/RV64 machine-code leaf proof; (c) consume `D-82` frame & MVS/RC refinement facts. | Beat `LLVM-O3` / `LLVM-LTO` across 5 dims on clean layered architecture + provably optimal codegen. |
+| **3** | **Gantry** (`gantry`) | **Wave 7 in progress** (off `d9cd587`, `tests/std` 172/179, 16/19 > Go): persistent content-hashed stdlib `.kbc`/`.o` cache, MIR inline TLAB/defer/JSON fast paths, `wasmvm_exec`/`sha256` optimization, last 7 `tests/std` & `$GOROOT/test` XFAILs. | **Wave 8**: Real open-source Go repos (`wasmvm`, Suite C), `coro_kit -> Gantry` cross-package proof reuse (`D-81`), close every remaining gap vs `llgo2` & Go 1.27.4 across all 5 dimensions while preserving 100% Go semantics (`D-83`). | Surpass `llgo2`, Go 1.27.4, Classic LLGo, TinyGo, and Marmot on compatibility + all 5 benchmark dimensions. |
+| **4** | **Pivot** (`pivot`) | **Tier-2 JIT & SIMD Recovery in progress** (off `46ea5bc`): fix `compiled_fns=0` on 256×256 matmul (`3,280 ms`), formal JIT IR/deopt guards, OSR + unboxed `Float64` + SIMD/FMA. | Follow-up unboxed tensor/loop specialization & 5-dim benchmark verification vs Mojo & CPython. | Match/surpass Mojo (`14.37 ms` scalar / `4.48 ms` SIMD on 256×256 matmul) with verified deopt soundness. |
+| **5** | **`taut-lean`** (`taut-lean`) | **Strict Tactic Parity in progress** (off `0d36356`): proof-producing `--strict` zero-`CertifiedOmega` `split`/`omega`/`decide`/`simp` preserving isolated `formal_base`/`lean_kernel` TCB. | Publish `taut-lean` as first-class project on `taut/site/` with verified 5-dim benchmarks vs Lean 4.36.0 (`D-81`, `D-84`). | Surpass official Lean 4.36.0 in speed, RSS, and `--strict` completeness. |
+| **6** | **`llgo2`** (`goplus/llgo2`) | **5-Dim Benchmark & Kova-vs-LLVM-LTO Optimization in progress** (off `a8a8c46`): fresh baseline on `kova@49d42e0`, disassembly split (`llgo2` vs `kova`), architecture-first `llgo2` opts + LLVM `-O2` DWARF InlTree (`TestRequestLogging` -> 100% vs Go). | Re-benchmark on newly installed Kova Track K4 binary; iterate clean `llgo2` + `kova` fixes until `llgo2 + Kova > llgo2 + LLVM-LTO` (`> 1.377× Go`) with 100% compatibility. | 100% compatibility vs Go 1.27.4 on both LLVM and Kova + `llgo2 + Kova > llgo2 + LLVM-LTO`. |
+
+---
+
+## 3. Queued Secondary Wave (Launches Automatically as Track Slots Open & Kova Track K4 Installs)
+
+1. **Carve vs Apple Clang 21**: Re-benchmark all 5 dimensions after Kova Track K4 installs; drive `-O3` runtime past Clang (`24.40 ms` -> `< 20.71 ms` on mixed GEMM) + formalize C++ cross-ABI copy/destructor optimality + large real C/C++ project coverage.
+2. **Keel OS**: Align stale-ticket error code (`WouldBlock` vs `InvalidSlot`) + end-to-end IPC/ring refinement from user-observable state to RV64/AArch64 machine instructions (`D-81`).
+3. **WasmVM**: Interpreter-vs-JIT semantic equivalence proof + unified 5-dim benchmark publication.
+4. **Unified `taut/site/` Update**: Sync `D-01`–`D-84` links, add `taut-lean` dedicated showcase, and publish unified 5-dimension verified scoreboards across all ecosystem repos (`scripts/sync_site.py --check`).
