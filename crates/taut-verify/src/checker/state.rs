@@ -83,6 +83,9 @@ pub(crate) struct TypeDefsState {
     /// Function names -> set of parameter indices whose `fn(...)` callback is invoked
     /// strictly once on every non-diverging path (outside loops) and never escapes.
     pub(crate) single_shot_hof_params: Arc<BTreeMap<String, BTreeSet<usize>>>,
+    /// Function names -> set of parameter indices whose `fn(...)` callback is proven non-escaping
+    /// by `taut_syntax::closure_mono::compute_non_escaping_hof_slots` (0-alloc closure specialization).
+    pub(crate) non_escaping_hof_slots: Arc<BTreeMap<String, BTreeSet<usize>>>,
     /// Function names referenced by `@verify.model_check(...)` protocols (exempt from `W0451`).
     pub(crate) model_check_fns: Arc<BTreeSet<String>>,
     /// `file_id`s belonging to `std/prelude/prelude.taut` (always visible unless `no_prelude`).
@@ -145,6 +148,7 @@ impl TypeDefsState {
             embedded_dir_consts: Arc::clone(&self.embedded_dir_consts),
             duplicate_const_names: Arc::clone(&self.duplicate_const_names),
             single_shot_hof_params: Arc::clone(&self.single_shot_hof_params),
+            non_escaping_hof_slots: Arc::clone(&self.non_escaping_hof_slots),
             model_check_fns: Arc::clone(&self.model_check_fns),
             prelude_file_ids: Arc::clone(&self.prelude_file_ids),
             no_prelude: self.no_prelude,
@@ -195,6 +199,7 @@ impl TypeDefsState {
         self.fn_modifies = Arc::new(BTreeMap::new());
         self.async_fns = Arc::new(BTreeSet::new());
         self.single_shot_hof_params = Arc::new(BTreeMap::new());
+        self.non_escaping_hof_slots = Arc::new(BTreeMap::new());
         self.lean_bridge_program = None;
     }
 }
@@ -324,6 +329,10 @@ pub(crate) struct FnCheckState {
     pub(crate) loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
     pub(crate) in_critical_section: Option<&'static str>,
     pub(crate) cur_io_caps: Option<BTreeSet<String>>,
+    /// Effect polymorphism parameter names declared on the enclosing function (e.g. `E` from `[effect E]`).
+    pub(crate) cur_effect_params: BTreeSet<String>,
+    /// True when the enclosing function carries `@verify.checkfree` (inherited by inline lambdas for L1 safety).
+    pub(crate) cur_fn_is_checkfree: bool,
     pub(crate) active_phases: Vec<String>,
     pub(crate) ssa_counter: usize,
     pub(crate) cur_float_sorts: BTreeMap<String, crate::smt::SmtSort>,
@@ -503,6 +512,8 @@ pub(crate) struct ProofAccumState {
     pub(crate) proofs: Vec<ProofRecord>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) private_fn_call_bounds:
+        BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
     pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
     /// Verified `public_interface_digest` for every package (`std/` and user) skipped via
@@ -555,6 +566,7 @@ impl ProofAccumState {
             proofs: std::mem::take(&mut self.proofs),
             diagnostics: std::mem::take(&mut self.diagnostics),
             warnings: std::mem::take(&mut self.warnings),
+            private_fn_call_bounds: std::mem::take(&mut self.private_fn_call_bounds),
         }
     }
 
@@ -585,6 +597,7 @@ impl ProofAccumState {
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
         self.warnings.extend(d.warnings);
+        merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
     }
 }
 

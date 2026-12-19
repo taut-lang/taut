@@ -33,6 +33,7 @@ mod fn_check_pure_summary;
 mod fn_check_stmt_loops;
 mod fn_check_stmts;
 mod fn_check_stmts_destructure;
+mod checkfree_chain;
 mod fn_type_contracts;
 mod helpers;
 mod helpers_idents;
@@ -698,6 +699,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         ctx.acc.proofs.push(p);
     }
 
+    // Call-chain `@verify.checkfree` soundness verification (`E0622`): propagate remaining
+    // managed runtime checks across synchronous direct calls, combinators, callbacks & recursion.
+    checkfree_chain::verify_checkfree_call_chains(&mut ctx, program);
+
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -1130,6 +1135,11 @@ pub(crate) struct ItemCheckDelta {
     pub diagnostics: Vec<Diagnostic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Diagnostic>,
+    /// Closed-world call-site integer argument interval join for private non-generic functions:
+    /// `callee_fn_name -> (unique_call_site_spans, per_param_joined_interval)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub private_fn_call_bounds:
+        BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
 }
 
 impl ItemCheckDelta {
@@ -1162,6 +1172,37 @@ impl ItemCheckDelta {
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
         self.warnings.extend(d.warnings);
+        merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
+    }
+}
+
+pub(crate) fn merge_private_fn_call_bounds(
+    dst: &mut BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
+    src: BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
+) {
+    for (fname, (spans, bounds)) in src {
+        match dst.get_mut(&fname) {
+            None => {
+                dst.insert(fname, (spans, bounds));
+            }
+            Some((dspans, dbounds)) => {
+                dspans.extend(spans);
+                if dbounds.len() != bounds.len() {
+                    for slot in dbounds.iter_mut() {
+                        *slot = None;
+                    }
+                } else {
+                    for (d, s) in dbounds.iter_mut().zip(bounds.into_iter()) {
+                        *d = match (*d, s) {
+                            (Some((dlo, dhi)), Some((slo, shi))) => {
+                                Some((dlo.min(slo), dhi.max(shi)))
+                            }
+                            _ => None,
+                        };
+                    }
+                }
+            }
+        }
     }
 }
 

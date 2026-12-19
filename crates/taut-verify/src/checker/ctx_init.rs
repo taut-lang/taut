@@ -1452,6 +1452,9 @@ impl CheckerCtx {
                 embedded_dir_consts: Arc::new(program.embedded_dir_consts.clone()),
                 duplicate_const_names: Arc::new(duplicate_const_names),
                 single_shot_hof_params: Arc::new(single_shot_hof_params),
+                non_escaping_hof_slots: Arc::new(
+                    taut_syntax::closure_mono::compute_non_escaping_hof_slots(program),
+                ),
                 model_check_fns: Arc::new(model_check_fns),
                 prelude_file_ids: Arc::new(prelude_file_ids),
                 no_prelude,

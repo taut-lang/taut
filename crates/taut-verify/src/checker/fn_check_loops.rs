@@ -671,30 +671,125 @@ impl CheckerCtx {
         }
     }
 
-    /// Enforces fine-grained `io[Cap]` capability boundaries (`E0860`, docs/05 §2.1 & ADR-0001 D04).
-    pub(super) fn check_call_io_caps(
+    /// Checks a `TypeExpr::Fn` effect row against active `allowed_caps` and `cur_effect_params`.
+    pub(super) fn check_fn_type_effects_against_caps(
         &mut self,
-        fname: &str,
-        args: &[CallArg],
+        effects: &[String],
+        cb_label: &str,
+        via_combinator: Option<&str>,
         allowed_caps: &BTreeSet<String>,
         fn_name: &str,
         span: Span,
     ) {
-        if let Some(target_fn) = self.defs.all_fns.get(fname).cloned() {
-            if target_fn.is_pure {
-                return;
+        let via_str = via_combinator
+            .map(|c| format!(" (passed via `{}`)", c))
+            .unwrap_or_default();
+        for eff in effects {
+            if eff == "pure" || eff == "io[]" || self.fn_state.cur_effect_params.contains(eff) {
+                continue;
             }
-            let eff_params = target_fn.effect_params();
-            let decl_effs = target_fn.declared_effects();
-            if let Some(req_caps) = target_fn.declared_io_caps() {
-                for cap in &req_caps {
+            if let Some(inner) = eff.strip_prefix("io[").and_then(|s| s.strip_suffix(']')) {
+                for cap in inner.split(',').map(str::trim).filter(|c| !c.is_empty()) {
                     if !allowed_caps.contains(cap) {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0860".into(),
                             message: format!(
-                                "capability violation in `{}`: calling `{}` requires `io[{}]`, but `{}` only declares `{}`",
+                                "capability violation in `{}`: callback `{}`{} requires `io[{}]`, but `{}` only declares `{}`",
+                                fn_name,
+                                cb_label,
+                                via_str,
+                                cap,
+                                fn_name,
+                                format_io_caps(allowed_caps)
+                            ),
+                            span,
+                            notes: vec![format!(
+                                "add `{}` to `{}`'s `/ io[...]` capability clause or pass a callback within `{}`",
+                                cap,
+                                fn_name,
+                                format_io_caps(allowed_caps)
+                            )],
+                            counterexample: BTreeMap::new(),
+                            counterexample_kind: None,
+                        });
+                    }
+                }
+            } else {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0860".into(),
+                    message: format!(
+                        "capability violation in `{}`: callback `{}`{} requires effect `{}`, which is not permitted by `{}` declaring `{}`",
+                        fn_name,
+                        cb_label,
+                        via_str,
+                        eff,
+                        fn_name,
+                        format_io_caps(allowed_caps)
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "constrain `{}` to a subset of `{}`",
+                        cb_label,
+                        format_io_caps(allowed_caps)
+                    )],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+            }
+        }
+    }
+
+    /// Enforces fine-grained `io[Cap]` capability boundaries (`E0860`, docs/05 §2.1 & ADR-0001 D04).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_call_io_caps(
+        &mut self,
+        fname: &str,
+        callee_expr: Option<&Expr>,
+        args: &[CallArg],
+        enclosing_locals: &BTreeSet<String>,
+        allowed_caps: &BTreeSet<String>,
+        fn_name: &str,
+        via_combinator: Option<&str>,
+        span: Span,
+    ) {
+        if enclosing_locals.contains(fname) {
+            if let Some(ce) = callee_expr
+                && let Some(ty) = self
+                    .fn_state
+                    .cur_expr_types
+                    .get(&ce.id)
+                    .or_else(|| self.acc.hir.expr_type(ce.id))
+                    .cloned()
+                && let TypeExpr::Fn { effects, .. } = self.resolve_base_type(&ty)
+            {
+                self.check_fn_type_effects_against_caps(
+                    &effects,
+                    fname,
+                    via_combinator,
+                    allowed_caps,
+                    fn_name,
+                    span,
+                );
+            }
+            return;
+        }
+        let via_str = via_combinator
+            .map(|c| format!(" (callback passed to `{}`)", c))
+            .unwrap_or_default();
+        if let Some(target_fn) = self.defs.all_fns.get(fname).cloned() {
+            let eff_params = target_fn.effect_params();
+            let decl_effs = target_fn.declared_effects();
+            let req_caps_opt = target_fn.declared_io_caps();
+            if let Some(ref req_caps) = req_caps_opt {
+                for cap in req_caps {
+                    if !allowed_caps.contains(cap) {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0860".into(),
+                            message: format!(
+                                "capability violation in `{}`: calling `{}`{} requires `io[{}]`, but `{}` only declares `{}`",
                                 fn_name,
                                 fname,
+                                via_str,
                                 cap,
                                 fn_name,
                                 format_io_caps(allowed_caps)
@@ -704,45 +799,94 @@ impl CheckerCtx {
                                 "add `{}` to `{}`'s `/ io[...]` capability clause or refactor `{}`",
                                 cap, fn_name, fname
                             )],
-                            counterexample: BTreeMap::new(), counterexample_kind: None,
+                            counterexample: BTreeMap::new(),
+                            counterexample_kind: None,
                         });
                     }
                 }
-                return;
             }
-            let is_effect_poly = !eff_params.is_empty()
-                && decl_effs
-                    .iter()
-                    .all(|e| e == "pure" || eff_params.contains(e));
-            if is_effect_poly {
+            let has_poly_eff = !eff_params.is_empty()
+                && decl_effs.iter().any(|e| eff_params.contains(e));
+            let has_unrestricted_eff = decl_effs
+                .iter()
+                .any(|e| matches!(e.as_str(), "io" | "net" | "db" | "async"));
+            let all_decl_accounted = !decl_effs.is_empty()
+                && decl_effs.iter().all(|e| {
+                    e == "pure"
+                        || e == "io[]"
+                        || (e.starts_with("io[") && e.ends_with(']'))
+                        || eff_params.contains(e)
+                });
+            let target_is_pure = target_fn.is_pure || self.defs.inferred_pure_fns.contains(fname);
+            if !target_is_pure
+                && (has_unrestricted_eff || (req_caps_opt.is_none() && !all_decl_accounted))
+            {
+                // Fail-Closed: unrestricted impure function cannot be called from an explicit `/ io[...]` or `/ E` function.
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0860".into(),
+                    message: format!(
+                        "capability violation in `{}`: calling unrestricted impure function `{}`{} from `{}` declaring `{}`",
+                        fn_name,
+                        fname,
+                        via_str,
+                        fn_name,
+                        format_io_caps(allowed_caps)
+                    ),
+                    span,
+                    notes: vec![format!(
+                        "annotate `{}` with `pure fn` or an explicit `/ io[...]` capability subset of `{}`",
+                        fname,
+                        format_io_caps(allowed_caps)
+                    )],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+            }
+            if has_poly_eff || target_is_pure {
                 // Propagate callback function arguments' capability requirements through effect polymorphism.
-                for a in args {
+                let resolved_slots = resolve_call_args_best_effort(&target_fn.params, args);
+                for (p, opt_ra) in target_fn.params.iter().zip(resolved_slots.iter()) {
+                    let Some(ra) = opt_ra else { continue; };
+                    if !matches!(self.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
+                        continue;
+                    }
+                    let a = &ra.arg;
                     if let ExprKind::Ident(cb_name) = &a.value.kind {
-                        if self.defs.all_fns.contains_key(cb_name) || builtin_required_io_cap(cb_name).is_some() {
-                            self.check_call_io_caps(cb_name, &[], allowed_caps, fn_name, a.value.span);
+                        if enclosing_locals.contains(cb_name) {
+                            if let Some(ty) = self
+                                .fn_state
+                                .cur_expr_types
+                                .get(&a.value.id)
+                                .or_else(|| self.acc.hir.expr_type(a.value.id))
+                                .cloned()
+                                && let TypeExpr::Fn { effects, .. } = self.resolve_base_type(&ty)
+                            {
+                                self.check_fn_type_effects_against_caps(
+                                    &effects,
+                                    cb_name,
+                                    Some(fname),
+                                    allowed_caps,
+                                    fn_name,
+                                    a.value.span,
+                                );
+                            }
+                        } else if self.defs.all_fns.contains_key(cb_name)
+                            || builtin_required_io_cap(cb_name).is_some()
+                        {
+                            self.check_call_io_caps(
+                                cb_name,
+                                None,
+                                &[],
+                                enclosing_locals,
+                                allowed_caps,
+                                fn_name,
+                                Some(fname),
+                                a.value.span,
+                            );
                         }
                     }
                 }
-                return;
             }
-            // Fail-Closed: unrestricted impure function cannot be called from an explicit `/ io[...]` function.
-            self.acc.diagnostics.push(Diagnostic {
-                code: "E0860".into(),
-                message: format!(
-                    "capability violation in `{}`: calling unrestricted impure function `{}` from `{}` declaring `{}`",
-                    fn_name,
-                    fname,
-                    fn_name,
-                    format_io_caps(allowed_caps)
-                ),
-                span,
-                notes: vec![format!(
-                    "annotate `{}` with `pure fn` or an explicit `/ io[...]` capability subset of `{}`",
-                    fname,
-                    format_io_caps(allowed_caps)
-                )],
-                counterexample: BTreeMap::new(), counterexample_kind: None,
-            });
             return;
         }
         if let Some(req_cap) = builtin_required_io_cap(fname) {
@@ -750,9 +894,10 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0860".into(),
                     message: format!(
-                        "capability violation in `{}`: builtin `{}` requires `io[{}]`, but `{}` only declares `{}`",
+                        "capability violation in `{}`: builtin `{}`{} requires `io[{}]`, but `{}` only declares `{}`",
                         fn_name,
                         fname,
+                        via_str,
                         req_cap,
                         fn_name,
                         format_io_caps(allowed_caps)
@@ -762,7 +907,8 @@ impl CheckerCtx {
                         "add `{}` to `{}`'s `/ io[...]` capability list",
                         req_cap, fn_name
                     )],
-                    counterexample: BTreeMap::new(), counterexample_kind: None,
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
                 });
             }
         }

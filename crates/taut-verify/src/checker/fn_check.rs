@@ -913,6 +913,8 @@ impl CheckerCtx {
         self.fn_state.cur_branch_audit_active = self.smt.audit_branch_reachability
             && !self.fn_state.cur_allow_unreachable_branch
             && !effective_ghost;
+        let prev_fn_is_checkfree = self.fn_state.cur_fn_is_checkfree;
+        self.fn_state.cur_fn_is_checkfree = is_checkfree;
         let mut saw_return = false;
         let tail_expr = self.check_block(
             &alpha_body,
@@ -925,6 +927,7 @@ impl CheckerCtx {
             &mut active_mutate,
             &mut saw_return,
         );
+        self.fn_state.cur_fn_is_checkfree = prev_fn_is_checkfree;
         self.fn_state.cur_branch_audit_active = prev_branch_audit_active;
         let early_return_ensures_diags = std::mem::replace(
             &mut self.fn_state.cur_fn_early_return_ensures_diags,
@@ -939,9 +942,39 @@ impl CheckerCtx {
         // / `Option.Some(...)` inside `@mem.no_heap` without duplicating a type-inference walker.
         if !effective_ghost && !self.smt.branch_audit_only {
             let prev_io_caps = self.fn_state.cur_io_caps.clone();
-            self.fn_state.cur_io_caps = f.declared_io_caps();
-            self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
+            let prev_eff_params = std::mem::take(&mut self.fn_state.cur_effect_params);
+            let eff_params = f.effect_params();
+            let decl_effs = f.declared_effects();
+            let has_unrestricted_eff = decl_effs
+                .iter()
+                .any(|e| matches!(e.as_str(), "io" | "net" | "db" | "async"));
+            let is_restricted_eff_poly =
+                !eff_params.is_empty() && !decl_effs.is_empty() && !has_unrestricted_eff;
+            self.fn_state.cur_effect_params = eff_params.into_iter().collect();
+            self.fn_state.cur_io_caps = if let Some(caps) = f.declared_io_caps() {
+                Some(caps)
+            } else if is_restricted_eff_poly {
+                Some(BTreeSet::new())
+            } else {
+                None
+            };
+            let initial_locals: BTreeSet<String> = f
+                .params
+                .iter()
+                .filter(|p| p.name != "_")
+                .map(|p| p.name.clone())
+                .collect();
+            self.check_block_effects(
+                &f.body,
+                f.is_async,
+                f.is_pure,
+                no_heap,
+                &f.name,
+                false,
+                initial_locals,
+            );
             self.fn_state.cur_io_caps = prev_io_caps;
+            self.fn_state.cur_effect_params = prev_eff_params;
         }
         if !block_always_diverges(&alpha_body) {
             self.seal_unsealed_records(

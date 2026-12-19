@@ -38,6 +38,114 @@ pub(crate) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>)
     taut_syntax::subst_type_expr(ty, subst)
 }
 
+/// Substitutes effect-polymorphism variables (e.g. `E` from `[effect E]`) inside `TypeExpr::Fn`
+/// effect rows (`fn(T) U / E` -> `fn(T) U / io[Stdio]`).
+pub(crate) fn subst_type_expr_effects(
+    ty: &TypeExpr,
+    eff_subst: &BTreeMap<String, Vec<String>>,
+) -> TypeExpr {
+    if eff_subst.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        TypeExpr::Named { name, version, args, span } => TypeExpr::Named {
+            name: name.clone(),
+            version: version.clone(),
+            args: args.iter().map(|a| subst_type_expr_effects(a, eff_subst)).collect(),
+            span: *span,
+        },
+        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
+            interface: interface.clone(),
+            args: args.iter().map(|a| subst_type_expr_effects(a, eff_subst)).collect(),
+            span: *span,
+        },
+        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
+            elems.iter().map(|e| subst_type_expr_effects(e, eff_subst)).collect(),
+            *span,
+        ),
+        TypeExpr::Fn { params, ret, effects, contract, span } => {
+            let mut new_effects = Vec::new();
+            for e in effects {
+                if let Some(repl) = eff_subst.get(e) {
+                    for re in repl {
+                        if !new_effects.contains(re) {
+                            new_effects.push(re.clone());
+                        }
+                    }
+                } else if !new_effects.contains(e) {
+                    new_effects.push(e.clone());
+                }
+            }
+            TypeExpr::Fn {
+                params: params.iter().map(|p| subst_type_expr_effects(p, eff_subst)).collect(),
+                ret: ret.as_ref().map(|r| Box::new(subst_type_expr_effects(r, eff_subst))),
+                effects: new_effects,
+                contract: contract.clone(),
+                span: *span,
+            }
+        }
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_type_expr_effects(elem, eff_subst)),
+            len: *len,
+            span: *span,
+        },
+    }
+}
+
+/// Unifies effect variables (`eff_params`) appearing in `pat_ty` against concrete/scoped
+/// effect rows in `act_ty`, joining multiple occurrences of the same effect variable via union.
+pub(crate) fn unify_effect_pattern(
+    pat_ty: &TypeExpr,
+    act_ty: &TypeExpr,
+    eff_params: &[String],
+    eff_subst: &mut BTreeMap<String, Vec<String>>,
+) {
+    if eff_params.is_empty() {
+        return;
+    }
+    match (pat_ty, act_ty) {
+        (
+            TypeExpr::Named { name: pn, args: pa, .. },
+            TypeExpr::Named { name: an, args: aa, .. },
+        ) if pn == an && pa.len() == aa.len() => {
+            for (x, y) in pa.iter().zip(aa.iter()) {
+                unify_effect_pattern(x, y, eff_params, eff_subst);
+            }
+        }
+        (TypeExpr::Tuple(pe, _), TypeExpr::Tuple(ae, _)) if pe.len() == ae.len() => {
+            for (x, y) in pe.iter().zip(ae.iter()) {
+                unify_effect_pattern(x, y, eff_params, eff_subst);
+            }
+        }
+        (TypeExpr::Array { elem: pe, .. }, TypeExpr::Array { elem: ae, .. }) => {
+            unify_effect_pattern(pe, ae, eff_params, eff_subst);
+        }
+        (
+            TypeExpr::Fn { params: pp, ret: pr, effects: pe, .. },
+            TypeExpr::Fn { params: ap, ret: ar, effects: ae, .. },
+        ) if pp.len() == ap.len() => {
+            for (x, y) in pp.iter().zip(ap.iter()) {
+                unify_effect_pattern(x, y, eff_params, eff_subst);
+            }
+            if let (Some(pr_ty), Some(ar_ty)) = (pr, ar) {
+                unify_effect_pattern(pr_ty, ar_ty, eff_params, eff_subst);
+            }
+            let fixed_pe: Vec<&String> = pe.iter().filter(|e| !eff_params.contains(*e)).collect();
+            for e in pe {
+                if eff_params.contains(e) {
+                    let entry = eff_subst.entry(e.clone()).or_default();
+                    for aeff in ae {
+                        if !fixed_pe.contains(&aeff) && !entry.contains(aeff) {
+                            entry.push(aeff.clone());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 struct SelfSubstituter<'a>(&'a BTreeMap<String, TypeExpr>);
 
 impl AstMutVisitor for SelfSubstituter<'_> {
