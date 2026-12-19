@@ -56,7 +56,12 @@ pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.
     best
 }
 
-pub pure fn matvec_f64(a List[Float], x List[Float], rows types.NonNegative[Int], cols types.NonNegative[Int]) List[Float] {
+pub pure fn matvec_f64(
+    a List[Float],
+    x List[Float],
+    rows types.NonNegative[Int],
+    cols types.NonNegative[Int]
+) List[Float] {
     let alen = len(a)
     var out List[Float] = list_filled(rows, 0.0)
     var r = 0

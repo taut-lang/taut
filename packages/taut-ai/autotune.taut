@@ -51,7 +51,12 @@ pub pure fn backend_smem_budget(b DeviceBackend) types.Positive[Int]
 }
 
 /// Verified candidate builder guaranteeing `shared_bytes` matches exact tile geometry.
-pub pure fn make_tile_config(tm types.Positive[Int], tn types.Positive[Int], tk types.Positive[Int], vec_w types.Positive[Int]) TileConfig
+pub pure fn make_tile_config(
+    tm types.Positive[Int],
+    tn types.Positive[Int],
+    tk types.Positive[Int],
+    vec_w types.Positive[Int]
+) TileConfig
     ensures result.shared_bytes == (tm * tk + tk * tn) * 4
 {
     let sb = tile_shared_bytes(tm, tn, tk, 4)
@@ -64,7 +69,12 @@ pub pure fn make_tile_config(tm types.Positive[Int], tn types.Positive[Int], tk 
     }
 }
 
-pub pure fn select_bounded_sb(cand types.Positive[Int], cur types.Positive[Int], budget types.Positive[Int], take Bool) types.Positive[Int]
+pub pure fn select_bounded_sb(
+    cand types.Positive[Int],
+    cur types.Positive[Int],
+    budget types.Positive[Int],
+    take Bool
+) types.Positive[Int]
     requires cur <= budget && (take => cand <= budget)
     ensures result <= budget
 {

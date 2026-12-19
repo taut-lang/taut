@@ -113,7 +113,11 @@ pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Po
 
 /// Deterministic 2D spatial hash grid cell index (allocation-free broad-phase collision key).
 @mem.no_heap
-pub pure fn spatial_cell_index(cx types.NonNegative[Int], cy types.NonNegative[Int], grid_w types.Positive[Int]) types.NonNegative[Int]
+pub pure fn spatial_cell_index(
+    cx types.NonNegative[Int],
+    cy types.NonNegative[Int],
+    grid_w types.Positive[Int]
+) types.NonNegative[Int]
     requires cx < grid_w
 {
     cy * grid_w + cx
