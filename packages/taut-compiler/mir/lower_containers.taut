@@ -285,17 +285,58 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    /// Lowers `xs[idx]` for `List[T]`, `Bytes`, and `Text`.
+    /// Lowers `xs[idx]` (and `s[lo..hi]` / `s[lo..=hi]` range slices) for `List[T]`, `Bytes`, and `Text`.
     pub pure fn lower_index_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
         let base = match self.lower_expr(e.lhs) {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
+        let bty = self.val_type(base)
+        // Check range slice `s[lo..hi]` / `s[lo..=hi]` parsed as `ExIndex(_, ExRange)`
+        if e.rhs.is_some() && bty.kind.tag() == MirTypeKind.MtText.tag() {
+            let ridx = e.rhs.raw() - 1
+            if ridx >= 0 && ridx < len(self.arena.exprs) {
+                let rn = self.arena.exprs[ridx]
+                if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                    let lo_v = if rn.lhs.is_some() {
+                        match self.lower_expr(rn.lhs) {
+                            Ok(v) => v
+                            Err(err) => { return Err(err) }
+                        }
+                    } else {
+                        self.emit_const_int(0)
+                    }
+                    var hi_v = if rn.rhs.is_some() {
+                        match self.lower_expr(rn.rhs) {
+                            Ok(v) => v
+                            Err(err) => { return Err(err) }
+                        }
+                    } else {
+                        self.lower_len_builtin(base)
+                    }
+                    if rn.flag {
+                        let one = self.emit_const_int(1)
+                        let hi1 = self.fresh_val(MirType.int64())
+                        var ains = MirInst.make(hi1, MirOpKind.OpAdd, MirType.int64())
+                        ains.a0 = hi_v
+                        ains.a1 = one
+                        self.emit_inst(ains)
+                        hi_v = hi1
+                    }
+                    let dst = self.fresh_val(MirType.text_ty())
+                    var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
+                    sins.a0 = base
+                    sins.a1 = lo_v
+                    sins.args = [hi_v]
+                    self.emit_inst(sins)
+                    return Ok(dst)
+                }
+            }
+        }
         let idx = match self.lower_expr(e.rhs) {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
-        let bty = self.val_type(base)
         if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
             let dst = self.fresh_val(MirType.int64())
             var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.int64())
@@ -323,6 +364,100 @@ impl AstLowerer {
         ins.a1 = idx
         self.emit_inst(ins)
         Ok(dst)
+    }
+
+    /// Lowers open-start `s[..hi]` / `s[..=hi]` / `s[..]` slices on `Text`.
+    pub pure fn lower_slice_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let base = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let lo_v = self.emit_const_int(0)
+        var hi_v = if e.rhs.is_some() {
+            match self.lower_expr(e.rhs) {
+                Ok(v) => v
+                Err(err) => { return Err(err) }
+            }
+        } else {
+            self.lower_len_builtin(base)
+        }
+        if e.flag {
+            let one = self.emit_const_int(1)
+            let hi1 = self.fresh_val(MirType.int64())
+            var ains = MirInst.make(hi1, MirOpKind.OpAdd, MirType.int64())
+            ains.a0 = hi_v
+            ains.a1 = one
+            self.emit_inst(ains)
+            hi_v = hi1
+        }
+        let dst = self.fresh_val(MirType.text_ty())
+        var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
+        sins.a0 = base
+        sins.a1 = lo_v
+        sins.args = [hi_v]
+        self.emit_inst(sins)
+        Ok(dst)
+    }
+
+    /// Lowers `opt ?? fallback` null-coalescing on `Option[T]`.
+    pub pure fn lower_coalesce_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        let lhs = match self.lower_expr(e.lhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let sty = self.val_type(lhs)
+        let pay_ty = if !sty.elem_name.is_empty() {
+            self.resolve_type_name(sty.elem_name)
+        } else {
+            MirType.int64()
+        }
+        let tag_v = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = lhs
+        self.emit_inst(tg)
+        let zero = self.emit_const_int(0)
+        let is_some = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(is_some, MirOpKind.OpNe, MirType.bool_ty())
+        cmp.a0 = tag_v
+        cmp.a1 = zero
+        self.emit_inst(cmp)
+
+        let some_bb = self.fresh_block("coal_some")
+        let none_bb = self.fresh_block("coal_none")
+        let merge_bb = self.fresh_block("coal_merge")
+        self.emit_term(MirTerm.branch(is_some, some_bb, [], none_bb, []))
+
+        self.cur_bb = some_bb
+        let pv = self.fresh_val(pay_ty)
+        var pl = MirInst.make(pv, MirOpKind.OpEnumPayload, pay_ty)
+        pl.a0 = lhs
+        pl.imm_int = 0
+        self.emit_inst(pl)
+        let some_end = self.cur_bb
+
+        self.cur_bb = none_bb
+        let rv = match self.lower_expr(e.rhs) {
+            Ok(v) => v
+            Err(err) => { return Err(err) }
+        }
+        let none_live = !self.cur_block_terminated()
+        let none_end = self.cur_bb
+
+        if none_live {
+            let rty = AstLowerer.merge_mir_types(pay_ty, self.val_type(rv))
+            let merged = self.cur_fn.add_block_param(merge_bb, rty)
+            while len(self.val_tys) <= merged.raw() {
+                self.val_tys.push(rty)
+            }
+            self.val_tys[merged.raw()] = rty
+            self.cur_fn.set_term(some_end, MirTerm.jump(merge_bb, [pv]))
+            self.cur_fn.set_term(none_end, MirTerm.jump(merge_bb, [rv]))
+            self.cur_bb = merge_bb
+            return Ok(merged)
+        }
+        self.cur_fn.set_term(some_end, MirTerm.jump(merge_bb, []))
+        self.cur_bb = merge_bb
+        Ok(pv)
     }
 
     /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) for `List[T]` and `Bytes`.
@@ -410,6 +545,13 @@ impl AstLowerer {
             let bty = MirType.bytes_ty()
             let dst = self.fresh_val(bty)
             let ins = MirInst.make(dst, MirOpKind.OpBytesNew, bty)
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if type_name == "TextBuilder" && (method_name == "new" || method_name == "with_capacity") {
+            let tbty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
+            let dst = self.fresh_val(tbty)
+            let ins = MirInst.make(dst, MirOpKind.OpBytesNew, tbty)
             self.emit_inst(ins)
             return Ok(dst)
         }
@@ -715,6 +857,52 @@ impl AstLowerer {
                 return Ok(dst)
             }
         }
+        if rty.name == "TextBuilder" {
+            if method_name == "push" && len(arg_vals) == 1 {
+                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
+                self.emit_inst(ins)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "push_line" && len(arg_vals) == 1 {
+                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
+                self.emit_inst(ins)
+                let nl = self.emit_const_int(10)
+                var bnl = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                bnl.a0 = recv
+                bnl.a1 = nl
+                self.emit_inst(bnl)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "push_int" && len(arg_vals) == 1 {
+                let s = self.fresh_val(MirType.text_ty())
+                var fi = MirInst.make(s, MirOpKind.OpTextFromInt, MirType.text_ty())
+                fi.a0 = arg_vals[0]
+                self.emit_inst(fi)
+                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                ins.a0 = recv
+                ins.a1 = s
+                self.emit_inst(ins)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "push_byte" && len(arg_vals) == 1 {
+                var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
+                self.emit_inst(ins)
+                return Ok(self.emit_const_unit())
+            }
+            if method_name == "finish" && len(arg_vals) == 0 {
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
+                ins.a0 = recv
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
+        }
         if rty.kind.tag() == MirTypeKind.MtBytes.tag() {
             if method_name == "push" && len(arg_vals) == 1 {
                 var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
@@ -786,6 +974,15 @@ impl AstLowerer {
                 var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
+            if method_name == "slice" && len(arg_vals) == 2 {
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
+                ins.a0 = recv
+                ins.a1 = arg_vals[0]
+                ins.args = [arg_vals[1]]
                 self.emit_inst(ins)
                 return Ok(dst)
             }

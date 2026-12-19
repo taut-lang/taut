@@ -781,6 +781,45 @@ pub pure fn refine_env_from_cond(
         None => {}
     }
 
+    // Form 2b: propagate known interval bounds across `lname op rname` (e.g. `end >= s` with `s >= 0` -> `end >= 0`)
+    match lhs_name_opt {
+        Some(lname) => {
+            match rhs_name_opt {
+                Some(rname) => {
+                    let liv = env.get(lname)
+                    let riv = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        if riv.hi < VERIFY_I64_MAX {
+                            env.set(lname, liv.refine_lt(riv.hi))
+                        }
+                        if liv.lo > VERIFY_I64_MIN {
+                            env.set(rname, riv.refine_gt(liv.lo))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.set(lname, liv.refine_le(riv.hi))
+                        env.set(rname, riv.refine_ge(liv.lo))
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        if riv.lo > VERIFY_I64_MIN {
+                            env.set(lname, liv.refine_gt(riv.lo))
+                        }
+                        if liv.hi < VERIFY_I64_MAX {
+                            env.set(rname, riv.refine_lt(liv.hi))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.set(lname, liv.refine_ge(riv.lo))
+                        env.set(rname, riv.refine_le(liv.hi))
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        let both = liv.intersect(riv)
+                        env.set(lname, both)
+                        env.set(rname, both)
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
     // Form 3: relational difference constraint `lhs - rhs <= k` (e.g. `a <= b`, `x < lo`, `a == b + k`)
     refine_rel_from_cmp(arena, cn.lhs, cn.rhs, op_tag, env)
 }

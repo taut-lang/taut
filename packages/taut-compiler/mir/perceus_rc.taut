@@ -146,6 +146,8 @@ impl PerceusPlanner {
                             || ins.op.tag() == MirOpKind.OpBytesNew.tag()
                             || ins.op.tag() == MirOpKind.OpTextConcat.tag()
                             || ins.op.tag() == MirOpKind.OpTextFromInt.tag()
+                            || ins.op.tag() == MirOpKind.OpTextSlice.tag()
+                            || ins.op.tag() == MirOpKind.OpTbFinish.tag()
                             || (ins.op.tag() == MirOpKind.OpCall.tag() && ins.ty.is_managed()) {
                             is_owned_temp[dv] = true
                             direct_last[dv] = cursor

@@ -52,6 +52,8 @@ impl Resolver {
                             self.types.ty_unknown(),
                             self.types.ty_unknown()
                         )
+                    } else if list_has_text(self.imported_mods, en.text) {
+                        res = self.types.ty_unknown()
                     } else {
                         // Allow bare enum variant identifiers
                         let v_enum = self.find_variant_owner_enum(en.text)
@@ -306,7 +308,7 @@ impl Resolver {
             arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
             ai = v_inc(ai)
         }
-        // Determine whether receiver is a static type qualifier (`Type.method(...)`) or an instance value
+        // Determine whether receiver is a static type qualifier (`Type.method(...)` or `mod.Type.method(...)`) or module call (`mod.fn(...)`)
         var is_type_qual = false
         var type_qual_name = ""
         match arena_get_expr(arena, en.lhs) {
@@ -315,6 +317,27 @@ impl Resolver {
                     if self.syms.lookup(rn.text).is_none() && self.types.is_known_type_name(rn.text) {
                         is_type_qual = true
                         type_qual_name = rn.text
+                    } else if self.syms.lookup(rn.text).is_none() && list_has_text(self.imported_mods, rn.text) {
+                        if rn.text == "text" && en.text == "from_int" {
+                            return self.types.ty_text()
+                        }
+                        match self.types.find_fn(en.text) {
+                            Some(fsig) => { return fsig.ret_ty }
+                            None => { return self.types.ty_unknown() }
+                        }
+                    }
+                } else if rn.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    match arena_get_expr(arena, rn.lhs) {
+                        Some(mn) => {
+                            if mn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && self.syms.lookup(mn.text).is_none()
+                                && list_has_text(self.imported_mods, mn.text)
+                                && self.types.is_known_type_name(rn.text) {
+                                is_type_qual = true
+                                type_qual_name = rn.text
+                            }
+                        }
+                        None => {}
                     }
                 }
             }

@@ -271,9 +271,23 @@ impl CompilerPipeline {
             while ii < len(imps) {
                 let raw_k = imps[ii].module_key
                 if raw_k.starts_with("./") || raw_k.starts_with("../") || raw_k.ends_with(".taut") {
-                    let dep_path = loader.PathUtil.join(cur_dir, raw_k)
-                    deps.push(dep_path)
-                    queue.push(dep_path)
+                    let dep_cand = loader.PathUtil.join(cur_dir, raw_k)
+                    if fs.is_dir(dep_cand) {
+                        let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_cand))
+                        var ei = 0
+                        while ei < len(ents) {
+                            let fnm = ents[ei]
+                            if fnm.ends_with(".taut") && !fnm.ends_with("_test.taut") {
+                                let sub_path = loader.PathUtil.join(dep_cand, fnm)
+                                deps.push(sub_path)
+                                queue.push(sub_path)
+                            }
+                            ei = d_inc(ei)
+                        }
+                    } else {
+                        deps.push(dep_cand)
+                        queue.push(dep_cand)
+                    }
                 }
                 ii = d_inc(ii)
             }
@@ -291,6 +305,8 @@ impl CompilerPipeline {
             let cyc_err = loader.LoaderError.cycle_error(base_dir, sorted.cycle)
             return Err(cyc_err.display())
         }
+        // Hoist & deduplicate non-local `import ...` headers at top, then emit bodies in topo order
+        var seen_imports List[Text] = []
         let b = text.TextBuilder.new()
         var oi = 0
         while oi < len(sorted.order) {
@@ -298,12 +314,43 @@ impl CompilerPipeline {
             var idx = 0
             while idx < len(visited_paths) {
                 if visited_paths[idx] == target {
-                    // Strip local relative `import "./..."` lines when concatenating into unified module
                     let lines = visited_srcs[idx].lines()
                     var li = 0
                     while li < len(lines) {
                         let t = lines[li].trim()
-                        if !(t.starts_with("import \"./") || t.starts_with("import \"../")) {
+                        if t.starts_with("import ")
+                            && !(t.starts_with("import \"./") || t.starts_with("import \"../")) {
+                            var dup = false
+                            var si = 0
+                            while si < len(seen_imports) {
+                                if seen_imports[si] == t {
+                                    dup = true
+                                }
+                                si = d_inc(si)
+                            }
+                            if !dup {
+                                seen_imports.push(t)
+                                b.push_line(t)
+                            }
+                        }
+                        li = d_inc(li)
+                    }
+                }
+                idx = d_inc(idx)
+            }
+            oi = d_inc(oi)
+        }
+        oi = 0
+        while oi < len(sorted.order) {
+            let target = sorted.order[oi]
+            var idx = 0
+            while idx < len(visited_paths) {
+                if visited_paths[idx] == target {
+                    let lines = visited_srcs[idx].lines()
+                    var li = 0
+                    while li < len(lines) {
+                        let t = lines[li].trim()
+                        if !t.starts_with("import ") {
                             b.push_line(lines[li])
                         }
                         li = d_inc(li)

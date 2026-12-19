@@ -1,0 +1,83 @@
+// packages/taut-compiler/driver/fixtures/lexer_selfhost_main.taut
+// Real multi-file Pure-Taut compiler vertical slice (Gate C1 Milestone 1):
+// Imports production `packages/taut-compiler/syntax/ast.taut` + `lexer.taut`
+// (nominal `type` IDs, `@ffi.repr(UInt8)` enums, `record` + `impl` methods,
+// `Option`/`Result`, `List`/`Text` slicing, `TextBuilder`), compiles via
+// `tautc-pure` -> Kova `.kbc` -> native executable, and runs live lexing & AST arena checks.
+
+import "../../syntax/ast.taut"
+import "../../syntax/lexer.taut"
+
+pure fn check_token_stream(src Text) Result[Int, Text] {
+    let toks = match Lexer.tokenize(src) {
+        Ok(ts) => ts
+        Err(se) => { return Err(se.format("sample.taut")) }
+    }
+    var kw_count = 0
+    var ident_count = 0
+    var lit_count = 0
+    var i = 0
+    while i < len(toks) {
+        let tk = toks[i]
+        let tag = tk.kind.tag()
+        if tag == TokKind.KwPub.tag() || tag == TokKind.KwPure.tag()
+            || tag == TokKind.KwFn.tag() || tag == TokKind.KwLet.tag() {
+            kw_count = step_inc(kw_count)
+        } else if tag == TokKind.Ident.tag() {
+            ident_count = step_inc(ident_count)
+        } else if tag == TokKind.IntLit.tag() || tag == TokKind.StrLit.tag() {
+            lit_count = step_inc(lit_count)
+        }
+        i = step_inc(i)
+    }
+    if kw_count < 4 || ident_count < 3 || lit_count < 2 {
+        return Err("unexpected token classification counts")
+    }
+    Ok(len(toks))
+}
+
+pub fn main() Int {
+    let sample = "pub pure fn demo(x Int) Int {\n    let s = \"hi\\n\"\n    let n = 0x2A\n    x + n\n}\n"
+    let tok_n = match check_token_stream(sample) {
+        Ok(n) => n
+        Err(msg) => {
+            println("SELFHOST_LEXER_FAIL: " ++ msg)
+            return 1
+        }
+    }
+
+    // Exercise nominal `type` `.try_from()` + `??`, `@ffi.repr` `.from_tag()`, `AstArena`, and `SyntaxError.format`
+    let good_id = NodeId.try_from(7) ?? NodeId.dummy()
+    let bad_id = NodeId.try_from(-5) ?? NodeId.dummy()
+    if !good_id.is_valid() || good_id.raw() != 7 || !bad_id.is_dummy() {
+        println("SELFHOST_LEXER_FAIL: nominal type check")
+        return 1
+    }
+
+    let round_tag = match TokKind.from_tag(TokKind.KwFn.tag()) {
+        Some(k) => k.tag()
+        None => -1
+    }
+    if round_tag != TokKind.KwFn.tag() {
+        println("SELFHOST_LEXER_FAIL: ffi.repr from_tag")
+        return 1
+    }
+
+    var arena = AstArena.new()
+    let n1 = arena.alloc_node_id()
+    let sp = Span.new(0, 4, 1, 1).merge(Span.new(4, 9, 1, 5))
+    let eid = arena.alloc_expr(ExprNode.make(n1, ExprKind.ExInt, "42", sp))
+    let err_fmt = SyntaxError.new("E0001", "probe", sp).format("a.taut")
+    if !eid.is_some() || arena.expr_count() != 1 || sp.end.raw() != 9 || err_fmt != "a.taut:1:1: error[E0001]: probe" {
+        println("SELFHOST_LEXER_FAIL: arena/span/format")
+        return 1
+    }
+
+    let out = text.TextBuilder.new()
+    out.push("SELFHOST_LEXER_OK tokens=")
+    out.push_int(tok_n)
+    out.push(" arena_exprs=")
+    out.push_int(arena.expr_count())
+    println(out.finish())
+    0
+}

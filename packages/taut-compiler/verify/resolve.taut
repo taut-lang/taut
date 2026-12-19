@@ -16,11 +16,12 @@ pub record ConstInitEntry {
 }
 
 pub record Resolver {
-    pub types       TypeTable
-    pub syms        SymTable
-    pub hir         VerifiedHir
-    pub diagnostics List[Diag]
-    pub const_inits List[ConstInitEntry]
+    pub types         TypeTable
+    pub syms          SymTable
+    pub hir           VerifiedHir
+    pub diagnostics   List[Diag]
+    pub const_inits   List[ConstInitEntry]
+    pub imported_mods List[Text]
 }
 
 impl Resolver {
@@ -32,7 +33,44 @@ impl Resolver {
             hir = VerifiedHir.new(TypeTable.new())
             diagnostics = []
             const_inits = []
+            imported_mods = []
         }
+    }
+
+    pure fn extract_import_alias(raw Text, explicit Text) Text {
+        let ex = explicit.trim()
+        if !ex.is_empty() {
+            return ex
+        }
+        var cleaned = raw.trim()
+        match cleaned.find(".{") {
+            Some(pos) => {
+                if pos > 0 && pos <= cleaned.len() {
+                    cleaned = cleaned[0..pos]
+                }
+            }
+            None => {}
+        }
+        if cleaned.ends_with(".*") && cleaned.len() >= 2 {
+            cleaned = cleaned[0..cleaned.len() - 2]
+        }
+        if cleaned.ends_with(".taut") && cleaned.len() >= 5 {
+            cleaned = cleaned[0..cleaned.len() - 5]
+        }
+        // Take last segment after '/' or '.'
+        var last_sep = -1
+        var i = 0
+        while i < cleaned.len() {
+            let b = cleaned.byte_at(i)
+            if b == b'.' || b == b'/' {
+                last_sep = i
+            }
+            i = v_inc(i)
+        }
+        if last_sep >= 0 && v_inc(last_sep) < cleaned.len() {
+            return cleaned[v_inc(last_sep)..cleaned.len()]
+        }
+        cleaned
     }
 
     pub pure fn find_const_init(self, name Text) syntax.ExprId {
@@ -57,7 +95,12 @@ impl Resolver {
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let alias = Resolver.extract_import_alias(d.name, d.target_name)
+                        if !alias.is_empty() && !list_has_text(self.imported_mods, alias) {
+                            self.imported_mods.push(alias)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
                         let tid = self.types.intern_compound(
                             TyKind.TyRecord,
                             d.name,
@@ -176,7 +219,12 @@ impl Resolver {
         while j < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[j]) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let alias = Resolver.extract_import_alias(d.name, d.target_name)
+                        if !alias.is_empty() && !list_has_text(self.imported_mods, alias) {
+                            self.imported_mods.push(alias)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
                         var fs List[FieldInfo] = []
                         var fi = 0
                         while fi < len(d.fields) {

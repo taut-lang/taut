@@ -241,7 +241,8 @@ impl KbcEmitter {
             MirOpKind.OpConstBool | MirOpKind.OpNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
                 | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpTextEq => K_TY_I1
             MirOpKind.OpConstStr | MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew
-                | MirOpKind.OpListFilled | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt => K_TY_PTR
+                | MirOpKind.OpListFilled | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt
+                | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish => K_TY_PTR
             MirOpKind.OpEnumTag | MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
                 | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt => K_TY_I64
             MirOpKind.OpCall => {
@@ -634,6 +635,24 @@ impl KbcEmitter {
             MirOpKind.OpTextFromInt => {
                 let v0 = KbcEmitter.coerce_to_i64(fb, a0, a0_ty)
                 fb.emit_call(rt.text_fint_idx, K_TY_PTR, [v0])
+            }
+            MirOpKind.OpTextSlice => {
+                let t0 = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
+                let lo64 = KbcEmitter.coerce_to_i64(fb, a1, a1_ty)
+                let raw_hi = if len(ins.args) > 0 { kbc_map_v(m2k, ins.args[0].raw()) } else { fb.const_int(K_TY_I64, 0) }
+                let raw_ht = if len(ins.args) > 0 { kbc_map_v(m2k_ty, ins.args[0].raw()) } else { K_TY_I64 }
+                let hi64 = KbcEmitter.coerce_to_i64(fb, raw_hi, raw_ht)
+                fb.emit_call(rt.text_slice_idx, K_TY_PTR, [t0, lo64, hi64])
+            }
+            MirOpKind.OpTbPushStr => {
+                let tb0 = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
+                let s0 = KbcEmitter.coerce_val(fb, a1, a1_ty, K_TY_PTR)
+                discard fb.emit_call(rt.tb_push_str_idx, K_TY_VOID, [tb0, s0])
+                0
+            }
+            MirOpKind.OpTbFinish => {
+                let tb0 = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
+                fb.emit_call(rt.tb_finish_idx, K_TY_PTR, [tb0])
             }
             MirOpKind.OpCall => {
                 var cargs List[Int] = []
