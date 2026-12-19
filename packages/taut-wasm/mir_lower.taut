@@ -736,6 +736,9 @@ impl WasmMirFnEmitter {
                 discard self.emit_get_val_as(src, ValI64)?
                 self.buf.emit_i64_const(-1)
                 self.buf.push_op(OpI64Xor)
+                if bits < 64 {
+                    self.emit_normalize_int_bits(bits, signed)
+                }
                 return self.emit_set_val(dst, ValI64)
             }
             return Err("unsupported MIR Wasm unary op `" ++ uop ++ "`")
@@ -902,13 +905,20 @@ impl WasmMirFnEmitter {
                 return self.emit_set_val(dst, ValI64)
             }
             if bop == "Shl" || bop == "Shr" || bop == "UShr" {
-                if !no_ov {
+                let need_lhs_norm = bits < 64 && bop != "Shl"
+                if !no_ov || need_lhs_norm {
                     let r_tmp = self.alloc_local(ValI64)
                     self.buf.emit_local_set(r_tmp)
-                    self.buf.emit_local_get(r_tmp)
-                    self.buf.emit_i64_const(bits)
-                    self.buf.push_op(OpI64GeU)
-                    self.emit_trap_if_top_i32()
+                    if !no_ov {
+                        self.buf.emit_local_get(r_tmp)
+                        self.buf.emit_i64_const(bits)
+                        self.buf.push_op(OpI64GeU)
+                        self.emit_trap_if_top_i32()
+                    }
+                    if need_lhs_norm {
+                        let norm_signed = bop == "Shr" && signed
+                        self.emit_normalize_int_bits(bits, norm_signed)
+                    }
                     self.buf.emit_local_get(r_tmp)
                 }
                 if bop == "Shl" {
@@ -916,23 +926,24 @@ impl WasmMirFnEmitter {
                     if bits < 64 {
                         self.emit_normalize_int_bits(bits, signed)
                     }
-                } else if bop == "UShr" {
+                } else if bop == "UShr" || !signed {
                     self.buf.push_op(OpI64ShrU)
                 } else {
                     self.buf.push_op(OpI64ShrS)
                 }
                 return self.emit_set_val(dst, ValI64)
             }
-            if bop == "BitAnd" {
-                self.buf.push_op(OpI64And)
-                return self.emit_set_val(dst, ValI64)
-            }
-            if bop == "BitOr" {
-                self.buf.push_op(OpI64Or)
-                return self.emit_set_val(dst, ValI64)
-            }
-            if bop == "BitXor" {
-                self.buf.push_op(OpI64Xor)
+            if bop.match("BitAnd" | "BitOr" | "BitXor") {
+                if bop == "BitAnd" {
+                    self.buf.push_op(OpI64And)
+                } else if bop == "BitOr" {
+                    self.buf.push_op(OpI64Or)
+                } else {
+                    self.buf.push_op(OpI64Xor)
+                }
+                if bits < 64 {
+                    self.emit_normalize_int_bits(bits, signed)
+                }
                 return self.emit_set_val(dst, ValI64)
             }
             if bop == "And" || bop == "Or" || bop == "Implies" {
@@ -1569,6 +1580,8 @@ impl WasmMirModule {
             var param_names List[Text] = []
             var param_is_io List[Bool] = []
             var param_val_wtys List[WasmValType] = []
+            var param_bits List[Int] = []
+            var param_signed List[Bool] = []
             match fobj.get("params") {
                 Some(json.JArr(parr)) => {
                     for pobj in parr {
@@ -1576,10 +1589,14 @@ impl WasmMirModule {
                         let pw = mir_parse_wty(pobj.get_str("wty").unwrap_or("i64"))
                         let io = pobj.get_bool("is_inout").unwrap_or(false)
                         let vw = mir_parse_wty(pobj.get_str("val_wty").unwrap_or("i64"))
+                        let pb = pobj.get_int("bits").unwrap_or(64)
+                        let ps = pobj.get_bool("signed").unwrap_or(true)
                         param_tys.push(pw)
                         param_names.push(pn)
                         param_is_io.push(io)
                         param_val_wtys.push(vw)
+                        param_bits.push(pb)
+                        param_signed.push(ps)
                     }
                 }
                 _ => {}
@@ -1701,10 +1718,16 @@ impl WasmMirModule {
                                 em.buf.push_op(OpI32WrapI64)
                                 em.buf.emit_local_get(WasmLocalIdx.from(pi))
                                 em.emit_convert(pty, target_ty)
+                                if mir_wty_eq(target_ty, ValI64) && param_bits[pi] < 64 {
+                                    em.emit_normalize_int_bits(param_bits[pi], param_signed[pi])
+                                }
                                 discard em.emit_raw_mem_store(s.width_bytes, s.is_float)?
                             } else {
                                 em.buf.emit_local_get(WasmLocalIdx.from(pi))
                                 em.emit_convert(pty, s.wty)
+                                if mir_wty_eq(s.wty, ValI64) && param_bits[pi] < 64 {
+                                    em.emit_normalize_int_bits(param_bits[pi], param_signed[pi])
+                                }
                                 em.buf.emit_local_set(s.local_idx)
                             }
                         }

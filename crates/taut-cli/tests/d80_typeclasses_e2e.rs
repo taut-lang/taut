@@ -727,6 +727,27 @@ WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {
         verify_wasm(&wasm_llvm, "llvm", true);
     }
 
+    // Pure-Taut Wasm32 (`taut build-wasm` / `packages/taut-wasm` fallback path when `wasm-ld` is absent)
+    let wasm_pure = dir.join("width_pure.wasm");
+    let pure_w = Command::new(taut_bin())
+        .current_dir(repo_root())
+        .env("TAUT_CACHE_DIR", dir.join(".cache-wasm-pure"))
+        .args([
+            "build-wasm",
+            try_cast_src_path.to_str().unwrap(),
+            "-o",
+            wasm_pure.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build pure wasm32");
+    assert!(
+        pure_w.status.success() && wasm_pure.is_file(),
+        "pure wasm32 (`taut build-wasm`) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&pure_w.stdout),
+        String::from_utf8_lossy(&pure_w.stderr)
+    );
+    verify_wasm(&wasm_pure, "pure-wasm", true);
+
     // 3. 64-bit host parity: `4294967296u64.wrapping_as(USize)` stays `4294967296` on 64-bit
     let host_src = dir.join("width64_host.taut");
     fs::write(
