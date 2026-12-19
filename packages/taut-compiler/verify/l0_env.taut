@@ -1,0 +1,1377 @@
+// packages/taut-compiler/verify/l0_env.taut
+// L0 abstract environment (`L0Env`), branch condition refinement, constant folding,
+// and sound zero-Z3 concrete counterexample probe (`E0414`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 2. L0 Abstract Environment, Expression Evaluator & Concrete Counterexample Probe
+// ============================================================================
+
+pub record EnvBinding {
+    pub name Text
+    pub iv   Interval
+}
+
+pub record SymLenBound {
+    pub idx_var Text
+    pub arr_var Text
+}
+
+pub record VarNeConst {
+    pub name Text
+    pub val  Int
+}
+
+pub record L0Env {
+    pub bindings     List[EnvBinding]
+    pub len_map      List[EnvBinding]
+    pub lt_len       List[SymLenBound]
+    pub le_len       List[SymLenBound]
+    pub eq_len       List[SymLenBound]
+    pub sym_lin      List[SymLinBinding]
+    pub rel_le       List[RelDiffBound]
+    pub ne_consts    List[VarNeConst]
+    pub mutated_vars List[Text]
+    pub const_names  List[Text]
+    pub unreachable  Bool
+}
+
+impl L0Env {
+    pub pure fn new() L0Env {
+        L0Env {
+            bindings = []
+            len_map = []
+            lt_len = []
+            le_len = []
+            eq_len = []
+            sym_lin = []
+            rel_le = []
+            ne_consts = []
+            mutated_vars = []
+            const_names = []
+            unreachable = false
+        }
+    }
+
+    pub pure fn add_const_name(inout self, name Text) {
+        if !list_has_text(self.const_names, name) {
+            self.const_names.push(name)
+        }
+    }
+
+    pub pure fn has_const_name(self, name Text) Bool {
+        list_has_text(self.const_names, name)
+    }
+
+    pub pure fn has_binding_name(self, name Text) Bool {
+        var i = 0
+        while i < len(self.bindings) {
+            if self.bindings[i].name == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn clone_env(self) L0Env {
+        var bs List[EnvBinding] = []
+        var i = 0
+        while i < len(self.bindings) {
+            bs.push(self.bindings[i])
+            i = v_inc(i)
+        }
+        var ls List[EnvBinding] = []
+        var j = 0
+        while j < len(self.len_map) {
+            ls.push(self.len_map[j])
+            j = v_inc(j)
+        }
+        var sls List[SymLenBound] = []
+        var k = 0
+        while k < len(self.lt_len) {
+            sls.push(self.lt_len[k])
+            k = v_inc(k)
+        }
+        var les List[SymLenBound] = []
+        var m = 0
+        while m < len(self.le_len) {
+            les.push(self.le_len[m])
+            m = v_inc(m)
+        }
+        var eqs List[SymLenBound] = []
+        var em = 0
+        while em < len(self.eq_len) {
+            eqs.push(self.eq_len[em])
+            em = v_inc(em)
+        }
+        var syms List[SymLinBinding] = []
+        var s = 0
+        while s < len(self.sym_lin) {
+            syms.push(self.sym_lin[s])
+            s = v_inc(s)
+        }
+        var rels List[RelDiffBound] = []
+        var r = 0
+        while r < len(self.rel_le) {
+            rels.push(self.rel_le[r])
+            r = v_inc(r)
+        }
+        var nes List[VarNeConst] = []
+        var q = 0
+        while q < len(self.ne_consts) {
+            nes.push(self.ne_consts[q])
+            q = v_inc(q)
+        }
+        var muts List[Text] = []
+        var u = 0
+        while u < len(self.mutated_vars) {
+            muts.push(self.mutated_vars[u])
+            u = v_inc(u)
+        }
+        var cns List[Text] = []
+        var ci = 0
+        while ci < len(self.const_names) {
+            cns.push(self.const_names[ci])
+            ci = v_inc(ci)
+        }
+        L0Env {
+            bindings = bs
+            len_map = ls
+            lt_len = sls
+            le_len = les
+            eq_len = eqs
+            sym_lin = syms
+            rel_le = rels
+            ne_consts = nes
+            mutated_vars = muts
+            const_names = cns
+            unreachable = self.unreachable
+        }
+    }
+
+    pub pure fn clear_ne_consts(inout self, name Text) {
+        var kept List[VarNeConst] = []
+        var i = 0
+        while i < len(self.ne_consts) {
+            if self.ne_consts[i].name != name {
+                kept.push(self.ne_consts[i])
+            }
+            i = v_inc(i)
+        }
+        self.ne_consts = kept
+    }
+
+    pub pure fn has_ne_const(self, name Text, val Int) Bool {
+        var i = 0
+        while i < len(self.ne_consts) {
+            if self.ne_consts[i].name == name && self.ne_consts[i].val == val {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn excludes_const(self, name Text, val Int) Bool {
+        let iv = self.get(name)
+        if iv.empty || !iv.contains(val) {
+            return true
+        }
+        self.has_ne_const(name, val)
+    }
+
+    pub pure fn add_ne_const(inout self, name Text, val Int) {
+        if !self.has_ne_const(name, val) {
+            self.ne_consts.push(VarNeConst { name = name, val = val })
+        }
+        // Repeatedly tighten interval endpoints against all recorded excluded constants for `name`.
+        var cur = self.get(name).refine_ne(val)
+        var pass = 0
+        while pass < 4 && !cur.empty {
+            var changed = false
+            var i = 0
+            while i < len(self.ne_consts) {
+                if self.ne_consts[i].name == name {
+                    let nv = self.ne_consts[i].val
+                    let next = cur.refine_ne(nv)
+                    if next.empty || next.lo != cur.lo || next.hi != cur.hi {
+                        cur = next
+                        changed = true
+                    }
+                }
+                i = v_inc(i)
+            }
+            if !changed {
+                break
+            }
+            pass = v_inc(pass)
+        }
+        self.set(name, cur)
+        if cur.empty {
+            self.unreachable = true
+        }
+    }
+
+    pure fn merge_ne_consts(self, other L0Env, mutated List[Text]) List[VarNeConst] {
+        var out List[VarNeConst] = []
+        var i = 0
+        while i < len(self.ne_consts) {
+            let nc = self.ne_consts[i]
+            if !list_has_text(mutated, nc.name) && other.excludes_const(nc.name, nc.val) {
+                out.push(nc)
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(other.ne_consts) {
+            let nc = other.ne_consts[j]
+            if !list_has_text(mutated, nc.name) && self.excludes_const(nc.name, nc.val) {
+                var dup = false
+                var d = 0
+                while d < len(out) {
+                    if out[d].name == nc.name && out[d].val == nc.val {
+                        dup = true
+                    }
+                    d = v_inc(d)
+                }
+                if !dup {
+                    out.push(nc)
+                }
+            }
+            j = v_inc(j)
+        }
+        out
+    }
+
+    pub pure fn add_lt_len(inout self, idx_var Text, arr_var Text) {
+        if !self.has_lt_len(idx_var, arr_var) {
+            self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = arr_var })
+        }
+        self.add_le_len(idx_var, arr_var)
+        // Propagate to any parallel container proven to have equal length (`v == len(arr_var) && v == len(arr2)`)
+        var ei = 0
+        while ei < len(self.eq_len) {
+            if self.eq_len[ei].arr_var == arr_var {
+                let len_v = self.eq_len[ei].idx_var
+                var ej = 0
+                while ej < len(self.eq_len) {
+                    if self.eq_len[ej].idx_var == len_v {
+                        let peer = self.eq_len[ej].arr_var
+                        if !self.has_lt_len(idx_var, peer) {
+                            self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = peer })
+                        }
+                        self.add_le_len(idx_var, peer)
+                    }
+                    ej = v_inc(ej)
+                }
+            }
+            ei = v_inc(ei)
+        }
+    }
+
+    pub pure fn add_eq_len(inout self, len_var Text, arr_var Text) {
+        if !self.has_eq_len(len_var, arr_var) {
+            self.eq_len.push(SymLenBound { idx_var = len_var, arr_var = arr_var })
+        }
+        self.add_le_len(len_var, arr_var)
+    }
+
+    pub pure fn has_eq_len(self, len_var Text, arr_var Text) Bool {
+        var i = 0
+        while i < len(self.eq_len) {
+            if self.eq_len[i].idx_var == len_var && self.eq_len[i].arr_var == arr_var {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn invalidate_arr_eq_len(inout self, arr_var Text) {
+        let dot_pfx = arr_var ++ "."
+        let brk_pfx = arr_var ++ "["
+        var n_eq List[SymLenBound] = []
+        var i = 0
+        while i < len(self.eq_len) {
+            let av = self.eq_len[i].arr_var
+            if av != arr_var && !av.starts_with(dot_pfx) && !av.starts_with(brk_pfx) {
+                n_eq.push(self.eq_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.eq_len = n_eq
+    }
+
+    pub pure fn has_lt_len(self, idx_var Text, arr_var Text) Bool {
+        var i = 0
+        while i < len(self.lt_len) {
+            if self.lt_len[i].idx_var == idx_var && self.lt_len[i].arr_var == arr_var {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn add_le_len(inout self, idx_var Text, arr_var Text) {
+        if !self.has_le_len(idx_var, arr_var) {
+            self.le_len.push(SymLenBound { idx_var = idx_var, arr_var = arr_var })
+        }
+    }
+
+    pub pure fn has_le_len(self, idx_var Text, arr_var Text) Bool {
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var == idx_var && self.le_len[i].arr_var == arr_var {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn proves_lt_len(self, idx_var Text, arr_var Text) Bool {
+        if self.has_lt_len(idx_var, arr_var) {
+            return true
+        }
+        let iv = self.get(idx_var)
+        let lv = self.get_len(arr_var)
+        !iv.empty && !lv.empty && iv.hi < lv.lo
+    }
+
+    pub pure fn proves_le_len(self, idx_var Text, arr_var Text) Bool {
+        if self.has_le_len(idx_var, arr_var) || self.has_lt_len(idx_var, arr_var) {
+            return true
+        }
+        let iv = self.get(idx_var)
+        let lv = self.get_len(arr_var)
+        !iv.empty && !lv.empty && iv.hi <= lv.lo
+    }
+
+    pub pure fn clear_var_len_bounds(inout self, idx_var Text) {
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            let iv = self.lt_len[i].idx_var
+            if iv != idx_var && key_root_ident(iv) != idx_var {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            let iv = self.le_len[j].idx_var
+            if iv != idx_var && key_root_ident(iv) != idx_var {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
+        var n_eq List[SymLenBound] = []
+        var k = 0
+        while k < len(self.eq_len) {
+            let iv = self.eq_len[k].idx_var
+            if iv != idx_var && key_root_ident(iv) != idx_var {
+                n_eq.push(self.eq_len[k])
+            }
+            k = v_inc(k)
+        }
+        self.eq_len = n_eq
+    }
+
+    /// Sound monotone decrement: if `idx <= len(arr)` and `idx -= d` with `d >= 1`, then `idx < len(arr)`.
+    pub pure fn promote_le_to_lt_on_dec(inout self, idx_var Text) {
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var == idx_var {
+                let arr = self.le_len[i].arr_var
+                if !self.has_lt_len(idx_var, arr) {
+                    self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = arr })
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Sound monotone +1 step: `idx < len(arr)` becomes `idx <= len(arr)`; `idx <= len(arr)` is dropped.
+    pub pure fn demote_lt_to_le_on_inc(inout self, idx_var Text) {
+        var kept_lt List[SymLenBound] = []
+        var new_le List[SymLenBound] = []
+        var i = 0
+        while i < len(self.le_len) {
+            if self.le_len[i].idx_var != idx_var {
+                new_le.push(self.le_len[i])
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(self.lt_len) {
+            if self.lt_len[j].idx_var == idx_var {
+                new_le.push(self.lt_len[j])
+            } else {
+                kept_lt.push(self.lt_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.lt_len = kept_lt
+        self.le_len = new_le
+    }
+
+    /// Invalidates all symbolic bounds referencing `arr_var` (or any nested field/element under it)
+    /// when its length may shrink (e.g. `pop`/`clear`) or when the owning container is overwritten.
+    pub pure fn invalidate_arr_len_bounds(inout self, arr_var Text) {
+        let dot_pfx = arr_var ++ "."
+        let brk_pfx = arr_var ++ "["
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            let av = self.lt_len[i].arr_var
+            if av != arr_var && !av.starts_with(dot_pfx) && !av.starts_with(brk_pfx) {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            let av = self.le_len[j].arr_var
+            if av != arr_var && !av.starts_with(dot_pfx) && !av.starts_with(brk_pfx) {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
+        self.invalidate_arr_eq_len(arr_var)
+    }
+
+    /// Invalidates any tracked dotted field scalar bounds rooted at `root` (e.g. when `root` is reassigned).
+    pub pure fn invalidate_dotted_under(inout self, root Text) {
+        let dot_pfx = root ++ "."
+        let brk_pfx = root ++ "["
+        var i = 0
+        while i < len(self.bindings) {
+            let nm = self.bindings[i].name
+            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+                self.bindings[i] = EnvBinding { name = nm, iv = Interval.top() }
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(self.len_map) {
+            let nm = self.len_map[j].name
+            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+                self.len_map[j] = EnvBinding { name = nm, iv = Interval.non_neg() }
+            }
+            j = v_inc(j)
+        }
+        self.invalidate_arr_len_bounds(root)
+    }
+
+    /// Soundly invalidates a single dotted field path (`"acc.balance"`, `"s.inner.pos"`) and any
+    /// nested sub-paths under it, while preserving all sibling fields (`"acc.id"`, `"acc.limit"`).
+    pub pure fn invalidate_field_path(inout self, full_path Text) {
+        self.mark_mutated(full_path)
+        self.set(full_path, Interval.top())
+        self.set_len(full_path, Interval.non_neg())
+        self.invalidate_dotted_under(full_path)
+        let dot_pfx = full_path ++ "."
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            let iv = self.lt_len[i].idx_var
+            if iv != full_path && !iv.starts_with(dot_pfx) {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            let iv = self.le_len[j].idx_var
+            if iv != full_path && !iv.starts_with(dot_pfx) {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
+        var n_eq List[SymLenBound] = []
+        var k = 0
+        while k < len(self.eq_len) {
+            let iv = self.eq_len[k].idx_var
+            if iv != full_path && !iv.starts_with(dot_pfx) {
+                n_eq.push(self.eq_len[k])
+            }
+            k = v_inc(k)
+        }
+        self.eq_len = n_eq
+    }
+
+    /// Invalidates element/nested values under `target` while soundly preserving `len(target)`
+    /// (used for length-preserving in-place element writes like `arr[i] = v` or `fb.blk_insts[bi].push(...)`).
+    pub pure fn invalidate_elements_preserve_len(inout self, target Text) {
+        self.mark_mutated(target)
+        self.set(target, Interval.top())
+        let dot_pfx = target ++ "."
+        let brk_pfx = target ++ "["
+        var i = 0
+        while i < len(self.bindings) {
+            let nm = self.bindings[i].name
+            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+                self.bindings[i] = EnvBinding { name = nm, iv = Interval.top() }
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(self.len_map) {
+            let nm = self.len_map[j].name
+            if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
+                self.len_map[j] = EnvBinding { name = nm, iv = Interval.non_neg() }
+            }
+            j = v_inc(j)
+        }
+    }
+
+    /// Fail-closed whole-variable invalidation (for `Writes = All`, opaque/unknown callees, or reassignment).
+    pub pure fn invalidate_whole_var(inout self, root Text) {
+        self.mark_mutated(root)
+        self.clear_var_len_bounds(root)
+        self.invalidate_dotted_under(root)
+        self.set(root, Interval.top())
+        self.set_len(root, Interval.non_neg())
+    }
+
+    pub pure fn set(inout self, name Text, iv Interval) {
+        var i = 0
+        while i < len(self.bindings) {
+            if self.bindings[i].name == name {
+                self.bindings[i] = EnvBinding { name = name, iv = iv }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.bindings.push(EnvBinding { name = name, iv = iv })
+    }
+
+    pub pure fn get(self, name Text) Interval {
+        var i = len(self.bindings)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.bindings[idx].name == name {
+                return self.bindings[idx].iv
+            }
+            i = idx
+        }
+        Interval.top()
+    }
+
+    pub pure fn set_len(inout self, name Text, iv Interval) {
+        var i = 0
+        while i < len(self.len_map) {
+            if self.len_map[i].name == name {
+                self.len_map[i] = EnvBinding { name = name, iv = iv }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.len_map.push(EnvBinding { name = name, iv = iv })
+    }
+
+    pub pure fn get_len(self, name Text) Interval {
+        var i = len(self.len_map)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.len_map[idx].name == name {
+                return self.len_map[idx].iv
+            }
+            i = idx
+        }
+        Interval.non_neg()
+    }
+
+    pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
+        var out List[SymLenBound] = []
+        let src_a = if strict_lt { self.lt_len } else { self.le_len }
+        let src_b = if strict_lt { other.lt_len } else { other.le_len }
+        var k = 0
+        while k < len(src_a) {
+            let b = src_a[k]
+            let ok = if strict_lt { other.proves_lt_len(b.idx_var, b.arr_var) } else { other.proves_le_len(b.idx_var, b.arr_var) }
+            if ok { out.push(b) }
+            k = v_inc(k)
+        }
+        var m = 0
+        while m < len(src_b) {
+            let b = src_b[m]
+            let ok = if strict_lt { self.proves_lt_len(b.idx_var, b.arr_var) } else { self.proves_le_len(b.idx_var, b.arr_var) }
+            if ok {
+                var dup = false
+                var d = 0
+                while d < len(out) {
+                    if out[d].idx_var == b.idx_var && out[d].arr_var == b.arr_var { dup = true }
+                    d = v_inc(d)
+                }
+                if !dup { out.push(b) }
+            }
+            m = v_inc(m)
+        }
+        out
+    }
+
+    pub pure fn join(self, other L0Env) L0Env {
+        if self.is_unreachable() {
+            return other.clone_env()
+        }
+        if other.is_unreachable() {
+            return self.clone_env()
+        }
+        var out = self.clone_env()
+        var i = 0
+        while i < len(out.bindings) {
+            let nm = out.bindings[i].name
+            out.bindings[i] = EnvBinding { name = nm, iv = out.bindings[i].iv.join(other.get(nm)) }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(out.len_map) {
+            let nm = out.len_map[j].name
+            out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.join(other.get_len(nm)) }
+            j = v_inc(j)
+        }
+        out.lt_len = self.merge_sym_bounds(other, true)
+        out.le_len = self.merge_sym_bounds(other, false)
+        var n_eq List[SymLenBound] = []
+        var eqi = 0
+        while eqi < len(self.eq_len) {
+            let eb = self.eq_len[eqi]
+            if other.has_eq_len(eb.idx_var, eb.arr_var) {
+                n_eq.push(eb)
+            }
+            eqi = v_inc(eqi)
+        }
+        out.eq_len = n_eq
+        out.mutated_vars = merge_mutated_vars(self.mutated_vars, other.mutated_vars)
+        out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
+        out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
+        out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
+        out.unreachable = false
+        out
+    }
+
+    pub pure fn widen(self, next L0Env) L0Env {
+        var out = self.clone_env()
+        var i = 0
+        while i < len(out.bindings) {
+            let nm = out.bindings[i].name
+            out.bindings[i] = EnvBinding { name = nm, iv = out.bindings[i].iv.widen(next.get(nm)) }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(out.len_map) {
+            let nm = out.len_map[j].name
+            out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.widen(next.get_len(nm)) }
+            j = v_inc(j)
+        }
+        out.lt_len = self.merge_sym_bounds(next, true)
+        out.le_len = self.merge_sym_bounds(next, false)
+        var n_eq List[SymLenBound] = []
+        var eqi = 0
+        while eqi < len(self.eq_len) {
+            let eb = self.eq_len[eqi]
+            if next.has_eq_len(eb.idx_var, eb.arr_var) {
+                n_eq.push(eb)
+            }
+            eqi = v_inc(eqi)
+        }
+        out.eq_len = n_eq
+        out.mutated_vars = merge_mutated_vars(self.mutated_vars, next.mutated_vars)
+        out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
+        out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
+        out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)
+        out.unreachable = self.unreachable && next.unreachable
+        out
+    }
+}
+
+/// Checks if an AST expression references an identifier `target`.
+pub pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Bool {
+    if depth > VERIFY_MAX_DEPTH {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == target {
+        return true
+    }
+    if en.lhs.is_some() && expr_mentions_ident(arena, en.lhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.rhs.is_some() && expr_mentions_ident(arena, en.rhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.cond.is_some() && expr_mentions_ident(arena, en.cond, target, v_inc(depth)) {
+        return true
+    }
+    var i = 0
+    while i < len(en.args) {
+        if expr_mentions_ident(arena, en.args[i], target, v_inc(depth)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Extracts simple linear bounds from a predicate expression (`x >= c`, `x <= c`, `a && b`, etc.)
+/// into an `L0Env`, supporting both `true` and negated (`false`) branch polarities.
+pub pure fn refine_env_from_cond(
+    arena syntax.AstArena,
+    cond_id syntax.ExprId,
+    polarity Bool,
+    inout env L0Env,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH {
+        return
+    }
+    let cn = match arena_get_expr(arena, cond_id) {
+        Some(n) => n
+        None => { return }
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        let bv = cn.text == "true"
+        let eff = if polarity { bv } else { !bv }
+        if !eff {
+            env.unreachable = true
+        }
+        return
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExUnary.tag() && cn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        refine_env_from_cond(arena, cn.lhs, !polarity, env, v_inc(depth))
+        return
+    }
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return
+    }
+    if polarity && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        refine_env_from_cond(arena, cn.lhs, true, env, v_inc(depth))
+        refine_env_from_cond(arena, cn.rhs, true, env, v_inc(depth))
+        return
+    }
+    if !polarity && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+        refine_env_from_cond(arena, cn.lhs, false, env, v_inc(depth))
+        refine_env_from_cond(arena, cn.rhs, false, env, v_inc(depth))
+        return
+    }
+    let ln = match arena_get_expr(arena, cn.lhs) {
+        Some(n) => n
+        None => { return }
+    }
+    let rn = match arena_get_expr(arena, cn.rhs) {
+        Some(n) => n
+        None => { return }
+    }
+    let op_tag = if polarity {
+        cn.bin_op.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinLt.tag() {
+        syntax.BinOpKind.BinGe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinLe.tag() {
+        syntax.BinOpKind.BinGt.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinGt.tag() {
+        syntax.BinOpKind.BinLe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinGe.tag() {
+        syntax.BinOpKind.BinLt.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+        syntax.BinOpKind.BinNe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+        syntax.BinOpKind.BinEq.tag()
+    } else {
+        syntax.BinOpKind.BinNone.tag()
+    }
+
+    // Form 1: `ident op const_int` or `ident.raw() op const_int` (including named consts / point `let`s)
+    let lhs_name_opt = extract_ident_or_raw(arena, cn.lhs)
+    match lhs_name_opt {
+        Some(lname) => {
+            let rc = eval_const_int_in_env(arena, cn.rhs, env, 0)
+            match rc {
+                Some(c) => {
+                    let cur = env.get(lname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(lname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(lname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(lname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(lname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        if env.excludes_const(lname, c) {
+                            env.unreachable = true
+                        }
+                        env.set(lname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
+                    // Propagate refined bounds on `lname` to any container with `lname == len(arr)`
+                    let refined_l = env.get(lname)
+                    var eqi = 0
+                    while eqi < len(env.eq_len) {
+                        if env.eq_len[eqi].idx_var == lname {
+                            let av = env.eq_len[eqi].arr_var
+                            env.set_len(av, env.get_len(av).intersect(refined_l))
+                        }
+                        eqi = v_inc(eqi)
+                    }
+                    return
+                }
+                None => {}
+            }
+            // Form 1b: `idx < arr.len()` / `idx <= arr.len()` / `idx < len(arr)`
+            let arr_opt = extract_len_target_name(arena, cn.rhs)
+            match arr_opt {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        env.add_lt_len(lname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_lt(l_iv.hi))
+                        } else {
+                            env.set(lname, env.get(lname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.add_le_len(lname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_le(l_iv.hi))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.add_eq_len(lname, aname)
+                    }
+                    return
+                }
+                None => {}
+            }
+            // Form 1b2: `idx < len(arr) - k` or `idx < v - k` where `v <= len(arr)` and `k >= 0`
+            if op_tag == syntax.BinOpKind.BinLt.tag() {
+                match arena_get_expr(arena, cn.rhs) {
+                    Some(rn) => {
+                        if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && rn.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                            match eval_const_int_in_env(arena, rn.rhs, env, 0) {
+                                Some(k) => {
+                                    if k >= 0 {
+                                        match extract_len_target_name(arena, rn.lhs) {
+                                            Some(aname) => {
+                                                env.add_lt_len(lname, aname)
+                                            }
+                                            None => {
+                                                match extract_ident_or_raw(arena, rn.lhs) {
+                                                    Some(vname) => {
+                                                        var arrs List[Text] = []
+                                                        var lei = 0
+                                                        while lei < len(env.le_len) {
+                                                            if env.le_len[lei].idx_var == vname {
+                                                                arrs.push(env.le_len[lei].arr_var)
+                                                            }
+                                                            lei = v_inc(lei)
+                                                        }
+                                                        var ai = 0
+                                                        while ai < len(arrs) {
+                                                            env.add_lt_len(lname, arrs[ai])
+                                                            ai = v_inc(ai)
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+
+    // Form 2: `const_int op ident` or `len(arr) > ident` / `len(arr) >= ident`
+    let rhs_name_opt = extract_ident_or_raw(arena, cn.rhs)
+    match rhs_name_opt {
+        Some(rname) => {
+            let lc = eval_const_int_in_env(arena, cn.lhs, env, 0)
+            match lc {
+                Some(c) => {
+                    let cur = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(rname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(rname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(rname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(rname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        if env.excludes_const(rname, c) {
+                            env.unreachable = true
+                        }
+                        env.set(rname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
+                    let refined_r = env.get(rname)
+                    var eqi = 0
+                    while eqi < len(env.eq_len) {
+                        if env.eq_len[eqi].idx_var == rname {
+                            let av = env.eq_len[eqi].arr_var
+                            env.set_len(av, env.get_len(av).intersect(refined_r))
+                        }
+                        eqi = v_inc(eqi)
+                    }
+                    return
+                }
+                None => {}
+            }
+            let arr_l_opt = extract_len_target_name(arena, cn.lhs)
+            match arr_l_opt {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        env.add_lt_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_lt(l_iv.hi))
+                        } else {
+                            env.set(rname, env.get(rname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.add_le_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                        }
+                    }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 1c: `len(arr) op const_int` (e.g. `len(buf) >= 28`, `len(t.args) > 0`, `!(len(slots) < 1)`)
+    match extract_len_target_name(arena, cn.lhs) {
+        Some(aname) => {
+            match eval_const_int_in_env(arena, cn.rhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get_len(aname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(aname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(aname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(aname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(aname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set_len(aname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 { env.set_len(aname, cur.refine_ge(1)) }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 2c: `const_int op len(arr)` (e.g. `0 < len(t.args)`, `28 <= len(buf)`)
+    match extract_len_target_name(arena, cn.rhs) {
+        Some(aname) => {
+            match eval_const_int_in_env(arena, cn.lhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get_len(aname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(aname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(aname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(aname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(aname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set_len(aname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 { env.set_len(aname, cur.refine_ge(1)) }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 2b: propagate known interval bounds across `lname op rname` (e.g. `end >= s` with `s >= 0` -> `end >= 0`)
+    match lhs_name_opt {
+        Some(lname) => {
+            match rhs_name_opt {
+                Some(rname) => {
+                    let liv = env.get(lname)
+                    let riv = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        if riv.hi < VERIFY_I64_MAX {
+                            env.set(lname, liv.refine_lt(riv.hi))
+                        }
+                        if liv.lo > VERIFY_I64_MIN {
+                            env.set(rname, riv.refine_gt(liv.lo))
+                        }
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == rname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_lt_len(lname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.set(lname, liv.refine_le(riv.hi))
+                        env.set(rname, riv.refine_ge(liv.lo))
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == rname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_le_len(lname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        if riv.lo > VERIFY_I64_MIN {
+                            env.set(lname, liv.refine_gt(riv.lo))
+                        }
+                        if liv.hi < VERIFY_I64_MAX {
+                            env.set(rname, riv.refine_lt(liv.hi))
+                        }
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == lname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_lt_len(rname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.set(lname, liv.refine_ge(riv.lo))
+                        env.set(rname, riv.refine_le(liv.hi))
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == lname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_le_len(rname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        let both = liv.intersect(riv)
+                        env.set(lname, both)
+                        env.set(rname, both)
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 3: relational difference constraint `lhs - rhs <= k` (e.g. `a <= b`, `x < lo`, `a == b + k`)
+    refine_rel_from_cmp(arena, cn.lhs, cn.rhs, op_tag, env)
+}
+
+/// Extracts the root identifier prefix from a dotted/indexed key (`"self.arena.exprs"` -> `"self"`).
+pub pure fn key_root_ident(key Text) Text {
+    var i = 0
+    while i < key.len() {
+        let ch = key.byte_at(i)
+        if ch == b'.' || ch == b'[' {
+            return key[0..i]
+        }
+        i = v_inc(i)
+    }
+    key
+}
+
+/// Extracts variable/field place name from `x`, `x.f`, `x.raw()`, or `x.f.raw()`.
+pub pure fn extract_ident_or_raw(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        return expr_arr_key(arena, eid)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+        return expr_arr_key(arena, en.lhs)
+    }
+    None
+}
+
+/// Evaluates an integer expression that reduces to an exact constant under `env`
+/// (supports integer literals, named `const` / point-interval `let` bindings, `-e`, `+`, `-`, `*`, `/`, `%`).
+pub pure fn eval_const_int_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Int] {
+    if depth > 16 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        let iv = env.get(en.text)
+        if !iv.empty && iv.is_point() {
+            return Some(iv.lo)
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && !env.has_binding_name(ln.text)
+                    && env.has_const_name(en.text) {
+                    let iv = env.get(en.text)
+                    if !iv.empty && iv.is_point() {
+                        return Some(iv.lo)
+                    }
+                }
+            }
+            None => {}
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_const_int_in_env(arena, en.lhs, env, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN {
+                    return Some(wrapping { 0 - v })
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let lv = eval_const_int_in_env(arena, en.lhs, env, v_inc(depth))
+        let rv = eval_const_int_in_env(arena, en.rhs, env, v_inc(depth))
+        match lv {
+            Some(a) => match rv {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return v_checked_add(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return v_checked_sub(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                        return v_checked_mul(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Canonical key for array/field place expressions:
+/// `xs` -> `"xs"`, `self.arena.exprs` -> `"self.arena.exprs"`, `mat[row_i]` -> `"mat[row_i]"`,
+/// `self.blocks[idx].params` -> `"self.blocks[idx].params"`.
+pub pure fn expr_arr_key(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    expr_arr_key_d(arena, eid, 0)
+}
+
+pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
+            Some(base) => { return Some(base ++ "." ++ en.text) }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
+            Some(base) => {
+                match extract_ident_or_raw(arena, en.rhs) {
+                    Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
+                    None => {}
+                }
+                match eval_const_int_expr(arena, en.rhs, 0) {
+                    Some(c) => { return Some(base ++ "[" ++ text.from_int(c) ++ "]") }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Extracts canonical array key from `arr.len()` or `len(arr)` (supports `xs` and `mat[row_i]`).
+pub pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+        return expr_arr_key(arena, en.lhs)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cal) => {
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
+                    return expr_arr_key(arena, en.args[0])
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Returns true iff the statement list unconditionally terminates via `break`, `continue`, or `return`.
+pub pure fn stmt_list_diverges(arena syntax.AstArena, stmts List[syntax.StmtId]) Bool {
+    let n = len(stmts)
+    if n == 0 {
+        return false
+    }
+    let last_i = v_dec(n)
+    if last_i >= len(stmts) {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[last_i]) {
+        Some(last_st) => {
+            let k = last_st.kind.tag()
+            k == syntax.StmtKind.StBreak.tag()
+                || k == syntax.StmtKind.StContinue.tag()
+                || k == syntax.StmtKind.StReturn.tag()
+        }
+        None => false
+    }
+}
+
+/// Evaluates an expression concretely given a single integer valuation for one variable (for E0414 probe).
+pub pure fn eval_concrete_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    var_name Text,
+    val Int,
+    depth Int
+) Option[Int] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if en.text == var_name {
+            return Some(val)
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_concrete_expr(arena, en.lhs, var_name, val, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN { return Some(wrapping { 0 - v }) }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = eval_concrete_expr(arena, en.lhs, var_name, val, v_inc(depth))
+        let rb = eval_concrete_expr(arena, en.rhs, var_name, val, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return v_checked_add(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return v_checked_sub(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return v_checked_mul(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Sound zero-Z3 concrete counterexample probe (`E0414`):
+/// searches admissible boundary inputs `v in param_iv` for which `body_expr(v)` concretely
+/// violates `[req_lo, req_hi]` (e.g., `remaining(used = 110) => 100 - 110 = -10` violates `Percent`!).
+pub pure fn probe_concrete_counterexample(
+    arena syntax.AstArena,
+    body_expr syntax.ExprId,
+    param_name Text,
+    param_iv Interval,
+    req_lo Int,
+    req_hi Int
+) Option[Text] {
+    if param_iv.empty {
+        return None
+    }
+    var candidates List[Int] = [0, 1, -1, 100, 101, 110, -10, param_iv.lo, param_iv.hi]
+    if param_iv.lo < VERIFY_I64_MAX { candidates.push(wrapping { param_iv.lo + 1 }) }
+    if param_iv.hi > VERIFY_I64_MIN { candidates.push(wrapping { param_iv.hi - 1 }) }
+    if req_hi < VERIFY_I64_MAX { candidates.push(wrapping { req_hi + 1 }) }
+    if req_lo > VERIFY_I64_MIN { candidates.push(wrapping { req_lo - 1 }) }
+
+    var i = 0
+    while i < len(candidates) {
+        let v = candidates[i]
+        if param_iv.contains(v) {
+            match eval_concrete_expr(arena, body_expr, param_name, v, 0) {
+                Some(out_v) => {
+                    if !iv_contains(req_lo, req_hi, out_v) {
+                        return Some(param_name ++ " = " ++ text.from_int(v) ++ " => result = " ++ text.from_int(out_v) ++ " outside [" ++ text.from_int(req_lo) ++ ", " ++ text.from_int(req_hi) ++ "]")
+                    }
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    None
+}

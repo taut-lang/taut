@@ -267,11 +267,13 @@ pub enum DiagCode {
     E0412 = 9
     E0413 = 10
     E0414 = 11
-    E0703 = 12
-    E0763 = 13
-    E0821 = 14
-    E0823 = 15
-    E0001 = 16
+    E0622 = 12
+    E0701 = 13
+    E0703 = 14
+    E0763 = 15
+    E0821 = 16
+    E0823 = 17
+    E0001 = 18
 }
 
 impl DiagCode {
@@ -289,6 +291,8 @@ impl DiagCode {
             E0412 => "E0412"
             E0413 => "E0413"
             E0414 => "E0414"
+            E0622 => "E0622"
+            E0701 => "E0701"
             E0703 => "E0703"
             E0763 => "E0763"
             E0821 => "E0821"
@@ -377,6 +381,14 @@ pub enum FnClauseKind {
     FnEnsures   = 1
     FnDecreases = 2
     FnWhere     = 3
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum L0BvOp {
+    BvAdd = 0
+    BvSub = 1
+    BvMul = 2
 }
 
 // ============================================================================
@@ -934,6 +946,11 @@ pub record ClauseOutcome {
     pub line    Int
 }
 
+pub record FnTrapInfo {
+    pub fn_name  Text
+    pub may_trap Bool
+}
+
 pub record ExprTypeEntry {
     pub expr_id syntax.ExprId
     pub ty_id   SemTypeId
@@ -943,15 +960,20 @@ pub record VerifiedHir {
     pub types      TypeTable
     pub expr_types List[ExprTypeEntry]
     pub frames     List[FnFrameSummary]
+    pub effects    List[FnEffectSummary]
 }
 
 impl VerifiedHir {
     pub pure fn new(types TypeTable) VerifiedHir {
-        VerifiedHir { types = types, expr_types = [], frames = [] }
+        VerifiedHir { types = types, expr_types = [], frames = [], effects = [] }
     }
 
     pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary] {
         FrameAnalyzer.find_summary(self.frames, fn_name)
+    }
+
+    pub pure fn find_effect(self, fn_name Text) Option[FnEffectSummary] {
+        EffectAnalyzer.find_summary(self.effects, fn_name)
     }
 
     pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid SemTypeId) {

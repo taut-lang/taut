@@ -269,10 +269,7 @@ impl Parser {
                         if self.at(TokKind.LBracket) {
                             let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
                             if generic_ok && self.at(TokKind.LParen) {
-                                let args = match self.parse_call_args() {
-                                    Ok(a) => a
-                                    Err(e) => { return Err(e) }
-                                }
+                                let ca = self.parse_call_args_named()?
                                 let nid = self.arena.alloc_node_id()
                                 var node = ExprNode.make(
                                     nid,
@@ -281,17 +278,15 @@ impl Parser {
                                     q.span.merge(field_tok.span)
                                 )
                                 node.lhs = expr_id
-                                node.args = args
+                                node.args = ca.args
+                                node.arg_names = ca.arg_names
                                 node.flag = true
                                 expr_id = self.arena.alloc_expr(node)
                                 continue
                             }
                         }
                         if self.at(TokKind.LParen) {
-                            let args = match self.parse_call_args() {
-                                Ok(a) => a
-                                Err(e) => { return Err(e) }
-                            }
+                            let ca = self.parse_call_args_named()?
                             let nid = self.arena.alloc_node_id()
                             var node = ExprNode.make(
                                 nid,
@@ -300,7 +295,8 @@ impl Parser {
                                 q.span.merge(field_tok.span)
                             )
                             node.lhs = expr_id
-                            node.args = args
+                            node.args = ca.args
+                            node.arg_names = ca.arg_names
                             node.flag = true
                             expr_id = self.arena.alloc_expr(node)
                             continue
@@ -518,10 +514,7 @@ impl Parser {
                 if self.at(TokKind.LBracket) {
                     let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
                     if generic_ok && self.at(TokKind.LParen) {
-                        let args = match self.parse_call_args() {
-                            Ok(a) => a
-                            Err(e) => { return Err(e) }
-                        }
+                        let ca = self.parse_call_args_named()?
                         let nid = self.arena.alloc_node_id()
                         var node = ExprNode.make(
                             nid,
@@ -530,7 +523,8 @@ impl Parser {
                             dot.span.merge(field_tok.span)
                         )
                         node.lhs = expr_id
-                        node.args = args
+                        node.args = ca.args
+                        node.arg_names = ca.arg_names
                         expr_id = self.arena.alloc_expr(node)
                         continue
                     }
@@ -552,14 +546,12 @@ impl Parser {
                 }
                 // Method call: `x.foo(args)`
                 if self.at(TokKind.LParen) {
-                    let args = match self.parse_call_args() {
-                        Ok(a) => a
-                        Err(e) => { return Err(e) }
-                    }
+                    let ca = self.parse_call_args_named()?
                     let nid = self.arena.alloc_node_id()
                     var node = ExprNode.make(nid, ExprKind.ExMethodCall, field_tok.text, dot.span.merge(field_tok.span))
                     node.lhs = expr_id
-                    node.args = args
+                    node.args = ca.args
+                    node.arg_names = ca.arg_names
                     expr_id = self.arena.alloc_expr(node)
                     continue
                 }
@@ -572,14 +564,12 @@ impl Parser {
             // 4. Function call: `callee(args)`
             if self.at(TokKind.LParen) {
                 let sp = self.peek().span
-                let args = match self.parse_call_args() {
-                    Ok(a) => a
-                    Err(e) => { return Err(e) }
-                }
+                let ca = self.parse_call_args_named()?
                 let nid = self.arena.alloc_node_id()
                 var node = ExprNode.make(nid, ExprKind.ExCall, "", sp)
                 node.lhs = expr_id
-                node.args = args
+                node.args = ca.args
+                node.arg_names = ca.arg_names
                 expr_id = self.arena.alloc_expr(node)
                 continue
             }
@@ -776,7 +766,7 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pub pure fn parse_call_args(inout self) Result[List[ExprId], SyntaxError] {
+    pub pure fn parse_call_args_named(inout self) Result[ParsedCallArgs, SyntaxError] {
         match self.expect(TokKind.LParen, "`(`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -786,20 +776,26 @@ impl Parser {
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         var args List[ExprId] = []
+        var arg_names List[Text] = []
         while !self.at(TokKind.RParen) && !self.at_eof() {
             // Optional `inout` or `...` spread prefix
             discard self.eat(TokKind.KwInout)
             discard self.eat(TokKind.DotDotDot)
             // Named argument `name = expr` (where `name` is an ident or keyword followed by `=`)
+            var aname = ""
             let cur = self.peek()
             if (cur.is_kind(TokKind.Ident) || cur.kind.tag() <= 34) && self.peek_ahead_non_nl(1).is_kind(TokKind.Eq) {
+                aname = cur.text
                 discard self.bump()
                 self.skip_newlines()
                 discard self.bump()
                 self.skip_newlines()
             }
             match self.parse_expr() {
-                Ok(e) => { args.push(e) }
+                Ok(e) => {
+                    args.push(e)
+                    arg_names.push(aname)
+                }
                 Err(e) => {
                     self.no_struct_lit = prev_nsl
                     self.paren_depth = step_dec(self.paren_depth)
@@ -822,7 +818,14 @@ impl Parser {
         }
         self.no_struct_lit = prev_nsl
         self.paren_depth = step_dec(self.paren_depth)
-        Ok(args)
+        Ok(ParsedCallArgs { args = args, arg_names = arg_names })
+    }
+
+    pub pure fn parse_call_args(inout self) Result[List[ExprId], SyntaxError] {
+        match self.parse_call_args_named() {
+            Ok(ca) => Ok(ca.args)
+            Err(e) => Err(e)
+        }
     }
 
     pub pure fn parse_record_lit(inout self, name Text, qual ExprId, start_sp Span) Result[ExprId, SyntaxError] {

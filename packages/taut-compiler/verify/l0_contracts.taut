@@ -4,7 +4,6 @@
 //   - Path-sensitive branch splitting over `if`/`else` & block return expressions
 //   - Explicit `ClauseStatus` (`Proved`, `Refuted`, `Unsupported`) accounting on `L0Verifier`
 
-import taut_kernel as tk
 import std.text
 import taut_compiler.syntax
 
@@ -143,7 +142,7 @@ pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
 pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
     // Checking `dp.lhs - dp.rhs + dp.offset <op> 0`
     if op_tag == syntax.BinOpKind.BinLe.tag() {
-        match tk.I64Math.checked_sub(0, dp.offset) {
+        match v_checked_sub(0, dp.offset) {
             Some(req) => {
                 match env.best_diff_le(dp.lhs, dp.rhs) {
                     Some(act) => {
@@ -155,7 +154,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
                     }
                     None => {}
                 }
-                match tk.I64Math.checked_sub(dp.offset, 1) {
+                match v_checked_sub(dp.offset, 1) {
                     Some(contra_lim) => {
                         match env.best_diff_le(dp.rhs, dp.lhs) {
                             Some(rev) => {
@@ -172,7 +171,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             None => {}
         }
     } else if op_tag == syntax.BinOpKind.BinLt.tag() {
-        match tk.I64Math.checked_sub(-1, dp.offset) {
+        match v_checked_sub(-1, dp.offset) {
             Some(req) => {
                 match env.best_diff_le(dp.lhs, dp.rhs) {
                     Some(act) => {
@@ -207,7 +206,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             }
             None => {}
         }
-        match tk.I64Math.checked_sub(-1, dp.offset) {
+        match v_checked_sub(-1, dp.offset) {
             Some(contra_lim) => {
                 match env.best_diff_le(dp.lhs, dp.rhs) {
                     Some(fwd) => {
@@ -222,7 +221,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
         }
     } else if op_tag == syntax.BinOpKind.BinGt.tag() {
         // `dp.lhs - dp.rhs + dp.offset > 0` <=> `dp.rhs - dp.lhs <= dp.offset - 1`
-        match tk.I64Math.checked_sub(dp.offset, 1) {
+        match v_checked_sub(dp.offset, 1) {
             Some(req) => {
                 match env.best_diff_le(dp.rhs, dp.lhs) {
                     Some(act) => {
@@ -237,7 +236,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             }
             None => {}
         }
-        match tk.I64Math.checked_sub(0, dp.offset) {
+        match v_checked_sub(0, dp.offset) {
             Some(contra_lim) => {
                 match env.best_diff_le(dp.lhs, dp.rhs) {
                     Some(fwd) => {
@@ -251,7 +250,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
             None => {}
         }
     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
-        match tk.I64Math.checked_sub(0, dp.offset) {
+        match v_checked_sub(0, dp.offset) {
             Some(req_fwd) => {
                 let fwd_ok = match env.best_diff_le(dp.lhs, dp.rhs) {
                     Some(a) => a <= req_fwd
@@ -800,6 +799,37 @@ impl L0Verifier {
         self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
     }
 
+    pure fn expr_is_branching_tail(arena syntax.AstArena, eid syntax.ExprId) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        match arena_get_expr(arena, eid) {
+            Some(re) => (re.kind.tag() == syntax.ExprKind.ExIf.tag() && re.rhs.is_some())
+                || re.kind.tag() == syntax.ExprKind.ExBlock.tag()
+                || (re.kind.tag() == syntax.ExprKind.ExMatch.tag()
+                && len(re.arms) > 0
+                && match_has_unguarded_wild(arena, re.arms))
+            None => false
+        }
+    }
+
+    pure fn verify_pred_with_defers(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        types TypeTable
+    ) AtomicCheckRes {
+        if len(self.active_defer_stmts) == 0 {
+            return self.verify_pred_expr(arena, ecid, true, env, ret_eid, ret_iv, true, types, 0)
+        }
+        var post_env = env.clone_env()
+        self.apply_active_defers(arena, post_env, types)
+        self.verify_pred_expr(arena, ecid, true, post_env, ret_eid, ret_iv, true, types, 0)
+    }
+
     /// Path-sensitively verifies an `ensures` clause over `ret_eid` (splitting `if`/`else` & unwrapping blocks).
     pure fn verify_ensures_on_expr(
         inout self,
@@ -838,8 +868,19 @@ impl L0Verifier {
                                 "else branch verified at explicit return",
                                 false
                             )
-                        } else {
+                        } else if L0Verifier.expr_is_branching_tail(arena, re.rhs) {
                             let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
+                            self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                else_env,
+                                re.rhs,
+                                else_iv,
+                                types,
+                                v_inc(depth)
+                            )
+                        } else {
+                            let else_iv = self.eval_expr_silent_mut(arena, re.rhs, else_env, types)
                             self.verify_ensures_on_expr(
                                 arena,
                                 ecid,
@@ -865,7 +906,7 @@ impl L0Verifier {
                 None => {}
             }
         }
-        self.verify_pred_expr(arena, ecid, true, env, ret_eid, ret_iv, true, types, 0)
+        self.verify_pred_with_defers(arena, ecid, env, ret_eid, ret_iv, types)
     }
 
     pure fn verify_ensures_on_match(
@@ -991,8 +1032,11 @@ impl L0Verifier {
                 AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable match arm", false)
             } else if expr_returns_all_paths(arena, arm.body, 0) {
                 AtomicCheckRes.proved(ProofTier.TierL0Interval, "match arm verified at explicit return", false)
-            } else {
+            } else if L0Verifier.expr_is_branching_tail(arena, arm.body) {
                 let arm_iv = self.eval_expr_silent(arena, arm.body, arm_env, types)
+                self.verify_ensures_on_expr(arena, ecid, arm_env, arm.body, arm_iv, types, v_inc(depth))
+            } else {
+                let arm_iv = self.eval_expr_silent_mut(arena, arm.body, arm_env, types)
                 self.verify_ensures_on_expr(arena, ecid, arm_env, arm.body, arm_iv, types, v_inc(depth))
             }
             acc = combine_conj_status(acc, arm_res)
@@ -1024,7 +1068,7 @@ impl L0Verifier {
         }
         let n = len(stmts)
         if n == 0 {
-            return self.verify_pred_expr(arena, ecid, true, env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+            return self.verify_pred_with_defers(arena, ecid, env, syntax.ExprId.none(), Interval.top(), types)
         }
         var cur_env = env.clone_env()
         var idx = 0
@@ -1038,7 +1082,11 @@ impl L0Verifier {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
                         if st.expr.is_some() {
-                            let r_iv = self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            let r_iv = if L0Verifier.expr_is_branching_tail(arena, st.expr) {
+                                self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            } else {
+                                self.eval_expr_silent_mut(arena, st.expr, cur_env, types)
+                            }
                             return self.verify_ensures_on_expr(
                                 arena,
                                 ecid,
@@ -1049,21 +1097,22 @@ impl L0Verifier {
                                 v_inc(split_depth)
                             )
                         }
-                        return self.verify_pred_expr(
+                        return self.verify_pred_with_defers(
                             arena,
                             ecid,
-                            true,
                             cur_env,
                             syntax.ExprId.none(),
                             Interval.top(),
-                            true,
-                            types,
-                            0
+                            types
                         )
                     }
                     if is_last {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            let tail_iv = self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            let tail_iv = if L0Verifier.expr_is_branching_tail(arena, st.expr) {
+                                self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            } else {
+                                self.eval_expr_silent_mut(arena, st.expr, cur_env, types)
+                            }
                             return self.verify_ensures_on_expr(
                                 arena,
                                 ecid,
@@ -1078,16 +1127,13 @@ impl L0Verifier {
                         self.suppress_diags = true
                         discard self.eval_stmt_list(arena, [sid], cur_env, types, 0)
                         self.suppress_diags = prev
-                        return self.verify_pred_expr(
+                        return self.verify_pred_with_defers(
                             arena,
                             ecid,
-                            true,
                             cur_env,
                             syntax.ExprId.none(),
                             Interval.top(),
-                            true,
-                            types,
-                            0
+                            types
                         )
                     }
                     if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
@@ -1198,7 +1244,7 @@ impl L0Verifier {
             }
             idx = v_inc(idx)
         }
-        self.verify_pred_expr(arena, ecid, true, cur_env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+        self.verify_pred_with_defers(arena, ecid, cur_env, syntax.ExprId.none(), Interval.top(), types)
     }
 
     pure fn verify_ensures_on_if_stmt(
@@ -1297,7 +1343,7 @@ impl L0Verifier {
         }
         let n = len(stmts)
         if n == 0 {
-            return self.verify_pred_expr(arena, ecid, true, b_env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+            return self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
         }
         if stmt_list_returns_all_paths(arena, stmts, 0) {
             // Every path in this branch already exited via `StReturn` and was verified at that `StReturn`.
@@ -1307,7 +1353,7 @@ impl L0Verifier {
         if last_idx > 0 {
             var prefix List[syntax.StmtId] = []
             var i = 0
-            while i < last_idx {
+            while i < last_idx && i < len(stmts) {
                 prefix.push(stmts[i])
                 i = v_inc(i)
             }
@@ -1319,13 +1365,23 @@ impl L0Verifier {
         match arena_get_stmt(arena, stmts[last_idx]) {
             Some(last_st) => {
                 if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                    let tail_iv = self.eval_expr_silent(arena, last_st.expr, b_env, types)
+                    let tail_iv = if L0Verifier.expr_is_branching_tail(arena, last_st.expr) {
+                        self.eval_expr_silent(arena, last_st.expr, b_env, types)
+                    } else {
+                        self.eval_expr_silent_mut(arena, last_st.expr, b_env, types)
+                    }
                     return self.verify_ensures_on_expr(arena, ecid, b_env, last_st.expr, tail_iv, types, v_inc(depth))
                 }
+                // Non-`StExpr` final statement (e.g., `StAssign` `p.x = 0`, `StDefer`, `StWhile`, `StDiscard`):
+                // MUST evaluate into `b_env` before checking `ensures`!
+                let prev = self.suppress_diags
+                self.suppress_diags = true
+                discard self.eval_stmt_list(arena, [stmts[last_idx]], b_env, types, 0)
+                self.suppress_diags = prev
             }
             None => {}
         }
-        self.verify_pred_expr(arena, ecid, true, b_env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+        self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
     }
 
     /// Verifies one `ensures` clause fail-closed and ALWAYS records its explicit `ClauseOutcome`.
@@ -1561,7 +1617,7 @@ impl L0Verifier {
                     if rhs_val.is_some() {
                         let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, 0)
                         if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
-                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Add, 0, slice.mask, 0, 0)
+                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, 0, slice.mask, 0, 0)
                             let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
                             return Some(AtomicCheckRes.proved(tier, "pack_bits masked mutual-inverse proved", false))
                         }
@@ -1629,7 +1685,7 @@ impl L0Verifier {
         if last_idx > 0 {
             var prefix List[syntax.StmtId] = []
             var i = 0
-            while i < last_idx {
+            while i < last_idx && i < len(body) {
                 prefix.push(body[i])
                 i = v_inc(i)
             }

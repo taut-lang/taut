@@ -1,0 +1,280 @@
+// packages/taut-compiler/loader/topo.taut
+// Pure-Taut topological dependency sorter (`TopoSorter`, E0102 cycle detection) and
+// canonical AST import normalizer (`ImportNormalizer`) — zero OS/fs dependency, 100% self-hostable.
+
+import std.text
+import taut_compiler.syntax
+
+pub record TopoNode {
+    pub key  Text
+    pub deps List[Text]
+}
+
+impl TopoNode {
+    pub pure fn new(key Text, deps List[Text]) TopoNode {
+        TopoNode { key = key, deps = deps }
+    }
+}
+
+pub record TopoResult {
+    pub ok    Bool
+    pub order List[Text]
+    pub cycle List[Text]
+}
+
+impl TopoResult {
+    pub pure fn success(order List[Text]) TopoResult {
+        TopoResult { ok = true, order = order, cycle = [] }
+    }
+
+    pub pure fn cyclic(cycle List[Text]) TopoResult {
+        TopoResult { ok = false, order = [], cycle = cycle }
+    }
+}
+
+pub record TopoSorter {
+    pub strict Bool
+}
+
+impl TopoSorter {
+    pub pure fn new() TopoSorter {
+        TopoSorter { strict = true }
+    }
+
+    pure fn find_key_idx(keys List[Text], key Text) Int {
+        var i = 0
+        while i < len(keys) {
+            if keys[i] == key {
+                return i
+            }
+            i = sat_inc(i)
+        }
+        -1
+    }
+
+    pure fn extract_cycle(stack List[Text], target Text) List[Text] {
+        var out List[Text] = []
+        var found = false
+        var i = 0
+        while i < len(stack) {
+            if !found && stack[i] == target {
+                found = true
+            }
+            if found {
+                out.push(stack[i])
+            }
+            i = sat_inc(i)
+        }
+        out.push(target)
+        out
+    }
+
+    pure fn pop_stack(stack List[Text]) List[Text] {
+        let n = len(stack)
+        var out List[Text] = []
+        var i = 0
+        while i < sat_dec(n) && i < len(stack) {
+            out.push(stack[i])
+            i = sat_inc(i)
+        }
+        out
+    }
+
+    pure fn dfs_visit(
+        idx Int,
+        keys List[Text],
+        adj List[List[Int]],
+        inout colors List[Int],
+        inout stack List[Text],
+        inout order List[Text],
+        inout cycle_out List[Text],
+        depth Int
+    ) Bool {
+        if idx < 0 || idx >= len(colors) || idx >= len(keys) || idx >= len(adj) || depth > MAX_DFS_DEPTH {
+            return true
+        }
+        let col = VisitColor.from_raw(colors[idx])
+        if col.tag() == VisitColor.Black.tag() {
+            return true
+        }
+        if col.is_gray() {
+            cycle_out = TopoSorter.extract_cycle(stack, keys[idx])
+            return false
+        }
+        colors[idx] = col.advance().tag().as(Int)
+        stack.push(keys[idx])
+
+        let neighbors = adj[idx]
+        var i = 0
+        while i < len(neighbors) {
+            let nxt = neighbors[i]
+            if nxt >= 0 && nxt < len(colors) && nxt < len(keys) {
+                let ncol = VisitColor.from_raw(colors[nxt])
+                if ncol.is_gray() {
+                    cycle_out = TopoSorter.extract_cycle(stack, keys[nxt])
+                    return false
+                }
+                if ncol.tag() == VisitColor.White.tag() {
+                    let ok = TopoSorter.dfs_visit(nxt, keys, adj, colors, stack, order, cycle_out, sat_inc(depth))
+                    if !ok {
+                        return false
+                    }
+                }
+            }
+            i = sat_inc(i)
+        }
+
+        stack = TopoSorter.pop_stack(stack)
+        if idx < len(colors) {
+            let cur_gray = VisitColor.from_raw(colors[idx])
+            colors[idx] = cur_gray.advance().tag().as(Int)
+        }
+        order.push(keys[idx])
+        true
+    }
+
+    /// Deterministically sorts `nodes` so every dependency precedes its dependents.
+    /// Emits exact cycle chain on any directed cycle (fail-closed `E0102`) and verifies
+    /// `toposort_edge_respects_order` on every edge of the output.
+    pub pure fn sort(nodes List[TopoNode]) TopoResult {
+        var raw_keys List[Text] = []
+        var i = 0
+        while i < len(nodes) {
+            raw_keys.push(nodes[i].key)
+            i = sat_inc(i)
+        }
+        let keys = PathUtil.sort_unique(raw_keys)
+        let n = len(keys)
+        var adj List[List[Int]] = []
+        var colors List[Int] = []
+        var ki = 0
+        while ki < n {
+            var deps_raw List[Text] = []
+            var ni = 0
+            while ni < len(nodes) {
+                if nodes[ni].key == keys[ki] {
+                    var di = 0
+                    while di < len(nodes[ni].deps) {
+                        deps_raw.push(nodes[ni].deps[di])
+                        di = sat_inc(di)
+                    }
+                }
+                ni = sat_inc(ni)
+            }
+            let sorted_deps = PathUtil.sort_unique(deps_raw)
+            var dep_idxs List[Int] = []
+            var si = 0
+            while si < len(sorted_deps) {
+                let tidx = TopoSorter.find_key_idx(keys, sorted_deps[si])
+                if tidx >= 0 {
+                    dep_idxs.push(tidx)
+                }
+                si = sat_inc(si)
+            }
+            adj.push(dep_idxs)
+            colors.push(VisitColor.White.tag().as(Int))
+            ki = sat_inc(ki)
+        }
+
+        var stack List[Text] = []
+        var order List[Text] = []
+        var cycle_out List[Text] = []
+        var v = 0
+        while v < n && v < len(colors) {
+            if VisitColor.from_raw(colors[v]).tag() == VisitColor.White.tag() {
+                let ok = TopoSorter.dfs_visit(v, keys, adj, colors, stack, order, cycle_out, 0)
+                if !ok {
+                    return TopoResult.cyclic(cycle_out)
+                }
+            }
+            v = sat_inc(v)
+        }
+
+        // Runtime verification of pinned topological-order theorem on every edge
+        var u = 0
+        while u < n && u < len(adj) {
+            let urank = TopoSorter.find_key_idx(order, keys[u])
+            if !topo_rank_valid(urank, len(order)) {
+                return TopoResult.cyclic([keys[u]])
+            }
+            let u_adj = adj[u]
+            var ei = 0
+            while ei < len(u_adj) {
+                let d_idx = u_adj[ei]
+                if d_idx >= 0 && d_idx < n {
+                    let drank = TopoSorter.find_key_idx(order, keys[d_idx])
+                    if !toposort_edge_respects_order(drank, urank) {
+                        return TopoResult.cyclic([keys[u], keys[d_idx], keys[u]])
+                    }
+                }
+                ei = sat_inc(ei)
+            }
+            u = sat_inc(u)
+        }
+        TopoResult.success(order)
+    }
+}
+
+pub record ResolvedTarget {
+    pub found  Bool
+    pub path   Text
+    pub is_dir Bool
+    pub origin DepOrigin
+}
+
+impl ResolvedTarget {
+    pub pure fn missing() ResolvedTarget {
+        ResolvedTarget { found = false, path = "", is_dir = false, origin = DepOrigin.OriginLocal }
+    }
+
+    pub pure fn ok(path Text, is_dir Bool, origin DepOrigin) ResolvedTarget {
+        ResolvedTarget { found = true, path = PathUtil.normalize(path), is_dir = is_dir, origin = origin }
+    }
+}
+
+pub record ImportNormalizer {
+    pub strict Bool
+}
+
+impl ImportNormalizer {
+    pub pure fn new() ImportNormalizer {
+        ImportNormalizer { strict = true }
+    }
+
+    /// Normalizes a raw `DeclKind.DkImport` path (stripping `.*` and `.{A, B}` suffixes)
+    /// into its canonical module key.
+    pub pure fn canonical_module_key(raw Text) Text {
+        var cleaned = raw.trim()
+        match cleaned.find(".{") {
+            Some(pos) => { cleaned = safe_slice(cleaned, 0, pos) }
+            None => {}
+        }
+        if cleaned.ends_with(".*") && cleaned.len() >= 2 {
+            cleaned = safe_slice(cleaned, 0, cleaned.len() - 2)
+        }
+        cleaned
+    }
+
+    /// Extracts all `ImportRef` items from a parsed `ProgramNode`.
+    pub pure fn extract_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[ImportRef] {
+        var out List[ImportRef] = []
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let key = ImportNormalizer.canonical_module_key(d.name)
+                        if !key.is_empty() {
+                            out.push(ImportRef.new(d.name, key, d.target_name, d.span.line, d.span.col))
+                        }
+                    }
+                }
+            }
+            i = sat_inc(i)
+        }
+        out
+    }
+}

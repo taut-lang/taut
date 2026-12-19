@@ -48,6 +48,163 @@ impl AstLowerer {
         }
     }
 
+    /// Scans the program AST to determine whether any `std.text` helper methods
+    /// (`trim`, `find`, `rfind`, `contains`, `split`, `lines`, `replace_all`, `strip_prefix`,
+    /// `strip_suffix`) are called and not already defined in the module.
+    pure fn needs_builtin_text_helpers(self) Bool {
+        var i = 0
+        while i < len(self.arena.exprs) {
+            let en = self.arena.exprs[i]
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                let m = en.text
+                if m.match("trim" | "find" | "rfind" | "contains" | "split" | "lines" | "replace_all" | "strip_prefix" |
+                    "strip_suffix")
+                    && self.module.find_func("Text__" ++ m) < 0 {
+                    return true
+                }
+            }
+            i = mir_inc(i)
+        }
+        false
+    }
+
+    /// Lazily lowers Pure-Taut `impl Text` stdlib helper methods on demand so multi-module
+    /// self-hosted programs (`loader/toml`, `loader/topo`, `driver`, etc.) compile standalone
+    /// without bloating small programs that do not call them.
+    pub pure fn maybe_lower_builtin_text_helpers(inout self) Result[Bool, Text] {
+        if !self.needs_builtin_text_helpers() {
+            return Ok(false)
+        }
+        let shim_src = "impl Text {\n"
+            ++ "    pub pure fn trim(self) Text {\n"
+            ++ "        let n = self.len()\n"
+            ++ "        var lo = 0\n"
+            ++ "        while lo < n {\n"
+            ++ "            let c = self.byte_at(lo)\n"
+            ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { lo = lo + 1 } else { break }\n"
+            ++ "        }\n"
+            ++ "        var hi = n\n"
+            ++ "        while hi > lo {\n"
+            ++ "            let c = self.byte_at(hi - 1)\n"
+            ++ "            if c == 32 || c == 9 || c == 10 || c == 13 { hi = hi - 1 } else { break }\n"
+            ++ "        }\n"
+            ++ "        if lo >= hi { \"\" } else { self.slice(lo, hi) }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn find(self, needle Text) Option[Int] {\n"
+            ++ "        let nlen = needle.len()\n"
+            ++ "        if nlen == 0 { return Some(0) }\n"
+            ++ "        let slen = self.len()\n"
+            ++ "        var i = 0\n"
+            ++ "        while i + nlen <= slen {\n"
+            ++ "            if self.slice(i, i + nlen) == needle { return Some(i) }\n"
+            ++ "            i = i + 1\n"
+            ++ "        }\n"
+            ++ "        None\n"
+            ++ "    }\n"
+            ++ "    pub pure fn rfind(self, needle Text) Option[Int] {\n"
+            ++ "        let slen = self.len()\n"
+            ++ "        let nlen = needle.len()\n"
+            ++ "        if nlen == 0 { return Some(slen) }\n"
+            ++ "        if nlen > slen { return None }\n"
+            ++ "        var i = slen - nlen\n"
+            ++ "        while i >= 0 {\n"
+            ++ "            if self.slice(i, i + nlen) == needle { return Some(i) }\n"
+            ++ "            if i == 0 { break }\n"
+            ++ "            i = i - 1\n"
+            ++ "        }\n"
+            ++ "        None\n"
+            ++ "    }\n"
+            ++ "    pub pure fn contains(self, needle Text) Bool {\n"
+            ++ "        match self.find(needle) { Some(_) => true, None => false }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn strip_prefix(self, pfx Text) Option[Text] {\n"
+            ++ "        if self.starts_with(pfx) { Some(self.slice(pfx.len(), self.len())) } else { None }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn strip_suffix(self, sfx Text) Option[Text] {\n"
+            ++ "        if self.ends_with(sfx) { Some(self.slice(0, self.len() - sfx.len())) } else { None }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn split(self, sep Text) List[Text] {\n"
+            ++ "        let slen = self.len()\n"
+            ++ "        let dlen = sep.len()\n"
+            ++ "        if dlen == 0 { return [self] }\n"
+            ++ "        var out List[Text] = []\n"
+            ++ "        var start = 0\n"
+            ++ "        var i = 0\n"
+            ++ "        while i + dlen <= slen {\n"
+            ++ "            if self.slice(i, i + dlen) == sep {\n"
+            ++ "                out.push(self.slice(start, i))\n"
+            ++ "                i = i + dlen\n"
+            ++ "                start = i\n"
+            ++ "            } else {\n"
+            ++ "                i = i + 1\n"
+            ++ "            }\n"
+            ++ "        }\n"
+            ++ "        out.push(self.slice(start, slen))\n"
+            ++ "        out\n"
+            ++ "    }\n"
+            ++ "    pub pure fn lines(self) List[Text] {\n"
+            ++ "        let slen = self.len()\n"
+            ++ "        var out List[Text] = []\n"
+            ++ "        if slen == 0 { return out }\n"
+            ++ "        var start = 0\n"
+            ++ "        var i = 0\n"
+            ++ "        while i < slen {\n"
+            ++ "            if self.byte_at(i) == 10 {\n"
+            ++ "                let end = if i > start && self.byte_at(i - 1) == 13 { i - 1 } else { i }\n"
+            ++ "                out.push(self.slice(start, end))\n"
+            ++ "                start = i + 1\n"
+            ++ "            }\n"
+            ++ "            i = i + 1\n"
+            ++ "        }\n"
+            ++ "        if start < slen {\n"
+            ++ "            let end = if self.byte_at(slen - 1) == 13 { slen - 1 } else { slen }\n"
+            ++ "            out.push(self.slice(start, end))\n"
+            ++ "        }\n"
+            ++ "        out\n"
+            ++ "    }\n"
+            ++ "    pub pure fn replace_all(self, from Text, to Text) Text {\n"
+            ++ "        let flen = from.len()\n"
+            ++ "        if flen == 0 { return self }\n"
+            ++ "        let slen = self.len()\n"
+            ++ "        let b = text.TextBuilder.new()\n"
+            ++ "        var i = 0\n"
+            ++ "        while i < slen {\n"
+            ++ "            if i + flen <= slen && self.slice(i, i + flen) == from {\n"
+            ++ "                b.push(to)\n"
+            ++ "                i = i + flen\n"
+            ++ "            } else {\n"
+            ++ "                b.push(self.slice(i, i + 1))\n"
+            ++ "                i = i + 1\n"
+            ++ "            }\n"
+            ++ "        }\n"
+            ++ "        b.finish()\n"
+            ++ "    }\n"
+            ++ "}\n"
+        match syntax.Parser.parse_source(shim_src) {
+            Err(e) => Err("builtin text shim parse failed: " ++ e.message)
+            Ok(shim) => {
+                let saved_arena = self.arena
+                self.arena = shim.arena
+                match self.register_decls(shim.program.decls) {
+                    Err(e) => {
+                        self.arena = saved_arena
+                        return Err(e)
+                    }
+                    Ok(_) => {}
+                }
+                match self.lower_decls(shim.program.decls) {
+                    Err(e) => {
+                        self.arena = saved_arena
+                        return Err(e)
+                    }
+                    Ok(_) => {}
+                }
+                self.arena = saved_arena
+                Ok(true)
+            }
+        }
+    }
+
     pub pure fn attrs_contain(attrs List[syntax.AttrNode], path Text) Bool {
         var i = 0
         while i < len(attrs) {

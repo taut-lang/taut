@@ -375,10 +375,9 @@ impl Parser {
             Ok(t) => t
             Err(e) => { return Err(e) }
         }
-        let tparams = match self.parse_type_params() {
-            Ok(tp) => tp
-            Err(e) => { return Err(e) }
-        }
+        let tp_res = self.parse_type_params_with_effects()?
+        let tparams = tp_res.type_params
+        let eff_params = tp_res.effect_params
         let params = match self.parse_params() {
             Ok(ps) => ps
             Err(e) => { return Err(e) }
@@ -390,9 +389,10 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
         }
+        var fn_effects List[Text] = []
         if self.at(TokKind.Slash) {
             match self.parse_effects() {
-                Ok(_) => {}
+                Ok(effs) => { fn_effects = effs }
                 Err(e) => { return Err(e) }
             }
         }
@@ -424,6 +424,8 @@ impl Parser {
         node.is_proof = is_proof
         node.is_comptime = is_comptime
         node.type_params = tparams
+        node.effect_params = eff_params
+        node.effects = fn_effects
         node.params = params
         node.ret_ty = ret_ty
         node.clauses = clauses

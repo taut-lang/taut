@@ -552,6 +552,16 @@ pub record AttrNode {
     pub span Span
 }
 
+pub record ParsedTypeParams {
+    pub type_params   List[Text]
+    pub effect_params List[Text]
+}
+
+pub record ParsedCallArgs {
+    pub args      List[ExprId]
+    pub arg_names List[Text]
+}
+
 pub record ParamNode {
     pub name     Text
     pub ty       TypeId
@@ -625,6 +635,7 @@ pub record ExprNode {
     pub ty        TypeId
     pub pat       PatId
     pub args      List[ExprId]
+    pub arg_names List[Text]
     pub stmts     List[StmtId]
     pub arms      List[MatchArmNode]
     pub flag      Bool
@@ -660,9 +671,11 @@ pub record DeclNode {
     pub is_ghost    Bool
     pub is_proof    Bool
     pub is_comptime Bool
-    pub is_distinct Bool
-    pub type_params List[Text]
-    pub params      List[ParamNode]
+    pub is_distinct   Bool
+    pub type_params   List[Text]
+    pub effect_params List[Text]
+    pub effects       List[Text]
+    pub params        List[ParamNode]
     pub ret_ty      TypeId
     pub fields      List[FieldNode]
     pub variants    List[VariantNode]
@@ -771,6 +784,7 @@ impl ExprNode {
             ty = TypeId.none()
             pat = PatId.none()
             args = []
+            arg_names = []
             stmts = []
             arms = []
             flag = false
@@ -846,6 +860,8 @@ impl DeclNode {
             is_comptime = false
             is_distinct = false
             type_params = []
+            effect_params = []
+            effects = []
             params = []
             ret_ty = TypeId.none()
             fields = []

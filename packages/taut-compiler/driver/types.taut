@@ -28,7 +28,7 @@ pub pure fn d_add(a Int, b Int) Int
         return x + y
     }
     let rem = (spec.MAX_DRIVER_INT - x) - y
-    if rem >= 0 {
+    if rem >= 0 && rem <= spec.MAX_DRIVER_INT {
         spec.MAX_DRIVER_INT - rem
     } else {
         spec.MAX_DRIVER_INT

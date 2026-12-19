@@ -586,3 +586,96 @@ pub fn main() Int {
         }
     }
 }
+
+@test
+fn test_d82_slice5_perceus_rc_cow_soundness_positive_and_negative_controls() {
+    let src = """
+pub fn mutate_shared_list(xs List[Int]) List[Int] {
+    var b = xs
+    b.push(100)
+    b
+}
+"""
+    var m = match mir.AstLowerer.lower_source("cow_sound_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let fidx = m.find_func("mutate_shared_list")
+    assert fidx >= 0
+    let f = m.funcs[fidx]
+    let planner = mir.PerceusPlanner.new()
+    let plan = planner.plan_function(f)
+
+    // 1. Positive control: emitted Perceus RC plan passes full soundness audit
+    assert len(plan.cow_sites) >= 1
+    assert len(plan.escaped_vals) >= 1
+    assert mir.perceus_cow_mutation_safe(1, false, mir.CowMutMode.CowUniqueInPlace)
+    assert mir.perceus_cow_mutation_safe(2, true, mir.CowMutMode.CowGuarded)
+    assert !mir.perceus_cow_mutation_safe(2, false, mir.CowMutMode.CowUniqueInPlace)
+    assert !mir.perceus_cow_mutation_safe(2, false, mir.CowMutMode.CowGuarded)
+    assert !mir.perceus_cow_mutation_safe(2, false, mir.CowMutMode.CowUnguardedShared)
+    match mir.RcVerifier.verify_rc_plan_soundness(f, plan) {
+        Ok(ok) => { assert ok }
+        Err(_) => { assert false }
+    }
+
+    // 2. Negative control A (MVS CoW violation): unguarded in-place mutation on shared binding (`alias_count=2`)
+    var bad_shared_inplace = plan
+    bad_shared_inplace.cow_sites[0].alias_count = 2
+    bad_shared_inplace.cow_sites[0].has_cow_guard = false
+    bad_shared_inplace.cow_sites[0].mode = mir.CowMutMode.CowUniqueInPlace
+    match mir.RcVerifier.verify_rc_plan_soundness(f, bad_shared_inplace) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("MVS_COW_VIOLATION") }
+    }
+
+    // 3. Negative control B: explicit `CowUnguardedShared` mode MUST fail closed
+    var bad_unguarded = plan
+    bad_unguarded.cow_sites[0].mode = mir.CowMutMode.CowUnguardedShared
+    match mir.RcVerifier.verify_rc_plan_soundness(f, bad_unguarded) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("MVS_COW_VIOLATION") }
+    }
+
+    // 4. Negative control C: dropping a live escaped/returned value MUST fail closed (`LIVE_DROP`)
+    var bad_live_drop = plan
+    let ret_v = plan.escaped_vals[0]
+    bad_live_drop.rc_decs.push(mir.RcAction {
+            val = ret_v
+            block = mir.MirBlockId.entry()
+            inst_pos = 9999
+            is_inc = false
+    })
+    match mir.RcVerifier.verify_rc_plan_soundness(f, bad_live_drop) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("LIVE_DROP") }
+    }
+
+    // 5. Negative control D: last-use move followed by RcDec on moved source MUST fail closed (`MOVE_DOUBLE_DROP`)
+    var bad_move_dbl = plan
+    let mv_src = plan.cow_sites[0].target
+    bad_move_dbl.escaped_vals = []
+    bad_move_dbl.rc_decs = [
+        mir.RcAction {
+            val = mv_src
+            block = mir.MirBlockId.entry()
+            inst_pos = 9999
+            is_inc = false
+        },
+    ]
+    bad_move_dbl.last_use_moves = [
+        mir.LastUseMove {
+            src = mv_src
+            dst = mv_src
+            block = mir.MirBlockId.entry()
+            inst_pos = 9999
+        },
+    ]
+    match mir.RcVerifier.verify_rc_plan_soundness(f, bad_move_dbl) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("MOVE_DOUBLE_DROP") }
+    }
+}

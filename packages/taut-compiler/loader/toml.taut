@@ -1,0 +1,349 @@
+// packages/taut-compiler/loader/toml.taut
+// Pure-Taut canonical path normalization (`PathUtil`) and zero-dep `taut.toml`
+// manifest parser (`ManifestParser.parse`) — zero OS/fs dependency, 100% self-hostable.
+
+import std.text
+
+pub record PathUtil {
+    pub sep Text
+}
+
+impl PathUtil {
+    pub pure fn new() PathUtil {
+        PathUtil { sep = "/" }
+    }
+
+    /// Joins `base` and `child` with a single `/` separator, normalizing redundant slashes.
+    pub pure fn join(base Text, child Text) Text {
+        if child.is_empty() {
+            return base
+        }
+        if child.starts_with("/") {
+            return PathUtil.normalize(child)
+        }
+        if base.is_empty() || base == "." {
+            return PathUtil.normalize(child)
+        }
+        let joined = if base.ends_with("/") {
+            base ++ child
+        } else {
+            base ++ "/" ++ child
+        }
+        PathUtil.normalize(joined)
+    }
+
+    /// Lexicographic path normalization resolving `.` and `..` segments cleanly.
+    pub pure fn normalize(raw Text) Text {
+        let is_abs = raw.starts_with("/")
+        let parts = raw.split("/")
+        var stack List[Text] = []
+        var i = 0
+        while i < len(parts) {
+            let seg = parts[i]
+            if seg.is_empty() || seg == "." {
+                // Skip redundant separator or current-dir segment
+            } else if seg == ".." {
+                let n = len(stack)
+                if n > 0 && stack[n - 1] != ".." {
+                    var trimmed List[Text] = []
+                    var j = 0
+                    while j < n - 1 {
+                        trimmed.push(stack[j])
+                        j = sat_inc(j)
+                    }
+                    stack = trimmed
+                } else if !is_abs {
+                    stack.push("..")
+                }
+            } else {
+                stack.push(seg)
+            }
+            i = sat_inc(i)
+        }
+        if len(stack) == 0 {
+            if is_abs { return "/" } else { return "." }
+        }
+        let b = text.TextBuilder.new()
+        if is_abs {
+            b.push("/")
+        }
+        var k = 0
+        while k < len(stack) {
+            if k > 0 {
+                b.push("/")
+            }
+            b.push(stack[k])
+            k = sat_inc(k)
+        }
+        b.finish()
+    }
+
+    /// Returns the parent directory of a normalized path.
+    pub pure fn parent_dir(path Text) Text {
+        let norm = PathUtil.normalize(path)
+        if norm == "/" || norm == "." || norm.is_empty() {
+            return norm
+        }
+        match norm.rfind("/") {
+            None => "."
+            Some(pos) => {
+                if pos == 0 {
+                    "/"
+                } else {
+                    safe_slice(norm, 0, pos)
+                }
+            }
+        }
+    }
+
+    /// Returns the final path component (basename).
+    pub pure fn file_name(path Text) Text {
+        let norm = PathUtil.normalize(path)
+        match norm.rfind("/") {
+            None => norm
+            Some(pos) => safe_slice(norm, sat_inc(pos), norm.len())
+        }
+    }
+
+    /// Lexicographic ASCII comparison `<` on two `Text` values.
+    pub pure fn text_lt(a Text, b Text) Bool {
+        let na = a.len()
+        let nb = b.len()
+        let lim = if na < nb { na } else { nb }
+        var i = 0
+        while i < lim {
+            let ca = a.byte_at(i)
+            let cb = b.byte_at(i)
+            if ca != cb {
+                return ca < cb
+            }
+            i = sat_inc(i)
+        }
+        na < nb
+    }
+
+    /// Deterministic ascending lexicographic sort (insertion sort — small module/file lists).
+    pub pure fn sort_texts(items List[Text]) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(items) {
+            out.push(items[i])
+            i = sat_inc(i)
+        }
+        var j = 1
+        while j < len(out) {
+            let key = out[j]
+            var k = j
+            while k > 0 && k < len(out) && PathUtil.text_lt(key, out[k - 1]) {
+                out[k] = out[k - 1]
+                k = sat_dec(k)
+            }
+            if k >= 0 && k < len(out) {
+                out[k] = key
+            }
+            j = sat_inc(j)
+        }
+        out
+    }
+
+    /// Deduplicates an already-sorted `List[Text]` preserving ascending order.
+    pub pure fn sort_unique(items List[Text]) List[Text] {
+        let sorted = PathUtil.sort_texts(items)
+        var out List[Text] = []
+        var i = 0
+        while i < len(sorted) {
+            let cur = sorted[i]
+            if len(out) == 0 || out[len(out) - 1] != cur {
+                out.push(cur)
+            }
+            i = sat_inc(i)
+        }
+        out
+    }
+}
+
+pub record ManifestParser {
+    pub strict Bool
+}
+
+impl ManifestParser {
+    pub pure fn new() ManifestParser {
+        ManifestParser { strict = true }
+    }
+
+    /// Strips `# ...` comments outside double quotes and trims whitespace.
+    pure fn strip_toml_comment(line Text) Text {
+        let n = line.len()
+        var in_str = false
+        var escaped = false
+        var i = 0
+        while i < n {
+            let ch = line.byte_at(i)
+            if escaped {
+                escaped = false
+            } else if ch == b'\\' && in_str {
+                escaped = true
+            } else if ch == b'"' {
+                in_str = !in_str
+            } else if ch == b'#' && !in_str {
+                return safe_slice(line, 0, i).trim()
+            }
+            i = sat_inc(i)
+        }
+        line.trim()
+    }
+
+    /// Unquotes a TOML double-quoted or single-quoted string literal.
+    pure fn unquote(raw Text) Text {
+        let t = raw.trim()
+        let n = t.len()
+        if n >= 2 {
+            let first = t.byte_at(0)
+            let last = t.byte_at(n - 1)
+            if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+                return safe_slice(t, 1, n - 1)
+            }
+        }
+        t
+    }
+
+    /// Extracts all double-quoted string literals from a TOML array snippet (e.g. `["a", "b"]`).
+    pure fn extract_quoted_items(raw Text, inout out List[Text]) {
+        let n = raw.len()
+        var i = 0
+        while i < n {
+            if raw.byte_at(i) == b'"' {
+                let start = sat_inc(i)
+                var j = start
+                while j < n && raw.byte_at(j) != b'"' {
+                    if raw.byte_at(j) == b'\\' && sat_inc(j) < n {
+                        j = sat_inc(j)
+                    }
+                    j = sat_inc(j)
+                }
+                if j > start && j <= n {
+                    out.push(safe_slice(raw, start, j))
+                }
+                i = sat_inc(j)
+            } else {
+                i = sat_inc(i)
+            }
+        }
+    }
+
+    /// Parses inline table dependency `{ path = "../foo", version = "0.1.0" }`.
+    pure fn parse_inline_dep(name Text, rhs Text) DepSpec {
+        var dep_path = ""
+        var dep_ver = ""
+        let trimmed = rhs.trim()
+        if trimmed.starts_with("{") && trimmed.ends_with("}") {
+            let inner = safe_slice(trimmed, 1, trimmed.len() - 1)
+            let fields = inner.split(",")
+            var i = 0
+            while i < len(fields) {
+                let entry = fields[i].trim()
+                match entry.find("=") {
+                    Some(eq_pos) => {
+                        let k = safe_slice(entry, 0, eq_pos).trim()
+                        let v = ManifestParser.unquote(safe_slice(entry, sat_inc(eq_pos), entry.len()))
+                        if k == "path" {
+                            dep_path = v
+                        } else if k == "version" {
+                            dep_ver = v
+                        }
+                    }
+                    None => {}
+                }
+                i = sat_inc(i)
+            }
+        } else {
+            dep_ver = ManifestParser.unquote(trimmed)
+        }
+        DepSpec.new(name, dep_path, dep_ver)
+    }
+
+    /// Upserts a dependency entry by name in `deps`.
+    pure fn upsert_dep(inout deps List[DepSpec], spec DepSpec) {
+        var i = 0
+        while i < len(deps) {
+            if deps[i].name == spec.name {
+                let p = if spec.path.is_empty() { deps[i].path } else { spec.path }
+                let v = if spec.version.is_empty() { deps[i].version } else { spec.version }
+                deps[i] = DepSpec.new(spec.name, p, v)
+                return
+            }
+            i = sat_inc(i)
+        }
+        deps.push(spec)
+    }
+
+    /// Parses `taut.toml` source text into a `PackageManifest`.
+    pub pure fn parse(src Text, root_dir Text) Result[PackageManifest, LoaderError] {
+        var pkg_name = PathUtil.file_name(root_dir).replace_all("-", "_")
+        var pkg_ver = "0.0.0"
+        var pkg_ed = "2026"
+        var deps List[DepSpec] = []
+        var members List[Text] = []
+        var section = ""
+        var in_members_array = false
+
+        let lines = src.lines()
+        var i = 0
+        while i < len(lines) {
+            let clean = ManifestParser.strip_toml_comment(lines[i])
+            if !clean.is_empty() {
+                if in_members_array {
+                    ManifestParser.extract_quoted_items(clean, members)
+                    if clean.contains("]") {
+                        in_members_array = false
+                    }
+                } else if clean.starts_with("[") && clean.ends_with("]") {
+                    section = safe_slice(clean, 1, clean.len() - 1).trim()
+                } else {
+                    match clean.find("=") {
+                        Some(eq_pos) => {
+                            let k = safe_slice(clean, 0, eq_pos).trim()
+                            let raw_v = safe_slice(clean, sat_inc(eq_pos), clean.len()).trim()
+                            if section == "package" {
+                                let v = ManifestParser.unquote(raw_v)
+                                if k == "name" {
+                                    pkg_name = v
+                                } else if k == "version" {
+                                    pkg_ver = v
+                                } else if k == "edition" {
+                                    pkg_ed = v
+                                }
+                            } else if section == "dependencies" {
+                                let spec = ManifestParser.parse_inline_dep(k, raw_v)
+                                ManifestParser.upsert_dep(deps, spec)
+                            } else if section.starts_with("dependencies.") {
+                                let dep_name = safe_slice(section, 13, section.len()).trim()
+                                let v = ManifestParser.unquote(raw_v)
+                                if k == "path" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.new(dep_name, v, ""))
+                                } else if k == "version" {
+                                    ManifestParser.upsert_dep(deps, DepSpec.new(dep_name, "", v))
+                                }
+                            } else if section == "workspace" && k == "members" {
+                                ManifestParser.extract_quoted_items(raw_v, members)
+                                if raw_v.contains("[") && !raw_v.contains("]") {
+                                    in_members_array = true
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            i = sat_inc(i)
+        }
+        Ok(PackageManifest {
+                name = pkg_name
+                version = pkg_ver
+                edition = pkg_ed
+                root_dir = PathUtil.normalize(root_dir)
+                deps = deps
+                members = PathUtil.sort_unique(members)
+        })
+    }
+}

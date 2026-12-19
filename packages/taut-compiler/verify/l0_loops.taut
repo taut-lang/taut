@@ -214,6 +214,7 @@ impl L0Verifier {
                                 match eval_const_int_in_env(arena, ce.expr, env, 0) {
                                     Some(v) => {
                                         env.set(ce.name, Interval.point(v))
+                                        env.add_const_name(ce.name)
                                         env.set_sym_lin(ce.name, LinExpr.constant(v))
                                         changed = true
                                     }

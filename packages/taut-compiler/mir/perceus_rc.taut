@@ -4,6 +4,7 @@
 //   - Shared Return Epilogue (`%__mir_ret_epilogue`) preventing O(exits * locals) IR blowup
 //   - Fail-closed `RcVerifier.verify_rc_plan()` catching premature parent `RcDec` (UAF) & double-drop
 
+import std.ffi
 import std.text
 import std.verify
 
@@ -40,6 +41,38 @@ pub pure fn perceus_drop_after_last_use(drop_pos Int, eff_last_use Int) Bool
     drop_pos >= eff_last_use
 }
 
+/// D-82 Slice 5: CoW mutation discipline matching `proofs/lean4/MvsCowRefinement.lean`:
+///   - `CowGuarded`: runtime `rc == 1` check with CoW clone fallback (`cowUpdate_shared_clone_refines_mvs`)
+///   - `CowUniqueInPlace`: statically unique (`alias_count == 1`) zero-alloc mutation (`cowUpdate_unique_in_place_refines_mvs`)
+///   - `CowUnguardedShared`: forbidden unguarded in-place mutation on shared binding (`unsafe_inplace_on_shared_breaks_mvs`)
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CowMutMode {
+    CowGuarded         = 0
+    CowUniqueInPlace   = 1
+    CowUnguardedShared = 2
+}
+
+/// Pure soundness predicate matching Lean `MvsCowRefinement`:
+/// in-place mutation is sound ONLY when statically unique (`alias_count == 1`) or CoW-guarded.
+pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode CowMutMode) Bool {
+    if mode.tag() == CowMutMode.CowUniqueInPlace.tag() {
+        alias_count == 1
+    } else if mode.tag() == CowMutMode.CowGuarded.tag() {
+        has_cow_guard
+    } else {
+        false
+    }
+}
+
+/// Pure soundness predicate matching Lean `lastUseMove_preserves_refinement`:
+/// a zero-RC last-use ownership transfer is sound ONLY when the source has no later use.
+pub pure fn perceus_move_at_last_use(move_pos Int, eff_last_use Int) Bool
+    ensures result == (move_pos >= eff_last_use)
+{
+    move_pos >= eff_last_use
+}
+
 pub record BorrowEdge {
     pub child  MirValId
     pub parent MirValId
@@ -52,6 +85,22 @@ pub record RcAction {
     pub is_inc   Bool
 }
 
+pub record CowMutationSite {
+    pub target        MirValId
+    pub block         MirBlockId
+    pub inst_pos      Int
+    pub alias_count   Int
+    pub has_cow_guard Bool
+    pub mode          CowMutMode
+}
+
+pub record LastUseMove {
+    pub src      MirValId
+    pub dst      MirValId
+    pub block    MirBlockId
+    pub inst_pos Int
+}
+
 pub record RcPlan {
     pub func_name          Text
     pub borrow_edges       List[BorrowEdge]
@@ -59,6 +108,9 @@ pub record RcPlan {
     pub effective_last_use List[Int]
     pub rc_incs            List[RcAction]
     pub rc_decs            List[RcAction]
+    pub cow_sites          List[CowMutationSite]
+    pub last_use_moves     List[LastUseMove]
+    pub escaped_vals       List[MirValId]
     pub managed_locals     List[MirLocalId]
     pub return_count       Int
     pub has_shared_epilog  Bool
@@ -119,10 +171,27 @@ impl PerceusPlanner {
         var def_block = List.filled(cap, -1)
         var is_owned_temp = List.filled(cap, false)
         var is_managed_val = List.filled(cap, false)
+        var alias_count = List.filled(cap, 0)
         var edges List[BorrowEdge] = []
+        var cow_sites List[CowMutationSite] = []
+        var cand_moves List[LastUseMove] = []
         var ret_vals = List.filled(cap, false)
+        var escaped_vals List[MirValId] = []
         var try_ret_count = 0
         var base_ret_count = 0
+
+        // Function parameters may be shared with callers (`alias_count >= 2`, conservative CoW guard)
+        var p_i = 0
+        while p_i < len(f.params) {
+            let pv = f.params[p_i].val.raw()
+            if pv >= 0 && pv < cap {
+                alias_count[pv] = 2
+                if f.params[p_i].ty.is_managed() {
+                    is_managed_val[pv] = true
+                }
+            }
+            p_i = mir_inc(p_i)
+        }
 
         var cursor = 0
         var bi = 0
@@ -150,11 +219,22 @@ impl PerceusPlanner {
                             || ins.op.tag() == MirOpKind.OpTbFinish.tag()
                             || (ins.op.tag() == MirOpKind.OpCall.tag() && ins.ty.is_managed()) {
                             is_owned_temp[dv] = true
+                            alias_count[dv] = 1
                             direct_last[dv] = cursor
+                        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.ty.is_managed() {
+                            // Local loads may alias existing bindings -> require CoW uniqueness check
+                            alias_count[dv] = 2
                         }
                         // Record borrowed-child projection edges (`child -> parent`)
                         if PerceusPlanner.is_borrow_projection(ins.op) && ins.a0.is_some() {
                             edges.push(BorrowEdge { child = ins.dst, parent = ins.a0 })
+                            let pv = ins.a0.raw()
+                            if ins.op.tag() == MirOpKind.OpCopy.tag() && pv >= 0 && pv < cap {
+                                alias_count[pv] = mir_inc(if alias_count[pv] < 1 { 1 } else { alias_count[pv] })
+                                alias_count[dv] = alias_count[pv]
+                            } else if alias_count[dv] == 0 {
+                                alias_count[dv] = 2
+                            }
                             if cursor > direct_last[dv] {
                                 direct_last[dv] = cursor
                             }
@@ -169,16 +249,49 @@ impl PerceusPlanner {
                     PerceusPlanner.record_use(direct_last, ins.args[ai], cursor)
                     ai = mir_inc(ai)
                 }
+                // Track CoW mutation sites (`OpFieldSet`, `OpListSet`, `OpListPush`) on `ins.a0`
+                if (ins.op.tag() == MirOpKind.OpFieldSet.tag()
+                    || ins.op.tag() == MirOpKind.OpListSet.tag()
+                    || ins.op.tag() == MirOpKind.OpListPush.tag())
+                    && ins.a0.is_some() {
+                    let tv = ins.a0.raw()
+                    let ac = if tv >= 0 && tv < cap && alias_count[tv] > 0 { alias_count[tv] } else { 2 }
+                    let is_unique = ac == 1
+                    cow_sites.push(CowMutationSite {
+                            target = ins.a0
+                            block = blk.id
+                            inst_pos = cursor
+                            alias_count = ac
+                            has_cow_guard = !is_unique
+                            mode = if is_unique { CowMutMode.CowUniqueInPlace } else { CowMutMode.CowGuarded }
+                    })
+                }
                 // Ownership transfer: storing an owned temporary into a local, record, enum, or list transfers ownership
                 if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
                     let sv = ins.a0.raw()
                     if sv >= 0 && sv < cap {
+                        if is_owned_temp[sv] {
+                            cand_moves.push(LastUseMove {
+                                    src = ins.a0
+                                    dst = ins.dst
+                                    block = blk.id
+                                    inst_pos = cursor
+                            })
+                        }
                         is_owned_temp[sv] = false
                     }
                 } else if (ins.op.tag() == MirOpKind.OpFieldSet.tag() || ins.op.tag() == MirOpKind.OpListPush.tag())
                     && ins.a1.is_some() {
                     let sv = ins.a1.raw()
                     if sv >= 0 && sv < cap {
+                        if is_owned_temp[sv] {
+                            cand_moves.push(LastUseMove {
+                                    src = ins.a1
+                                    dst = ins.a0
+                                    block = blk.id
+                                    inst_pos = cursor
+                            })
+                        }
                         is_owned_temp[sv] = false
                     }
                 } else if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
@@ -189,6 +302,14 @@ impl PerceusPlanner {
                     while ti < len(ins.args) {
                         let sv = ins.args[ti].raw()
                         if sv >= 0 && sv < cap {
+                            if is_owned_temp[sv] {
+                                cand_moves.push(LastUseMove {
+                                        src = ins.args[ti]
+                                        dst = ins.dst
+                                        block = blk.id
+                                        inst_pos = cursor
+                                })
+                            }
                             is_owned_temp[sv] = false
                         }
                         ti = mir_inc(ti)
@@ -227,6 +348,9 @@ impl PerceusPlanner {
                 if tm.ret_val.is_some() {
                     let rv = tm.ret_val.raw()
                     if rv >= 0 && rv < cap {
+                        if !ret_vals[rv] {
+                            escaped_vals.push(tm.ret_val)
+                        }
                         ret_vals[rv] = true
                         is_owned_temp[rv] = false
                     }
@@ -300,6 +424,18 @@ impl PerceusPlanner {
             vi = mir_inc(vi)
         }
 
+        // Keep only verified last-use moves where `inst_pos >= eff_last[src]` (source dead after move)
+        var verified_moves List[LastUseMove] = []
+        var cmi = 0
+        while cmi < len(cand_moves) {
+            let cm = cand_moves[cmi]
+            let s_idx = cm.src.raw()
+            if s_idx >= 0 && s_idx < cap && perceus_move_at_last_use(cm.inst_pos, eff_last[s_idx]) {
+                verified_moves.push(cm)
+            }
+            cmi = mir_inc(cmi)
+        }
+
         // Collect managed local slots
         var mlocals List[MirLocalId] = []
         var li = 0
@@ -324,6 +460,9 @@ impl PerceusPlanner {
             effective_last_use = eff_last
             rc_incs = incs
             rc_decs = decs
+            cow_sites = cow_sites
+            last_use_moves = verified_moves
+            escaped_vals = escaped_vals
             managed_locals = mlocals
             return_count = ret_count
             has_shared_epilog = use_epilog
@@ -406,8 +545,9 @@ pub record RcVerifier {
 }
 
 impl RcVerifier {
-    /// Fail-closed static Perceus ownership & `DEF-134` borrowed-child UAF verifier.
-    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text] {
+    /// Fail-closed static Perceus RC, `DEF-134` borrowed-child UAF, and `D-82` Slice 5
+    /// MVS-to-CoW / Last-Use-Move soundness verifier (mirrors `proofs/lean4/MvsCowRefinement.lean`).
+    pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[Bool, Text] {
         let n = len(plan.effective_last_use)
         // 1. Check DEF-134 invariant: every borrow edge `child -> parent` has `eff[parent] >= eff[child]`
         var ei = 0
@@ -422,8 +562,20 @@ impl RcVerifier {
             }
             ei = mir_inc(ei)
         }
-        // 2. Check every scheduled `RcDec` occurs at/after effective last use AND no value is double-dropped
-        var drop_seen = List.filled(if n > 0 { n } else { 1 }, false)
+        // Build escaped-value lookup table (returned / transferred live values MUST NOT be dropped)
+        let cap = if n > 0 { n } else { 1 }
+        var is_escaped = List.filled(cap, false)
+        var evi = 0
+        while evi < len(plan.escaped_vals) {
+            let ev_idx = plan.escaped_vals[evi].raw()
+            if ev_idx >= 0 && ev_idx < len(is_escaped) {
+                is_escaped[ev_idx] = true
+            }
+            evi = mir_inc(evi)
+        }
+        // 2. Check every scheduled `RcDec`: in-range, no double-drop, no drop of live/escaped value,
+        //    and occurs strictly at/after effective last use (zero UAF)
+        var drop_seen = List.filled(cap, false)
         var di = 0
         while di < len(plan.rc_decs) {
             let act = plan.rc_decs[di]
@@ -435,11 +587,50 @@ impl RcVerifier {
                 return Err("RC_VERIFY FAIL in `" ++ f.name ++ "`: duplicate RcDec (double-free) on value")
             }
             drop_seen[v_idx] = true
+            if is_escaped[v_idx] {
+                return Err("RC_SOUNDNESS_FAIL [LIVE_DROP] in `" ++ f.name ++ "`: RcDec drops a live escaped/returned value")
+            }
             if !perceus_drop_after_last_use(act.inst_pos, plan.effective_last_use[v_idx]) {
                 return Err("RC_VERIFY FAIL [DEF-134] in `" ++ f.name ++ "`: premature RcDec before effective last use (borrowed-child UAF)")
             }
             di = mir_inc(di)
         }
+        // 3. Check D-82 Slice 5 MVS-CoW refinement precondition on every mutating site:
+        //    in-place mutation on a shared/non-unique binding WITHOUT a CoW guard fails closed!
+        var ci = 0
+        while ci < len(plan.cow_sites) {
+            let site = plan.cow_sites[ci]
+            let t_idx = site.target.raw()
+            if t_idx < 0 || t_idx >= n {
+                return Err("RC_SOUNDNESS_FAIL [MVS_COW_VIOLATION] in `" ++ f.name ++ "`: CoW mutation target out of range")
+            }
+            if !perceus_cow_mutation_safe(site.alias_count, site.has_cow_guard, site.mode) {
+                return Err("RC_SOUNDNESS_FAIL [MVS_COW_VIOLATION] in `" ++ f.name ++ "`: unguarded in-place mutation on shared/non-unique binding violates MVS value independence")
+            }
+            ci = mir_inc(ci)
+        }
+        // 4. Check D-82 Slice 5 Last-Use Move precondition (`lastUseMove_preserves_refinement`):
+        //    source must be dead after move (`move_pos >= eff_last[src]`) and MUST NOT also be dropped!
+        var mi = 0
+        while mi < len(plan.last_use_moves) {
+            let mv = plan.last_use_moves[mi]
+            let s_idx = mv.src.raw()
+            if s_idx < 0 || s_idx >= n || s_idx >= len(drop_seen) {
+                return Err("RC_SOUNDNESS_FAIL [MOVE_INVALID] in `" ++ f.name ++ "`: last-use move source out of range")
+            }
+            if !perceus_move_at_last_use(mv.inst_pos, plan.effective_last_use[s_idx]) {
+                return Err("RC_SOUNDNESS_FAIL [MOVE_USE_AFTER_MOVE] in `" ++ f.name ++ "`: last-use move transfers live value still used later")
+            }
+            if drop_seen[s_idx] {
+                return Err("RC_SOUNDNESS_FAIL [MOVE_DOUBLE_DROP] in `" ++ f.name ++ "`: moved value is also dropped by RcDec (double-free)")
+            }
+            mi = mir_inc(mi)
+        }
         Ok(true)
+    }
+
+    /// Backwards-compatible entry point delegating to full fail-closed `verify_rc_plan_soundness`.
+    pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text] {
+        RcVerifier.verify_rc_plan_soundness(f, plan)
     }
 }

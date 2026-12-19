@@ -566,6 +566,7 @@ pub record MirFunc {
     pub is_extern    Bool
     pub is_readonly  Bool
     pub is_readnone  Bool
+    pub is_nounwind  Bool
     pub frame_digest UInt64
 }
 
@@ -582,6 +583,7 @@ impl MirFunc {
             is_extern = is_extern
             is_readonly = false
             is_readnone = false
+            is_nounwind = false
             frame_digest = 0u64
         }
         if !is_extern {
@@ -590,10 +592,27 @@ impl MirFunc {
         f
     }
 
-    pub pure fn set_frame_meta(inout self, is_readonly Bool, is_readnone Bool, frame_digest UInt64) {
-        self.is_readonly = is_readonly
-        self.is_readnone = is_readnone
+    /// Sets backend-facing hoisting metadata fail-closed:
+    /// `is_readonly` and `is_readnone` are ONLY `true` when BOTH memory purity AND `is_nounwind` (`!may_trap`) hold!
+    pub pure fn set_frame_meta(
+        inout self,
+        mem_readonly Bool,
+        mem_readnone Bool,
+        is_nounwind Bool,
+        frame_digest UInt64
+    ) {
+        self.is_nounwind = is_nounwind
+        self.is_readonly = mem_readonly && is_nounwind
+        self.is_readnone = mem_readnone && is_nounwind
         self.frame_digest = frame_digest
+    }
+
+    pub pure fn is_hoistable_readonly(self) Bool {
+        self.is_readonly && self.is_nounwind
+    }
+
+    pub pure fn is_hoistable_readnone(self) Bool {
+        self.is_readnone && self.is_nounwind
     }
 
     pub pure fn alloc_val(inout self) MirValId {
@@ -736,13 +755,15 @@ impl MirModule {
         -1
     }
 
-    /// Attaches canonical `D-82` Slice 4 frame metadata (`is_readonly`, `is_readnone`, `frame_digest`)
-    /// onto the matching MIR function (supporting both `foo` and `Type.method` -> `Type__method`).
+    /// Attaches canonical `D-82` Slice 4/3b frame + trap-freedom metadata
+    /// (`is_readonly`, `is_readnone`, `is_nounwind`, `frame_digest`) onto the matching MIR function,
+    /// gating backend `is_readonly`/`is_readnone` strictly by `is_nounwind` (`!may_trap`).
     pub pure fn apply_fn_frame_meta(
         inout self,
         fn_name Text,
-        is_readonly Bool,
-        is_readnone Bool,
+        mem_readonly Bool,
+        mem_readnone Bool,
+        is_nounwind Bool,
         frame_digest UInt64
     ) Bool {
         var idx = self.find_func(fn_name)
@@ -761,7 +782,7 @@ impl MirModule {
             idx = self.find_func(b.finish())
         }
         if idx >= 0 && idx < len(self.funcs) {
-            self.funcs[idx].set_frame_meta(is_readonly, is_readnone, frame_digest)
+            self.funcs[idx].set_frame_meta(mem_readonly, mem_readnone, is_nounwind, frame_digest)
             return true
         }
         false
