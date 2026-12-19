@@ -331,25 +331,10 @@ impl Pod for {ty} {{}}
 
                 impl Ord for Text {
                     pub pure fn cmp(self, other Text) Int {
-                        let la = len(self)
-                        let lb = len(other)
-                        let lim = if la < lb { la } else { lb }
-                        var i = 0
-                        while i < lim {
-                            let a = byte_at(self, i)
-                            let b = byte_at(other, i)
-                            if a < b {
-                                return -1
-                            }
-                            if a > b {
-                                return 1
-                            }
-                            i += 1
-                        }
-                        if la < lb {
+                        if self < other {
                             return -1
                         }
-                        if la > lb {
+                        if self > other {
                             return 1
                         }
                         0

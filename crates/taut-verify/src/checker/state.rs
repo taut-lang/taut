@@ -22,6 +22,10 @@ pub(crate) struct TypeDefsState {
     /// Full (unstripped, `Self`-substituted) inherent method bodies retained ONLY for
     /// `(TargetType, method_name)` pairs aggregated by an empty/partial `impl Trait for Type {}` (`D-76`).
     pub(crate) aggregated_inherent_bodies: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
+    /// Full (unstripped, `Self`-substituted) pure trait-impl & inherent method bodies retained for
+    /// instantiating and verifying `@verify.law` obligations on `impl Trait for Type`.
+    /// Tuple format: `(trait_name_or_empty_for_inherent, full_fn_decl)`.
+    pub(crate) trait_law_method_bodies: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
     pub(crate) interface_impls: Arc<BTreeSet<(String, String)>>,
     /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
     pub(crate) from_impls: Arc<BTreeSet<(String, String)>>,
@@ -113,6 +117,7 @@ impl TypeDefsState {
             interfaces: Arc::clone(&self.interfaces),
             inherent_methods: Arc::clone(&self.inherent_methods),
             aggregated_inherent_bodies: Arc::clone(&self.aggregated_inherent_bodies),
+            trait_law_method_bodies: Arc::clone(&self.trait_law_method_bodies),
             interface_impls: Arc::clone(&self.interface_impls),
             from_impls: Arc::clone(&self.from_impls),
             from_impl_decls: Arc::clone(&self.from_impl_decls),
@@ -173,6 +178,7 @@ impl TypeDefsState {
         self.interfaces = Arc::new(BTreeMap::new());
         self.inherent_methods = Arc::new(BTreeMap::new());
         self.aggregated_inherent_bodies = Arc::new(BTreeMap::new());
+        self.trait_law_method_bodies = Arc::new(BTreeMap::new());
         self.interface_impls = Arc::new(BTreeSet::new());
         self.from_impls = Arc::new(BTreeSet::new());
         self.from_impl_decls = Arc::new(BTreeMap::new());
@@ -327,6 +333,7 @@ pub(crate) struct FnCheckState {
     pub(crate) in_unsafe: bool,
     pub(crate) in_ghost: bool,
     pub(crate) in_wrapping: bool,
+    pub(crate) in_trait_law_check: bool,
     pub(crate) cur_revealed_fns: BTreeSet<String>,
     pub(crate) cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
     pub(crate) loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
@@ -424,6 +431,9 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_variant_ensures: BTreeMap<String, Vec<(String, Option<String>, Expr)>>,
     /// Unwrapped payload postconditions produced by `?` (`ExprKind::Try`) keyed by `__try_ret_*` symbol.
     pub(crate) cur_try_unwrapped_preds: BTreeMap<String, Vec<(Option<String>, Expr)>>,
+    /// Concrete component types (record fields / enum payloads) whose verified `@verify.law`
+    /// axioms are composed during `verify_impl_laws`: `component_ty -> expanded_trait_names`.
+    pub(crate) cur_law_component_types: BTreeMap<String, Vec<String>>,
 }
 
 impl FnCheckState {
@@ -476,6 +486,7 @@ impl FnCheckState {
         self.spacer_loop_invs.clear();
         self.spacer_loop_snapshots.clear();
         self.cur_fn_handled_by_lean = false;
+        self.cur_law_component_types.clear();
         self.cur_fn_lean_fallback_active = false;
         self.cur_fn_early_return_ensures_diags.clear();
         self.cur_obligation_ordinals.clear();
@@ -522,6 +533,9 @@ pub(crate) struct ProofAccumState {
     pub(crate) warnings: Vec<Diagnostic>,
     pub(crate) private_fn_call_bounds:
         BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
+    pub(crate) failed_trait_laws: BTreeSet<(String, String)>,
+    pub(crate) trait_law_deps: BTreeMap<(String, String), Vec<(String, String, Span)>>,
+    pub(crate) generic_bound_uses: Vec<(String, String, Span)>,
     pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
     /// Verified `public_interface_digest` for every package (`std/` and user) skipped via
@@ -575,6 +589,9 @@ impl ProofAccumState {
             diagnostics: std::mem::take(&mut self.diagnostics),
             warnings: std::mem::take(&mut self.warnings),
             private_fn_call_bounds: std::mem::take(&mut self.private_fn_call_bounds),
+            failed_trait_laws: std::mem::take(&mut self.failed_trait_laws),
+            trait_law_deps: std::mem::take(&mut self.trait_law_deps),
+            generic_bound_uses: std::mem::take(&mut self.generic_bound_uses),
         }
     }
 
@@ -606,6 +623,11 @@ impl ProofAccumState {
         self.diagnostics.extend(d.diagnostics);
         self.warnings.extend(d.warnings);
         merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
+        self.failed_trait_laws.extend(d.failed_trait_laws);
+        for (k, vs) in d.trait_law_deps {
+            self.trait_law_deps.entry(k).or_default().extend(vs);
+        }
+        self.generic_bound_uses.extend(d.generic_bound_uses);
     }
 }
 

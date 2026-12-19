@@ -1434,10 +1434,10 @@ impl CheckerCtx {
                 }
             }
             fn visit_expr_mut(&mut self, expr: &mut Expr) {
-                let is_d80_builtin_call = matches!(
+                let is_preserved_smt_call = matches!(
                     &expr.kind,
                     ExprKind::Call { callee, args }
-                        if args.is_empty()
+                        if (args.is_empty()
                             && matches!(
                                 &callee.kind,
                                 ExprKind::Field { field, .. }
@@ -1452,9 +1452,20 @@ impl CheckerCtx {
                                             | "is_nan"
                                             | "is_infinite"
                                     )
-                            )
+                            ))
+                            || (args.len() == 5
+                                && matches!(&callee.kind, ExprKind::Ident(n) if n == "bytes_eq_range"))
+                            || (args.len() == 1
+                                && matches!(&callee.kind, ExprKind::Ident(n) if n == "f64_to_bits" || n == "f32_to_bits"))
+                            || ((!self.0.fn_state.cur_type_param_bounds.is_empty()
+                                || !self.0.fn_state.cur_law_component_types.is_empty())
+                                && matches!(
+                                    &callee.kind,
+                                    ExprKind::Field { field, .. }
+                                        if self.0.is_active_generic_trait_method(field)
+                                ))
                 );
-                if !is_d80_builtin_call
+                if !is_preserved_smt_call
                     && let Some(crs) = self
                         .0
                         .fn_state

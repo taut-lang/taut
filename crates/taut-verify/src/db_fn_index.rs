@@ -850,7 +850,11 @@ pub(crate) fn compute_fn_env_index_with_opts(
                     }
 
                     // Layer 3: body-unfolding hash ONLY for unfoldable pure / generic / comptime / GPU methods.
-                    let unfolds_normally = (eff_m_pure
+                    // Concrete non-generic trait-impl methods are never unfolded by unrelated generic callers
+                    // (only by sibling trait-impl `@verify.law` checks hashed explicitly below, or `reveal`/`@verify.lean`),
+                    // so keeping them in `opaque_or_loop_pure_by_sym` preserves exact generic-caller cache reuse!
+                    let unfolds_normally = (!is_trait_impl
+                        && eff_m_pure
                         && fn_body_may_unfold_as_pure_callee(m, &non_int_types))
                         || !m.type_params.is_empty()
                         || !imp.type_params.is_empty()
@@ -1344,8 +1348,10 @@ pub(crate) fn compute_fn_item_key_with_opts(
             for m in &imp.methods {
                 hash_verify_lean_inputs_for_fn(m, prog, &mut w);
             }
-            // D-76: `impl Trait for Type {}` may aggregate same-package inherent `impl Type` methods
-            // from any file in the same package; hash them so cross-file inherent edits invalidate cache!
+            // D-76 & Slice 1 (`@verify.law`): `impl Trait for Type` may aggregate same-package
+            // inherent `impl Type` methods AND verify `@verify.law` obligations against sibling
+            // trait impls (e.g. `impl PartialEq for Type`, `impl Ord for Type`, `impl Bounded for Type`).
+            // Hash all same-target impl methods so editing `PartialEq::eq` invalidates `impl Eq`!
             if imp.interface.is_some() {
                 let imp_pkg = prog
                     .file_packages
@@ -1360,23 +1366,41 @@ pub(crate) fn compute_fn_item_key_with_opts(
                     let provided: BTreeSet<&str> =
                         imp.methods.iter().map(|m| m.name.as_str()).collect();
                     for other in &prog.items {
-                        if let Item::Impl(inh) = other
-                            && inh.interface.is_none()
-                            && prog
-                                .file_packages
-                                .get(inh.span.file_id as usize)
-                                .copied()
-                                .unwrap_or(0)
-                                == imp_pkg
-                            && matches!(&inh.target_ty, TypeExpr::Named { name, .. } if name == imp_head)
+                        if let Item::Impl(sib) = other
+                            && matches!(&sib.target_ty, TypeExpr::Named { name, .. } if name == imp_head)
                         {
-                            for m in &inh.methods {
-                                if !provided.contains(m.name.as_str()) {
-                                    let mdbg = format!("agg_inh:{:?}", m);
-                                    if collect_semantic {
-                                        write_node_id_agnostic_debug(&mut w, &mdbg);
-                                    } else {
-                                        write_span_and_file_id_agnostic_debug(&mut w, &mdbg);
+                            let sib_pkg = prog
+                                .file_packages
+                                .get(sib.span.file_id as usize)
+                                .copied()
+                                .unwrap_or(0);
+                            if sib.interface.is_none() && sib_pkg == imp_pkg {
+                                for m in &sib.methods {
+                                    if !provided.contains(m.name.as_str()) || m.is_pure {
+                                        let mdbg = format!("agg_inh:{:?}", m);
+                                        if collect_semantic {
+                                            write_node_id_agnostic_debug(&mut w, &mdbg);
+                                        } else {
+                                            write_span_and_file_id_agnostic_debug(&mut w, &mdbg);
+                                        }
+                                    }
+                                }
+                            } else if sib.interface.is_some() && sib.span != imp.span {
+                                for m in &sib.methods {
+                                    if m.is_pure {
+                                        let mdbg = format!(
+                                            "sib_trait_impl:{}:{:?}",
+                                            sib.interface
+                                                .as_ref()
+                                                .map(|t| t.display_name())
+                                                .unwrap_or_default(),
+                                            m
+                                        );
+                                        if collect_semantic {
+                                            write_node_id_agnostic_debug(&mut w, &mdbg);
+                                        } else {
+                                            write_span_and_file_id_agnostic_debug(&mut w, &mdbg);
+                                        }
                                     }
                                 }
                             }

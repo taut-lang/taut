@@ -166,6 +166,9 @@ impl CheckerCtx {
             return Err(format!("unknown trait `{}`", iface_name));
         };
         for m in &iface.methods {
+            if m.is_verify_law() {
+                continue;
+            }
             if !m.params.first().is_some_and(|p| p.name == "self") {
                 return Err(format!(
                     "trait `{}` is not object-safe: method `{}` has no `self` receiver",

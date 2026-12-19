@@ -54,6 +54,7 @@ mod smt_batch;
 mod smt_bridge;
 mod state;
 mod subst;
+mod trait_laws;
 mod types;
 mod visibility_hir;
 
@@ -1141,6 +1142,12 @@ pub(crate) struct ItemCheckDelta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub private_fn_call_bounds:
         BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub failed_trait_laws: BTreeSet<(String, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trait_law_deps: BTreeMap<(String, String), Vec<(String, String, Span)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_bound_uses: Vec<(String, String, Span)>,
 }
 
 impl ItemCheckDelta {
@@ -1174,6 +1181,11 @@ impl ItemCheckDelta {
         self.diagnostics.extend(d.diagnostics);
         self.warnings.extend(d.warnings);
         merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
+        self.failed_trait_laws.extend(d.failed_trait_laws);
+        for (k, vs) in d.trait_law_deps {
+            self.trait_law_deps.entry(k).or_default().extend(vs);
+        }
+        self.generic_bound_uses.extend(d.generic_bound_uses);
     }
 }
 

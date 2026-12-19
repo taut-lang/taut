@@ -303,6 +303,14 @@ pub struct InterfaceMethodDecl {
     pub span: Span,
 }
 
+impl InterfaceMethodDecl {
+    /// Returns `true` iff this trait item is a formal `@verify.law` specification obligation
+    /// (verified on every `impl`, reused as an axiom by generic callers, and erased to 0 bytes at runtime).
+    pub fn is_verify_law(&self) -> bool {
+        self.attrs.iter().any(|a| a.name == "verify.law")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImplDecl {
     pub attrs: Vec<Attr>,
@@ -515,6 +523,11 @@ impl FnDecl {
                 }
             })
             .collect()
+    }
+
+    /// Returns true if this function is a `@verify.law` trait/impl law obligation (erased to 0 bytes at runtime).
+    pub fn is_verify_law(&self) -> bool {
+        self.attrs.iter().any(|a| a.name == "verify.law")
     }
 
     /// Returns true if this function is a schema-evolution lens (`@evolve.migration` or carries `@vN` versioned parameter/return types).

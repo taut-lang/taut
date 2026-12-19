@@ -496,6 +496,12 @@ impl CheckerCtx {
                         notes: vec![],
                         counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
+                } else {
+                    self.acc.generic_bound_uses.push((
+                        interface.clone(),
+                        type_head_name(&actual_ty),
+                        a.value.span,
+                    ));
                 }
             } else if p.is_variadic {
                 if let ExprKind::List(ref elems) = a.value.kind {
@@ -840,6 +846,12 @@ impl CheckerCtx {
                                 notes: vec![format!("add `impl {} for {} {{ ... }}`", b, concrete_ty.display_name())],
                                 counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
+                        } else {
+                            self.acc.generic_bound_uses.push((
+                                b.clone(),
+                                type_head_name(concrete_ty),
+                                span,
+                            ));
                         }
                     }
                 }
@@ -981,12 +993,18 @@ impl CheckerCtx {
                         notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, actual_ty.display_name())],
                         counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
-                } else if !matches!(actual_ty, TypeExpr::Dyn { .. })
-                    && cur_fn.attrs.iter().any(|at| at.name == "mem.no_heap")
-                {
-                    self.acc.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
+                } else {
+                    self.acc.generic_bound_uses.push((
+                        interface.clone(),
+                        type_head_name(&actual_ty),
+                        a.value.span,
+                    ));
+                    if !matches!(actual_ty, TypeExpr::Dyn { .. })
+                        && cur_fn.attrs.iter().any(|at| at.name == "mem.no_heap")
+                    {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0701".into(),
+                            message: format!(
                             "`@mem.no_heap` contract violated in `{}`: boxing `{}` into `dyn {}` allocates",
                             cur_fn.name,
                             actual_ty.display_name(),
@@ -995,7 +1013,8 @@ impl CheckerCtx {
                         span: a.value.span,
                         notes: vec![],
                         counterexample: BTreeMap::new(), counterexample_kind: None,
-                    });
+                        });
+                    }
                 }
             } else if p.is_variadic {
                 if let ExprKind::List(ref elems) = a.value.kind {

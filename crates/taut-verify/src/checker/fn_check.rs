@@ -597,6 +597,14 @@ impl CheckerCtx {
                 );
             }
         }
+        if !self.fn_state.cur_type_param_bounds.is_empty() {
+            self.assume_generic_binary_trait_laws(
+                &f_canon.params,
+                &mut env,
+                &mut smt_int_vars,
+                &mut smt_premises,
+            );
+        }
         if let Some(rt) = &f_canon.ret_ty {
             self.check_dyn_type_valid(rt, f_canon.span);
         }

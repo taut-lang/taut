@@ -34,7 +34,10 @@ pure fn bigint_make(neg Bool, limbs List[Int]) BigInt {
     }
 }
 
-pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int {
+pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int
+    ensures result >= -1 && result <= 1
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
     let la = len(a)
     let lb = len(b)
     if la < lb {
@@ -44,7 +47,10 @@ pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int {
         return 1
     }
     var i = la - 1
-    while i >= 0 {
+    while i >= 0
+        invariant -1 <= i && i < la
+        invariant forall k in (i + 1)..la { a[k] == b[k] }
+    {
         let av = a[i]
         let bv = b[i]
         if av < bv {
@@ -358,7 +364,8 @@ impl BigInt {
             return if self.neg { -1 } else { 1 }
         }
         let mc = bigint_mag_cmp(self.limbs, other.limbs)
-        if self.neg { wrapping { 0 - mc } } else { mc }
+        let sign = if self.neg { -1 } else { 1 }
+        sign * mc
     }
 
     pub pure fn eq(self, other BigInt) Bool {

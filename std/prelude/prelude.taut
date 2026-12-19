@@ -13,6 +13,8 @@
 //
 // Opt out of implicit prelude resolution in bare-metal / custom environments via `@no_prelude`.
 
+import std.verify
+
 /// Human-readable text formatting trait (powering `@derive(Display)`).
 pub trait Display {
     pure fn display(self) Text
@@ -29,7 +31,21 @@ pub trait PartialEq {
 
 /// Law-carrying total equivalence relation (`x == x` holds for all `x`).
 /// MUST NOT be implemented for IEEE-754 floating-point types (`Float`, `Float32`, `Float64`).
-pub trait Eq: PartialEq {}
+pub trait Eq: PartialEq {
+    @verify.law
+    pure fn law_refl(x Self) Bool
+        ensures result == true
+    {
+        x.eq(x)
+    }
+
+    @verify.law
+    pure fn law_sym(x Self, y Self) Bool
+        ensures result == true
+    {
+        x.eq(y) == y.eq(x)
+    }
+}
 
 /// Partial ordering trait: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
 pub trait PartialOrd: PartialEq {
@@ -41,6 +57,13 @@ pub trait PartialOrd: PartialEq {
 /// MUST NOT be implemented for IEEE-754 floating-point types; use `Floating.total_cmp`.
 pub trait Ord: Eq + PartialOrd {
     pure fn cmp(self, other Self) Int
+
+    @verify.law
+    pure fn law_cmp_eq(x Self, y Self) Bool
+        ensures result == true
+    {
+        (x.cmp(y) == 0) == x.eq(y)
+    }
 }
 
 /// Additive zero identity trait.
@@ -53,10 +76,17 @@ pub trait One {
     pure fn one() Self
 }
 
-/// Exact finite minimum and maximum value bounds for bounded scalar types (`D-80`).
+/// Exact finite minimum and maximum value bounds for bounded ordered types (`D-80`).
 pub trait Bounded: PartialOrd {
     pure fn min_value() Self
     pure fn max_value() Self
+
+    @verify.law
+    pure fn law_bounds(x Self) Bool
+        ensures result == true
+    {
+        x >= Self.min_value() && x <= Self.max_value()
+    }
 }
 
 /// Default zero/empty value construction trait (powering `@derive(Default)`).
@@ -113,8 +143,15 @@ pub trait Integer: Numeric + Eq + Ord + Rem + Bounded {
 pub trait SignedInt: Integer + Signed {}
 
 /// Unsigned bounded integer types (`UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`).
-/// Formal axiom: every value of a type `T: UnsignedInt` satisfies `x >= 0`.
-pub trait UnsignedInt: Integer {}
+/// Formal axiom: every value of a type `T: UnsignedInt` satisfies `x >= Self.zero()`.
+pub trait UnsignedInt: Integer {
+    @verify.law
+    pure fn law_nonneg(x Self) Bool
+        ensures result == true
+    {
+        x >= Self.zero()
+    }
+}
 
 /// IEEE-754 floating-point types (`Float`, `Float32`, `Float64`) with explicit `NaN`/`Inf` queries
 /// and IEEE-754 totalOrder comparison (`total_cmp`).

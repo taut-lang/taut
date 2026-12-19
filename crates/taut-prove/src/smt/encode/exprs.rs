@@ -2149,6 +2149,11 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
         }
         ExprKind::Index { .. } => infer_smt_index_elem_scalar_kind(expr, subst),
         ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fname) = &callee.kind
+                && matches!(fname.as_str(), "f64_to_bits" | "f32_to_bits")
+            {
+                return Some(ScalarKind::I64);
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {
                     return infer_smt_int_scalar_kind(target, subst, type_aliases);

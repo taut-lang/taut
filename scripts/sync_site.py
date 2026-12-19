@@ -96,7 +96,7 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "verify": (
         "verify",
         "Formal Verification Attributes",
-        "Importable <code>@verify.model_check</code>, <code>@verify.lean</code>, <code>@verify.checkfree</code>, <code>@verify.opaque</code>, <code>@verify.trigger</code>, <code>@verify.gate</code>, <code>@verify.requires_gate</code>, and <code>@verify.unique_result</code> with compile-time validation.",
+        "Importable <code>@verify.law</code>, <code>@verify.model_check</code>, <code>@verify.lean</code>, <code>@verify.checkfree</code>, <code>@verify.opaque</code>, <code>@verify.trigger</code>, <code>@verify.gate</code>, <code>@verify.requires_gate</code>, and <code>@verify.unique_result</code> with compile-time validation.",
     ),
     "proof": (
         "verify",

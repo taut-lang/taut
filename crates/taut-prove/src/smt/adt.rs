@@ -21,6 +21,7 @@ pub struct SmtAdtVariant {
     pub ctor_sym: String,
     pub field_sorts: Vec<String>,
     pub field_enum_refs: Vec<Option<String>>,
+    pub field_type_names: Vec<Option<String>>,
     pub field_selectors: Vec<String>,
 }
 
@@ -177,7 +178,7 @@ fn scalar_field_sort(
     let base = resolve_alias_base_name(ty, aliases)?;
     match base.as_str() {
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32"
-        | "UInt64" | "USize" | "Byte" => Some(("Int".into(), None)),
+        | "UInt64" | "USize" | "Byte" | "Text" => Some(("Int".into(), None)),
         "Bool" => Some(("Bool".into(), None)),
         other if valid_enums.contains(other) => {
             Some((format!("TautAdt_{}", sanitize_adt_sym(other)), Some(other.to_string())))
@@ -236,10 +237,16 @@ impl SmtAdtRegistry {
                 let ctor_sym = format!("TautCtor_{}_{}", esym, vsym);
                 let mut field_sorts = Vec::with_capacity(v.fields.len());
                 let mut field_enum_refs = Vec::with_capacity(v.fields.len());
+                let mut field_type_names = Vec::with_capacity(v.fields.len());
                 let mut field_selectors = Vec::with_capacity(v.fields.len());
                 for (i, f) in v.fields.iter().enumerate() {
                     let (fsort, eref) = scalar_field_sort(&f.ty, aliases, &valid).unwrap();
+                    let raw_ty_name = match &f.ty {
+                        TypeExpr::Named { name, args, .. } if args.is_empty() => Some(name.clone()),
+                        _ => None,
+                    };
                     field_sorts.push(fsort);
+                    field_type_names.push(eref.clone().or(raw_ty_name));
                     field_enum_refs.push(eref);
                     field_selectors.push(format!("tn_f_{}_{}_{}", esym, vsym, i));
                 }
@@ -249,6 +256,7 @@ impl SmtAdtRegistry {
                     ctor_sym,
                     field_sorts,
                     field_enum_refs,
+                    field_type_names,
                     field_selectors,
                 };
                 reg.short_ctors

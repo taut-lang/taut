@@ -300,67 +300,6 @@ impl SmtQuery {
         self.float_fn_sorts().keys().cloned().collect()
     }
 
-    pub(super) fn is_builtin_smt_fn(fname: &str) -> bool {
-        matches!(
-            fname,
-            "len"
-                | "bytes_len"
-                | "is_finite"
-                | "__smt_bind_eq"
-                | "__smt_const_array"
-                | "__smt_store"
-                | "__smt_list_get"
-                | "__smt_const_set"
-                | "__smt_set_store"
-                | "__smt_set_contains"
-                | "__smt_map_get"
-                | "__smt_map_get_or"
-                | "__smt_bytes_read_u16_le"
-                | "__smt_bytes_read_u16_be"
-                | "__smt_bytes_read_u32_le"
-                | "__smt_bytes_read_u32_be"
-                | "__smt_bytes_read_u64_le"
-                | "__smt_bytes_read_u64_be"
-                | "__smt_bytes_write_u16_le"
-                | "__smt_bytes_write_u16_be"
-                | "__smt_bytes_write_u32_le"
-                | "__smt_bytes_write_u32_be"
-                | "__smt_bytes_write_u64_le"
-                | "__smt_bytes_write_u64_be"
-                | "__smt_bytes_push_u8"
-                | "__smt_bytes_push_u16_le"
-                | "__smt_bytes_push_u16_be"
-                | "__smt_bytes_push_u32_le"
-                | "__smt_bytes_push_u32_be"
-                | "__smt_bytes_push_u64_le"
-                | "__smt_bytes_push_u64_be"
-                | "__smt_bytes_set_guarded"
-                | "bytes_read_u16_le"
-                | "bytes_read_u16_be"
-                | "bytes_read_u32_le"
-                | "bytes_read_u32_be"
-                | "bytes_read_u64_le"
-                | "bytes_read_u64_be"
-                | "bytes_write_u16_le"
-                | "bytes_write_u16_be"
-                | "bytes_write_u32_le"
-                | "bytes_write_u32_be"
-                | "bytes_write_u64_le"
-                | "bytes_write_u64_be"
-                | "bytes_get"
-                | "bytes_set"
-                | "bytes_filled"
-                | "Some"
-                | "Ok"
-                | "Err"
-                | "set_contains"
-                | "set_insert"
-                | "set_remove"
-                | "map_get"
-                | "map_contains"
-        )
-    }
-
     fn visit_undefined_callee<'ast>(&self, f: impl FnOnce(&mut UndefinedCalleeFinder<'_>)) -> Option<String> {
         let mut finder = UndefinedCalleeFinder { query: self, missing: None };
         f(&mut finder);
@@ -466,6 +405,7 @@ impl SmtQuery {
                     match fnm.as_str() {
                         "int_to_float" => Some(SmtSort::Float64),
                         "float_to_int" | "len" | "popcnt" | "clz" | "ctz"
+                        | "f64_to_bits" | "f32_to_bits"
                         | "wrapping_add" | "wrapping_sub" | "wrapping_mul" => Some(SmtSort::Int),
                         "is_finite" | "float_is_nan" => Some(SmtSort::Bool),
                         _ => self
@@ -774,7 +714,7 @@ impl SmtQuery {
 
     pub fn is_expr_declared(&self, expr: &Expr, subst: &BTreeMap<String, String>) -> bool {
         let mut bound = BTreeSet::new();
-        if !self.pure_methods.is_empty() {
+        if !self.pure_methods.is_empty() || !self.trait_method_uf_map.is_empty() {
             let canon = self.canonicalize_expr_calls_with_subst(expr, subst);
             self.expr_vars_declared(&canon, subst, &mut bound)
         } else {
@@ -784,7 +724,7 @@ impl SmtQuery {
 
     pub fn is_block_declared(&self, blk: &Block, subst: &BTreeMap<String, String>) -> bool {
         let mut bound = BTreeSet::new();
-        if !self.pure_methods.is_empty() {
+        if !self.pure_methods.is_empty() || !self.trait_method_uf_map.is_empty() {
             let canon = self.canonicalize_block_calls_with_subst(blk, subst);
             self.block_vars_declared(&canon, subst, &mut bound)
         } else {
@@ -998,6 +938,8 @@ impl SmtQuery {
                     if subst.contains_key(&full)
                         || self.vars.contains_key(&full)
                         || self.vars.contains_key(&flat_full)
+                        || self.adt_vars.contains_key(&full)
+                        || self.adt_vars.contains_key(&flat_full)
                     {
                         return true;
                     }
@@ -1045,6 +987,8 @@ impl SmtQuery {
                         || subst.contains_key(&full)
                         || self.vars.contains_key(&full)
                         || self.vars.contains_key(&smt_ident(&full))
+                        || self.adt_vars.contains_key(&full)
+                        || self.adt_vars.contains_key(&smt_ident(&full))
                     {
                         return true;
                     }
@@ -1360,9 +1304,10 @@ impl SmtQuery {
                             | "set_insert"
                             | "set_remove"
                             | "map_get"
-                            | "map_contains"
+                            | "map_contains" | "bytes_eq_range" | "f64_to_bits" | "f32_to_bits"
                     ) || self.pure_fns.contains_key(fname)
                         || self.pure_fn_overloads.contains_key(fname)
+                        || self.trait_uf_decls.contains_key(fname)
                     {
                         return args
                             .iter()
@@ -1659,6 +1604,14 @@ impl SmtQuery {
                     }
                 }
             }
+            for (uf_sym, (psorts, _)) in &self.trait_uf_decls {
+                if used_tokens.contains(&smt_ident(uf_sym)) {
+                    for ps in psorts {
+                        self.adt_registry
+                            .collect_referenced_enums_in_str(ps, &mut needed_adts);
+                    }
+                }
+            }
             if !needed_adts.is_empty() {
                 body.push_str(&self.adt_registry.render_declare_datatypes(&needed_adts));
             }
@@ -1714,6 +1667,7 @@ impl SmtQuery {
             body.push_str("(declare-fun __taut_partial_eq (Int Int) Bool)\n");
             body.push_str("(assert (forall ((__peq_a Int) (__peq_b Int)) (= (__taut_partial_eq __peq_a __peq_b) (__taut_partial_eq __peq_b __peq_a))))\n");
         }
+        self.emit_trait_uf_and_bytes_eq_decls(&used_tokens, &mut body);
         if uses_opt_adt {
             body.push_str(
                 "(declare-datatypes ((TautOptionInt 0)) (((TN_None) (TN_Some (tn_some_val Int)))))\n",
@@ -2219,6 +2173,7 @@ impl<'ast> AstVisitor<'ast> for UndefinedCalleeFinder<'_> {
                 if let ExprKind::Ident(fname) = &callee.kind
                     && !SmtQuery::is_builtin_smt_fn(fname)
                     && !self.query.pure_fns.contains_key(fname)
+                    && !self.query.trait_uf_decls.contains_key(fname)
                     && self.query.adt_registry.lookup_variant(fname).is_none()
                 {
                     self.missing = Some(fname.clone());
