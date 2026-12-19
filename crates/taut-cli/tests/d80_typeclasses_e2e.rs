@@ -114,6 +114,15 @@ pub fn main() {
     assert ok_u.is_some()
     assert bad_u.is_none()
 
+    // 5. Bytes PartialEq / Eq (both `==` and `.eq(...)`, zero self-recursion!)
+    let b1 = "abc".to_bytes()
+    let b2 = "abc".to_bytes()
+    let b3 = "abd".to_bytes()
+    assert b1 == b2
+    assert b1 != b3
+    assert b1.eq(b2)
+    assert !b1.eq(b3)
+
     print("D80_OK\n")
 }
 "#;

@@ -1713,36 +1713,36 @@ pub fn main() Int {
         };
 
         // Because all `==`, `!=`, `.eq()`, and derived Record `Eq` call sites lowered directly to
-        // inline scalar tag comparisons, `@taut_fn___i__ExprTag__Eq__eq` has zero callers and is
+        // inline scalar tag comparisons, `@taut_fn___i__ExprTag__PartialEq__eq` has zero callers and is
         // dead-function pruned by LLVM AOT!
         assert!(
-            !ir.contains("@taut_fn___i__ExprTag__Eq__eq"),
-            "expected dead-pruned @taut_fn___i__ExprTag__Eq__eq after collapsing all call sites"
+            !ir.contains("@taut_fn___i__ExprTag__PartialEq__eq"),
+            "expected dead-pruned @taut_fn___i__ExprTag__PartialEq__eq after collapsing all call sites"
         );
         for sym in ["taut_fn_cmp_repr", "taut_fn_cmp_repr_explicit"] {
             let body = extract(sym);
             assert!(
                 body.contains("icmp eq")
                     && !body.contains("switch ")
-                    && !body.contains("__i__ExprTag__Eq__eq"),
+                    && !body.contains("__i__ExprTag__PartialEq__eq"),
                 "expected direct scalar `icmp eq` with zero calls/switches in @{sym}:\n{body}"
             );
         }
         let f_ne = extract("taut_fn_cmp_repr_ne");
         assert!(
-            f_ne.contains("icmp ne") && !f_ne.contains("switch ") && !f_ne.contains("__i__ExprTag__Eq__eq"),
+            f_ne.contains("icmp ne") && !f_ne.contains("switch ") && !f_ne.contains("__i__ExprTag__PartialEq__eq"),
             "expected direct scalar `icmp ne` in @taut_fn_cmp_repr_ne:\n{f_ne}"
         );
         let f_plain = extract("taut_fn_cmp_plain");
         assert!(
             f_plain.contains("icmp eq")
                 && !f_plain.contains("switch ")
-                && !f_plain.contains("__i__PlainTag__Eq__eq"),
+                && !f_plain.contains("__i__PlainTag__PartialEq__eq"),
             "expected direct tag-word `icmp eq` in @taut_fn_cmp_plain:\n{f_plain}"
         );
-        let f_pair = extract("taut_fn___i__TagPair__Eq__eq");
+        let f_pair = extract("taut_fn___i__TagPair__PartialEq__eq");
         assert!(
-            !f_pair.contains("__i__ExprTag__Eq__eq") && !f_pair.contains("__i__PlainTag__Eq__eq"),
+            !f_pair.contains("__i__ExprTag__PartialEq__eq") && !f_pair.contains("__i__PlainTag__PartialEq__eq"),
             "expected derived Record Eq to inline unit-enum field equality directly:\n{f_pair}"
         );
         let f_tag = extract("taut_fn___m__ExprTag__tag");
@@ -1752,7 +1752,7 @@ pub fn main() Int {
         );
         let f_custom = extract("taut_fn_cmp_custom");
         assert!(
-            f_custom.contains("__i__CustomEqTag__Eq__eq"),
+            f_custom.contains("__i__CustomEqTag__PartialEq__eq"),
             "custom non-canonical `impl Eq` MUST NOT be bypassed:\n{f_custom}"
         );
 
