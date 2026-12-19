@@ -76,21 +76,21 @@ fn smt_sort_to_str(sort: SmtSort) -> &'static str {
 }
 
 #[derive(Debug, Clone)]
-struct LeafSlot {
-    suffix: String,
-    sort_str: String,
-    is_float: bool,
-    is_ghost_view: bool,
+pub(crate) struct LeafSlot {
+    pub(crate) suffix: String,
+    pub(crate) sort_str: String,
+    pub(crate) is_float: bool,
+    pub(crate) is_ghost_view: bool,
 }
 
 #[derive(Debug, Clone)]
-enum ValueSlotLayout {
+pub(crate) enum ValueSlotLayout {
     Unit,
     Leaves(Vec<LeafSlot>),
     Unsupported(String),
 }
 
-fn collect_value_layout(ctx: &CheckerCtx, ty: &TypeExpr, suffix: &str, depth: usize) -> ValueSlotLayout {
+pub(crate) fn collect_value_layout(ctx: &CheckerCtx, ty: &TypeExpr, suffix: &str, depth: usize) -> ValueSlotLayout {
     if depth > 5 {
         return ValueSlotLayout::Unsupported(ty.display_name());
     }
@@ -195,7 +195,7 @@ fn collect_value_layout(ctx: &CheckerCtx, ty: &TypeExpr, suffix: &str, depth: us
     }
 }
 
-fn leaf_var_name(root: &str, suffix: &str) -> String {
+pub(crate) fn leaf_var_name(root: &str, suffix: &str) -> String {
     if suffix.is_empty() { root.to_string() } else { format!("{}{}", root, suffix) }
 }
 
@@ -203,7 +203,7 @@ fn make_ident(name: String, span: Span) -> Expr {
     Expr { kind: ExprKind::Ident(name), span, id: Default::default() }
 }
 
-fn make_path_expr(root: &str, suffix: &str, span: Span) -> Expr {
+pub(crate) fn make_path_expr(root: &str, suffix: &str, span: Span) -> Expr {
     let mut expr = make_ident(root.to_string(), span);
     for seg in suffix.split('.').filter(|s| !s.is_empty()) {
         expr = if let Ok(index) = seg.parse::<usize>() {
@@ -215,7 +215,7 @@ fn make_path_expr(root: &str, suffix: &str, span: Span) -> Expr {
     expr
 }
 
-fn clean_audit_model(raw: &BTreeMap<String, String>, canon_rev: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+pub(crate) fn clean_audit_model(raw: &BTreeMap<String, String>, canon_rev: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (k, v) in raw {
         if k.is_empty() || k.contains('!') || k.starts_with('@') {

@@ -24,6 +24,7 @@ fn audit_src(src: &str) -> (taut_verify::CheckReport, taut_verify::SpecAuditRepo
             include_std: false,
             include_tests: false,
             require_unique_or_spec: false,
+            probe_degenerate: false,
         },
     );
     (rep, audit)

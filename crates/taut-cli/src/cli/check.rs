@@ -64,6 +64,7 @@ fn cmd_check_with_artifact_tracker(
     let mut audit_specs = false;
     let mut strict_audit_specs = false;
     let mut require_unique_or_spec = false;
+    let mut probe_degenerate = false;
     let mut audit_optimality = false;
     let mut opt_out: Option<PathBuf> = None;
     let mut format = "text".to_string();
@@ -201,6 +202,11 @@ fn cmd_check_with_artifact_tracker(
                 require_unique_or_spec = true;
                 i += 1;
             }
+            "--probe-degenerate" => {
+                audit_specs = true;
+                probe_degenerate = true;
+                i += 1;
+            }
             "--audit-optimality" => {
                 audit_optimality = true;
                 i += 1;
@@ -298,7 +304,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--audit-specs [--require-unique-or-spec] [--strict]] [--audit-optimality [--opt-out <out.json>]] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--audit-specs [--require-unique-or-spec] [--probe-degenerate] [--strict]] [--audit-optimality [--opt-out <out.json>]] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -844,6 +850,7 @@ fn cmd_check_with_artifact_tracker(
     };
     let spec_audit_opt = if audit_specs {
         let sa = if require_unique_or_spec
+            && !probe_degenerate
             && let Some(ref oa) = opt_audit_opt
         {
             oa.spec_audit.clone()
@@ -856,17 +863,19 @@ fn cmd_check_with_artifact_tracker(
                     include_std: show_std_proofs,
                     include_tests,
                     require_unique_or_spec,
+                    probe_degenerate,
                 },
             )
         };
         if strict_audit_specs && sa.total_issues() > 0 {
             eprintln!(
-                "error: `--audit-specs --strict` found {} spec-sufficiency issue(s) (unsat_preconditions={}, unrealizable_postconditions={}, non_unique_results={}, under_specified_results={}, redundant_clauses={}, unreachable_branches={}, unknown={})",
+                "error: `--audit-specs --strict` found {} spec-sufficiency issue(s) (unsat_preconditions={}, unrealizable_postconditions={}, non_unique_results={}, under_specified_results={}, degenerate_allowed={}, redundant_clauses={}, unreachable_branches={}, unknown={})",
                 sa.total_issues(),
                 sa.summary.unsat_preconditions,
                 sa.summary.unrealizable_postconditions,
                 sa.summary.non_unique_results,
                 sa.summary.under_specified_results,
+                sa.summary.degenerate_allowed,
                 sa.summary.redundant_clauses,
                 sa.summary.unreachable_branches,
                 sa.summary.unknown

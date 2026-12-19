@@ -1179,6 +1179,7 @@ pub(crate) fn run_optimality_audit(
             include_std: opts.include_std,
             include_tests: opts.include_tests,
             require_unique_or_spec: true,
+            probe_degenerate: false,
         },
     );
 
@@ -1206,7 +1207,7 @@ pub(crate) fn run_optimality_audit(
                     .entry(finding.fn_name.as_str())
                     .or_insert(0) += 1;
             }
-            SpecAuditKind::RedundantClause => {}
+            SpecAuditKind::RedundantClause | SpecAuditKind::DegenerateAllowed => {}
         }
     }
 
