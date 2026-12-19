@@ -69,7 +69,7 @@ pub record OrderDto {
     sku         Text
     price_cents PriceCents
     qty         OrderQty
-    total_cents types.NonNegative
+    total_cents types.NonNegative[Int]
     owner       Text
     status      Text
 }
@@ -82,16 +82,16 @@ pub record RateLimiter {
     capacity   RateCap
     tokens     AtomicInt
     last_ns    AtomicInt
-    refill_ps  types.Positive
+    refill_ps  types.Positive[Int]
     limited    AtomicInt
 }
 
 pub pure fn compute_refilled_tokens(
-    cur types.NonNegative,
-    elapsed_ms types.NonNegative,
-    refill_ps types.Positive,
+    cur types.NonNegative[Int],
+    elapsed_ms types.NonNegative[Int],
+    refill_ps types.Positive[Int],
     cap RateCap,
-) types.NonNegative
+) types.NonNegative[Int]
     ensures 0 <= result && result <= cap
     ensures cur <= cap => result >= cur
 {
@@ -101,7 +101,7 @@ pub pure fn compute_refilled_tokens(
 }
 
 /// Formally verified order total calculation proving exact positive billing without overflow.
-pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive
+pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive[Int]
     requires 1 <= price && price <= 10000000
     requires 1 <= qty && qty <= 10000
     ensures result == price * qty && 1 <= result && result <= 100000000000
@@ -111,9 +111,9 @@ pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive
 
 /// Formally verified average latency calculation (elides div-by-zero statically).
 pub pure fn compute_avg_latency_us(
-    total_lat_us types.NonNegative,
-    reqs types.NonNegative,
-) types.NonNegative
+    total_lat_us types.NonNegative[Int],
+    reqs types.NonNegative[Int],
+) types.NonNegative[Int]
     ensures reqs == 0 => result == 0
     ensures reqs > 0 => result == total_lat_us / reqs
 {
@@ -123,7 +123,7 @@ pub pure fn compute_avg_latency_us(
 /// Immutable verified token-bucket window snapshot preserving `used <= capacity`.
 pub record RateWindowQuota {
     capacity RateCap
-    used     types.NonNegative
+    used     types.NonNegative[Int]
     where used <= capacity
 }
 
@@ -134,13 +134,13 @@ impl RateWindowQuota {
         RateWindowQuota { capacity, used = 0 }
     }
 
-    pub pure fn remaining(self) types.NonNegative
+    pub pure fn remaining(self) types.NonNegative[Int]
         ensures result == self.capacity - self.used && result >= 0
     {
         self.capacity - self.used
     }
 
-    pub pure fn try_consume(self, count types.Positive) (RateWindowQuota, Bool) {
+    pub pure fn try_consume(self, count types.Positive[Int]) (RateWindowQuota, Bool) {
         if count <= self.capacity - self.used {
             (RateWindowQuota { capacity = self.capacity, used = self.used + count }, true)
         } else {
@@ -151,7 +151,7 @@ impl RateWindowQuota {
 
 /// Linear typestate ticket guaranteeing every order mutation is explicitly committed or aborted (`E0821`).
 @linear pub record OrderAuditTicket {
-    order_total types.Positive
+    order_total types.Positive[Int]
 }
 
 impl OrderAuditTicket {
@@ -159,7 +159,7 @@ impl OrderAuditTicket {
         OrderAuditTicket { order_total = compute_order_total(price, qty) }
     }
 
-    pub pure fn commit(self) types.Positive
+    pub pure fn commit(self) types.Positive[Int]
         ensures result == self.order_total
     {
         self.order_total
@@ -180,7 +180,7 @@ pub pure fn forge_record_latency_bucket(inout buckets List[Int], bucket_idx Int)
     buckets[bucket_idx] = buckets[bucket_idx] + 1
 }
 
-pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive) RateLimiter {
+pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive[Int]) RateLimiter {
     RateLimiter {
         capacity = cap,
         tokens = AtomicInt.new(cap),
@@ -568,7 +568,7 @@ impl ForgeStore {
                 } else {
                     let oid OrderId = raw_id
                     let ticket = OrderAuditTicket.begin(req.price_cents, req.qty)
-                    let total types.NonNegative = ticket.commit()
+                    let total types.NonNegative[Int] = ticket.commit()
                     Ok(OrderDto {
                             id = oid,
                             sku = req.sku,

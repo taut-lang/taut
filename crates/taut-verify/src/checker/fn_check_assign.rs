@@ -589,7 +589,7 @@ impl CheckerCtx {
                             } else if expected_ty_opt
                                 .as_ref()
                                 .is_some_and(|t| {
-                                    self.is_int_type_name(&t.display_name())
+                                    self.is_int_ty(t)
                                         || self.is_float_ty(t)
                                         || self.is_bool_ty(t)
                                         || self.ghost_view_sort_of_ty(t).is_some()
@@ -638,7 +638,7 @@ impl CheckerCtx {
                                 }
                             } else if let Some(crs) = assign_call_ret_sym {
                                 let is_scalar_target = expected_ty_opt.as_ref().is_some_and(|t| {
-                                    self.is_int_type_name(&t.display_name())
+                                    self.is_int_ty(t)
                                         || self.is_float_ty(t)
                                         || self.is_bool_ty(t)
                                 });

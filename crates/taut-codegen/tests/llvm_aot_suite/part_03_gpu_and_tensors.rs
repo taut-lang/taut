@@ -1452,7 +1452,7 @@ import std.core as types
 import taut_nn as safetensors
 import taut_nn as tensor
 
-pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive, k types.Positive, eps tensor.PosFloat) Float {
+pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive[Int], k types.Positive[Int], eps tensor.PosFloat) Float {
     let y = match train.rmsnorm_forward(x, w, rows, k, eps) {
         Ok(v) => v
         Err(_) => []

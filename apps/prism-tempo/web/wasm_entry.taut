@@ -33,7 +33,7 @@ pure fn clamp_ammo(v Int) core.AmmoPts {
     if v < 0 { 0 } else if v > 8 { 8 } else { v }
 }
 
-pure fn clamp_nn(v Int) types.NonNegative {
+pure fn clamp_nn(v Int) types.NonNegative[Int] {
     if v < 0 { 0 } else { v }
 }
 

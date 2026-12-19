@@ -482,10 +482,15 @@ impl CheckerCtx {
         !rec.where_clauses.is_empty()
             || rec.fields.iter().any(|f| {
                 f.predicate.is_some()
-                    || self
-                        .defs.type_aliases
-                        .get(&f.ty.display_name())
-                        .is_some_and(|a| a.predicate.is_some() && !a.is_distinct)
+                    || matches!(
+                        &f.ty,
+                        TypeExpr::Named { name, .. }
+                            if self
+                                .defs
+                                .type_aliases
+                                .get(name)
+                                .is_some_and(|a| a.predicate.is_some() && !a.is_distinct)
+                    )
             })
     }
 
