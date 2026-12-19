@@ -182,7 +182,14 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
-        if cur_fn.is_pure && !mdecl.is_pure {
+        let m_eff_params = mdecl.effect_params();
+        let m_decl_effs = mdecl.declared_effects();
+        let m_is_effect_poly_pure = !m_eff_params.is_empty()
+            && m_decl_effs.iter().all(|e| e == "pure" || m_eff_params.contains(e));
+        let m_has_impure_decl = m_decl_effs
+            .iter()
+            .any(|e| matches!(e.as_str(), "io" | "net" | "db" | "async"));
+        if cur_fn.is_pure && (m_has_impure_decl || (!mdecl.is_pure && !m_is_effect_poly_pure)) {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0610".into(),
                 message: format!(
@@ -194,8 +201,13 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
-        if cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap")
+        let is_inlined_no_heap_list_combinator = matches!(label, "List.fold" | "List.any" | "List.all")
+            || (label.starts_with("List[")
+                && matches!(mdecl.name.as_str(), "fold" | "any" | "all"));
+        let caller_no_heap = cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap");
+        if caller_no_heap
             && !mdecl.attrs.iter().any(|a| a.name == "mem.no_heap")
+            && !is_inlined_no_heap_list_combinator
         {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0701".into(),
@@ -254,6 +266,20 @@ impl CheckerCtx {
 
         let (resolved_slots, arity_ok) =
             self.canonicalize_call_args("method", label, explicit_params, args, span);
+
+        let mut inferred_eff: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if !m_eff_params.is_empty() {
+            for ep in &m_eff_params {
+                inferred_eff.entry(ep.clone()).or_default();
+            }
+            for (p, opt_ra) in explicit_params.iter().zip(resolved_slots.iter()) {
+                let Some(ra) = opt_ra else { continue; };
+                let p_base = self.resolve_base_type(&p.effective_type());
+                let aty = self.infer_expr_type_expected(&ra.arg.value, Some(&p_base), var_types);
+                let a_base = self.resolve_base_type(&aty);
+                unify_effect_pattern(&p_base, &a_base, &m_eff_params, &mut inferred_eff);
+            }
+        }
 
         let mut param_arg_map: BTreeMap<String, Expr> = BTreeMap::new();
         let mut excl_inout_paths: Vec<(Vec<String>, Span, String)> = Vec::new();
@@ -333,7 +359,78 @@ impl CheckerCtx {
                 }
                 continue;
             }
-            let eff_pty = p.effective_type();
+            let raw_eff_pty = p.effective_type();
+            let eff_pty = if inferred_eff.is_empty() {
+                raw_eff_pty
+            } else {
+                subst_type_expr_effects(&raw_eff_pty, &inferred_eff)
+            };
+            if matches!(self.resolve_base_type(&eff_pty), TypeExpr::Fn { .. })
+                && let ExprKind::Ident(cb_name) = &a.value.kind
+            {
+                if cur_fn.is_pure && (mdecl.is_pure || m_is_effect_poly_pure) {
+                    if let Some(vty) = var_types.get(cb_name) {
+                        if let TypeExpr::Fn { effects, .. } = self.resolve_base_type(vty)
+                            && !effects.is_empty()
+                        {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "purity violation: `pure fn {}` cannot pass effectful callback `{}` (effects: {}) to `{}`",
+                                    cur_fn.name,
+                                    cb_name,
+                                    effects.join(", "),
+                                    label
+                                ),
+                                span: a.value.span,
+                                notes: vec!["pass a pure callback or remove `pure` from the caller".into()],
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
+                            });
+                        }
+                    } else if let Some(cb_fn) = self.defs.all_fns.get(cb_name) {
+                        let cb_pure = cb_fn.is_pure || self.defs.inferred_pure_fns.contains(cb_name);
+                        if !cb_pure {
+                            let eff_desc = if cb_fn.effects.is_empty() {
+                                "impure".to_string()
+                            } else {
+                                cb_fn.effects.join(", ")
+                            };
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0610".into(),
+                                message: format!(
+                                    "purity violation: `pure fn {}` cannot pass non-pure callback `{}` ({}) to `{}`",
+                                    cur_fn.name, cb_name, eff_desc, label
+                                ),
+                                span: a.value.span,
+                                notes: vec![format!(
+                                    "mark `{}` as `pure fn` or remove `pure` from `{}`",
+                                    cb_name, cur_fn.name
+                                )],
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
+                            });
+                        }
+                    }
+                }
+                if caller_no_heap
+                    && !var_types.contains_key(cb_name)
+                    && self.defs.all_fns.contains_key(cb_name)
+                    && !self.defs.no_heap_fns.contains(cb_name)
+                {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0701".into(),
+                        message: format!(
+                            "`@mem.no_heap` contract violated in `{}`: callback `{}` passed to `{}` is not annotated `@mem.no_heap`",
+                            cur_fn.name, cb_name, label
+                        ),
+                        span: a.value.span,
+                        notes: vec![format!(
+                            "annotate `{}` with `@mem.no_heap` to pass it on a no-alloc hot path",
+                            cb_name
+                        )],
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
+                    });
+                }
+            }
             if let ExprKind::Lambda { params, ret_ty, body } = &a.value.kind {
                 self.check_lambda(
                     params,
@@ -724,6 +821,26 @@ impl CheckerCtx {
             }
             self.record_generic_instantiation(fdecl, &inferred_tp);
         }
+        let eff_params = fdecl.effect_params();
+        let mut inferred_eff: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if !eff_params.is_empty() {
+            for ep in &eff_params {
+                inferred_eff.entry(ep.clone()).or_default();
+            }
+            for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
+                let Some(ra) = opt_ra else { continue; };
+                let raw_p = p.effective_type();
+                let inst_p = if inferred_tp.is_empty() {
+                    raw_p
+                } else {
+                    subst_type_expr(&raw_p, &inferred_tp)
+                };
+                let p_base = self.resolve_base_type(&inst_p);
+                let aty = self.infer_expr_type_expected(&ra.arg.value, Some(&p_base), var_types);
+                let a_base = self.resolve_base_type(&aty);
+                unify_effect_pattern(&p_base, &a_base, &eff_params, &mut inferred_eff);
+            }
+        }
         let mut inout_vars_seen = BTreeSet::new();
         let mut param_arg_map: BTreeMap<String, Expr> = BTreeMap::new();
         let mut mutated_inout_targets: Vec<(String, TypeExpr)> = Vec::new();
@@ -745,15 +862,25 @@ impl CheckerCtx {
             };
             param_arg_map.insert(p.name.clone(), eff_arg);
             let raw_eff_pty = p.effective_type();
-            let expected_pty = if inferred_tp.is_empty() {
+            let tp_pty = if inferred_tp.is_empty() {
                 raw_eff_pty
             } else {
                 subst_type_expr(&raw_eff_pty, &inferred_tp)
             };
-            let expected_elem_pty = if inferred_tp.is_empty() {
+            let expected_pty = if inferred_eff.is_empty() {
+                tp_pty
+            } else {
+                subst_type_expr_effects(&tp_pty, &inferred_eff)
+            };
+            let tp_elem_pty = if inferred_tp.is_empty() {
                 p.ty.clone()
             } else {
                 subst_type_expr(&p.ty, &inferred_tp)
+            };
+            let expected_elem_pty = if inferred_eff.is_empty() {
+                tp_elem_pty
+            } else {
+                subst_type_expr_effects(&tp_elem_pty, &inferred_eff)
             };
             if ra.is_default {
                 self.check_expr_satisfies_type(

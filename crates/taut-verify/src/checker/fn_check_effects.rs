@@ -1,5 +1,7 @@
 use super::*;
-use taut_syntax::ast_visit::{AstVisitor, walk_expr, walk_stmt};
+use taut_syntax::ast_visit::{
+    AstVisitor, collect_free_idents_expr, collect_pattern_bound_vars, walk_expr, walk_stmt,
+};
 
 impl CheckerCtx {
     fn is_niche_some_call_arg(&self, call_expr: &Expr, arg_expr: &Expr) -> bool {
@@ -19,6 +21,7 @@ impl CheckerCtx {
             .is_some_and(|ty| self.defs.layout.niche_option_spec(ty).is_some())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_block_effects(
         &mut self,
         blk: &Block,
@@ -27,6 +30,7 @@ impl CheckerCtx {
         no_heap: bool,
         fn_name: &str,
         inside_block_on: bool,
+        initial_locals: BTreeSet<String>,
     ) {
         EffectsVisitor {
             ctx: self,
@@ -35,6 +39,8 @@ impl CheckerCtx {
             no_heap,
             fn_name,
             inside_block_on,
+            enclosing_locals: initial_locals,
+            in_non_escaping_hof_slot: false,
         }
         .visit_block(blk);
     }
@@ -47,6 +53,8 @@ struct EffectsVisitor<'a> {
     no_heap: bool,
     fn_name: &'a str,
     inside_block_on: bool,
+    enclosing_locals: BTreeSet<String>,
+    in_non_escaping_hof_slot: bool,
 }
 
 impl EffectsVisitor<'_> {
@@ -119,11 +127,12 @@ impl EffectsVisitor<'_> {
         }
     }
 
-    fn check_ident_callee(&mut self, fname: &str, expr: &Expr, args: &[CallArg]) {
+    fn check_ident_callee(&mut self, fname: &str, callee_expr: &Expr, expr: &Expr, args: &[CallArg]) {
         if self.ctx.defs.fn_overloads.get(fname).is_some_and(|v| v.len() > 1) {
             return;
         }
-        if self.ctx.defs.async_fns.contains(fname) && !self.in_async && !self.inside_block_on {
+        let is_local_fn = self.enclosing_locals.contains(fname);
+        if !is_local_fn && self.ctx.defs.async_fns.contains(fname) && !self.in_async && !self.inside_block_on {
             self.diag(
                 "E0601",
                 format!("async effect violation: `{}` is `async` and cannot be called directly from sync fn `{}`", fname, self.fn_name),
@@ -131,8 +140,8 @@ impl EffectsVisitor<'_> {
                 Some(format!("use `{}(...).await` inside an `async fn` or `block_on({}(...))`", fname, fname)),
             );
         }
-        if self.in_pure {
-            if let Some(target_fn) = self.ctx.defs.all_fns.get(fname) {
+        if self.in_pure && !is_local_fn {
+            if let Some(target_fn) = self.ctx.defs.all_fns.get(fname).cloned() {
                 let eff_params = target_fn.effect_params();
                 let decl_effs = target_fn.declared_effects();
                 let is_effect_poly_pure = !eff_params.is_empty()
@@ -140,7 +149,9 @@ impl EffectsVisitor<'_> {
                 let has_impure_decl = decl_effs
                     .iter()
                     .any(|e| matches!(e.as_str(), "io" | "net" | "db" | "async"));
-                if has_impure_decl || (!target_fn.is_pure && !is_effect_poly_pure) {
+                let target_is_pure =
+                    target_fn.is_pure || self.ctx.defs.inferred_pure_fns.contains(fname);
+                if has_impure_decl || (!target_is_pure && !is_effect_poly_pure) {
                     self.diag(
                         "E0610",
                         format!("purity violation: `pure fn {}` cannot call non-pure function `{}`", self.fn_name, fname),
@@ -150,6 +161,75 @@ impl EffectsVisitor<'_> {
                             fname, self.fn_name
                         )),
                     );
+                } else {
+                    // Propagate purity requirement to callback arguments of `pure` or `[effect E] / E` combinators.
+                    let resolved_slots = resolve_call_args_best_effort(&target_fn.params, args);
+                    for (p, opt_ra) in target_fn.params.iter().zip(resolved_slots.iter()) {
+                        let Some(ra) = opt_ra else { continue; };
+                        if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
+                            continue;
+                        }
+                        let a = &ra.arg;
+                        if let ExprKind::Ident(cb_name) = &a.value.kind {
+                            if self.enclosing_locals.contains(cb_name) {
+                                if let Some(ty) = self
+                                    .ctx
+                                    .fn_state
+                                    .cur_expr_types
+                                    .get(&a.value.id)
+                                    .or_else(|| self.ctx.acc.hir.expr_type(a.value.id))
+                                    .cloned()
+                                    && let TypeExpr::Fn { effects, .. } = self.ctx.resolve_base_type(&ty)
+                                    && effects.iter().any(|e| e != "pure")
+                                {
+                                    self.diag(
+                                        "E0610",
+                                        format!(
+                                            "purity violation: `pure fn {}` cannot pass effectful callback `{}` (effects: {}) to `{}`",
+                                            self.fn_name,
+                                            cb_name,
+                                            effects.join(", "),
+                                            fname
+                                        ),
+                                        a.value.span,
+                                        Some(format!("pass a pure callback or remove `pure` from `{}`", self.fn_name)),
+                                    );
+                                }
+                            } else if let Some(cb_fn) = self.ctx.defs.all_fns.get(cb_name).cloned() {
+                                let cb_pure = cb_fn.is_pure
+                                    || self.ctx.defs.inferred_pure_fns.contains(cb_name);
+                                if !cb_pure {
+                                    let eff_desc = if cb_fn.effects.is_empty() {
+                                        "impure".to_string()
+                                    } else {
+                                        cb_fn.effects.join(", ")
+                                    };
+                                    self.diag(
+                                        "E0610",
+                                        format!(
+                                            "purity violation: `pure fn {}` cannot pass non-pure callback `{}` ({}) to `{}`",
+                                            self.fn_name, cb_name, eff_desc, fname
+                                        ),
+                                        a.value.span,
+                                        Some(format!(
+                                            "mark `{}` as `pure fn` or remove `pure` from `{}`",
+                                            cb_name, self.fn_name
+                                        )),
+                                    );
+                                }
+                            } else if lookup_builtin(cb_name).is_some_and(|b| !b.is_pure) {
+                                self.diag(
+                                    "E0610",
+                                    format!(
+                                        "purity violation: `pure fn {}` cannot pass impure builtin `{}` to `{}`",
+                                        self.fn_name, cb_name, fname
+                                    ),
+                                    a.value.span,
+                                    Some("remove `pure` or move I/O effects out of pure functions".into()),
+                                );
+                            }
+                        }
+                    }
                 }
             } else if lookup_builtin(fname).is_some_and(|b| !b.is_pure) {
                 self.diag(
@@ -161,10 +241,19 @@ impl EffectsVisitor<'_> {
             }
         }
         if let Some(allowed_caps) = self.ctx.fn_state.cur_io_caps.clone() {
-            self.ctx
-                .check_call_io_caps(fname, args, &allowed_caps, self.fn_name, expr.span);
+            self.ctx.check_call_io_caps(
+                fname,
+                Some(callee_expr),
+                args,
+                &self.enclosing_locals,
+                &allowed_caps,
+                self.fn_name,
+                None,
+                expr.span,
+            );
         }
-        if matches!(fname, "store_remove" | "store_clear" | "store_compact")
+        if !is_local_fn
+            && matches!(fname, "store_remove" | "store_clear" | "store_compact")
             && let Some(root) = args.first().and_then(|a| self.active_pinned_root(&a.value))
         {
             self.diag(
@@ -174,14 +263,40 @@ impl EffectsVisitor<'_> {
                 Some("defer store removal/clearing until after the `phase(...)` block exits".into()),
             );
         }
-        if self.no_heap {
-            if self.ctx.defs.all_fns.contains_key(fname) {
+        if self.no_heap && !is_local_fn {
+            if let Some(target_fn) = self.ctx.defs.all_fns.get(fname).cloned() {
                 if !self.ctx.defs.no_heap_fns.contains(fname) {
                     self.no_heap_err(
                         format!("callee `{}` is not annotated `@mem.no_heap`", fname),
                         expr.span,
                         Some(format!("annotate `{}` with `@mem.no_heap` to call it from a no-alloc hot path", fname)),
                     );
+                } else {
+                    // Check named function callback arguments passed to `@mem.no_heap` HOFs.
+                    let resolved_slots = resolve_call_args_best_effort(&target_fn.params, args);
+                    for (p, opt_ra) in target_fn.params.iter().zip(resolved_slots.iter()) {
+                        let Some(ra) = opt_ra else { continue; };
+                        if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
+                            continue;
+                        }
+                        if let ExprKind::Ident(cb_name) = &ra.arg.value.kind
+                            && !self.enclosing_locals.contains(cb_name)
+                            && self.ctx.defs.all_fns.contains_key(cb_name)
+                            && !self.ctx.defs.no_heap_fns.contains(cb_name)
+                        {
+                            self.no_heap_err(
+                                format!(
+                                    "callback `{}` passed to `{}` is not annotated `@mem.no_heap`",
+                                    cb_name, fname
+                                ),
+                                ra.arg.value.span,
+                                Some(format!(
+                                    "annotate `{}` with `@mem.no_heap` to pass it on a no-alloc hot path",
+                                    cb_name
+                                )),
+                            );
+                        }
+                    }
                 }
             } else if let Some(b) = lookup_builtin(fname) {
                 let is_niche_some = fname == "Some"
@@ -241,6 +356,7 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
 
     fn visit_block(&mut self, blk: &'ast Block) {
         let saved_crit = self.ctx.fn_state.in_critical_section;
+        let saved_locals = self.enclosing_locals.clone();
         let mut lock_depth = 0usize;
         for s in &blk.stmts {
             self.visit_stmt(s);
@@ -261,12 +377,13 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
         if let Some(t) = &blk.tail {
             self.visit_expr(t);
         }
+        self.enclosing_locals = saved_locals;
         self.ctx.fn_state.in_critical_section = saved_crit;
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            Stmt::Let { ty, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
                 let is_stack_pod_array_lit = ty.as_ref().is_some_and(|t| {
                     matches!(
                         self.ctx.resolve_base_type(t),
@@ -281,6 +398,25 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     }
                 } else {
                     self.visit_expr(value);
+                }
+                if name != "_" {
+                    self.enclosing_locals.insert(name.clone());
+                }
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr(value);
+                for n in names {
+                    if n != "_" {
+                        self.enclosing_locals.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        self.enclosing_locals.insert(b.clone());
+                    }
                 }
             }
             Stmt::Assign { target, span, .. } => {
@@ -309,12 +445,27 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 self.visit_expr(cond);
                 self.visit_block(body);
             }
-            Stmt::For { iter, step, body, .. } => {
+            Stmt::For { binding, iter, step, body, .. } => {
                 self.visit_expr(iter);
                 if let Some(s) = step {
                     self.visit_expr(s);
                 }
+                let saved = self.enclosing_locals.clone();
+                match binding {
+                    ForBinding::Ident(n) if n != "_" => {
+                        self.enclosing_locals.insert(n.clone());
+                    }
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            if n != "_" {
+                                self.enclosing_locals.insert(n.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 self.visit_block(body);
+                self.enclosing_locals = saved;
             }
             _ => walk_stmt(self, stmt),
         }
@@ -385,6 +536,7 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 }
             }
             ExprKind::Call { callee, args } => {
+                self.in_non_escaping_hof_slot = false;
                 let base_callee = match &callee.kind {
                     ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
                     _ => callee.as_ref(),
@@ -393,11 +545,87 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                     &base_callee.kind,
                     ExprKind::Ident(s) if s == "block_on" || s == "async_task"
                 );
+                let mut non_esc_arg_idxs: BTreeSet<usize> = BTreeSet::new();
+                let mut param_explicit_caps: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
                 if let ExprKind::Ident(fname) = &base_callee.kind {
-                    self.check_ident_callee(fname, expr, args);
+                    self.check_ident_callee(fname, base_callee, expr, args);
+                    if !self.enclosing_locals.contains(fname) {
+                        if let Some(slots) = self.ctx.defs.non_escaping_hof_slots.get(fname) {
+                            if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
+                                // Map positional & named args back to parameter indices.
+                                for (arg_i, a) in args.iter().enumerate() {
+                                    let p_idx = if let Some(ref k) = a.name {
+                                        fdecl.params.iter().position(|p| p.name == *k)
+                                    } else {
+                                        Some(arg_i)
+                                    };
+                                    if let Some(pi) = p_idx
+                                        && slots.contains(&pi)
+                                    {
+                                        non_esc_arg_idxs.insert(arg_i);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
+                            let eff_params = fdecl.effect_params();
+                            for (arg_i, a) in args.iter().enumerate() {
+                                let p_idx = if let Some(ref k) = a.name {
+                                    fdecl.params.iter().position(|p| p.name == *k)
+                                } else {
+                                    Some(arg_i)
+                                };
+                                if let Some(pi) = p_idx
+                                    && let Some(p) = fdecl.params.get(pi)
+                                    && let TypeExpr::Fn { effects, .. } = self.ctx.resolve_base_type(&p.ty)
+                                    && !effects.is_empty()
+                                    && !effects.iter().any(|e| eff_params.contains(e))
+                                {
+                                    let mut has_cap = false;
+                                    let mut caps = BTreeSet::new();
+                                    for eff in &effects {
+                                        if eff == "io[]" {
+                                            has_cap = true;
+                                        } else if let Some(inner) = eff.strip_prefix("io[").and_then(|s| s.strip_suffix(']')) {
+                                            has_cap = true;
+                                            for c in inner.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+                                                caps.insert(c.to_string());
+                                            }
+                                        }
+                                    }
+                                    if has_cap {
+                                        param_explicit_caps.insert(arg_i, caps);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let ExprKind::Field { target: recv, field } = &base_callee.kind {
                     self.check_field_callee(recv, field, expr, args);
+                    let recv_is_list = self
+                        .ctx
+                        .fn_state
+                        .cur_expr_types
+                        .get(&recv.id)
+                        .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+                        .is_some_and(|ty| {
+                            matches!(
+                                self.ctx.resolve_base_type(ty),
+                                TypeExpr::Named { ref name, .. } if name == "List"
+                            )
+                        });
+                    if recv_is_list {
+                        match (field.as_str(), args.len()) {
+                            ("fold", 2) => {
+                                non_esc_arg_idxs.insert(1);
+                            }
+                            ("any" | "all", 1) => {
+                                non_esc_arg_idxs.insert(0);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 self.visit_expr(callee);
                 let skip_const_str_arg = matches!(
@@ -411,11 +639,27 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 );
                 let prev = self.inside_block_on;
                 self.inside_block_on = prev || is_block_on;
-                for a in args {
+                for (arg_i, a) in args.iter().enumerate() {
                     if skip_const_str_arg && matches!(a.value.kind, ExprKind::Str(_)) {
                         continue;
                     }
-                    self.visit_expr(&a.value);
+                    let prev_non_esc = self.in_non_escaping_hof_slot;
+                    self.in_non_escaping_hof_slot = non_esc_arg_idxs.contains(&arg_i);
+                    if let Some(exp_caps) = param_explicit_caps.get(&arg_i)
+                        && matches!(a.value.kind, ExprKind::Lambda { .. })
+                    {
+                        let prev_caps = self.ctx.fn_state.cur_io_caps.clone();
+                        let merged = match &prev_caps {
+                            Some(cur) => cur.intersection(exp_caps).cloned().collect(),
+                            None => exp_caps.clone(),
+                        };
+                        self.ctx.fn_state.cur_io_caps = Some(merged);
+                        self.visit_expr(&a.value);
+                        self.ctx.fn_state.cur_io_caps = prev_caps;
+                    } else {
+                        self.visit_expr(&a.value);
+                    }
+                    self.in_non_escaping_hof_slot = prev_non_esc;
                 }
                 self.inside_block_on = prev;
             }
@@ -435,19 +679,64 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 }
                 walk_expr(self, expr);
             }
-            ExprKind::Lambda { body, .. } => {
+            ExprKind::Match { scrutinee, arms } => {
+                self.in_non_escaping_hof_slot = false;
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    let saved = self.enclosing_locals.clone();
+                    let mut bound_vec = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pattern_bound_vars(p, &mut bound_vec);
+                    }
+                    self.enclosing_locals.extend(bound_vec);
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                    self.enclosing_locals = saved;
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let in_non_esc = std::mem::replace(&mut self.in_non_escaping_hof_slot, false);
                 if self.no_heap {
-                    self.no_heap_err(
-                        "closure allocation",
-                        expr.span,
-                        Some("avoid closures inside `@mem.no_heap` functions".into()),
-                    );
+                    let mut lam_bound = BTreeSet::new();
+                    for p in params {
+                        if p.name != "_" {
+                            lam_bound.insert(p.name.clone());
+                        }
+                    }
+                    let mut free_idents = BTreeSet::new();
+                    collect_free_idents_expr(body, &lam_bound, &mut free_idents);
+                    let captures: Vec<String> = free_idents
+                        .into_iter()
+                        .filter(|id| self.enclosing_locals.contains(id))
+                        .collect();
+                    if !in_non_esc {
+                        self.no_heap_err(
+                            "closure allocation",
+                            expr.span,
+                            Some("non-specialized or escaping closures allocate on the heap; pass a non-capturing closure directly to a non-escaping higher-order function".into()),
+                        );
+                    } else if !captures.is_empty() {
+                        self.no_heap_err(
+                            format!("capturing closure allocation (captures: {})", captures.join(", ")),
+                            expr.span,
+                            Some("capturing closures are not permitted in `@mem.no_heap`; pass captured values explicitly as parameters".into()),
+                        );
+                    }
+                }
+                let saved_locals = self.enclosing_locals.clone();
+                for p in params {
+                    if p.name != "_" {
+                        self.enclosing_locals.insert(p.name.clone());
+                    }
                 }
                 let (prev_async, prev_block_on) = (self.in_async, self.inside_block_on);
                 self.in_async = false;
                 self.inside_block_on = false;
                 self.visit_expr(body);
                 (self.in_async, self.inside_block_on) = (prev_async, prev_block_on);
+                self.enclosing_locals = saved_locals;
             }
             ExprKind::Comptime(b) => {
                 let prev = self.no_heap;
@@ -473,7 +762,10 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 self.visit_block(body);
             }
             ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
-            _ => walk_expr(self, expr),
+            _ => {
+                self.in_non_escaping_hof_slot = false;
+                walk_expr(self, expr);
+            }
         }
     }
 }

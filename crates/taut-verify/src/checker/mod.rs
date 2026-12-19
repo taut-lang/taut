@@ -33,6 +33,7 @@ mod fn_check_pure_summary;
 mod fn_check_stmt_loops;
 mod fn_check_stmts;
 mod fn_check_stmts_destructure;
+mod checkfree_chain;
 mod fn_type_contracts;
 mod helpers;
 mod helpers_idents;
@@ -697,6 +698,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         }
         ctx.acc.proofs.push(p);
     }
+
+    // Call-chain `@verify.checkfree` soundness verification (`E0622`): propagate remaining
+    // managed runtime checks across synchronous direct calls, combinators, callbacks & recursion.
+    checkfree_chain::verify_checkfree_call_chains(&mut ctx, program);
 
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {

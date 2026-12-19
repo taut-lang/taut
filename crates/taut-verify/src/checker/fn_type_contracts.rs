@@ -25,21 +25,47 @@ impl CheckerCtx {
         let TypeExpr::Fn {
             params: exp_params,
             ret: exp_ret,
-            contract: Some(exp_c),
+            contract: exp_c_opt,
             ..
         } = self.resolve_base_type(expected_ty)
         else {
             return;
         };
-        if exp_c.is_empty() {
-            return;
-        }
         // Lambdas are verified directly in `check_lambda` (with `expected` passed in).
         if matches!(arg_expr.kind, ExprKind::Lambda { .. }) {
             return;
         }
         let ExprKind::Ident(name) = &arg_expr.kind else {
             return;
+        };
+        let exp_c = match exp_c_opt {
+            Some(c) if !c.is_empty() => c,
+            _ => {
+                // Even when the expected function type carries no explicit contract (`requires true`),
+                // passing a function value that requires a non-trivial precondition violates Liskov
+                // contravariance (`true ==> act_requires`) and would bypass precondition verification.
+                let has_act_reqs = if let Some(vty) = var_types.get(name) {
+                    matches!(
+                        self.resolve_base_type(vty),
+                        TypeExpr::Fn { contract: Some(ref ac), .. } if !ac.requires.is_empty()
+                    )
+                } else {
+                    self.defs
+                        .all_fns
+                        .get(name)
+                        .is_some_and(|fd| !fd.requires.is_empty())
+                };
+                if !has_act_reqs {
+                    return;
+                }
+                Box::new(FnTypeContract {
+                    is_pure: false,
+                    param_names: vec![None; exp_params.len()],
+                    param_inout: vec![false; exp_params.len()],
+                    requires: Vec::new(),
+                    ensures: Vec::new(),
+                })
+            }
         };
 
         // Case 1: Function-typed local variable / parameter (`g: pure fn(...) requires ... ensures ...`).

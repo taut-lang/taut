@@ -872,6 +872,76 @@ pub(super) fn named_ty(name: &str, span: Span) -> TypeExpr {
     }
 }
 
+/// Computes the fixed-point map of `fn_name -> non-escaping TypeExpr::Fn parameter indices`
+/// across all non-async, non-ghost, uniquely-named functions in `program` (including generic
+/// HOFs that monomorphize before `monomorphize_non_escaping_closures`).
+///
+/// Reuses the exact same `is_param_non_escaping_block` fixed-point analysis as
+/// `monomorphize_non_escaping_closures` so `@mem.no_heap` verification in `taut-verify`
+/// agrees 1:1 with zero-allocation closure specialization in `taut-lower`.
+pub fn compute_non_escaping_hof_slots(program: &Program) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut aliases = BTreeMap::new();
+    let mut name_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::TypeAlias(ta) => {
+                aliases.insert(ta.name.clone(), ta.clone());
+            }
+            Item::Fn(f) => {
+                *name_counts.entry(f.name.clone()).or_insert(0) += 1;
+            }
+            _ => {}
+        }
+    }
+    let mut fn_decls: BTreeMap<String, &FnDecl> = BTreeMap::new();
+    let mut hof_slots: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item
+            && !f.is_async
+            && !f.is_ghost
+            && name_counts.get(&f.name).copied() == Some(1)
+        {
+            let fn_idxs: BTreeSet<usize> = f
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| resolve_fn_type(&p.ty, &aliases).is_some())
+                .map(|(i, _)| i)
+                .collect();
+            if !fn_idxs.is_empty() {
+                fn_decls.insert(f.name.clone(), f);
+                hof_slots.insert(f.name.clone(), fn_idxs);
+            }
+        }
+    }
+    loop {
+        let mut removed_any = false;
+        let snapshot = hof_slots.clone();
+        for (fname, slots) in hof_slots.iter_mut() {
+            let f = fn_decls[fname];
+            slots.retain(|&idx| {
+                let keep = is_param_non_escaping_block(
+                    &f.body,
+                    &f.params[idx].name,
+                    idx,
+                    fname,
+                    &snapshot,
+                    true,
+                );
+                if !keep {
+                    removed_any = true;
+                }
+                keep
+            });
+        }
+        hof_slots.retain(|_, s| !s.is_empty());
+        if !removed_any {
+            break;
+        }
+    }
+    hof_slots
+}
+
 /// Monomorphizes all call sites of non-escaping higher-order functions in `program` into
 /// direct static `Item::Fn` calls with explicit capture parameters.
 pub fn monomorphize_non_escaping_closures(program: &mut Program) -> bool {

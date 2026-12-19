@@ -154,8 +154,18 @@ impl CheckerCtx {
         let body = &alpha_lam_body;
         let effective_ret = ret_ty.cloned().or(exp_ret);
         let exp_is_pure = exp_contract.as_deref().is_some_and(|c| c.is_pure);
+        let synth_attrs = if self.fn_state.cur_fn_is_checkfree {
+            vec![Attr {
+                name: "verify.checkfree".into(),
+                source_name: None,
+                args: vec![],
+                span,
+            }]
+        } else {
+            vec![]
+        };
         let synth_fn = FnDecl {
-            attrs: vec![],
+            attrs: synth_attrs,
             is_pub: false,
             is_pub_pkg: false,
             is_pure: exp_is_pure,

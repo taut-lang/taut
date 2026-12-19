@@ -585,6 +585,7 @@ impl CheckerCtx {
         param_ty: &TypeExpr,
         arg_expr: &Expr,
         cand_tps: &[String],
+        cand_eff_params: &[String],
         unify_map: &mut BTreeMap<String, TypeExpr>,
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> Option<u8> {
@@ -627,7 +628,15 @@ impl CheckerCtx {
         if uses_cand_tp {
             let mut local_unify = unify_map.clone();
             self.unify_type_pattern(param_ty, &natural_base, cand_tps, &mut local_unify);
-            let inst_p = subst_type_expr(param_ty, &local_unify);
+            let inst_tp = subst_type_expr(param_ty, &local_unify);
+            let mut eff_unify = BTreeMap::new();
+            if !cand_eff_params.is_empty() {
+                for ep in cand_eff_params {
+                    eff_unify.entry(ep.clone()).or_default();
+                }
+                unify_effect_pattern(&inst_tp, &natural_base, cand_eff_params, &mut eff_unify);
+            }
+            let inst_p = subst_type_expr_effects(&inst_tp, &eff_unify);
             let hinted_ty = self.infer_expr_type_expected(arg_expr, Some(&inst_p), var_types);
             if self.types_compatible(&inst_p, &hinted_ty) {
                 *unify_map = local_unify;
@@ -643,8 +652,16 @@ impl CheckerCtx {
         }
         // Fallback: expected-type-directed inference (e.g. `[]` -> `List[Int]`, `None` -> `Option[T]`,
         // `42` -> `Int8`, `dyn Interface` coercion, or lambda inference) gives Compatible match (rank 1).
-        let hinted_ty = self.infer_expr_type_expected(arg_expr, Some(param_ty), var_types);
-        if self.types_compatible(param_ty, &hinted_ty) {
+        let mut eff_unify = BTreeMap::new();
+        if !cand_eff_params.is_empty() {
+            for ep in cand_eff_params {
+                eff_unify.entry(ep.clone()).or_default();
+            }
+            unify_effect_pattern(param_ty, &natural_base, cand_eff_params, &mut eff_unify);
+        }
+        let eff_param_ty = subst_type_expr_effects(param_ty, &eff_unify);
+        let hinted_ty = self.infer_expr_type_expected(arg_expr, Some(&eff_param_ty), var_types);
+        if self.types_compatible(&eff_param_ty, &hinted_ty) {
             return Some(1);
         }
         None
@@ -730,6 +747,7 @@ impl CheckerCtx {
             } else {
                 eff_params.len()
             };
+            let cand_eff_params = cand.effect_params();
             let mut ranks = Vec::with_capacity(args.len() + 1);
             let mut unify_map = BTreeMap::new();
             let mut ok = true;
@@ -757,6 +775,7 @@ impl CheckerCtx {
                     pty,
                     &a.value,
                     &rem_tps,
+                    &cand_eff_params,
                     &mut unify_map,
                     var_types,
                 ) {
