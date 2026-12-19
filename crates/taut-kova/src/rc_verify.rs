@@ -889,11 +889,11 @@ fn is_tracked_local_slot(name: &str, rhs: &str) -> bool {
         return false;
     }
     // Exclude bitcast scratch slots (`%bcast*`, `%b`, `%bc*`), aggregate record/enum frame buffers
-    // (`%agg_raw_*`, `%fl_raw_*`, `%arr_*`), and non-8-byte slots.
+    // (`%aggraw_*`, `%flraw_*`, `%arr_*`), and non-8-byte slots.
     if name == "%b"
         || name.starts_with("%bcast")
-        || name.starts_with("%agg_raw_")
-        || name.starts_with("%fl_raw_")
+        || name.starts_with("%aggraw_")
+        || name.starts_with("%flraw_")
         || name.starts_with("%arr_")
     {
         return false;
@@ -971,7 +971,7 @@ fn decode_kir_fn<'a>(lines: &[(usize, &'a str)], has_arena: bool) -> DecodedKirF
                     if is_tracked_local_slot(dst, rhs) {
                         let sid = slot_map.len() as SlotId;
                         slot_map.entry(dst).or_insert(sid);
-                    } else if dst.starts_with("%agg_raw_") || dst.starts_with("%fl_raw_") {
+                    } else if dst.starts_with("%aggraw_") || dst.starts_with("%flraw_") {
                         raw_agg_slots.insert(dst, true);
                     }
                 } else if let Some((base, off)) = parse_kir_ptr_add(rhs)

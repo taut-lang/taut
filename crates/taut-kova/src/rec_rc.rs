@@ -72,6 +72,11 @@ pub(crate) struct RecRcPlan {
     /// `FieldStore` sites `(bb, ii)` whose inline COW old-field reclaim was suppressed
     /// (MUST NOT consume `target` in-place even when `target` is in `owned_single_move_vals`).
     pub(crate) suppressed_field_store_sites: BTreeSet<(BlockId, usize)>,
+    /// Heap-record / boxed-enum SSA values statically known to be immortal (`rc_freeze_immortal`
+    /// results with `ptr[-8] == -4`). Included in `owned_single_move_vals` so owning sinks skip
+    /// redundant `@kova_taut_rec_rc_inc`, while `field_borrow_promote.rs` still treats them as
+    /// non-unique (triggering CoW clone on `FieldStore` because `ptr[-8] == -4 != 1`).
+    pub(crate) immortal_vals: BTreeSet<MirVal>,
 }
 
 impl RecRcPlan {
@@ -310,7 +315,17 @@ pub(crate) fn compute_rec_rc_plan(
                         && !matches!(callee.as_str(), "__closure_get" | "__cell_get")
                         && extern_fns.is_none_or(|ef| !ef.contains_key(callee)) =>
                 {
-                    raw_owned.insert(*dst, (bb.id, Some(ii)));
+                    if callee == "rc_freeze_immortal" {
+                        // `rc_freeze_immortal` freezes `args[0]` in place (`ptr[-8] = -4`) and
+                        // returns the same pointer via `freeze.ptr<as0>`. Marking `*dst` immortal
+                        // (rather than `+1` `raw_owned`) prevents both wasted `rec_rc_inc`s and
+                        // spurious post-use drops (which would alias-UAF `%arg0` after
+                        // `eliminate_kir_freezes`).
+                        static_unit_enums.insert(*dst);
+                        plan.immortal_vals.insert(*dst);
+                    } else {
+                        raw_owned.insert(*dst, (bb.id, Some(ii)));
+                    }
                 }
                 MirInst::MethodCall { dst, .. } if is_rc_rec_enum_val(*dst) => {
                     raw_owned.insert(*dst, (bb.id, Some(ii)));
@@ -687,6 +702,7 @@ pub(crate) fn compute_rec_rc_plan(
     let mut owning_sinks: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
     let mut all_uses: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
     let mut term_return_uses: BTreeSet<(MirVal, BlockId)> = BTreeSet::new();
+    let mut freeze_sites: BTreeMap<MirVal, BTreeSet<(BlockId, usize)>> = BTreeMap::new();
 
     let mut note_any_use = |v: MirVal, bid: BlockId, ii: Option<usize>, is_ret_term: bool| {
         if raw_owned.contains_key(&v) {
@@ -847,6 +863,15 @@ pub(crate) fn compute_rec_rc_plan(
                     {
                         note_sink(args[1], bb.id, Some(ii));
                     }
+                    "rc_freeze_immortal" if args.len() == 1 => {
+                        note_sink(args[0], bb.id, Some(ii));
+                        if raw_owned.contains_key(&args[0]) {
+                            freeze_sites
+                                .entry(args[0])
+                                .or_default()
+                                .insert((bb.id, ii));
+                        }
+                    }
                     _ => {}
                 },
                 MirInst::MethodCall {
@@ -951,6 +976,31 @@ pub(crate) fn compute_rec_rc_plan(
     }
 
     // 5. Partition `raw_owned` into single-move consumed vs explicit-drop temporaries.
+    let trapping: BTreeSet<BlockId> = f
+        .blocks
+        .iter()
+        .filter(|b| block_always_traps(b))
+        .map(|b| b.id)
+        .collect();
+    let is_straight_line_from = |start_bb: BlockId, target_bb: BlockId| -> bool {
+        if start_bb == target_bb {
+            return true;
+        }
+        let mut cur = start_bb;
+        for _ in 0..8 {
+            let Some(ss) = succs.get(&cur) else {
+                break;
+            };
+            if ss.len() != 1 {
+                break;
+            }
+            cur = ss[0];
+            if cur == target_bb {
+                return true;
+            }
+        }
+        false
+    };
     let mut to_drop: BTreeMap<MirVal, (BlockId, Option<usize>)> = BTreeMap::new();
     for (&v, &(def_bb, def_ii_opt)) in &raw_owned {
         let sinks = owning_sinks.get(&v).map(Vec::as_slice).unwrap_or(&[]);
@@ -961,23 +1011,8 @@ pub(crate) fn compute_rec_rc_plan(
                 // Only move across blocks if EVERY use is in `sbb` and `sbb` is unconditionally
                 // reached from `def_bb` (simple straight-line jump chain check).
                 let all_in_sbb = uses.iter().all(|&(ub, _)| ub == sbb);
-                let mut cur = def_bb;
-                let mut straight = false;
-                for _ in 0..8 {
-                    let Some(ss) = succs.get(&cur) else {
-                        break;
-                    };
-                    if ss.len() != 1 {
-                        break;
-                    }
-                    cur = ss[0];
-                    if cur == sbb {
-                        straight = true;
-                        break;
-                    }
-                }
                 all_in_sbb
-                    && straight
+                    && is_straight_line_from(def_bb, sbb)
                     && uses.iter().all(|&(_, uii)| match (uii, sii_opt) {
                         (_, None) => true,
                         (Some(u), Some(s)) => u <= s,
@@ -996,10 +1031,14 @@ pub(crate) fn compute_rec_rc_plan(
         } else {
             false
         };
+        let uncond_frozen = freeze_sites.get(&v).is_some_and(|fs| {
+            fs.iter()
+                .any(|&(fbb, _)| !trapping.contains(&fbb) && is_straight_line_from(def_bb, fbb))
+        });
 
         if single_move_ok {
             plan.owned_single_move_vals.insert(v);
-        } else if !already_handled.contains(&v) {
+        } else if !already_handled.contains(&v) && !uncond_frozen {
             to_drop.insert(v, (def_bb, def_ii_opt));
         }
     }
@@ -1597,12 +1636,6 @@ pub(crate) fn compute_rec_rc_plan(
 
     // 7. Schedule drops for every unconsumed/multi-sink value in `to_drop`.
     let entry_bb = f.blocks[0].id;
-    let trapping: BTreeSet<BlockId> = f
-        .blocks
-        .iter()
-        .filter(|b| block_always_traps(b))
-        .map(|b| b.id)
-        .collect();
     let is_live_from = |starts: &[BlockId], def_bb: BlockId, ubs: &BTreeSet<BlockId>| -> bool {
         let mut visited: BTreeSet<BlockId> = BTreeSet::new();
         let mut stack: Vec<BlockId> = starts.to_vec();
@@ -1678,6 +1711,42 @@ pub(crate) fn compute_rec_rc_plan(
         }
         let sdom = compute_strictly_dominated(def_bb);
         let ubs: BTreeSet<BlockId> = uses.iter().map(|&(b, _)| b).collect();
+        // Conditional-freeze MUST-frozen dataflow: if `v` is frozen on a subset of branches,
+        // suppress drops in freezing blocks and blocks strictly dominated by freeze sites while
+        // preserving exact-once drops on all non-freezing paths.
+        let mut has_freeze_in_bb: BTreeSet<BlockId> = BTreeSet::new();
+        let mut must_frozen_in: BTreeMap<BlockId, bool> = BTreeMap::new();
+        if let Some(fsites) = freeze_sites.get(&v) {
+            for &(fbb, _) in fsites {
+                has_freeze_in_bb.insert(fbb);
+            }
+            let dom_region = taut_mir::rc_analysis::compute_dom_region_by_succs(
+                entry_bb, def_bb, &reachable, &succs,
+            );
+            for &b in &dom_region {
+                must_frozen_in.insert(b, b != def_bb);
+            }
+            let mut mf_changed = true;
+            while mf_changed {
+                mf_changed = false;
+                for &b in &dom_region {
+                    if b == def_bb {
+                        continue;
+                    }
+                    let ps = preds.get(&b).map(Vec::as_slice).unwrap_or(&[]);
+                    let new_in = !ps.is_empty()
+                        && ps.iter().all(|p| {
+                            dom_region.contains(p)
+                                && (must_frozen_in.get(p) == Some(&true)
+                                    || has_freeze_in_bb.contains(p))
+                        });
+                    if must_frozen_in.get(&b).copied() != Some(new_in) {
+                        must_frozen_in.insert(b, new_in);
+                        mf_changed = true;
+                    }
+                }
+            }
+        }
         let mut last_inst_in_bb: BTreeMap<BlockId, Option<usize>> = BTreeMap::new();
         for &(ub, uii_opt) in uses {
             let cur = last_inst_in_bb.entry(ub).or_insert(Some(0));
@@ -1691,6 +1760,9 @@ pub(crate) fn compute_rec_rc_plan(
                 || trapping.contains(&bb.id)
                 || (bb.id != def_bb && !sdom.contains(&bb.id))
             {
+                continue;
+            }
+            if must_frozen_in.get(&bb.id) == Some(&true) || has_freeze_in_bb.contains(&bb.id) {
                 continue;
             }
             let ss = succs.get(&bb.id).map(Vec::as_slice).unwrap_or(&[]);
@@ -1771,6 +1843,13 @@ pub(crate) fn verify_rec_rc_drop_coverage(
         taut_mir::rc_analysis::compute_dom_region_by_succs(entry, def_bb, reachable, &succs)
     };
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DropAuditState {
+        UnfrozenAlive,
+        Frozen,
+        Dropped,
+    }
+
     for (&v, &(def_bb, def_ii_opt)) in to_drop {
         if !reachable.contains(&def_bb) || trapping.contains(&def_bb) {
             continue;
@@ -1781,9 +1860,10 @@ pub(crate) fn verify_rec_rc_drop_coverage(
             // Skip values with transitive raw-pointer descendants escaping past `dom_region`.
             continue;
         }
-        let mut entry_alive: BTreeMap<BlockId, bool> = BTreeMap::new();
-        let mut worklist: Vec<(BlockId, bool)> = vec![(def_bb, true)];
-        while let Some((bid, mut alive)) = worklist.pop() {
+        let mut entry_state: BTreeMap<BlockId, DropAuditState> = BTreeMap::new();
+        let mut worklist: Vec<(BlockId, DropAuditState)> =
+            vec![(def_bb, DropAuditState::UnfrozenAlive)];
+        while let Some((bid, mut state)) = worklist.pop() {
             if trapping.contains(&bid) {
                 continue;
             }
@@ -1797,13 +1877,13 @@ pub(crate) fn verify_rec_rc_drop_coverage(
                     .get(&bid)
                     .is_some_and(|vs| vs.contains(&v))
                 {
-                    if !alive {
+                    if state == DropAuditState::Dropped {
                         return Err(format!(
                             "RecRcPlan double-drop of %{} on branch entry of bb{} in `{}`",
                             v.0, bid.0, f.name
                         ));
                     }
-                    alive = false;
+                    state = DropAuditState::Dropped;
                 }
             }
             let start_ii = if is_def_start {
@@ -1812,30 +1892,43 @@ pub(crate) fn verify_rec_rc_drop_coverage(
                 0
             };
             for ii in start_ii..bb.insts.len() {
+                if matches!(
+                    bb.insts.get(ii),
+                    Some(MirInst::Call { callee, args, .. })
+                        if callee == "rc_freeze_immortal" && args.len() == 1 && args[0] == v
+                ) {
+                    if state == DropAuditState::Dropped {
+                        return Err(format!(
+                            "RecRcPlan freeze-after-drop of %{} at (bb{}, #{}) in `{}`",
+                            v.0, bid.0, ii, f.name
+                        ));
+                    }
+                    state = DropAuditState::Frozen;
+                }
                 if is_def_start
                     && def_ii_opt == Some(ii)
                     && plan.after_def_discard.get(&(bid, ii)) == Some(&v)
                 {
-                    if !alive {
+                    if state == DropAuditState::Dropped {
                         return Err(format!(
                             "RecRcPlan double-drop of %{} at after_def_discard (bb{}, #{}) in `{}`",
                             v.0, bid.0, ii, f.name
                         ));
                     }
-                    alive = false;
+                    state = DropAuditState::Dropped;
                 }
                 if plan
                     .after_inst
                     .get(&(bid, ii))
                     .is_some_and(|vs| vs.contains(&v))
                 {
-                    if !alive {
+                    if state == DropAuditState::Dropped {
                         return Err(format!(
                             "RecRcPlan double-drop of %{} at after_inst (bb{}, #{}) in `{}`",
                             v.0, bid.0, ii, f.name
                         ));
                     }
-                    alive = false;
+                    state = DropAuditState::Dropped;
                 }
             }
             if plan
@@ -1843,17 +1936,58 @@ pub(crate) fn verify_rec_rc_drop_coverage(
                 .get(&bid)
                 .is_some_and(|vs| vs.contains(&v))
             {
-                if !alive {
+                if state == DropAuditState::Dropped {
                     return Err(format!(
                         "RecRcPlan double-drop of %{} at before_term_drops bb{} in `{}`",
                         v.0, bid.0, f.name
                     ));
                 }
-                alive = false;
+                state = DropAuditState::Dropped;
             }
+            let mut propagate_edge = |target: BlockId,
+                                      e_state: DropAuditState,
+                                      edge_desc: &str|
+             -> Result<(), String> {
+                if trapping.contains(&target) {
+                    return Ok(());
+                }
+                if target == def_bb {
+                    if e_state == DropAuditState::UnfrozenAlive {
+                        return Err(format!(
+                            "RecRcPlan leak: %{} crosses {edge_desc} back-edge bb{} -> def bb{} alive in `{}`",
+                            v.0, bid.0, target.0, f.name
+                        ));
+                    }
+                } else if dom_region.contains(&target) {
+                    match entry_state.get(&target).copied() {
+                        Some(prev) if prev == e_state => {}
+                        Some(DropAuditState::Frozen) => {
+                            entry_state.insert(target, e_state);
+                            worklist.push((target, e_state));
+                        }
+                        Some(_) if e_state == DropAuditState::Frozen => {}
+                        Some(prev) => {
+                            return Err(format!(
+                                "RecRcPlan inconsistent ownership for %{} at join bb{} ({:?} vs {:?}) in `{}`",
+                                v.0, target.0, prev, e_state, f.name
+                            ));
+                        }
+                        None => {
+                            entry_state.insert(target, e_state);
+                            worklist.push((target, e_state));
+                        }
+                    }
+                } else if e_state == DropAuditState::UnfrozenAlive {
+                    return Err(format!(
+                        "RecRcPlan leak: %{} leaves dom_region(bb{}) alive along {edge_desc} edge bb{} -> bb{} in `{}`",
+                        v.0, def_bb.0, bid.0, target.0, f.name
+                    ));
+                }
+                Ok(())
+            };
             match &bb.term {
                 MirTerminator::Return(_) => {
-                    if alive {
+                    if state == DropAuditState::UnfrozenAlive {
                         return Err(format!(
                             "RecRcPlan leak: %{} reaches Return in bb{} still alive in `{}`",
                             v.0, bid.0, f.name
@@ -1862,56 +1996,28 @@ pub(crate) fn verify_rec_rc_drop_coverage(
                 }
                 MirTerminator::Unreachable => {}
                 MirTerminator::Jump { target, .. } => {
-                    let mut e_alive = alive;
+                    let mut e_state = state;
                     if plan
                         .jump_edge_rec_drops
                         .get(&bid)
                         .is_some_and(|vs| vs.contains(&v))
                     {
-                        if !e_alive {
+                        if e_state == DropAuditState::Dropped {
                             return Err(format!(
                                 "RecRcPlan double-drop of %{} on Jump edge bb{} -> bb{} in `{}`",
                                 v.0, bid.0, target.0, f.name
                             ));
                         }
-                        e_alive = false;
+                        e_state = DropAuditState::Dropped;
                     }
-                    if !trapping.contains(target) {
-                        if *target == def_bb {
-                            if e_alive {
-                                return Err(format!(
-                                    "RecRcPlan leak: %{} crosses back-edge bb{} -> def bb{} alive in `{}`",
-                                    v.0, bid.0, target.0, f.name
-                                ));
-                            }
-                        } else if dom_region.contains(target) {
-                            match entry_alive.get(target) {
-                                Some(&prev) if prev != e_alive => {
-                                    return Err(format!(
-                                        "RecRcPlan inconsistent ownership for %{} at join bb{} ({} vs {}) in `{}`",
-                                        v.0, target.0, prev, e_alive, f.name
-                                    ));
-                                }
-                                Some(_) => {}
-                                None => {
-                                    entry_alive.insert(*target, e_alive);
-                                    worklist.push((*target, e_alive));
-                                }
-                            }
-                        } else if e_alive {
-                            return Err(format!(
-                                "RecRcPlan leak: %{} leaves dom_region(bb{}) alive along edge bb{} -> bb{} in `{}`",
-                                v.0, def_bb.0, bid.0, target.0, f.name
-                            ));
-                        }
-                    }
+                    propagate_edge(*target, e_state, "Jump")?;
                 }
                 MirTerminator::Branch {
                     then_bb, else_bb, ..
                 } => {
                     let bdrops = plan.branch_edge_rec_drops.get(&bid);
                     for (is_then, target) in [(true, *then_bb), (false, *else_bb)] {
-                        let mut e_alive = alive;
+                        let mut e_state = state;
                         let edge_drops = bdrops.is_some_and(|(td, ed)| {
                             if is_then {
                                 td.contains(&v)
@@ -1920,44 +2026,15 @@ pub(crate) fn verify_rec_rc_drop_coverage(
                             }
                         });
                         if edge_drops {
-                            if !e_alive {
+                            if e_state == DropAuditState::Dropped {
                                 return Err(format!(
                                     "RecRcPlan double-drop of %{} on Branch edge bb{} -> bb{} in `{}`",
                                     v.0, bid.0, target.0, f.name
                                 ));
                             }
-                            e_alive = false;
+                            e_state = DropAuditState::Dropped;
                         }
-                        if trapping.contains(&target) {
-                            continue;
-                        }
-                        if target == def_bb {
-                            if e_alive {
-                                return Err(format!(
-                                    "RecRcPlan leak: %{} crosses Branch back-edge bb{} -> def bb{} alive in `{}`",
-                                    v.0, bid.0, target.0, f.name
-                                ));
-                            }
-                        } else if dom_region.contains(&target) {
-                            match entry_alive.get(&target) {
-                                Some(&prev) if prev != e_alive => {
-                                    return Err(format!(
-                                        "RecRcPlan inconsistent ownership for %{} at join bb{} ({} vs {}) in `{}`",
-                                        v.0, target.0, prev, e_alive, f.name
-                                    ));
-                                }
-                                Some(_) => {}
-                                None => {
-                                    entry_alive.insert(target, e_alive);
-                                    worklist.push((target, e_alive));
-                                }
-                            }
-                        } else if e_alive {
-                            return Err(format!(
-                                "RecRcPlan leak: %{} leaves dom_region(bb{}) alive along Branch edge bb{} -> bb{} in `{}`",
-                                v.0, def_bb.0, bid.0, target.0, f.name
-                            ));
-                        }
+                        propagate_edge(target, e_state, "Branch")?;
                     }
                 }
             }

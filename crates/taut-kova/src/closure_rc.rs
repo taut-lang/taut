@@ -43,6 +43,8 @@ pub(crate) fn compute_closure_or_cell_captured_vals(f: &MirFunction) -> BTreeSet
                     vals.insert(args[0]);
                 } else if callee == "__cell_set" && args.len() == 2 {
                     vals.insert(args[1]);
+                } else if callee == "rc_freeze_immortal" && !args.is_empty() {
+                    vals.insert(args[0]);
                 }
             }
         }

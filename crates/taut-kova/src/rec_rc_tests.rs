@@ -576,3 +576,413 @@ pub fn main() Int {
         "expected double-drop diagnostic, got: {dbl_err}"
     );
 }
+
+#[test]
+fn b0_freeze_immortal_kir_has_no_spurious_drop_and_passes_rc_verify() {
+    let src = r#"
+pub record Frozen[T] {
+    val T
+}
+
+impl[T] Frozen[T] {
+    pub fn new(val T) Frozen[T] {
+        rc_freeze_immortal(Frozen { val = val })
+    }
+
+    pub pure fn get(self) T {
+        self.val
+    }
+
+    pub pure fn is_immortal(self) Bool {
+        rc_is_immortal(self)
+    }
+}
+
+pub record Item {
+    pub a Text
+    pub b Int
+}
+
+pub record Outer {
+    pub tag   Text
+    pub head  Item
+    pub items List[Item]
+}
+
+pub enum Payload {
+    Pair(Item, List[Int])
+    Empty
+}
+
+fn freeze_borrowed_param(p Item) Item {
+    rc_freeze_immortal(p)
+}
+
+fn freeze_borrowed_param_read_twice(p Item) Int {
+    let a = rc_freeze_immortal(p).b
+    a + p.b
+}
+
+fn freeze_list_items() List[Item] {
+    rc_freeze_immortal([Item { a = "hi", b = 1 }])
+}
+
+fn freeze_list_ints() List[Int] {
+    rc_freeze_immortal([10, 20, 30])
+}
+
+fn freeze_text(s Text) Text {
+    rc_freeze_immortal(s ++ "_imm")
+}
+
+fn freeze_bytes() Bytes {
+    var bs = Bytes.new()
+    bs.push(65)
+    rc_freeze_immortal(bs)
+}
+
+fn freeze_boxed_enum() Payload {
+    rc_freeze_immortal(Payload.Pair(Item { a = "e", b = 5 }, [1, 2]))
+}
+
+fn freeze_used_twice_local() Int {
+    let x = Item { a = "twice", b = 7 }
+    let f = rc_freeze_immortal(x)
+    let n = x.b
+    let m = f.b
+    n + m
+}
+
+fn freeze_conditional_local(cond Bool) Int {
+    let x = Item { a = "cond", b = 9 }
+    if cond {
+        let f = rc_freeze_immortal(x)
+        return f.b
+    }
+    0
+}
+
+pub fn main() Int {
+    var xs List[Item] = []
+    xs.push(Item { a = "hi", b = 1 })
+    let f_list = Frozen.new(xs)
+    let f_rec = Frozen.new(Item { a = "one", b = 2 })
+    let f_outer = Frozen.new(Outer {
+        tag = "out",
+        head = Item { a = "hd", b = 3 },
+        items = [Item { a = "sub", b = 4 }],
+    })
+    let bp = freeze_borrowed_param(Item { a = "bp", b = 5 })
+    let br = freeze_borrowed_param_read_twice(Item { a = "br", b = 6 })
+    let fl = freeze_list_items()
+    let fi = freeze_list_ints()
+    let ft = freeze_text("ok")
+    let fb = freeze_bytes()
+    let fe = freeze_boxed_enum()
+    let fe_ok = if rc_is_immortal(fe) { 1 } else { 0 }
+    let ut = freeze_used_twice_local()
+    let c1 = freeze_conditional_local(true)
+    let c0 = freeze_conditional_local(false)
+    len(f_list.get())
+        + f_rec.get().b
+        + f_outer.get().head.b
+        + bp.b
+        + br
+        + len(fl)
+        + len(fi)
+        + len(ft)
+        + len(fb)
+        + fe_ok
+        + ut
+        + c1
+        + c0
+}
+"#;
+    let (mir, meta) = lower_and_prepare(src);
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "b0_freeze_rc_guard".into(),
+            meta: Some(meta),
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("B0 freeze KIR emit + rc_verify must succeed");
+
+    // 1. Frozen.new(List[Item]) — exact Gantry B0 reproducer: must freeze in place with ZERO drops!
+    let fn_list = extract_kir_fn(&kir.kir_text, "fn @taut_fn___m__Frozen__new__mono__List__Item(");
+    assert!(
+        fn_list.contains("call.void @__kova_freeze_rec_Frozen__List__Item("),
+        "expected recursive freeze helper in Frozen.new(List[Item]):\n{fn_list}"
+    );
+    assert!(
+        !fn_list.contains("@__kova_drop_"),
+        "B0 regression: spurious drop emitted in Frozen.new(List[Item]):\n{fn_list}"
+    );
+    // Transitive freeze chain: Frozen[List[Item]] -> List[Item] -> Item -> Text (`kova_taut_rc_freeze_immortal`).
+    let fz_frozen_list = extract_kir_fn(&kir.kir_text, "fn @__kova_freeze_rec_Frozen__List__Item(");
+    assert!(
+        fz_frozen_list.contains("call.void @__kova_freeze_list_Item("),
+        "Frozen[List[Item]] freeze helper must recursively freeze List[Item]:\n{fz_frozen_list}"
+    );
+    let fz_list_item = extract_kir_fn(&kir.kir_text, "fn @__kova_freeze_list_Item(");
+    assert!(
+        fz_list_item.contains("call.void @__kova_freeze_rec_Item("),
+        "List[Item] freeze helper must recursively freeze Item elements:\n{fz_list_item}"
+    );
+    let fz_item = extract_kir_fn(&kir.kir_text, "fn @__kova_freeze_rec_Item(");
+    assert!(
+        fz_item.contains("@kova_taut_rc_freeze_immortal("),
+        "Item freeze helper must recursively freeze Text field:\n{fz_item}"
+    );
+
+    // 2. Frozen.new(Item) — single heap record
+    let fn_item = extract_kir_fn(&kir.kir_text, "fn @taut_fn___m__Frozen__new__mono__Item(");
+    assert!(
+        fn_item.contains("call.void @__kova_freeze_rec_Frozen__Item("),
+        "expected recursive freeze helper in Frozen.new(Item):\n{fn_item}"
+    );
+    assert!(
+        !fn_item.contains("@__kova_drop_"),
+        "B0 regression: spurious drop emitted in Frozen.new(Item):\n{fn_item}"
+    );
+
+    // 3. Frozen.new(Outer) — nested heap record
+    let fn_outer = extract_kir_fn(&kir.kir_text, "fn @taut_fn___m__Frozen__new__mono__Outer(");
+    assert!(
+        fn_outer.contains("call.void @__kova_freeze_rec_Frozen__Outer("),
+        "expected recursive freeze helper in Frozen.new(Outer):\n{fn_outer}"
+    );
+    assert!(
+        !fn_outer.contains("@__kova_drop_"),
+        "B0 regression: spurious drop emitted in Frozen.new(Outer):\n{fn_outer}"
+    );
+
+    // 4. Borrowed parameter passed to rc_freeze_immortal — ZERO spurious drop or rec_rc_inc!
+    let fn_bp = extract_kir_fn(&kir.kir_text, "fn @taut_fn_freeze_borrowed_param(");
+    assert!(
+        !fn_bp.contains("@__kova_drop_") && !fn_bp.contains("@kova_taut_rec_rc_inc("),
+        "B0 regression: borrowed param freeze must not drop or retain:\n{fn_bp}"
+    );
+    let fn_br = extract_kir_fn(&kir.kir_text, "fn @taut_fn_freeze_borrowed_param_read_twice(");
+    assert!(
+        !fn_br.contains("@__kova_drop_") && !fn_br.contains("@kova_taut_rec_rc_inc("),
+        "B0 regression: borrowed param read-twice freeze must not drop or retain:\n{fn_br}"
+    );
+
+    // 5. Direct List[Item] freeze — must use list freeze helper with ZERO spurious drop/rc_dec!
+    let fn_fl = extract_kir_fn(&kir.kir_text, "fn @taut_fn_freeze_list_items(");
+    assert!(
+        fn_fl.contains("call.void @__kova_freeze_list_Item("),
+        "expected @__kova_freeze_list_Item in freeze_list_items:\n{fn_fl}"
+    );
+    assert!(
+        !fn_fl.contains("@__kova_drop_") && !fn_fl.contains("@kova_taut_rc_dec("),
+        "B0 regression: spurious drop/rc_dec in freeze_list_items:\n{fn_fl}"
+    );
+
+    // 6. Boxed enum freeze — must use `@__kova_freeze_enum_*` (NOT `@kova_taut_rc_freeze_immortal`!)
+    let fn_fe = extract_kir_fn(&kir.kir_text, "fn @taut_fn_freeze_boxed_enum(");
+    assert!(
+        fn_fe.contains("call.void @__kova_freeze_enum_"),
+        "expected @__kova_freeze_enum_* in freeze_boxed_enum:\n{fn_fe}"
+    );
+    assert!(
+        !fn_fe.contains("@kova_taut_rc_freeze_immortal(") && !fn_fe.contains("@__kova_drop_"),
+        "boxed enum freeze must not treat ptr[-8] enum as TautObj or emit spurious drop:\n{fn_fe}"
+    );
+
+    verify_emitted_kir_rc_balance(&kir.kir_text)
+        .expect("full emitted KIR must pass verify_emitted_kir_rc_balance");
+    let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode KBC");
+}
+
+#[test]
+fn b0_rc_verify_negative_controls_still_reject_uaf_on_ret_and_freeze_ptr() {
+    // Negative Control A: exact B0 bug shape — drop emitted after freeze helper BEFORE `ret`!
+    let bad_ret_after_freeze_drop = r#"
+fn @taut_fn_bad_frozen_new(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %p0):
+    %nw = const.i64 1
+    %hagg_2 = call.ptr<as0> @kova_taut_alloc_words(%nw)
+    store %hagg_2, %p0, align 8
+    call.void @__kova_freeze_rec_Frozen(%hagg_2)
+    call.void @__kova_drop_rec_Frozen(%hagg_2)
+    ret %hagg_2
+}
+"#;
+    let err_a = verify_emitted_kir_rc_balance(bad_ret_after_freeze_drop)
+        .expect_err("rc_verify MUST reject ret of already-dropped handle after freeze");
+    assert!(
+        err_a.contains("use-after-release") && err_a.contains("%hagg_2"),
+        "expected use-after-release on %hagg_2, got: {err_a}"
+    );
+
+    // Negative Control B: `freeze.ptr<as0>` reading an already-released handle MUST fail closed!
+    let bad_freeze_ptr_after_drop = r#"
+fn @taut_fn_bad_freeze_ptr(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %p0):
+    %nw = const.i64 1
+    %hagg_2 = call.ptr<as0> @kova_taut_alloc_words(%nw)
+    store %hagg_2, %p0, align 8
+    call.void @__kova_drop_rec_Frozen(%hagg_2)
+    %alias = freeze.ptr<as0> %hagg_2
+    ret %alias
+}
+"#;
+    let err_b = verify_emitted_kir_rc_balance(bad_freeze_ptr_after_drop)
+        .expect_err("rc_verify MUST reject freeze.ptr<as0> of already-dropped handle");
+    assert!(
+        err_b.contains("use-after-release") && err_b.contains("%hagg_2"),
+        "expected use-after-release on freeze.ptr<as0> %hagg_2, got: {err_b}"
+    );
+
+    // Negative Control C: `freeze.ptr<as0>` alias dropped and then returned MUST fail closed!
+    let bad_drop_alias_then_ret = r#"
+fn @taut_fn_bad_alias_drop_ret(ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %p0):
+    %nw = const.i64 1
+    %hagg_2 = call.ptr<as0> @kova_taut_alloc_words(%nw)
+    store %hagg_2, %p0, align 8
+    %alias = freeze.ptr<as0> %hagg_2
+    call.void @__kova_drop_rec_Frozen(%alias)
+    ret %alias
+}
+"#;
+    let err_c = verify_emitted_kir_rc_balance(bad_drop_alias_then_ret)
+        .expect_err("rc_verify MUST reject ret of dropped freeze.ptr<as0> alias");
+    assert!(
+        err_c.contains("use-after-release") && err_c.contains("%alias"),
+        "expected use-after-release on %alias, got: {err_c}"
+    );
+
+    // Negative Control D: freeze helper invoked AFTER handle was already dropped MUST fail closed!
+    let bad_freeze_after_drop = r#"
+fn @taut_fn_bad_freeze_after_drop(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p0):
+    %nw = const.i64 1
+    %hagg_2 = call.ptr<as0> @kova_taut_alloc_words(%nw)
+    store %hagg_2, %p0, align 8
+    call.void @__kova_drop_rec_Frozen(%hagg_2)
+    call.void @__kova_freeze_rec_Frozen(%hagg_2)
+    ret
+}
+"#;
+    let err_d = verify_emitted_kir_rc_balance(bad_freeze_after_drop)
+        .expect_err("rc_verify MUST reject freeze call on already-dropped handle");
+    assert!(
+        err_d.contains("use-after-release") && err_d.contains("%hagg_2"),
+        "expected use-after-release on freeze call %hagg_2, got: {err_d}"
+    );
+
+    // Negative Control E: conditional freeze drop-coverage audit (`verify_rec_rc_drop_coverage`)
+    // CFG: bb0 defines %rec and branches to bb1 (freezes %rec & returns %f) vs bb2 (returns 0).
+    // Valid plan drops %rec on bb2 entry and does NOT drop %rec in bb1; omitting bb2 drop MUST
+    // fail closed with `RecRcPlan leak`, and dropping before freeze MUST fail with `freeze-after-drop`.
+    use std::collections::{BTreeMap, BTreeSet};
+    use taut_mir::{BasicBlock, BlockId, MirInst, MirTerminator, MirType, MirVal};
+
+    let (mir_base, _) = lower_and_prepare("pub fn stub() Int { 0 }\n");
+    let v_cond = MirVal(0);
+    let v_rec = MirVal(1);
+    let v_frz = MirVal(2);
+    let mut f = mir_base.functions[0].clone();
+    f.name = "synthetic_cond_freeze".to_string();
+    f.blocks = vec![
+        BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::ConstBool {
+                    dst: v_cond,
+                    val: true,
+                },
+                MirInst::AllocRecord {
+                    dst: v_rec,
+                    record: "Item".to_string(),
+                    fields: vec![],
+                    reuse_from: None,
+                    stack_promoted: false,
+                },
+            ],
+            term: MirTerminator::Branch {
+                cond: v_cond,
+                then_bb: BlockId(1),
+                then_args: vec![],
+                else_bb: BlockId(2),
+                else_args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(1),
+            label: "bb1".to_string(),
+            params: vec![],
+            insts: vec![MirInst::Call {
+                dst: v_frz,
+                callee: "rc_freeze_immortal".to_string(),
+                args: vec![v_rec],
+                ty: MirType::Any,
+            }],
+            term: MirTerminator::Return(Some(v_frz)),
+        },
+        BasicBlock {
+            id: BlockId(2),
+            label: "bb2".to_string(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Return(None),
+        },
+    ];
+    let reachable: BTreeSet<BlockId> = [BlockId(0), BlockId(1), BlockId(2)].into_iter().collect();
+    let trapping: BTreeSet<BlockId> = BTreeSet::new();
+    let mut succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    succs.insert(BlockId(0), vec![BlockId(1), BlockId(2)]);
+    succs.insert(BlockId(1), vec![]);
+    succs.insert(BlockId(2), vec![]);
+    let mut to_drop: BTreeMap<MirVal, (BlockId, Option<usize>)> = BTreeMap::new();
+    to_drop.insert(v_rec, (BlockId(0), Some(1)));
+    let mut all_uses: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
+    all_uses.insert(v_rec, vec![(BlockId(1), Some(0))]);
+
+    // Valid conditional-freeze plan: drop only on non-freezing arm `bb2`.
+    let mut ok_plan = rec_rc::RecRcPlan::default();
+    ok_plan.on_branch_entry.insert(BlockId(2), vec![v_rec]);
+    rec_rc::verify_rec_rc_drop_coverage(&f, &reachable, &trapping, &succs, &to_drop, &all_uses, &ok_plan)
+        .expect("balanced conditional-freeze RecRcPlan must pass audit");
+
+    // Fault-injection: omitting the drop on non-freezing arm `bb2` MUST fail closed!
+    let leaky_plan = rec_rc::RecRcPlan::default();
+    let leak_err = rec_rc::verify_rec_rc_drop_coverage(
+        &f,
+        &reachable,
+        &trapping,
+        &succs,
+        &to_drop,
+        &all_uses,
+        &leaky_plan,
+    )
+    .expect_err("audit MUST reject missing drop on non-freezing branch bb2");
+    assert!(
+        leak_err.contains("RecRcPlan leak"),
+        "expected leak diagnostic on non-freezing arm, got: {leak_err}"
+    );
+
+    // Fault-injection: dropping BEFORE freeze on `bb1` entry MUST fail closed!
+    let mut fad_plan = ok_plan;
+    fad_plan.on_branch_entry.insert(BlockId(1), vec![v_rec]);
+    let fad_err = rec_rc::verify_rec_rc_drop_coverage(
+        &f,
+        &reachable,
+        &trapping,
+        &succs,
+        &to_drop,
+        &all_uses,
+        &fad_plan,
+    )
+    .expect_err("audit MUST reject freeze-after-drop on bb1");
+    assert!(
+        fad_err.contains("RecRcPlan freeze-after-drop"),
+        "expected freeze-after-drop diagnostic, got: {fad_err}"
+    );
+}

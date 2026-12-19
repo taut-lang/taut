@@ -160,12 +160,16 @@ pub(crate) fn try_emit_std_runtime_call(
         if !uses_taut_rt || aty != KirScalar::Ptr {
             let _ = writeln!(body_out, "    {} = freeze.{} {}", reg_name(*dst), aty.kir_name(), reg_name(args[0]));
             emitted_tys.insert(*dst, aty);
-        } else if layouts.is_known_heap_record(atn, unboxed_scalar_records) {
-            let fk = atn
-                .and_then(|t| record_drop_graph.elem_drop_descriptor_key(t))
-                .unwrap_or(super::drop_ir::FLAT_SHELL_DROP_KEY);
-            ctx.needed_rec_freeze_helpers.insert(fk.to_string());
-            let fhelper = super::drop_ir::RecordDropGraph::freeze_helper_name_for_key(fk);
+        } else if is_rc_rec_or_enum_ty(atn, layouts, unboxed_scalar_records, flat_pod_enabled, opts.meta.as_ref()) {
+            let fk: String = if let Some(desc) = record_drop_graph.descriptor_for(atn) {
+                desc.canonical_name.clone()
+            } else if let Some(ekey) = record_drop_graph.enum_drop_key_for(atn) {
+                ekey
+            } else {
+                super::drop_ir::FLAT_SHELL_DROP_KEY.to_string()
+            };
+            let fhelper = super::drop_ir::RecordDropGraph::freeze_helper_name_for_key(&fk);
+            ctx.needed_rec_freeze_helpers.insert(fk);
             let _ = writeln!(body_out, "    call.void @{}({})", fhelper, reg_name(args[0]));
             let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), reg_name(args[0]));
             emitted_tys.insert(*dst, KirScalar::Ptr);
@@ -186,7 +190,7 @@ pub(crate) fn try_emit_std_runtime_call(
             let _ = writeln!(body_out, "    {} = const.i1 0", reg_name(*dst));
             emitted_tys.insert(*dst, KirScalar::I1);
         } else {
-            let cfn = if layouts.is_known_heap_record(atn, unboxed_scalar_records) {
+            let cfn = if is_rc_rec_or_enum_ty(atn, layouts, unboxed_scalar_records, flat_pod_enabled, opts.meta.as_ref()) {
                 "kova_taut_rec_is_immortal"
             } else {
                 "kova_taut_rc_is_immortal"

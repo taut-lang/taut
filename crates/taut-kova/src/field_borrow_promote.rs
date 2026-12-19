@@ -1364,6 +1364,7 @@ pub(crate) fn prune_forced_clone_field_rmw_guards(
                     dst, target, val, ..
                 } => {
                     let in_place = !rec_rc.suppressed_field_store_sites.contains(&(bb.id, ii))
+                        && !rec_rc.immortal_vals.contains(target)
                         && (local_alloc_recs.contains(target)
                             || rec_rc.is_owned_move(target)
                             || rec_rc.inplace_unmanaged_field_stores.contains(&(bb.id, ii)));
