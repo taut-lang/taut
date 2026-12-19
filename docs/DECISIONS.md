@@ -888,3 +888,12 @@
   - `std/` public symbols and Liskov contracts remain locked against `api/taut0.6.txt` (`taut api check`: `2,176/2,176` symbols).
   - Pure-Taut Stage-3 -> Stage-4 self-hosting fixed point (`examples/bootstrap/stage3/verify_fixed_point.sh`) MUST preserve bit-exact LLVM IR (`.ll`) and native object (`.o`) SHA-256 identity.
   - All Phase 3 formal verification and caching work is benchmarked against `scripts/bench_formal_phase3.py` and tracked on the 5-class obligation & architecture-reduction scorecard.
+
+### D-79 · Stage-0 Hard Freeze (`stage0-v0.6.1-frozen`) & Pure-Taut Cutover
+- **Stage-0 Rust Hard Freeze (`crates/` @ `stage0-v0.6.1-frozen`)**:
+  - `crates/` (Rust Stage-0 compiler, verifier, CLI, and backend crates) is frozen to maintenance-only: ONLY P0 soundness bugfixes and self-host-blocking bugfixes are permitted; ZERO new compiler, verifier, proof-receipt, spec-audit, or backend features may land in `crates/`.
+  - All new compiler, verifier, proof-receipt, spec-audit, and backend work MUST land in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `taut-lean`, `kova`, `taut-kit`).
+- **3-Gate Pure-Taut Self-Hosting Cutover Sequence**:
+  - **Gate C1 (Self-Compilation Fixed Point)**: `tautc-pure` (`packages/taut-compiler/`) compiles itself via `kova` to a Stage-2 == Stage-3 bit-exact DDC fixed point (`0`-byte `.kbc` and `.o` SHA-256 diff).
+  - **Gate C2 (Ecosystem Compilation Parity)**: `tautc-pure` compiles and passes tests across all ecosystem repositories (`kova`, `keel`, `carve`, `gantry`, `pivot`, `p9ir`, `wasmvm`, `taut-kit`, `taut-lean`).
+  - **Gate C3 (Pure-Taut Verification & Physical Extraction)**: Pure-Taut verifier (`packages/taut-compiler/verify/`) is wired end-to-end to `taut-lean` and `packages/taut-kernel/`, after which frozen `crates/` is physically extracted into `taut-lang/taut-stage0`.

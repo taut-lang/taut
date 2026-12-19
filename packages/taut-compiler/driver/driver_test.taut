@@ -168,6 +168,23 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
             assert out.stdout.contains("MULTI_FILE_DDC_OK sum=42")
         }
     }
+
+    // 3. Gate C1 Vertical Milestone: real multi-file compiler slice (`syntax/ast.taut` + `syntax/lexer.taut`)
+    //    compiled via `tautc-pure` + `kova` with live Stage-2 == Stage-3 bit-exact DDC determinism!
+    let lex_path = loader.PathUtil.join(ddir, "fixtures/lexer_selfhost_main.taut")
+    assert fs.is_file(lex_path)
+    match CompilerPipeline.bootstrap_check_target(lex_path, opts) {
+        Err(_) => { assert false }
+        Ok(rep) => {
+            assert rep.is_bit_exact()
+            assert rep.stage_reached.raw() == 3
+            assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
+            assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
+            assert rep.exec_exit_code == 0
+            assert rep.exec_stdout.contains("SELFHOST_LEXER_OK tokens=")
+            assert rep.exec_stdout.contains("arena_exprs=1")
+        }
+    }
 }
 
 @test

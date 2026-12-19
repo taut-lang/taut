@@ -228,6 +228,9 @@ pub enum MirOpKind {
     OpListPop = 60
     OpBytesSet = 61
     OpTrap = 62
+    OpTextSlice = 63
+    OpTbPushStr = 64
+    OpTbFinish = 65
 }
 
 @ffi.repr(UInt8)

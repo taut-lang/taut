@@ -165,8 +165,17 @@ impl AstLowerer {
         if tname == "List" {
             return MirType.list_of("Int")
         }
+        if tname.starts_with("List[") && tname.ends_with("]") && tname.len() > 6 {
+            return MirType.list_of(tname[5..tname.len() - 1])
+        }
+        if tname.starts_with("Option[") && tname.ends_with("]") && tname.len() > 8 {
+            return MirType.enum_of("Option", tname[7..tname.len() - 1])
+        }
         if tname == "Bytes" {
             return MirType.bytes_ty()
+        }
+        if tname == "TextBuilder" {
+            return MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
         }
         let didx = self.module.find_distinct(tname)
         if didx >= 0 {
@@ -188,6 +197,18 @@ impl AstLowerer {
         if eidx >= 0 {
             return MirType.enum_ty(tname, 2)
         }
+        // Strip module qualifier (e.g. `syntax.Span` -> `Span`)
+        var last_dot = -1
+        var di = 0
+        while di < tname.len() {
+            if tname.byte_at(di) == b'.' {
+                last_dot = di
+            }
+            di = mir_inc(di)
+        }
+        if last_dot >= 0 && mir_inc(last_dot) < tname.len() {
+            return self.resolve_type_name(tname[mir_inc(last_dot)..tname.len()])
+        }
         MirType.int64()
     }
 
@@ -208,14 +229,28 @@ impl AstLowerer {
         }
         if (tn.name == "List" || tn.name == "Option" || tn.name == "Result") && len(tn.args) > 0 {
             let inner = self.resolve_type_id(tn.args[0])
+            let inner_key = if inner.kind.tag() == MirTypeKind.MtList.tag() && !inner.elem_name.is_empty() {
+                "List[" ++ inner.elem_name ++ "]"
+            } else if inner.name == "Option" && !inner.elem_name.is_empty() {
+                "Option[" ++ inner.elem_name ++ "]"
+            } else {
+                inner.name
+            }
             if tn.name == "List" {
-                return MirType.list_of(inner.name)
+                return MirType.list_of(inner_key)
             }
             if tn.name == "Result" {
-                let err_nm = if len(tn.args) > 1 { self.resolve_type_id(tn.args[1]).name } else { "" }
-                return MirType.result_of(inner.name, err_nm)
+                let err_ty = if len(tn.args) > 1 { self.resolve_type_id(tn.args[1]) } else { MirType.unit() }
+                let err_nm = if err_ty.kind.tag() == MirTypeKind.MtList.tag() && !err_ty.elem_name.is_empty() {
+                    "List[" ++ err_ty.elem_name ++ "]"
+                } else if len(tn.args) > 1 {
+                    err_ty.name
+                } else {
+                    ""
+                }
+                return MirType.result_of(inner_key, err_nm)
             }
-            return MirType.enum_of(tn.name, inner.name)
+            return MirType.enum_of(tn.name, inner_key)
         }
         self.resolve_type_name(tn.name)
     }

@@ -11,6 +11,9 @@ This file is automatically loaded by AI coding agents working in this repository
   1. Read [`docs/DECISIONS.md`](docs/DECISIONS.md) before designing, modifying, or reviewing any language, compiler, verification, or stdlib change. Never deviate from or silently contradict any finalized decision (`D-01`–`D-17`).
   2. Keep [`docs/DECISIONS.md`](docs/DECISIONS.md) strictly normative: it MUST contain **ONLY finalized active decisions** (zero pros/cons comparisons, zero debate prose, zero superseded/old proposals; enforced by `H14:decisions-governance` in `scripts/audit_hygiene.py`).
   3. Record engineering discussions, trade-offs, and chronological rationale exclusively in [`docs/decision-log.md`](docs/decision-log.md).
+- **Stage-0 Hard Freeze (`D-79`, `stage0-v0.6.1-frozen`)**:
+  - `crates/` (Rust Stage-0) is frozen to maintenance-only: ONLY P0 soundness or self-host-blocking bugfixes; ZERO new compiler/verifier/backend features.
+  - All new compiler, verifier, proof-receipt, spec-audit, and backend work MUST land in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `taut-lean`, `kova`, `taut-kit`), advancing cutover gates `C1` (`tautc-pure` Kova DDC fixed point) -> `C2` (ecosystem repos) -> `C3` (`taut-lean` + `taut-kernel` verifier wiring, then extract `crates/` into `taut-lang/taut-stage0`).
 
 ---
 

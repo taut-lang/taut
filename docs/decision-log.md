@@ -510,4 +510,16 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Without `taut-lean` installed on Linux CI runners, `taut_lean_engine_e2e` and `taut_lean_smt_fastpath_e2e` skipped their live real-binary subtests.
    - **Decision**: Download and SHA-256-verify `taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz` (~1s, fail-closed on checksum mismatch) in both `rust-tests-linux` (all 4 shards) and `formal-eval-audits-linux`, exporting `GITHUB_PATH` and `TAUT_LEAN_BIN`. Also updated pre-M5.1 Lean 4 unit-test helpers (`tests_phase3a2.rs`, `refactoring_invariance.rs`, `phase3a3_inout_and_old.rs`) to honor `TAUT_LEAN4_BIN` and ignore `taut-lean` paths in `TAUT_LEAN_BIN` (matching `worker.rs::official_lean_env_override()`), and wired live `--export-lean4` + `--solver taut-lean` and `TAUT_SMT_ENGINE=both` dual-oracle checks on `std/math` and `std/encoding/json` into `formal-eval-audits-linux`.
 
+---
+
+## 2026-12-19 · `D-79` Stage-0 Hard Freeze (`stage0-v0.6.1-frozen`) & Pure-Taut Cutover
+
+### Context & Rationale
+1. **Preventing Dual-Implementation Drift**:
+   - With `stage0-v0.6.1-frozen` (`94f99425`) landing unified proof coverage ledgers (`#400`), single-`inout` slice Lean 4 export + `QF_ABV` KIR translation validation (`#401`), and `--audit-specs --probe-degenerate` (`#399`) on top of the frozen `D-78` syntax surface, continuing to add new compiler/verifier features in Rust `crates/` creates a moving target that delays Pure-Taut self-hosting.
+   - **Decision**: Hard-freeze `crates/` at `stage0-v0.6.1-frozen` to maintenance-only (only P0 soundness or self-host-blocking fixes; zero new features) and direct all new compiler, verifier, proof-receipt, spec-audit, and backend work exclusively to Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `taut-lean`, `kova`, `taut-kit`).
+2. **Staged Cutover Before Extracting `crates/`**:
+   - Removing `crates/` prematurely before `tautc-pure` reaches self-compilation and ecosystem parity would jeopardize bootstrap reproducibility.
+   - **Decision**: Sequence the cutover through three verifiable gates (`C1`: `tautc-pure` self-compiles via Kova to a Stage-2 == Stage-3 bit-exact DDC fixed point; `C2`: `tautc-pure` compiles all ecosystem repos; `C3`: Pure-Taut verifier wired end-to-end to `taut-lean` + `taut-kernel`), followed by physical extraction of frozen `crates/` into `taut-lang/taut-stage0`.
+
 

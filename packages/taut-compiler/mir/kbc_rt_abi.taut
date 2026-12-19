@@ -29,6 +29,9 @@ pub record KbcRtSyms {
     pub text_byte_idx   Int
     pub text_eq_idx     Int
     pub text_fint_idx   Int
+    pub text_slice_idx  Int
+    pub tb_push_str_idx Int
+    pub tb_finish_idx   Int
 }
 
 impl KbcRtSyms {
@@ -58,6 +61,9 @@ impl KbcRtSyms {
         let i22 = mir_inc(i21)
         let i23 = mir_inc(i22)
         let i24 = mir_inc(i23)
+        let i25 = mir_inc(i24)
+        let i26 = mir_inc(i25)
+        let i27 = mir_inc(i26)
         KbcRtSyms {
             malloc_idx = i0
             realloc_idx = i1
@@ -84,6 +90,9 @@ impl KbcRtSyms {
             text_byte_idx = i22
             text_eq_idx = i23
             text_fint_idx = i24
+            text_slice_idx = i25
+            tb_push_str_idx = i26
+            tb_finish_idx = i27
         }
     }
 
@@ -113,6 +122,9 @@ impl KbcRtSyms {
         fbs.push(build_text_byte_at_helper())
         fbs.push(build_text_eq_helper(self.strcmp_idx))
         fbs.push(build_text_from_int_helper(self.malloc_idx))
+        fbs.push(build_text_slice_helper(self.malloc_idx, self.memcpy_idx))
+        fbs.push(build_tb_push_str_helper(self.bytes_push_idx))
+        fbs.push(build_tb_finish_helper(self.malloc_idx, self.memcpy_idx))
     }
 }
 
@@ -495,5 +507,88 @@ pure fn build_text_from_int_helper(malloc_idx Int) KbcFnBuf {
     let start_pos = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_end_pos, one2, MK_A0_A1_VID)
     let p_start = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, buf, start_pos, MK_A0_A1_VID)
     fb.emit_ret([p_start])
+    fb
+}
+
+/// Returns a fresh NUL-terminated substring `s[lo..hi]` clamped to `0 <= lo <= hi`.
+pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_text_slice", [K_TY_PTR, K_TY_I64, K_TY_I64], [K_TY_PTR])
+    let v_str = 0
+    let v_lo = 1
+    let v_hi = 2
+    let bb_hi = fb.alloc_bb()
+    let bb_copy = fb.alloc_bb()
+    let lo_c = fb.add_bb_param(bb_hi, K_TY_I64)
+    let hi_c = fb.add_bb_param(bb_copy, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let lo_neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_lo, zero, MK_A0_A1_VID)
+    fb.emit_br(lo_neg, bb_hi, [zero], bb_hi, [v_lo])
+
+    fb.switch_to(bb_hi)
+    let hi_lt = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_hi, lo_c, MK_A0_A1_VID)
+    fb.emit_br(hi_lt, bb_copy, [lo_c], bb_copy, [v_hi])
+
+    fb.switch_to(bb_copy)
+    let n = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, hi_c, lo_c, MK_A0_A1_VID)
+    let one = fb.const_int(K_TY_I64, 1)
+    let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, n, one, MK_A0_A1_VID)
+    let out = fb.emit_call(malloc_idx, K_TY_PTR, [sz])
+    let src_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_str, lo_c, MK_A0_A1_VID)
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, src_p, n])
+    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, n, MK_A0_A1_VID)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
+    fb.emit_ret([out])
+    fb
+}
+
+/// Appends all bytes of a NUL-terminated `Text` onto a `TextBuilder` (24-byte `Bytes` header).
+pure fn build_tb_push_str_helper(bytes_push_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_tb_push_str", [K_TY_PTR, K_TY_PTR], [])
+    let v_tb = 0
+    let v_str = 1
+    let bb_loop = fb.alloc_bb()
+    let bb_body = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    fb.emit_jmp(bb_loop, [zero])
+
+    fb.switch_to(bb_loop)
+    let cp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_str, v_i, MK_A0_A1_VID)
+    let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, cp, 0, MK_A0_VID)
+    let b64 = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
+    let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, b64, zero, MK_A0_A1_VID)
+    fb.emit_br(nz, bb_body, [], bb_done, [])
+
+    fb.switch_to(bb_body)
+    discard fb.emit_call(bytes_push_idx, K_TY_VOID, [v_tb, b64])
+    let one = fb.const_int(K_TY_I64, 1)
+    let nxt = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [nxt])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([])
+    fb
+}
+
+/// Materializes a NUL-terminated `Text` copy from a `TextBuilder` (24-byte `Bytes` header).
+pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_tb_finish", [K_TY_PTR], [K_TY_PTR])
+    let v_tb = 0
+    let cur_len = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_tb, 0, MK_A0_VID)
+    let off16 = fb.const_int(K_TY_I64, 16)
+    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_tb, off16, MK_A0_A1_VID)
+    let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+    let one = fb.const_int(K_TY_I64, 1)
+    let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_len, one, MK_A0_A1_VID)
+    let out = fb.emit_call(malloc_idx, K_TY_PTR, [sz])
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, dat, cur_len])
+    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, cur_len, MK_A0_A1_VID)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
+    fb.emit_ret([out])
     fb
 }

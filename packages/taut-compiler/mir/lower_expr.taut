@@ -70,6 +70,12 @@ impl AstLowerer {
             syntax.ExprKind.ExIndex => {
                 self.lower_index_expr(e)
             }
+            syntax.ExprKind.ExSlice => {
+                self.lower_slice_expr(e)
+            }
+            syntax.ExprKind.ExCoalesce => {
+                self.lower_coalesce_expr(e)
+            }
             syntax.ExprKind.ExIf => {
                 self.lower_if_expr(e)
             }
@@ -383,12 +389,30 @@ impl AstLowerer {
     }
 
     pure fn lower_field_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        // Check qualified unit enum variant `Enum.Variant`
+        // Check qualified unit enum variant `Enum.Variant` / `mod.Enum.Variant` or module constant `mod.CONST`
         if e.lhs.is_some() {
             let lidx = e.lhs.raw() - 1
             if lidx >= 0 && lidx < len(self.arena.exprs) {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    if ei >= 0 && vi >= 0 {
+                        let ed = self.module.enums[ei]
+                        let ety = MirType.enum_ty(ed.name, 2)
+                        let dst = self.fresh_val(ety)
+                        var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        ins.imm_int = ed.variant_tags[vi]
+                        ins.imm_str = ed.name
+                        self.emit_inst(ins)
+                        return Ok(dst)
+                    }
+                    if self.find_local(ln.text) < 0 {
+                        let cidx = self.find_const(e.text)
+                        if cidx >= 0 {
+                            return Ok(self.emit_const_int(self.consts[cidx].val))
+                        }
+                    }
+                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
                     if ei >= 0 && vi >= 0 {
                         let ed = self.module.enums[ei]
@@ -529,6 +553,36 @@ impl AstLowerer {
                         return Ok(dst)
                     }
                     // Associated static method: `Point.new(...)`
+                    let static_name = ln.text ++ "__" ++ e.text
+                    if self.module.find_func(static_name) >= 0 {
+                        return self.emit_direct_call(static_name, arg_vals)
+                    }
+                    // Module-qualified free function call: `mod.fn(...)`
+                    if self.find_local(ln.text) < 0 && self.module.find_func(e.text) >= 0 {
+                        return self.emit_direct_call(e.text, arg_vals)
+                    }
+                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    // Module-qualified static call: `text.TextBuilder.new()`, `mod.Type.method(...)`, `mod.Enum.Var(...)`
+                    match self.try_lower_builtin_static(ln.text, e.text, arg_vals) {
+                        Ok(bv) => {
+                            if bv.is_some() {
+                                return Ok(bv)
+                            }
+                        }
+                        Err(err) => { return Err(err) }
+                    }
+                    let (ei, vi) = self.find_enum_variant(ln.text, e.text)
+                    if ei >= 0 && vi >= 0 {
+                        let ed = self.module.enums[ei]
+                        let ety = MirType.enum_ty(ed.name, 2)
+                        let dst = self.fresh_val(ety)
+                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        eins.imm_int = ed.variant_tags[vi]
+                        eins.imm_str = ed.name
+                        eins.args = arg_vals
+                        self.emit_inst(eins)
+                        return Ok(dst)
+                    }
                     let static_name = ln.text ++ "__" ++ e.text
                     if self.module.find_func(static_name) >= 0 {
                         return self.emit_direct_call(static_name, arg_vals)
