@@ -1663,14 +1663,36 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
     let mut all_calls: Vec<Vec<CallSite>> = Vec::with_capacity(n);
 
     for ci in &index.callables {
-        let local_fail = scan_block_local_failure(
-            ctx,
-            ci.body,
-            &ci.fn_name,
-            &ci.display_name,
-            &ci.local_types,
-        );
+        let ci_pkg = program
+            .file_packages
+            .get(ci.body.span.file_id as usize)
+            .copied()
+            .unwrap_or(0);
+        let in_skipped_meta_pkg = ctx.acc.skipped_pkg_ids.contains(&ci_pkg);
+        // If canonical `verify_checkfree_function` (fresh or restored from fn-cache) already
+        // verified `ci`'s local body check-free, or `ci` is a `@verify.checkfree` item inside a
+        // SHA-256-sealed `.tautmeta`-hit dependency package (whose local + call-chain checks
+        // already succeeded when sealed), trust that verdict; for non-skipped packages we still
+        // run call-chain propagation below.
+        let local_fail = if ctx.acc.checkfree_verified_fns.contains(&ci.fn_name)
+            || (in_skipped_meta_pkg && ci.is_checkfree)
+        {
+            None
+        } else {
+            scan_block_local_failure(
+                ctx,
+                ci.body,
+                &ci.fn_name,
+                &ci.display_name,
+                &ci.local_types,
+            )
+        };
         own_failure.push(local_fail);
+
+        if in_skipped_meta_pkg && ci.is_checkfree {
+            all_calls.push(Vec::new());
+            continue;
+        }
 
         let mut param_indices = BTreeMap::new();
         for (i, p) in ci.params.iter().enumerate() {
@@ -1722,6 +1744,14 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
     // Emit `E0622` for every `@verify.checkfree` callable that violates call-chain soundness.
     for (idx, ci) in index.callables.iter().enumerate() {
         if !ci.is_checkfree {
+            continue;
+        }
+        let ci_pkg = program
+            .file_packages
+            .get(ci.body.span.file_id as usize)
+            .copied()
+            .unwrap_or(0);
+        if ctx.acc.skipped_pkg_ids.contains(&ci_pkg) {
             continue;
         }
         let mut emitted_any = false;

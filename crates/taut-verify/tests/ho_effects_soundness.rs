@@ -703,3 +703,36 @@ pub pure fn caller(x Int) Int {
         rep_n3.diagnostics
     );
 }
+
+#[test]
+fn checkfree_chain_trusts_verified_checkfree_callees_with_pack_bits_and_const_mod() {
+    let src = r#"
+import std.verify
+
+const ALIGN Int = 16
+
+@verify.checkfree
+pub pure fn frame_valid(n Int) Bool {
+    n >= 64 && n <= 65536 && (n % ALIGN) == 0
+}
+
+@verify.checkfree
+pub pure fn pack_hdr(kind Int where 0 <= self && self <= 63) UInt32 {
+    pack_bits[UInt32](
+        31..6: 0,
+        5..0: kind,
+    )
+}
+
+@verify.checkfree
+pub pure fn caller_valid(n Int, kind Int where 0 <= self && self <= 63) UInt32 {
+    if frame_valid(n) { pack_hdr(kind) } else { 0u32 }
+}
+"#;
+    let rep = check_program(&parse(src).expect("parse pack_bits/const_mod"));
+    assert!(
+        rep.ok,
+        "`@verify.checkfree` caller invoking already-verified `@verify.checkfree` callees using `pack_bits` and const `%` must pass, got: {:#?}",
+        rep.diagnostics
+    );
+}
