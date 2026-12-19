@@ -31,8 +31,8 @@ pub enum TransferStatus {
 }
 
 pub record Wallet {
-    balance types.NonNegative
-    limit   types.Positive
+    balance types.NonNegative[Int]
+    limit   types.Positive[Int]
     where self.balance <= self.limit
 }
 ```
@@ -43,7 +43,7 @@ Because `Wallet` carries a record invariant (`balance <= limit`), L0/Z3 proves a
 that `deposit` and `withdraw` can never violate the invariant:
 
 ```taut
-pub pure fn deposit(w Wallet, amount types.Positive) Result[Wallet, Text] {
+pub pure fn deposit(w Wallet, amount types.Positive[Int]) Result[Wallet, Text] {
     if w.balance + amount <= w.limit {
         Ok(Wallet { balance = w.balance + amount, limit = w.limit })
     } else {
@@ -51,7 +51,7 @@ pub pure fn deposit(w Wallet, amount types.Positive) Result[Wallet, Text] {
     }
 }
 
-pub pure fn withdraw(w Wallet, amount types.Positive) (Wallet, TransferStatus) {
+pub pure fn withdraw(w Wallet, amount types.Positive[Int]) (Wallet, TransferStatus) {
     if amount <= w.balance {
         (Wallet { balance = w.balance - amount, limit = w.limit }, Settled)
     } else {
