@@ -24,7 +24,7 @@ impl ArchetypePhysicsTable {
         }
     }
 
-    pub pure fn count(self) types.NonNegative {
+    pub pure fn count(self) types.NonNegative[Int] {
         types.clamp_non_neg(len(self.px))
     }
 

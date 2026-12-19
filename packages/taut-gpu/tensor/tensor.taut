@@ -51,8 +51,8 @@ pub record MatMulParams {
 /// 2D dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 /// Backwards-compatible: bare `Tensor2D` resolves directly to `Tensor2D[Float32]`.
 pub record Tensor2D[DType = Float32] {
-    pub rows types.Positive
-    pub cols types.Positive
+    pub rows types.Positive[Int]
+    pub cols types.Positive[Int]
     pub data List[DType]
 }
 
@@ -63,7 +63,7 @@ Tensor2D[DType] where self.rows == R && self.cols == C && len(self.data) == R * 
 
 /// General N-dimensional dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 pub record NdTensor[DType = Float32] {
-    pub shape List[types.Positive]
+    pub shape List[types.Positive[Int]]
     pub data  List[DType]
 }
 
@@ -74,7 +74,7 @@ pub alias Tensor[...Shape Int, DType = Float32] =
 NdTensor[DType] where len(self.shape) == len(Shape) && len(self.data) == prod(Shape)
 
 /// Variadic Dependent-Rank Shape descriptor (`Shape[4]`, `Shape[1, 1, 2, 3, 4]`).
-pub alias Shape[...Dims Int] = List[types.Positive] where len(self) == len(Dims)
+pub alias Shape[...Dims Int] = List[types.Positive[Int]] where len(self) == len(Dims)
 
 /// 3D Batched Matrix / Sequence Tensor (`[B, M, N]`, optional `DType = Float32`).
 pub alias Tensor3D[B Int, M Int, N Int, DType = Float32] =
@@ -104,7 +104,7 @@ pub pure fn nd_transpose_2d[DType](
         }
         r += 1
     }
-    let out_shape List[types.Positive] = [cols, rows]
+    let out_shape List[types.Positive[Int]] = [cols, rows]
     NdTensor { shape = out_shape, data = out }
 }
 
@@ -147,7 +147,7 @@ pub pure fn nd_batch_matmul(
         }
         bi += 1
     }
-    let out_shape List[types.Positive] = [batch, m, n]
+    let out_shape List[types.Positive[Int]] = [batch, m, n]
     NdTensor { shape = out_shape, data = out }
 }
 
@@ -272,7 +272,7 @@ pub pure fn tensor2d_f16_to_f32(a Tensor2D[DType = Float16]) Tensor2D
 
 /// Verified N-dimensional tensor constructor preserving exact rank and element count.
 pub pure fn nd_tensor_from_data[DType](
-    shape List[types.Positive],
+    shape List[types.Positive[Int]],
     data List[DType],
 ) NdTensor[DType]
     ensures len(result.shape) == len(shape) && len(result.data) == len(data)
@@ -282,7 +282,7 @@ pub pure fn nd_tensor_from_data[DType](
 
 /// Zero-initialized N-dimensional `Float32` tensor with verified rank & element count.
 pub pure fn nd_tensor_zeros(
-    shape List[types.Positive],
+    shape List[types.Positive[Int]],
     total Int where 1 <= self && self <= 16777216,
 ) NdTensor
     ensures len(result.shape) == len(shape) && len(result.data) == total
@@ -294,7 +294,7 @@ pub pure fn nd_tensor_zeros(
 
 /// Zero-initialized N-dimensional `Float16` tensor (2 bytes/elem) with verified rank & element count.
 pub pure fn nd_tensor_zeros_f16(
-    shape List[types.Positive],
+    shape List[types.Positive[Int]],
     total Int where 1 <= self && self <= 16777216,
 ) NdTensor[DType = Float16]
     ensures len(result.shape) == len(shape) && len(result.data) == total
@@ -309,7 +309,7 @@ pub pure fn nd_tensor_zeros_f16(
 /// at compile time and rejects `Tensor[5, 5]` (`24 != 25`) with a Z3 counterexample!
 pub pure fn nd_reshape[DType](
     t NdTensor[DType],
-    new_shape List[types.Positive],
+    new_shape List[types.Positive[Int]],
 ) NdTensor[DType]
     ensures len(result.shape) == len(new_shape) && len(result.data) == len(t.data)
 {

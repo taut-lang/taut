@@ -219,6 +219,20 @@ pub fn parse_fn_ret_type_str(s: &str) -> Option<String> {
 fn resolve_alias_chain<'a>(raw: &str, lookup: impl Fn(&str) -> Option<&'a TypeExpr>) -> String {
     let mut cur = raw.trim().to_string();
     for _ in 0..16 {
+        if let Some((head_raw, rest)) = cur.split_once('[')
+            && let Some(inner) = rest.strip_suffix(']')
+        {
+            let head = head_raw.trim();
+            let short = head.rsplit('.').next().unwrap_or(head);
+            if matches!(
+                short,
+                "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+            ) && !inner.trim().is_empty()
+            {
+                cur = inner.trim().to_string();
+                continue;
+            }
+        }
         let Some(base) = lookup(&cur) else { break };
         let next = base.display_name();
         if next == cur {

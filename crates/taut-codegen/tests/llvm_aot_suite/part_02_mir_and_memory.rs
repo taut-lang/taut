@@ -222,15 +222,16 @@ pub fn main() Int {
     algo.sort_by(rev_xs, |x Int, y Int| y.cmp(x))
     assert rev_xs[0] == 299 && rev_xs[299] == 0
 
-    // Float sort with NaN values (NaN orders cleanly at the end without corrupting partition)
-    var flts List[Float] = [3.5, 0.0 / 0.0, -2.0, 1.0, 0.0 / 0.0, 0.0]
+    // Float sort with explicit +qNaN values via IEEE-754 total_cmp (+qNaN orders cleanly at the end on all arches)
+    let pos_nan = Float.from_bits(9221120237041090560)
+    var flts List[Float] = [3.5, pos_nan, -2.0, 1.0, pos_nan, 0.0]
     var fi = 0
     while fi < 150 {
         flts = push(flts, (((fi * 37) % 19) - 9).as(Float))
         fi += 1
     }
-    algo.sort(flts)
-    assert algo.is_sorted(flts)
+    algo.sort_by(flts, |a Float, b Float| a.total_cmp(b))
+    assert algo.is_sorted_by(flts, |a Float, b Float| a.total_cmp(b))
     assert flts[0] == -9.0
     assert flts[len(flts) - 1].is_nan() && flts[len(flts) - 2].is_nan()
 
@@ -1033,11 +1034,11 @@ fn evolve_round7_jit_aot_verifier_parity_for_int64_arith_and_record_alias_eq() {
         (
             "lhs_int_lit_plus_int64",
             r#"
-impl Eq for Int {
+impl PartialEq for Int {
     pure fn eq(self, other Int) Bool { false }
 }
 
-impl Eq for Int64 {
+impl PartialEq for Int64 {
     pure fn eq(self, other Int64) Bool { true }
 }
 
@@ -1059,11 +1060,11 @@ pub record R {
 
 pub alias RR = R
 
-impl Eq for R {
+impl PartialEq for R {
     pure fn eq(self, other R) Bool { false }
 }
 
-impl Eq for RR {
+impl PartialEq for RR {
     pure fn eq(self, other RR) Bool { true }
 }
 
@@ -1084,11 +1085,11 @@ pub record R {
 
 pub alias RR = R
 
-impl Eq for R {
+impl PartialEq for R {
     pure fn eq(self, other R) Bool { false }
 }
 
-impl Eq for RR {
+impl PartialEq for RR {
     pure fn eq(self, other RR) Bool { true }
 }
 
@@ -1162,8 +1163,8 @@ fn evolve_round8_jit_aot_verifier_parity_for_if_match_alias_and_mixed_int() {
             r#"
 pub record R { x Int }
 pub alias RR = R
-impl Eq for R { pure fn eq(self, other R) Bool { false } }
-impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
+impl PartialEq for R { pure fn eq(self, other R) Bool { false } }
+impl PartialEq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn compute() Int {
     let a RR = R { x = 3 }
     let b R = R { x = 4 }
@@ -1179,8 +1180,8 @@ pub pure fn compute() Int {
             r#"
 pub record R { x Int }
 pub alias RR = R
-impl Eq for R { pure fn eq(self, other R) Bool { false } }
-impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
+impl PartialEq for R { pure fn eq(self, other R) Bool { false } }
+impl PartialEq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn compute() Int {
     let a RR = R { x = 3 }
     let b R = R { x = 4 }
@@ -1278,8 +1279,8 @@ fn evolve_round9_jit_aot_verifier_parity_for_match_binding_compound_lit_eq_param
 pub record R { x Int }
 pub alias RR = R
 pub enum Payload { Empty, Value(RR) }
-impl Eq for R { pure fn eq(self, other R) Bool { false } }
-impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
+impl PartialEq for R { pure fn eq(self, other R) Bool { false } }
+impl PartialEq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn compute() Int {
     let p = Payload.Empty
     let b R = R { x = 4 }
@@ -1296,8 +1297,8 @@ pub pure fn compute() Int {
         (
             "compound_lhs_int_lit_plus_int8",
             r#"
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int8 { pure fn eq(self, other Int8) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int8 { pure fn eq(self, other Int8) Bool { true } }
 pub pure fn compute() Int {
     let a Int8 = 3
     let b = (1 + 2) + a
@@ -1431,8 +1432,8 @@ pub pure fn compute() Int {
             r#"
 pub record R { x Int }
 pub alias RR = R
-impl Eq for R { pure fn eq(self, other R) Bool { false } }
-impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
+impl PartialEq for R { pure fn eq(self, other R) Bool { false } }
+impl PartialEq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Option[RR]) Int {
     let b R = R { x = 4 }
     let c = match p {
@@ -1451,8 +1452,8 @@ pub pure fn compute() Int { pick(None) }
             r#"
 pub record R { x Int }
 pub alias RR = R
-impl Eq for R { pure fn eq(self, other R) Bool { false } }
-impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
+impl PartialEq for R { pure fn eq(self, other R) Bool { false } }
+impl PartialEq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Result[RR, Int]) Int {
     let b R = R { x = 4 }
     let c = match p {

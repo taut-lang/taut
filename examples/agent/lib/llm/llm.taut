@@ -17,9 +17,9 @@ pub record ToolCall {
 }
 
 pub record TokenUsage {
-    pub input_tokens  types.NonNegative
-    pub cached_tokens types.NonNegative
-    pub output_tokens types.NonNegative
+    pub input_tokens  types.NonNegative[Int]
+    pub cached_tokens types.NonNegative[Int]
+    pub output_tokens types.NonNegative[Int]
 }
 
 pub record LlmTurn {

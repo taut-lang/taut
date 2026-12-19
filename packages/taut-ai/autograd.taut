@@ -30,13 +30,13 @@ pub pure fn backend_name(b DeviceBackend) Text {
 }
 
 pub record DeviceTensor {
-    rows    types.Positive
-    cols    types.Positive
+    rows    types.Positive[Int]
+    cols    types.Positive[Int]
     backend DeviceBackend
     data    List[Float]
 }
 
-pub pure fn device_tensor_zeros(rows types.Positive, cols types.Positive, backend DeviceBackend) DeviceTensor
+pub pure fn device_tensor_zeros(rows types.Positive[Int], cols types.Positive[Int], backend DeviceBackend) DeviceTensor
     ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
 {
     let buf = List.filled(rows * cols, 0.0)
@@ -49,8 +49,8 @@ pub pure fn device_tensor_zeros(rows types.Positive, cols types.Positive, backen
 }
 
 pub pure fn device_tensor_from(
-    rows types.Positive,
-    cols types.Positive,
+    rows types.Positive[Int],
+    cols types.Positive[Int],
     backend DeviceBackend,
     data List[Float]
 ) DeviceTensor
@@ -115,9 +115,9 @@ pub pure fn linear_forward(
     x List[Float],
     w List[Float],
     b List[Float],
-    m types.Positive,
-    k types.Positive,
-    n types.Positive,
+    m types.Positive[Int],
+    k types.Positive[Int],
+    n types.Positive[Int],
 ) List[Float]
     requires len(x) == m * k && len(w) == k * n && len(b) == n
     ensures len(result) == m * n
@@ -154,9 +154,9 @@ pub pure fn linear_backward(
     x List[Float],
     w List[Float],
     dy List[Float],
-    m types.Positive,
-    k types.Positive,
-    n types.Positive,
+    m types.Positive[Int],
+    k types.Positive[Int],
+    n types.Positive[Int],
 ) LinearGrads
     requires len(x) == m * k && len(w) == k * n && len(dy) == m * n
     ensures len(result.dx) == m * k && len(result.dw) == k * n && len(result.db) == n
@@ -217,7 +217,7 @@ pub record LossAndGrad {
 /// Numerically stable fused Softmax + Cross-Entropy loss and analytical gradient `p - one_hot(target)`.
 pub pure fn softmax_cross_entropy_loss_and_grad(
     logits List[Float],
-    target types.NonNegative,
+    target types.NonNegative[Int],
 ) LossAndGrad
     requires len(logits) > 0 && target < len(logits)
     ensures len(result.grad) == len(logits)
@@ -285,10 +285,10 @@ pub record LinearTrainStepResult {
 pub pure fn linear_classifier_train_step(
     w_state AdamWState,
     b_state AdamWState,
-    in_dim types.Positive,
-    out_dim types.Positive,
+    in_dim types.Positive[Int],
+    out_dim types.Positive[Int],
     x List[Float],
-    target types.NonNegative,
+    target types.NonNegative[Int],
     lr Float,
 ) LinearTrainStepResult
     requires len(x) == in_dim && target < out_dim

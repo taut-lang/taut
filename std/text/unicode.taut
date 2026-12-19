@@ -116,7 +116,7 @@ pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool {
 }
 
 /// Counts Unicode scalar values in `s`, returning `None` if `s` contains invalid UTF-8.
-pub pure fn utf8_char_count(s Text) Option[types.NonNegative] {
+pub pure fn utf8_char_count(s Text) Option[types.NonNegative[Int]] {
     let n = len(s)
     var i = 0
     var count = 0
@@ -207,7 +207,7 @@ pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text] {
 }
 
 /// Slices `s` by Unicode codepoint indices `[start_cp, end_cp)`, never splitting a multi-byte character.
-pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative, end_cp types.NonNegative) Text {
+pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp types.NonNegative[Int]) Text {
     if start_cp >= end_cp {
         return ""
     }
@@ -594,7 +594,7 @@ pub pure fn utf8_graphemes(s Text) Result[List[Text], Text] {
 }
 
 /// Counts UAX #29 extended grapheme clusters in `s`, returning `None` on invalid UTF-8.
-pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative] {
+pub pure fn utf8_grapheme_count(s Text) Option[types.NonNegative[Int]] {
     if !is_valid_utf8(s) {
         return None
     }

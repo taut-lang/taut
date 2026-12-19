@@ -33,14 +33,14 @@ pub pure fn ring_is_pow2(cap Int) Bool {
 }
 
 @mem.no_heap
-pub pure fn ring_mask(cap Positive) NonNegative
+pub pure fn ring_mask(cap Positive[Int]) NonNegative[Int]
     ensures result == cap - 1
 {
     cap - 1
 }
 
 @mem.no_heap
-pub pure fn ring_advance(idx NonNegative, cap Positive) NonNegative
+pub pure fn ring_advance(idx NonNegative[Int], cap Positive[Int]) NonNegative[Int]
     requires idx < cap
     ensures result < cap
 {
@@ -52,7 +52,7 @@ pub pure fn ring_advance(idx NonNegative, cap Positive) NonNegative
 }
 
 @mem.no_heap
-pub pure fn ring_len(head NonNegative, tail NonNegative, cap Positive) NonNegative
+pub pure fn ring_len(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) NonNegative[Int]
     requires head < cap && tail < cap
     ensures result < cap
 {
@@ -63,19 +63,19 @@ pub pure fn ring_len(head NonNegative, tail NonNegative, cap Positive) NonNegati
 }
 
 @mem.no_heap
-pub pure fn ring_is_empty(head NonNegative, tail NonNegative) Bool {
+pub pure fn ring_is_empty(head NonNegative[Int], tail NonNegative[Int]) Bool {
     head == tail
 }
 
 @mem.no_heap
-pub pure fn ring_is_full(head NonNegative, tail NonNegative, cap Positive) Bool
+pub pure fn ring_is_full(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) Bool
     requires head < cap && tail < cap
 {
     ring_advance(tail, cap) == head
 }
 
 @mem.no_heap
-pub pure fn ring_space(head NonNegative, tail NonNegative, cap Positive) NonNegative
+pub pure fn ring_space(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) NonNegative[Int]
     requires head < cap && tail < cap
     ensures result < cap
 {
@@ -88,9 +88,9 @@ pub pure fn ring_space(head NonNegative, tail NonNegative, cap Positive) NonNega
 @mem.no_heap
 pub fn ring_push_u8(
     buf MutPtr[UInt8],
-    cap Positive,
-    head NonNegative,
-    inout tail NonNegative,
+    cap Positive[Int],
+    head NonNegative[Int],
+    inout tail NonNegative[Int],
     val ByteVal
 ) Bool
     requires head < cap && tail < cap
@@ -110,7 +110,7 @@ pub fn ring_push_u8(
 /// Zero-alloc pop of one byte from a caller-owned static/stack ring buffer `buf[0..cap)`.
 /// Returns the popped byte (`0..=255`), or `-1` if the ring is empty.
 @mem.no_heap
-pub fn ring_pop_u8(buf Ptr[UInt8], cap Positive, inout head NonNegative, tail NonNegative) Int
+pub fn ring_pop_u8(buf Ptr[UInt8], cap Positive[Int], inout head NonNegative[Int], tail NonNegative[Int]) Int
     requires head < cap && tail < cap
     ensures head < cap && -1 <= result && result <= 255
 {
@@ -127,7 +127,7 @@ pub fn ring_pop_u8(buf Ptr[UInt8], cap Positive, inout head NonNegative, tail No
 // =========================================================================
 
 @mem.no_heap
-pub pure fn arena_align_up(offset NonNegative, align Positive) NonNegative
+pub pure fn arena_align_up(offset NonNegative[Int], align Positive[Int]) NonNegative[Int]
     ensures result >= offset
 {
     let rem = offset % align
@@ -145,10 +145,10 @@ pub pure fn arena_align_up(offset NonNegative, align Positive) NonNegative
 /// On success, advances `cursor` and returns the aligned starting byte offset; returns `-1` on OOM.
 @mem.no_heap
 pub pure fn arena_alloc_offset(
-    inout cursor NonNegative,
-    capacity NonNegative,
-    size NonNegative,
-    align Positive
+    inout cursor NonNegative[Int],
+    capacity NonNegative[Int],
+    size NonNegative[Int],
+    align Positive[Int]
 ) Int
     requires cursor <= capacity
     ensures cursor <= capacity && (result == -1 || (result >= 0 && result + size <= capacity))
@@ -162,7 +162,7 @@ pub pure fn arena_alloc_offset(
 }
 
 @mem.no_heap
-pub pure fn arena_remaining(cursor NonNegative, capacity NonNegative) NonNegative
+pub pure fn arena_remaining(cursor NonNegative[Int], capacity NonNegative[Int]) NonNegative[Int]
     requires cursor <= capacity
     ensures result == capacity - cursor
 {
@@ -208,7 +208,7 @@ pub pure fn crc32_ieee_byte(crc Int, byte_val ByteVal) Int
 }
 
 @mem.no_heap
-pub fn crc32_ieee_ptr(buf Ptr[UInt8], count NonNegative) Int
+pub fn crc32_ieee_ptr(buf Ptr[UInt8], count NonNegative[Int]) Int
     ensures 0 <= result && result <= 4294967295
 {
     var c = 4294967295
@@ -274,7 +274,7 @@ pub pure fn q16_mul(a Int, b Int) Int {
 }
 
 @mem.no_heap
-pub pure fn q16_div(a Int, b NonZero) Int {
+pub pure fn q16_div(a Int, b NonZero[Int]) Int {
     let num = a << 16
     if b == -1 && num == -9223372036854775808 {
         return 9223372036854775807

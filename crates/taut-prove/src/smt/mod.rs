@@ -726,6 +726,11 @@ pub struct SmtQuery {
     /// encoded algebraically via `__set__<flat>` (`(Array Int Bool)`) and `__arr__map__<flat>`
     /// (`(Array Int Int)`).
     pub map_vars: BTreeSet<String>,
+    /// Generic variables whose type parameter only implements `PartialEq` (without `Eq`),
+    /// encoded via uninterpreted symmetric non-reflexive `__taut_partial_eq` (`D-80`).
+    pub non_reflexive_eq_vars: BTreeSet<String>,
+    /// Target pointer width in bits (`32` or `64`) for `ISize`/`USize` `Bounded`/`Bitwise` (`D-80`).
+    pub ptr_width_bits: u8,
     /// Explicit SMT element sorts for tracked array symbols (`__arr__*`), covering both direct
     /// container arrays (`__arr__<flat>`) and `List[Record]` / `Array[Record, N]` SoA field
     /// arrays (`__arr__<flat>__f_<field>`), plus their SSA (`__arr__ssa_*`) and `old`
@@ -845,19 +850,19 @@ pub(super) fn collect_fn_param_int_kinds(
 ) -> BTreeMap<String, taut_syntax::ScalarKind> {
     let mut out = BTreeMap::new();
     for p in &f.params {
-        let mut cur = &p.ty;
+        let mut cur = p.ty.clone();
         for _ in 0..8 {
-            if let TypeExpr::Named { name, args, .. } = cur {
+            if let TypeExpr::Named { ref name, ref args, .. } = cur {
+                if let Some(alias) = type_aliases.get(name) {
+                    cur = taut_syntax::instantiate_alias_base(alias, args);
+                    continue;
+                }
                 if args.is_empty()
                     && let Some(sk) = taut_syntax::ScalarKind::from_name(name)
                     && sk.is_int()
                 {
                     out.insert(p.name.clone(), sk);
                     break;
-                }
-                if let Some(alias) = type_aliases.get(name) {
-                    cur = &alias.base;
-                    continue;
                 }
             }
             break;
@@ -889,6 +894,8 @@ impl SmtQuery {
             int_var_kinds: BTreeMap::new(),
             elem_int_kinds: BTreeMap::new(),
             map_vars: BTreeSet::new(),
+            non_reflexive_eq_vars: BTreeSet::new(),
+            ptr_width_bits: crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
             array_elem_sorts: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
             const_int_kinds: Arc::new(BTreeMap::new()),
@@ -911,6 +918,9 @@ impl SmtQuery {
     /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
     /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
     pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
+        if !self.non_reflexive_eq_vars.is_empty() {
+            return None;
+        }
         probe::try_probe_smt_counterexample(self)
     }
 
@@ -981,6 +991,11 @@ impl SmtQuery {
         bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
     ) -> Self {
         self.bitfields = bitfields.into();
+        self
+    }
+
+    pub fn with_ptr_width_bits(mut self, ptr_width_bits: u8) -> Self {
+        self.ptr_width_bits = if ptr_width_bits == 32 { 32 } else { 64 };
         self
     }
 

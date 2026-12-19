@@ -253,7 +253,7 @@ impl CheckerCtx {
                             && let Some(rec) = self.defs.records.get(&rname).cloned()
                         {
                             for fld in &rec.fields {
-                                if self.is_int_type_name(&fld.ty.display_name()) {
+                                if self.is_int_ty(&fld.ty) {
                                     let fk = format!("{}.{}", en, fld.name);
                                     let ok = format!("old__{}__{}", en, fld.name);
                                     self.fn_state.cur_used_idents.insert(ok.clone());

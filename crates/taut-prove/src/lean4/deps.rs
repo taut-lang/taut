@@ -266,6 +266,8 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                         "len" | "bytes_len" | "bytes_read_u16_le" | "bytes_read_u32_le" | "bytes_read_u64_le"
                             | "bytes_write_u16_le" | "bytes_write_u32_le" | "bytes_write_u64_le"
                             | "implies" | "size_of" | "align_of" | "offset_of"
+                            | "is_finite" | "float_is_finite" | "is_nan" | "float_is_nan"
+                            | "is_infinite" | "float_is_inf"
                     ) && map_lean_ctor_name(trimmed).is_none()
                         && !known_globals.contains(cname)
                         && !known_globals.contains(trimmed)

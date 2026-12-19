@@ -43,7 +43,7 @@ pub record UiStateEntry {
 
 pub record UiStore {
     entries List[UiStateEntry]
-    version types.NonNegative
+    version types.NonNegative[Int]
 }
 
 // =========================================================================

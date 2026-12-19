@@ -28,7 +28,7 @@ impl ContextError {
     }
 }
 
-impl ops.Eq for ContextError {
+impl ops.PartialEq for ContextError {
     pub pure fn eq(self, other ContextError) Bool {
         match self {
             Cancelled => match other {
@@ -42,6 +42,8 @@ impl ops.Eq for ContextError {
         }
     }
 }
+
+impl ops.Eq for ContextError {}
 
 impl ops.Display for ContextError {
     pub pure fn display(self) Text {

@@ -280,6 +280,10 @@ pub fn set_active_target_cfg(cfg: Option<TargetCfg>) {
     ACTIVE_TARGET_CFG.with(|slot| *slot.borrow_mut() = cfg);
 }
 
+pub(crate) fn swap_active_target_cfg(cfg: Option<TargetCfg>) -> Option<TargetCfg> {
+    ACTIVE_TARGET_CFG.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), cfg))
+}
+
 pub fn active_target_cfg() -> TargetCfg {
     ACTIVE_TARGET_CFG.with(|slot| {
         if let Some(c) = slot.borrow().as_ref() {

@@ -44,7 +44,7 @@ pub pure fn dtype_name(d DTypeKind) Text {
     }
 }
 
-pub pure fn dtype_byte_width(d DTypeKind) types.Positive {
+pub pure fn dtype_byte_width(d DTypeKind) types.Positive[Int] {
     match d {
         BoolD | Int8D | UInt8D => 1
         Int16D | UInt16D | Float16D | BFloat16D => 2
@@ -125,7 +125,7 @@ pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
 
 /// Computes checked element count for a logical tensor shape (supports rank-0 scalar `[]` -> 1
 /// and zero-length axes -> 0; rejects negative axes or 64-bit multiplication overflow).
-pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative, Text] {
+pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative[Int], Text] {
     var prod = 1
     var i = 0
     while i < len(shape)
@@ -179,9 +179,9 @@ pub enum ReproMode {
 pub pure fn matmul_f32_contract(
     a List[Float32],
     b List[Float32],
-    m types.NonNegative,
-    k types.NonNegative,
-    n types.NonNegative,
+    m types.NonNegative[Int],
+    k types.NonNegative[Int],
+    n types.NonNegative[Int],
     accum AccumMode,
 ) Result[List[Float32], Text] {
     if (m > 0 && k > 4611686018427387903 / m) || len(a) != m * k {
@@ -261,7 +261,7 @@ pub record DeviceCap {
     pub supports_f64  Bool
     pub supports_f16  Bool
     pub supports_bf16 Bool
-    pub max_mem_bytes types.NonNegative
+    pub max_mem_bytes types.NonNegative[Int]
     pub is_gpu        Bool
 }
 
@@ -272,27 +272,27 @@ pub record PlacementPolicy {
 }
 
 pub record OpRequirement {
-    pub node_id         types.NonNegative
+    pub node_id         types.NonNegative[Int]
     pub op_name         Text
     pub required_dtype  DTypeKind
     pub required_accum  AccumMode
-    pub workspace_bytes types.NonNegative
-    pub tensor_bytes    types.NonNegative
+    pub workspace_bytes types.NonNegative[Int]
+    pub tensor_bytes    types.NonNegative[Int]
 }
 
 pub record StageReceipt {
-    pub node_id         types.NonNegative
+    pub node_id         types.NonNegative[Int]
     pub op_name         Text
     pub backend_name    Text
     pub effective_accum AccumMode
-    pub copied_bytes    types.NonNegative
+    pub copied_bytes    types.NonNegative[Int]
     pub fallback_reason Text
 }
 
 pub record ExecutionPlan {
     pub stages                List[StageReceipt]
-    pub total_copied_bytes    types.NonNegative
-    pub total_workspace_bytes types.NonNegative
+    pub total_copied_bytes    types.NonNegative[Int]
+    pub total_workspace_bytes types.NonNegative[Int]
 }
 
 pure fn cap_supports_op(cap DeviceCap, op OpRequirement) Bool {

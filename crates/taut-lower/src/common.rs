@@ -767,7 +767,16 @@ pub fn generic_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
 }
 
 pub fn resolve_alias_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    if let TypeExpr::Named { name, .. } = ty {
+    if let TypeExpr::Named { name, args, .. } = ty {
+        let short = name.rsplit('.').next().unwrap_or(name.as_str());
+        if args.len() == 1
+            && matches!(
+                short,
+                "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+            )
+        {
+            return resolve_alias_ty(&args[0], aliases);
+        }
         if let Some(base) = aliases.get(name) {
             return resolve_alias_ty(base, aliases);
         }

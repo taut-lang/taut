@@ -676,3 +676,57 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
     }
     testing.assert_eq(v_ok, len(valid_cases), "Stage-3 valid refactoring cases failed:" ++ failed_names)
 }
+
+@test
+pub fn test_d80_formal_typeclasses_and_reflexivity_soundness() {
+    // 1. UnsignedInt bound automatically injects `x >= 0` -> `NonNegative[T]` proves with zero `requires`
+    let ok_unsigned = "pub pure fn id_nonneg[T UnsignedInt](x T) NonNegative[T] {\n    x\n}\n"
+    let r_un = PureVerifier.check_source(ok_unsigned, false)
+    testing.assert_true(r_un.ok, "UnsignedInt parameter must satisfy NonNegative[T] automatically (D-80)")
+
+    // 2. SignedInt parameter lacks `x >= 0` -> must fail closed on NonNegative[T]
+    let bad_signed = "pub pure fn bad_nonneg[T SignedInt](x T) NonNegative[T] {\n    x\n}\n"
+    let r_sn = PureVerifier.check_source(bad_signed, false)
+    testing.assert_true(!r_sn.ok && r_sn.has_code(DiagCode.E0411), "SignedInt parameter must fail NonNegative[T] without requires")
+
+    // 3. Unconstrained Float `ensures x == x` MUST be refuted (NaN != NaN)
+    let bad_flt = "pub pure fn bad_float_eq(x Float) Bool\n    ensures x == x\n{\n    x == x\n}\n"
+    let r_flt = PureVerifier.check_source(bad_flt, false)
+    testing.assert_true(!r_flt.ok && r_flt.clauses_refuted >= 1, "unconstrained Float ensures x == x must be refuted (NaN != NaN)")
+
+    // 4. Finite[Float] & `requires !x.is_nan()` prove `ensures x == x`
+    let ok_fin = "pub pure fn good_fin_eq(x Finite[Float]) Bool\n    ensures x == x\n{\n    x == x\n}\npub pure fn good_non_nan_eq(x Float) Bool\n    requires !x.is_nan()\n    ensures x == x\n{\n    x == x\n}\n"
+    let r_fin = PureVerifier.check_source(ok_fin, false)
+    testing.assert_true(r_fin.ok && r_fin.all_clauses_proved(), "Finite[Float] and !x.is_nan() must prove ensures x == x")
+
+    // 5. Generic `T PartialEq` must NOT assume reflexivity; `T Eq` MUST prove `ensures x == x`
+    let bad_peq = "pub pure fn bad_peq[T PartialEq](x T) Bool\n    ensures x == x\n{\n    x == x\n}\n"
+    let r_peq = PureVerifier.check_source(bad_peq, false)
+    testing.assert_true(!r_peq.ok && r_peq.clauses_refuted >= 1, "bare PartialEq generic must refute ensures x == x")
+
+    let ok_eq = "pub pure fn good_eq[T Eq](x T) Bool\n    ensures x == x\n{\n    x == x\n}\n"
+    let r_eq = PureVerifier.check_source(ok_eq, false)
+    testing.assert_true(r_eq.ok && r_eq.all_clauses_proved(), "Eq generic must prove ensures x == x")
+
+    // 6. Pod safety: pure scalar record passes; Drop record or Text-bearing record fails closed with E0205
+    let ok_pod = "pub record Vec2 { x Int32 y Float32 }\nimpl Pod for Vec2 {}\n"
+    let r_pod_ok = PureVerifier.check_source(ok_pod, false)
+    testing.assert_true(r_pod_ok.ok, "pure scalar record must be allowed to impl Pod")
+
+    let bad_pod_rc = "pub record Named { label Text }\nimpl Pod for Named {}\n"
+    let r_pod_rc = PureVerifier.check_source(bad_pod_rc, false)
+    testing.assert_true(!r_pod_rc.ok && r_pod_rc.has_code(DiagCode.E0205), "Text-bearing record must be rejected for impl Pod")
+
+    let bad_pod_drop = "pub record OwnedFd { fd Int }\nimpl Drop for OwnedFd { fn drop(inout self) {} }\nimpl Pod for OwnedFd {}\n"
+    let r_pod_drop = PureVerifier.check_source(bad_pod_drop, false)
+    testing.assert_true(!r_pod_drop.ok && r_pod_drop.has_code(DiagCode.E0205), "Drop-implementing record must be rejected for impl Pod")
+
+    // 7. inout self field mutation + old(...) postcondition: valid proves, mutated bug refutes (E0414)
+    let ok_inv = "pub record Inventory {\n    avail Int\n    reserved Int\n    total Int\n}\nimpl Inventory {\n    pub fn reserve(inout self, qty Int)\n        requires qty > 0 && qty <= self.avail\n        ensures self.reserved == old(self.reserved) + qty\n        ensures self.avail == old(self.avail) - qty\n    {\n        self.avail -= qty\n        self.reserved += qty\n    }\n}\n"
+    let r_inv_ok = PureVerifier.check_source(ok_inv, false)
+    testing.assert_true(r_inv_ok.ok && r_inv_ok.all_clauses_proved(), "valid inout self field mutation must prove old(...) ensures")
+
+    let bad_inv = "pub record Inventory {\n    avail Int\n    reserved Int\n    total Int\n}\nimpl Inventory {\n    pub fn reserve(inout self, qty Int)\n        requires qty > 0 && qty <= self.avail\n        ensures self.reserved == old(self.reserved) + qty\n        ensures self.avail == old(self.avail) - qty\n    {\n        self.avail -= qty\n        self.reserved += qty + 1\n    }\n}\n"
+    let r_inv_bad = PureVerifier.check_source(bad_inv, false)
+    testing.assert_true(!r_inv_bad.ok && r_inv_bad.clauses_refuted >= 1 && r_inv_bad.has_code(DiagCode.E0414), "broken inout self field mutation must be refuted with E0414")
+}

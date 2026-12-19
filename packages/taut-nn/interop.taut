@@ -17,12 +17,12 @@ pub record DLViewDesc {
     pub shape                List[Int]
     pub strides              List[Int]
     pub byte_offset          Int
-    pub buffer_bytes         types.NonNegative
+    pub buffer_bytes         types.NonNegative[Int]
     pub writable             Bool
     pub producer_stream_id   Int
     pub consumer_stream_id   Int
     pub stream_synced        Bool
-    pub active_consumers     types.NonNegative
+    pub active_consumers     types.NonNegative[Int]
 }
 
 /// Checks whether any dimension with `shape[d] > 1` has `strides[d] == 0` (broadcast-aliased storage).
@@ -44,7 +44,7 @@ pub pure fn dlpack_validate_zero_copy(
     v DLViewDesc,
     require_writable Bool,
     allow_implicit_copy Bool,
-) Result[types.NonNegative, Text] {
+) Result[types.NonNegative[Int], Text] {
     if v.byte_offset < 0 {
         return Err("dlpack: negative byte_offset")
     }
@@ -97,7 +97,7 @@ pub pure fn dlpack_validate_zero_copy(
 
 /// Releases one consumer handle on a DLPack managed buffer.
 /// Returns `(remaining_consumers, safe_to_free)` — deleter callback MUST NOT fire until `safe_to_free == true`!
-pub pure fn dlpack_release_consumer(active_consumers types.Positive) (types.NonNegative, Bool) {
+pub pure fn dlpack_release_consumer(active_consumers types.Positive[Int]) (types.NonNegative[Int], Bool) {
     let rem = types.clamp_non_neg(active_consumers - 1)
     (rem, rem == 0)
 }
@@ -107,9 +107,9 @@ pub pure fn dlpack_release_consumer(active_consumers types.Positive) (types.NonN
 // =========================================================================
 
 pub record OnnxNodeDesc {
-    pub node_id        types.NonNegative
+    pub node_id        types.NonNegative[Int]
     pub op_type        Text
-    pub opset          types.Positive
+    pub opset          types.Positive[Int]
     pub is_quantized   Bool
     pub has_scale      Bool
     pub has_zero_point Bool
@@ -133,9 +133,9 @@ pure fn onnx_op_supported(op Text) Bool {
 /// Unknown operators or missing quantization scale/zero-point report the exact failing node_id.
 pub pure fn onnx_validate_graph(
     nodes List[OnnxNodeDesc],
-    min_opset types.Positive,
-    max_opset types.Positive,
-) Result[types.NonNegative, Text] {
+    min_opset types.Positive[Int],
+    max_opset types.Positive[Int],
+) Result[types.NonNegative[Int], Text] {
     var i = 0
     while i < len(nodes) {
         let nd = nodes[i]

@@ -8,13 +8,13 @@ import std.text as builder
 
 /// Single ordered SQLite schema migration step.
 pub record MigrationStep {
-    pub version types.Positive
+    pub version types.Positive[Int]
     pub name    Text
     pub up_sql  Text
 }
 
 impl MigrationStep {
-    pub pure fn new(version types.Positive, name Text, up_sql Text) MigrationStep {
+    pub pure fn new(version types.Positive[Int], name Text, up_sql Text) MigrationStep {
         MigrationStep { version, name, up_sql }
     }
 }
@@ -139,7 +139,7 @@ impl SqliteDb {
 
     fn apply_migration_step(
         self,
-        version types.Positive,
+        version types.Positive[Int],
         name Text,
         up_sql Text
     ) Result[Bool, Text] {

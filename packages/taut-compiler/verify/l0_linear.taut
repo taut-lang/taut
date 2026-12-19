@@ -321,11 +321,12 @@ impl L0Env {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
         }
+        let field_prefix = name ++ "."
         var kept_sym List[SymLinBinding] = []
         var i = 0
         while i < len(self.sym_lin) {
             let b = self.sym_lin[i]
-            if b.name != name && !b.lin.mentions(name) {
+            if b.name != name && !b.name.starts_with(field_prefix) && !b.lin.mentions(name) {
                 kept_sym.push(b)
             }
             i = v_inc(i)
@@ -578,58 +579,103 @@ pure fn is_ascii_ident_byte(b Int) Bool {
         || b == (b'_'.as(Int))
 }
 
-/// Classifies a function contract clause as `requires`, `ensures`, `decreases`, or `where`
-/// directly from its preceding keyword in `src` (falling back to `result` mention only when
-/// source text is unavailable). Guarantees `ensures false` / `ensures x > 0` are NEVER misread as `requires`!
-pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
-    match arena_get_expr(arena, cid) {
+pure fn expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+    if depth > 24 || !eid.is_some() {
+        return -1
+    }
+    match arena_get_expr(arena, eid) {
         Some(en) => {
-            let slen = src.len()
-            let st = en.span.start.raw()
-            if slen > 0 && st > 0 && st <= slen {
-                var p = st
-                while p > 0 {
-                    let prev = v_dec(p)
-                    let ch = src.byte_at(prev)
-                    if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'(' {
-                        p = prev
-                    } else {
-                        break
-                    }
-                }
-                let word_end = p
-                while p > 0 {
-                    let prev = v_dec(p)
-                    if is_ascii_ident_byte(src.byte_at(prev)) {
-                        p = prev
-                    } else {
-                        break
-                    }
-                }
-                if p >= 0 && word_end >= 0 && p < word_end && word_end <= slen {
-                    let kw = src.slice(p, word_end)
-                    if kw == "ensures" {
-                        return FnClauseKind.FnEnsures
-                    }
-                    if kw == "requires" {
-                        return FnClauseKind.FnRequires
-                    }
-                    if kw == "decreases" {
-                        return FnClauseKind.FnDecreases
-                    }
-                    if kw == "where" {
-                        return FnClauseKind.FnWhere
+            let k = en.kind.tag()
+            if k == syntax.ExprKind.ExBinary.tag()
+                || k == syntax.ExprKind.ExImplies.tag()
+                || k == syntax.ExprKind.ExRange.tag()
+                || k == syntax.ExprKind.ExCoalesce.tag()
+                || k == syntax.ExprKind.ExCast.tag()
+                || k == syntax.ExprKind.ExCall.tag()
+                || k == syntax.ExprKind.ExMethodCall.tag()
+                || k == syntax.ExprKind.ExField.tag()
+                || k == syntax.ExprKind.ExIndex.tag() {
+                if en.lhs.is_some() {
+                    let ls = expr_leftmost_start(arena, en.lhs, v_inc(depth))
+                    if ls >= 0 {
+                        return ls
                     }
                 }
             }
+            en.span.start.raw()
         }
-        None => {}
+        None => -1
+    }
+}
+
+/// Classifies a function contract clause as `requires`, `ensures`, `decreases`, or `where`
+/// directly from its preceding keyword in `src` (falling back to `result` mention only when
+/// source text is unavailable). Guarantees `ensures false` / `ensures x > 0` / `ensures x == x`
+/// are NEVER misread as `requires`!
+pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+    let slen = src.len()
+    let st = expr_leftmost_start(arena, cid, 0)
+    if slen > 0 && st > 0 && st <= slen {
+        var p = st
+        while p > 0 {
+            let prev = v_dec(p)
+            let ch = src.byte_at(prev)
+            if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'(' {
+                p = prev
+            } else {
+                break
+            }
+        }
+        let word_end = p
+        while p > 0 {
+            let prev = v_dec(p)
+            if is_ascii_ident_byte(src.byte_at(prev)) {
+                p = prev
+            } else {
+                break
+            }
+        }
+        if p >= 0 && word_end >= 0 && p < word_end && word_end <= slen {
+            let kw = src.slice(p, word_end)
+            if kw == "ensures" {
+                return FnClauseKind.FnEnsures
+            }
+            if kw == "requires" {
+                return FnClauseKind.FnRequires
+            }
+            if kw == "decreases" {
+                return FnClauseKind.FnDecreases
+            }
+            if kw == "where" {
+                return FnClauseKind.FnWhere
+            }
+        }
     }
     if expr_mentions_ident(arena, cid, "result", 0) {
         FnClauseKind.FnEnsures
     } else {
         FnClauseKind.FnRequires
     }
+}
+
+/// Extracts `(base_ident, "base.field")` for a simple field access expression `base.field`.
+pub pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text)] {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExField.tag() && !en.text.is_empty() {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(base) => {
+                        if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && !base.text.is_empty() {
+                            return Some((base.text, base.text ++ "." ++ en.text))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    None
 }
 
 /// Converts a pure affine integer expression into `LinExpr` under `env`.
@@ -673,6 +719,24 @@ pub pure fn expr_to_lin(
             return None
         }
         return Some(LinExpr.var_term(en.text))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match extract_field_path_key(arena, eid) {
+            Some((base, fkey)) => {
+                match env.get_sym_lin(fkey) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+                if env.is_mutated(fkey) || env.is_mutated(base) {
+                    return None
+                }
+                return Some(LinExpr.var_term("old(" ++ fkey ++ ")"))
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return expr_to_lin(arena, en.args[0], L0Env.new(), None, false, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
         return expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))

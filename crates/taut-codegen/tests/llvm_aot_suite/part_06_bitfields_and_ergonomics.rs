@@ -430,9 +430,17 @@ pure fn combined_err(f1 Bool, f2 Bool) Result[Int, AppError] {
 
 record Key { id Int }
 
-impl ops.Eq for Key {
+impl ops.PartialEq for Key {
     pure fn eq(self, other Self) Bool {
         self.id == other.id
+    }
+}
+
+impl ops.Eq for Key {}
+
+impl ops.PartialOrd for Key {
+    pure fn partial_cmp(self, other Self) Option[Int] {
+        Some(self.cmp(other))
     }
 }
 

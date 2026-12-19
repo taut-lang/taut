@@ -2,11 +2,11 @@
 # Generated deterministically by `taut api dump` from parsed AST.
 # Do NOT edit manually; add staged changes under `api/next/<id>.txt`.
 pkg std.codegen, attr musttail()
-pkg std.collections, fn binary_search[T: std.core.Ord](xs List[T], target T) Option[std.core.NonNegative] pure
+pkg std.collections, fn binary_search[T: std.core.Ord](xs List[T], target T) Option[std.core.NonNegative[Int]] pure
 pkg std.collections, fn contains_item[T: std.core.Eq](xs List[T], target T) Bool pure
 pkg std.collections, fn dedup[T: std.core.Eq](xs List[T]) List[T] pure
 pkg std.collections, fn handle_to_node_id(h Handle) NodeId pure
-pkg std.collections, fn index_of_item[T: std.core.Eq](xs List[T], target T) Option[std.core.NonNegative] pure
+pkg std.collections, fn index_of_item[T: std.core.Eq](xs List[T], target T) Option[std.core.NonNegative[Int]] pure
 pkg std.collections, fn is_sorted[T: std.core.Ord](xs List[T]) Bool pure
 pkg std.collections, fn is_sorted_by[T](xs List[T], cmp fn(T, T) Int) Bool pure
 pkg std.collections, fn list_all_in_range(xs List[Int], lo Int, hi Int) Bool pure ensures result => forall i in 0..len(xs): lo <= xs[i] && xs[i] <= hi
@@ -15,9 +15,9 @@ pkg std.collections, fn list_filter[T](xs List[T], pred fn(T) Bool) List[T] pure
 pkg std.collections, fn list_is_nondecreasing(xs List[Int]) Bool pure ensures result => forall i in 0..len(xs) - 1: xs[i] <= xs[i + 1]
 pkg std.collections, fn list_map[T, U](xs List[T], f fn(T) U) List[U] pure ensures len(result) == len(xs)
 pkg std.collections, fn list_slice[T](xs List[T], lo Int, hi Int) List[T] pure requires 0 <= lo && lo <= hi && hi <= len(xs) ensures len(result) == hi - lo
-pkg std.collections, fn lower_bound[T: std.core.Ord](xs List[T], target T) std.core.NonNegative pure
+pkg std.collections, fn lower_bound[T: std.core.Ord](xs List[T], target T) std.core.NonNegative[Int] pure
 pkg std.collections, fn map_mix_hash(raw Int, seed Int) Int pure @mem.no_heap
-pkg std.collections, fn map_next_pow2_cap(min_cap std.core.NonNegative) std.core.Positive pure @mem.no_heap ensures result >= 16 && result <= 4611686018427387904
+pkg std.collections, fn map_next_pow2_cap(min_cap std.core.NonNegative[Int]) std.core.Positive[Int] pure @mem.no_heap ensures result >= 16 && result <= 4611686018427387904
 pkg std.collections, fn map_random_seed() Int
 pkg std.collections, fn max_item[T: std.core.Ord](xs List[T]) Option[T] pure
 pkg std.collections, fn min_item[T: std.core.Ord](xs List[T]) Option[T] pure
@@ -26,10 +26,10 @@ pkg std.collections, fn node_id_to_handle(id NodeId) Handle pure
 pkg std.collections, fn node_slot(id NodeId) Int pure
 pkg std.collections, fn pack_node_id(slot Int, gen Int) NodeId pure
 pkg std.collections, fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int pure
-pkg std.collections, fn siphash13_text(s Text, k0 Int, k1 Int) std.core.NonNegative pure
+pkg std.collections, fn siphash13_text(s Text, k0 Int, k1 Int) std.core.NonNegative[Int] pure
 pkg std.collections, fn sort[T: std.core.Ord](inout xs List[T]) Unit pure
 pkg std.collections, fn sort_by[T](inout xs List[T], cmp fn(T, T) Int) Unit pure
-pkg std.collections, fn upper_bound[T: std.core.Ord](xs List[T], target T) std.core.NonNegative pure
+pkg std.collections, fn upper_bound[T: std.core.Ord](xs List[T], target T) std.core.NonNegative[Int] pure
 pkg std.collections, impl ListKey for Int
 pkg std.collections, impl std.core.Index for TypedList[K, V]
 pkg std.collections, impl std.core.Iterator for DequeIter[T]
@@ -39,23 +39,23 @@ pkg std.collections, method (BitVec) all(self) Bool pure @mem.no_cow
 pkg std.collections, method (BitVec) and_with(inout self, other BitVec) Unit pure
 pkg std.collections, method (BitVec) any(self) Bool pure @mem.no_cow
 pkg std.collections, method (BitVec) clear_all(inout self) Unit pure
-pkg std.collections, method (BitVec) clear_bit(inout self, idx std.core.NonNegative) Unit pure
-pkg std.collections, method (BitVec) count_ones(self) std.core.NonNegative pure @mem.no_cow
-pkg std.collections, method (BitVec) count_zeros(self) std.core.NonNegative pure @mem.no_cow ensures result <= self.nbits
-pkg std.collections, method (BitVec) filled(nbits std.core.NonNegative, value Bool) BitVec pure
-pkg std.collections, method (BitVec) first_set(self) Option[std.core.NonNegative] pure @mem.no_cow
-pkg std.collections, method (BitVec) get(self, idx std.core.NonNegative) Bool pure @mem.no_cow
+pkg std.collections, method (BitVec) clear_bit(inout self, idx std.core.NonNegative[Int]) Unit pure
+pkg std.collections, method (BitVec) count_ones(self) std.core.NonNegative[Int] pure @mem.no_cow
+pkg std.collections, method (BitVec) count_zeros(self) std.core.NonNegative[Int] pure @mem.no_cow ensures result <= self.nbits
+pkg std.collections, method (BitVec) filled(nbits std.core.NonNegative[Int], value Bool) BitVec pure
+pkg std.collections, method (BitVec) first_set(self) Option[std.core.NonNegative[Int]] pure @mem.no_cow
+pkg std.collections, method (BitVec) get(self, idx std.core.NonNegative[Int]) Bool pure @mem.no_cow
 pkg std.collections, method (BitVec) is_empty(self) Bool pure @mem.no_cow ensures result == (self.nbits == 0)
-pkg std.collections, method (BitVec) len(self) std.core.NonNegative pure @mem.no_cow ensures result == self.nbits
+pkg std.collections, method (BitVec) len(self) std.core.NonNegative[Int] pure @mem.no_cow ensures result == self.nbits
 pkg std.collections, method (BitVec) new() BitVec pure
 pkg std.collections, method (BitVec) not_in_place(inout self) Unit pure
 pkg std.collections, method (BitVec) or_with(inout self, other BitVec) Unit pure
 pkg std.collections, method (BitVec) push_bit(inout self, val Bool) Unit pure
-pkg std.collections, method (BitVec) set(inout self, idx std.core.NonNegative) Unit pure
+pkg std.collections, method (BitVec) set(inout self, idx std.core.NonNegative[Int]) Unit pure
 pkg std.collections, method (BitVec) set_all(inout self) Unit pure
 pkg std.collections, method (BitVec) to_indices(self) List[Int] pure
-pkg std.collections, method (BitVec) toggle(inout self, idx std.core.NonNegative) Unit pure
-pkg std.collections, method (BitVec) with_bits(nbits std.core.NonNegative) BitVec pure
+pkg std.collections, method (BitVec) toggle(inout self, idx std.core.NonNegative[Int]) Unit pure
+pkg std.collections, method (BitVec) with_bits(nbits std.core.NonNegative[Int]) BitVec pure
 pkg std.collections, method (BitVec) xor_with(inout self, other BitVec) Unit pure
 pkg std.collections, method (Bytes) append(inout self, other Bytes) Unit pure
 pkg std.collections, method (Bytes) append_range(inout self, src Bytes, start Int, count Int) Unit pure
@@ -63,13 +63,13 @@ pkg std.collections, method (Bytes) append_text(inout self, s Text) Unit pure
 pkg std.collections, method (Bytes) as_ptr(self) Ptr[UInt8] pure
 pkg std.collections, method (Bytes) clear(inout self) Unit pure
 pkg std.collections, method (Bytes) equals(self, other Bytes) Bool pure @mem.no_cow
-pkg std.collections, method (Bytes) find_byte(self, target UInt8) Option[std.core.NonNegative] pure @mem.no_cow
+pkg std.collections, method (Bytes) find_byte(self, target UInt8) Option[std.core.NonNegative[Int]] pure @mem.no_cow
 pkg std.collections, method (Bytes) from_hex(s Text) Result[Bytes, Text]
 pkg std.collections, method (Bytes) from_text(s Text) Bytes pure
 pkg std.collections, method (Bytes) get(self, idx Int) UInt8 pure @mem.no_cow
 pkg std.collections, method (Bytes) is_empty(self) Bool pure @mem.no_cow ensures result == (bytes_len(self) == 0)
 pkg std.collections, method (Bytes) len(self) Int pure @mem.no_cow ensures result >= 0
-pkg std.collections, method (Bytes) new(cap std.core.NonNegative) Bytes pure
+pkg std.collections, method (Bytes) new(cap std.core.NonNegative[Int]) Bytes pure
 pkg std.collections, method (Bytes) push(inout self, val UInt8) Unit pure
 pkg std.collections, method (Bytes) push_text(inout self, s Text) Unit pure
 pkg std.collections, method (Bytes) push_u16_be(inout self, val Int) Unit pure
@@ -88,14 +88,14 @@ pkg std.collections, method (Bytes) set(inout self, idx Int, val UInt8) Unit pur
 pkg std.collections, method (Bytes) slice(self, start Int, end Int) BytesSlice pure
 pkg std.collections, method (Bytes) to_hex(self) Text pure
 pkg std.collections, method (Bytes) to_text(self) Text pure
-pkg std.collections, method (Bytes) with_capacity(cap std.core.NonNegative) Bytes pure
+pkg std.collections, method (Bytes) with_capacity(cap std.core.NonNegative[Int]) Bytes pure
 pkg std.collections, method (Bytes) write_u16_be(inout self, off Int, val UInt16) Unit pure
 pkg std.collections, method (Bytes) write_u16_le(inout self, off Int, val UInt16) Unit pure
 pkg std.collections, method (Bytes) write_u32_be(inout self, off Int, val UInt32) Unit pure
 pkg std.collections, method (Bytes) write_u32_le(inout self, off Int, val UInt32) Unit pure
 pkg std.collections, method (Bytes) write_u64_be(inout self, off Int, val UInt64) Unit pure
 pkg std.collections, method (Bytes) write_u64_le(inout self, off Int, val UInt64) Unit pure
-pkg std.collections, method (Bytes) zeroed(n std.core.NonNegative) Bytes pure
+pkg std.collections, method (Bytes) zeroed(n std.core.NonNegative[Int]) Bytes pure
 pkg std.collections, method (BytesSlice) get(self, idx Int) UInt8 pure @mem.no_cow
 pkg std.collections, method (BytesSlice) is_empty(self) Bool pure @mem.no_cow
 pkg std.collections, method (BytesSlice) len(self) Int pure @mem.no_cow
@@ -112,16 +112,16 @@ pkg std.collections, method (CyclicGraph) set_val(inout self, id NodeId, val Int
 pkg std.collections, method (CyclicGraph) sum_2hop_from(self, start NodeId, max_edges Int) Int pure
 pkg std.collections, method (Deque[T]) back[T](self) Option[T] pure
 pkg std.collections, method (Deque[T]) back_or[T](self, fallback T) T pure
-pkg std.collections, method (Deque[T]) capacity[T](self) std.core.NonNegative pure
+pkg std.collections, method (Deque[T]) capacity[T](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Deque[T]) clear[T](inout self) Unit pure
 pkg std.collections, method (Deque[T]) from_list[T](xs List[T]) Deque[T] pure
 pkg std.collections, method (Deque[T]) front[T](self) Option[T] pure
 pkg std.collections, method (Deque[T]) front_or[T](self, fallback T) T pure
-pkg std.collections, method (Deque[T]) get[T](self, idx std.core.NonNegative) Option[T] pure
-pkg std.collections, method (Deque[T]) get_or[T](self, idx std.core.NonNegative, fallback T) T pure
+pkg std.collections, method (Deque[T]) get[T](self, idx std.core.NonNegative[Int]) Option[T] pure
+pkg std.collections, method (Deque[T]) get_or[T](self, idx std.core.NonNegative[Int], fallback T) T pure
 pkg std.collections, method (Deque[T]) is_empty[T](self) Bool pure
 pkg std.collections, method (Deque[T]) iter[T](self) DequeIter[T] pure
-pkg std.collections, method (Deque[T]) len[T](self) std.core.NonNegative pure
+pkg std.collections, method (Deque[T]) len[T](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Deque[T]) new[T]() Deque[T] pure
 pkg std.collections, method (Deque[T]) pop_back[T](inout self) Option[T] pure
 pkg std.collections, method (Deque[T]) pop_back_or[T](inout self, fallback T) T pure
@@ -129,36 +129,36 @@ pkg std.collections, method (Deque[T]) pop_front[T](inout self) Option[T] pure
 pkg std.collections, method (Deque[T]) pop_front_or[T](inout self, fallback T) T pure
 pkg std.collections, method (Deque[T]) push_back[T](inout self, item T) Unit pure
 pkg std.collections, method (Deque[T]) push_front[T](inout self, item T) Unit pure
-pkg std.collections, method (Deque[T]) rotate_left[T](inout self, k std.core.NonNegative) Unit pure
-pkg std.collections, method (Deque[T]) rotate_right[T](inout self, k std.core.NonNegative) Unit pure
-pkg std.collections, method (Deque[T]) set[T](inout self, idx std.core.NonNegative, item T) Bool pure
+pkg std.collections, method (Deque[T]) rotate_left[T](inout self, k std.core.NonNegative[Int]) Unit pure
+pkg std.collections, method (Deque[T]) rotate_right[T](inout self, k std.core.NonNegative[Int]) Unit pure
+pkg std.collections, method (Deque[T]) set[T](inout self, idx std.core.NonNegative[Int], item T) Bool pure
 pkg std.collections, method (Deque[T]) to_list[T](self) List[T] pure
-pkg std.collections, method (Deque[T]) with_capacity[T](min_cap std.core.NonNegative) Deque[T] pure
-pkg std.collections, method (FixedVec[T]) cap[T](self) std.core.NonNegative pure @mem.no_cow ensures result == self.max_cap
+pkg std.collections, method (Deque[T]) with_capacity[T](min_cap std.core.NonNegative[Int]) Deque[T] pure
+pkg std.collections, method (FixedVec[T]) cap[T](self) std.core.NonNegative[Int] pure @mem.no_cow ensures result == self.max_cap
 pkg std.collections, method (FixedVec[T]) clear[T](inout self) Unit ensures self.count == 0
 pkg std.collections, method (FixedVec[T]) get[T](self, i Int) T pure @mem.no_cow requires 0 <= i && i < self.count
 pkg std.collections, method (FixedVec[T]) get_opt[T](self, i Int) Option[T] pure @mem.no_cow
 pkg std.collections, method (FixedVec[T]) is_empty[T](self) Bool pure @mem.no_cow ensures result == (self.count == 0)
 pkg std.collections, method (FixedVec[T]) is_full[T](self) Bool pure @mem.no_cow ensures result == (self.count == self.max_cap)
-pkg std.collections, method (FixedVec[T]) len[T](self) std.core.NonNegative pure @mem.no_cow ensures result == self.count ensures result <= self.max_cap
+pkg std.collections, method (FixedVec[T]) len[T](self) std.core.NonNegative[Int] pure @mem.no_cow ensures result == self.count ensures result <= self.max_cap
 pkg std.collections, method (FixedVec[T]) pop[T](inout self) Option[T]
-pkg std.collections, method (FixedVec[T]) remaining[T](self) std.core.NonNegative pure @mem.no_cow ensures result == self.max_cap - self.count
+pkg std.collections, method (FixedVec[T]) remaining[T](self) std.core.NonNegative[Int] pure @mem.no_cow ensures result == self.max_cap - self.count
 pkg std.collections, method (FixedVec[T]) set[T](inout self, i Int, v T) Unit requires 0 <= i && i < self.count ensures self.count == old(self.count) ensures self.max_cap == old(self.max_cap)
 pkg std.collections, method (FixedVec[T]) try_push[T](inout self, v T) Result[Unit, std.mem.AllocErr]
 pkg std.collections, method (FixedVec[T]) try_with_capacity[T](cap Int) Result[FixedVec[T], std.mem.AllocErr] pure
-pkg std.collections, method (FixedVec[T]) with_capacity[T](cap std.core.NonNegative) FixedVec[T] pure ensures result.count == 0 ensures result.max_cap == cap
-pkg std.collections, method (LruCache[K, V]) capacity[K: std.core.Hash + std.core.Eq, V](self) std.core.Positive pure @mem.no_cow ensures result >= 1
+pkg std.collections, method (FixedVec[T]) with_capacity[T](cap std.core.NonNegative[Int]) FixedVec[T] pure ensures result.count == 0 ensures result.max_cap == cap
+pkg std.collections, method (LruCache[K, V]) capacity[K: std.core.Hash + std.core.Eq, V](self) std.core.Positive[Int] pure @mem.no_cow ensures result >= 1
 pkg std.collections, method (LruCache[K, V]) clear[K: std.core.Hash + std.core.Eq, V](inout self) Unit pure
 pkg std.collections, method (LruCache[K, V]) contains_key[K: std.core.Hash + std.core.Eq, V](self, key K) Bool pure @mem.no_cow
 pkg std.collections, method (LruCache[K, V]) get[K: std.core.Hash + std.core.Eq, V](inout self, key K) Option[V] pure
 pkg std.collections, method (LruCache[K, V]) is_empty[K: std.core.Hash + std.core.Eq, V](self) Bool pure @mem.no_cow ensures result == (self.count == 0)
 pkg std.collections, method (LruCache[K, V]) keys_mru[K: std.core.Hash + std.core.Eq, V](self) List[K] pure
-pkg std.collections, method (LruCache[K, V]) len[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative pure @mem.no_cow ensures result <= self.cap
-pkg std.collections, method (LruCache[K, V]) new[K: std.core.Hash + std.core.Eq, V](cap std.core.Positive) LruCache[K, V] pure
+pkg std.collections, method (LruCache[K, V]) len[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative[Int] pure @mem.no_cow ensures result <= self.cap
+pkg std.collections, method (LruCache[K, V]) new[K: std.core.Hash + std.core.Eq, V](cap std.core.Positive[Int]) LruCache[K, V] pure
 pkg std.collections, method (LruCache[K, V]) peek[K: std.core.Hash + std.core.Eq, V](self, key K) Option[V] pure
 pkg std.collections, method (LruCache[K, V]) put[K: std.core.Hash + std.core.Eq, V](inout self, key K, val V) Option[(K, V)] pure
 pkg std.collections, method (LruCache[K, V]) remove[K: std.core.Hash + std.core.Eq, V](inout self, key K) Option[V] pure
-pkg std.collections, method (Map[K, V]) capacity[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative pure
+pkg std.collections, method (Map[K, V]) capacity[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Map[K, V]) clear[K: std.core.Hash + std.core.Eq, V](inout self) Unit pure
 pkg std.collections, method (Map[K, V]) contains_key[K: std.core.Hash + std.core.Eq, V](self, key K) Bool pure
 pkg std.collections, method (Map[K, V]) extend[K: std.core.Hash + std.core.Eq, V](inout self, other Map[K, V]) Unit pure
@@ -171,24 +171,24 @@ pkg std.collections, method (Map[K, V]) is_empty[K: std.core.Hash + std.core.Eq,
 pkg std.collections, method (Map[K, V]) iter[K: std.core.Hash + std.core.Eq, V](self) std.core.ZipIter[std.core.ListIter[K], std.core.ListIter[V]] pure
 pkg std.collections, method (Map[K, V]) keys[K: std.core.Hash + std.core.Eq, V](self) List[K] pure
 pkg std.collections, method (Map[K, V]) keys_iter[K: std.core.Hash + std.core.Eq, V](self) std.core.ListIter[K] pure
-pkg std.collections, method (Map[K, V]) len[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative pure
+pkg std.collections, method (Map[K, V]) len[K: std.core.Hash + std.core.Eq, V](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Map[K, V]) new[K: std.core.Hash + std.core.Eq, V]() Map[K, V] pure
-pkg std.collections, method (Map[K, V]) rehash[K: std.core.Hash + std.core.Eq, V](inout self, target_cap std.core.NonNegative) Unit pure
+pkg std.collections, method (Map[K, V]) rehash[K: std.core.Hash + std.core.Eq, V](inout self, target_cap std.core.NonNegative[Int]) Unit pure
 pkg std.collections, method (Map[K, V]) remove[K: std.core.Hash + std.core.Eq, V](inout self, key K) Option[V] pure
-pkg std.collections, method (Map[K, V]) reserve[K: std.core.Hash + std.core.Eq, V](inout self, additional std.core.NonNegative) Unit pure
+pkg std.collections, method (Map[K, V]) reserve[K: std.core.Hash + std.core.Eq, V](inout self, additional std.core.NonNegative[Int]) Unit pure
 pkg std.collections, method (Map[K, V]) retain[K: std.core.Hash + std.core.Eq, V](inout self, pred fn(K, V) Bool) Unit pure
 pkg std.collections, method (Map[K, V]) set[K: std.core.Hash + std.core.Eq, V](inout self, key K, val V) Unit pure
 pkg std.collections, method (Map[K, V]) values[K: std.core.Hash + std.core.Eq, V](self) List[V] pure
 pkg std.collections, method (Map[K, V]) values_iter[K: std.core.Hash + std.core.Eq, V](self) std.core.ListIter[V] pure
 pkg std.collections, method (Map[K, V]) with[K: std.core.Hash + std.core.Eq, V](self, key K, val V) Map[K, V] pure
-pkg std.collections, method (Map[K, V]) with_capacity[K: std.core.Hash + std.core.Eq, V](expected_items std.core.NonNegative) Map[K, V] pure
+pkg std.collections, method (Map[K, V]) with_capacity[K: std.core.Hash + std.core.Eq, V](expected_items std.core.NonNegative[Int]) Map[K, V] pure
 pkg std.collections, method (Map[K, V]) with_random_seed[K: std.core.Hash + std.core.Eq, V]() Map[K, V]
 pkg std.collections, method (Map[K, V]) with_seed[K: std.core.Hash + std.core.Eq, V](seed Int) Map[K, V] pure
 pkg std.collections, method (MaxHeap[T]) clear[T: std.core.Ord](inout self) Unit pure
 pkg std.collections, method (MaxHeap[T]) from_list[T: std.core.Ord](xs List[T]) MaxHeap[T] pure
 pkg std.collections, method (MaxHeap[T]) into_sorted_list_desc[T: std.core.Ord](self) List[T] pure
 pkg std.collections, method (MaxHeap[T]) is_empty[T: std.core.Ord](self) Bool pure
-pkg std.collections, method (MaxHeap[T]) len[T: std.core.Ord](self) std.core.NonNegative pure
+pkg std.collections, method (MaxHeap[T]) len[T: std.core.Ord](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (MaxHeap[T]) new[T: std.core.Ord]() MaxHeap[T] pure
 pkg std.collections, method (MaxHeap[T]) peek[T: std.core.Ord](self) Option[T] pure
 pkg std.collections, method (MaxHeap[T]) pop[T: std.core.Ord](inout self) Option[T] pure
@@ -198,7 +198,7 @@ pkg std.collections, method (MinHeap[T]) clear[T: std.core.Ord](inout self) Unit
 pkg std.collections, method (MinHeap[T]) from_list[T: std.core.Ord](xs List[T]) MinHeap[T] pure
 pkg std.collections, method (MinHeap[T]) into_sorted_list[T: std.core.Ord](self) List[T] pure
 pkg std.collections, method (MinHeap[T]) is_empty[T: std.core.Ord](self) Bool pure
-pkg std.collections, method (MinHeap[T]) len[T: std.core.Ord](self) std.core.NonNegative pure
+pkg std.collections, method (MinHeap[T]) len[T: std.core.Ord](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (MinHeap[T]) new[T: std.core.Ord]() MinHeap[T] pure
 pkg std.collections, method (MinHeap[T]) peek[T: std.core.Ord](self) Option[T] pure
 pkg std.collections, method (MinHeap[T]) pop[T: std.core.Ord](inout self) Option[T] pure
@@ -213,7 +213,7 @@ pkg std.collections, method (OrderedMap[K, V]) get_or[K: std.core.Ord, V](self, 
 pkg std.collections, method (OrderedMap[K, V]) is_empty[K: std.core.Ord, V](self) Bool pure
 pkg std.collections, method (OrderedMap[K, V]) iter[K: std.core.Ord, V](self) OrderedMapIter[K, V] pure
 pkg std.collections, method (OrderedMap[K, V]) keys[K: std.core.Ord, V](self) List[K] pure
-pkg std.collections, method (OrderedMap[K, V]) len[K: std.core.Ord, V](self) std.core.NonNegative pure
+pkg std.collections, method (OrderedMap[K, V]) len[K: std.core.Ord, V](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (OrderedMap[K, V]) max_entry[K: std.core.Ord, V](self) Option[(K, V)] pure
 pkg std.collections, method (OrderedMap[K, V]) min_entry[K: std.core.Ord, V](self) Option[(K, V)] pure
 pkg std.collections, method (OrderedMap[K, V]) new[K: std.core.Ord, V]() OrderedMap[K, V] pure
@@ -231,7 +231,7 @@ pkg std.collections, method (OrderedSet[T]) insert[T: std.core.Ord](inout self, 
 pkg std.collections, method (OrderedSet[T]) intersection[T: std.core.Ord](self, other OrderedSet[T]) OrderedSet[T] pure
 pkg std.collections, method (OrderedSet[T]) is_empty[T: std.core.Ord](self) Bool pure
 pkg std.collections, method (OrderedSet[T]) iter[T: std.core.Ord](self) OrderedSetIter[T] pure
-pkg std.collections, method (OrderedSet[T]) len[T: std.core.Ord](self) std.core.NonNegative pure
+pkg std.collections, method (OrderedSet[T]) len[T: std.core.Ord](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (OrderedSet[T]) max_item[T: std.core.Ord](self) Option[T] pure
 pkg std.collections, method (OrderedSet[T]) min_item[T: std.core.Ord](self) Option[T] pure
 pkg std.collections, method (OrderedSet[T]) new[T: std.core.Ord]() OrderedSet[T] pure
@@ -239,7 +239,7 @@ pkg std.collections, method (OrderedSet[T]) range[T: std.core.Ord](self, lo T, h
 pkg std.collections, method (OrderedSet[T]) remove[T: std.core.Ord](inout self, item T) Bool pure
 pkg std.collections, method (OrderedSet[T]) to_list[T: std.core.Ord](self) List[T] pure
 pkg std.collections, method (OrderedSet[T]) union_with[T: std.core.Ord](self, other OrderedSet[T]) OrderedSet[T] pure
-pkg std.collections, method (Set[T]) capacity[T: std.core.Hash + std.core.Eq](self) std.core.NonNegative pure
+pkg std.collections, method (Set[T]) capacity[T: std.core.Hash + std.core.Eq](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Set[T]) clear[T: std.core.Hash + std.core.Eq](inout self) Unit pure
 pkg std.collections, method (Set[T]) contains[T: std.core.Hash + std.core.Eq](self, item T) Bool pure
 pkg std.collections, method (Set[T]) difference[T: std.core.Hash + std.core.Eq](self, other Set[T]) Set[T] pure
@@ -254,15 +254,15 @@ pkg std.collections, method (Set[T]) is_subset[T: std.core.Hash + std.core.Eq](s
 pkg std.collections, method (Set[T]) is_superset[T: std.core.Hash + std.core.Eq](self, other Set[T]) Bool pure
 pkg std.collections, method (Set[T]) items[T: std.core.Hash + std.core.Eq](self) List[T] pure
 pkg std.collections, method (Set[T]) iter[T: std.core.Hash + std.core.Eq](self) std.core.ListIter[T] pure
-pkg std.collections, method (Set[T]) len[T: std.core.Hash + std.core.Eq](self) std.core.NonNegative pure
+pkg std.collections, method (Set[T]) len[T: std.core.Hash + std.core.Eq](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (Set[T]) new[T: std.core.Hash + std.core.Eq]() Set[T] pure
-pkg std.collections, method (Set[T]) rehash[T: std.core.Hash + std.core.Eq](inout self, target_cap std.core.NonNegative) Unit pure
+pkg std.collections, method (Set[T]) rehash[T: std.core.Hash + std.core.Eq](inout self, target_cap std.core.NonNegative[Int]) Unit pure
 pkg std.collections, method (Set[T]) remove[T: std.core.Hash + std.core.Eq](inout self, item T) Bool pure
-pkg std.collections, method (Set[T]) reserve[T: std.core.Hash + std.core.Eq](inout self, additional std.core.NonNegative) Unit pure
+pkg std.collections, method (Set[T]) reserve[T: std.core.Hash + std.core.Eq](inout self, additional std.core.NonNegative[Int]) Unit pure
 pkg std.collections, method (Set[T]) retain[T: std.core.Hash + std.core.Eq](inout self, pred fn(T) Bool) Unit pure
 pkg std.collections, method (Set[T]) symmetric_difference[T: std.core.Hash + std.core.Eq](self, other Set[T]) Set[T] pure
 pkg std.collections, method (Set[T]) union_with[T: std.core.Hash + std.core.Eq](self, other Set[T]) Set[T] pure
-pkg std.collections, method (Set[T]) with_capacity[T: std.core.Hash + std.core.Eq](expected_items std.core.NonNegative) Set[T] pure
+pkg std.collections, method (Set[T]) with_capacity[T: std.core.Hash + std.core.Eq](expected_items std.core.NonNegative[Int]) Set[T] pure
 pkg std.collections, method (Set[T]) with_random_seed[T: std.core.Hash + std.core.Eq]() Set[T]
 pkg std.collections, method (Set[T]) with_seed[T: std.core.Hash + std.core.Eq](seed Int) Set[T] pure
 pkg std.collections, method (Store[T]) clear[T](inout self) Unit
@@ -283,17 +283,17 @@ pkg std.collections, method (Store[T]) values[T](self) List[T] pure
 pkg std.collections, method (TypedList[K, V]) as_list[K: ListKey, V](self) List[V] pure
 pkg std.collections, method (TypedList[K, V]) clear[K: ListKey, V](inout self) Unit
 pkg std.collections, method (TypedList[K, V]) contains_key[K: ListKey, V](self, k K) Bool pure
-pkg std.collections, method (TypedList[K, V]) filled[K: ListKey, V](n std.core.NonNegative, init V) TypedList[K, V] pure
+pkg std.collections, method (TypedList[K, V]) filled[K: ListKey, V](n std.core.NonNegative[Int], init V) TypedList[K, V] pure
 pkg std.collections, method (TypedList[K, V]) get[K: ListKey, V](self, k K) V pure
 pkg std.collections, method (TypedList[K, V]) get_opt[K: ListKey, V](self, k K) Option[V] pure
 pkg std.collections, method (TypedList[K, V]) is_empty[K: ListKey, V](self) Bool pure
-pkg std.collections, method (TypedList[K, V]) len[K: ListKey, V](self) std.core.NonNegative pure
+pkg std.collections, method (TypedList[K, V]) len[K: ListKey, V](self) std.core.NonNegative[Int] pure
 pkg std.collections, method (TypedList[K, V]) new[K: ListKey, V]() TypedList[K, V] pure
 pkg std.collections, method (TypedList[K, V]) pop[K: ListKey, V](inout self) Option[V]
 pkg std.collections, method (TypedList[K, V]) push[K: ListKey, V](inout self, val V) K
 pkg std.collections, method (TypedList[K, V]) set[K: ListKey, V](inout self, k K, val V) Unit
 pkg std.collections, method (TypedList[K, V]) try_set[K: ListKey, V](inout self, k K, val V) Bool
-pkg std.collections, method (TypedList[K, V]) with_capacity[K: ListKey, V](cap std.core.NonNegative) TypedList[K, V] pure
+pkg std.collections, method (TypedList[K, V]) with_capacity[K: ListKey, V](cap std.core.NonNegative[Int]) TypedList[K, V] pure
 pkg std.collections, record BitVec (opaque)
 pkg std.collections, record CyclicGraph (opaque)
 pkg std.collections, record DequeIter[T] (opaque)
@@ -318,6 +318,7 @@ pkg std.collections, type NodeId = Int
 pkg std.context, enum ContextError { Cancelled, DeadlineExceeded }
 pkg std.context, impl std.core.Display for ContextError
 pkg std.context, impl std.core.Eq for ContextError
+pkg std.context, impl std.core.PartialEq for ContextError
 pkg std.context, method (CancelToken) cancel(self) Unit
 pkg std.context, method (CancelToken) child(self) CancelToken
 pkg std.context, method (CancelToken) is_cancelled(self) Bool
@@ -341,7 +342,7 @@ pkg std.context, record CancelToken (opaque)
 pkg std.context, record Context (opaque)
 pkg std.core, fn bytes_iter(data Bytes) BytesIter pure
 pkg std.core, fn bytes_view(buf Bytes, off Int, length Int) BytesView pure
-pkg std.core, fn clamp_non_neg(n Int) NonNegative pure @mem.no_heap ensures result >= 0
+pkg std.core, fn clamp_non_neg(n Int) NonNegative[Int] pure @mem.no_heap ensures result >= 0
 pkg std.core, fn clamp_non_neg(x Float) NonNegFloat pure @mem.no_heap ensures is_finite(result) && result >= 0.0
 pkg std.core, fn derive_default_impl(info TypeInfo) Text
 pkg std.core, fn derive_display_impl(info TypeInfo) Text
@@ -350,7 +351,10 @@ pkg std.core, fn derive_eq_impl(info TypeInfo) Text
 pkg std.core, fn derive_from_repr_impl(info TypeInfo) Text
 pkg std.core, fn derive_hash_impl(info TypeInfo) Text
 pkg std.core, fn derive_name_impl(info TypeInfo) Text
-pkg std.core, fn div_exact(a Int, b NonZero) Int pure @mem.no_heap
+pkg std.core, fn derive_ord_impl(info TypeInfo) Text
+pkg std.core, fn derive_partial_eq_impl(info TypeInfo) Text
+pkg std.core, fn derive_partial_ord_impl(info TypeInfo) Text
+pkg std.core, fn div_exact(a Int, b NonZero[Int]) Int pure @mem.no_heap
 pkg std.core, fn enumerate_iter[I: Iterator](inner I) EnumerateIter[I] pure
 pkg std.core, fn filter_iter[I: Iterator](inner I, pred fn(I.Item) Bool) FilterIter[I] pure
 pkg std.core, fn hex_nibble(n HexNibble) Text pure
@@ -364,21 +368,21 @@ pkg std.core, fn is_upper_byte(b Int) Bool pure @mem.no_heap
 pkg std.core, fn iter_all[I: Iterator](inout it I, pred fn(I.Item) Bool) Bool pure
 pkg std.core, fn iter_any[I: Iterator](inout it I, pred fn(I.Item) Bool) Bool pure
 pkg std.core, fn iter_collect[I: Iterator](inout it I) List[I.Item] pure
-pkg std.core, fn iter_count[I: Iterator](inout it I) NonNegative pure
+pkg std.core, fn iter_count[I: Iterator](inout it I) NonNegative[Int] pure
 pkg std.core, fn iter_find[I: Iterator](inout it I, pred fn(I.Item) Bool) Option[I.Item] pure
 pkg std.core, fn iter_fold[I: Iterator, Acc](inout it I, init Acc, f fn(Acc, I.Item) Acc) Acc pure
-pkg std.core, fn iter_nth[I: Iterator](inout it I, n NonNegative) Option[I.Item] pure
+pkg std.core, fn iter_nth[I: Iterator](inout it I, n NonNegative[Int]) Option[I.Item] pure
 pkg std.core, fn list_iter[T](xs List[T]) ListIter[T] pure
 pkg std.core, fn map_iter[I: Iterator, U](inner I, f fn(I.Item) U) MapIter[I, U] pure
 pkg std.core, fn parse_hex_digit(b Int) Option[HexNibble] pure
 pkg std.core, fn parse_hex_digit_raw(b Int) Int pure @mem.no_heap ensures -1 <= result && result <= 15
 pkg std.core, fn range_iter(start Int, end Int) RangeIter pure
-pkg std.core, fn range_step_iter(start Int, end Int, step NonZero) RangeIter pure
+pkg std.core, fn range_step_iter(start Int, end Int, step NonZero[Int]) RangeIter pure
 pkg std.core, fn replay[M: StateMachine](initial M, events List[M.Event]) Result[M, M.Rejection] pure
 pkg std.core, fn signum_int(n Int) Int pure @mem.no_heap ensures -1 <= result && result <= 1
-pkg std.core, fn skip_iter[I: Iterator](inner I, n NonNegative) SkipIter[I] pure
+pkg std.core, fn skip_iter[I: Iterator](inner I, n NonNegative[Int]) SkipIter[I] pure
 pkg std.core, fn slice_view[T](xs List[T], start Int, end Int) Slice[T] pure ensures result.start >= 0 && result.count >= 0
-pkg std.core, fn take_iter[I: Iterator](inner I, n NonNegative) TakeIter[I] pure
+pkg std.core, fn take_iter[I: Iterator](inner I, n NonNegative[Int]) TakeIter[I] pure
 pkg std.core, fn view_ends_with(v BytesView, suf Text) Bool pure
 pkg std.core, fn view_eq(a BytesView, b BytesView) Bool pure
 pkg std.core, fn view_eq_text(v BytesView, s Text) Bool pure
@@ -390,14 +394,12 @@ pkg std.core, fn zip_iter[A: Iterator, B: Iterator](left A, right B) ZipIter[A, 
 pkg std.core, impl Default for Bool
 pkg std.core, impl Default for Bytes
 pkg std.core, impl Default for Text
-pkg std.core, impl Display for Float
+pkg std.core, impl Display for Bool
+pkg std.core, impl Display for Text
 pkg std.core, impl Eq for Bool
-pkg std.core, impl Eq for Float
-pkg std.core, impl Eq for Int
+pkg std.core, impl Eq for Bytes
 pkg std.core, impl Eq for Text
 pkg std.core, impl Hash for Bool
-pkg std.core, impl Hash for Float
-pkg std.core, impl Hash for Int
 pkg std.core, impl Hash for Text
 pkg std.core, impl Index for Slice[T]
 pkg std.core, impl Iterator for BytesIter
@@ -410,46 +412,68 @@ pkg std.core, impl Iterator for SkipIter[I]
 pkg std.core, impl Iterator for TakeIter[I]
 pkg std.core, impl Iterator for ZipIter[A, B]
 pkg std.core, impl Ord for Bool
-pkg std.core, impl Ord for Float
-pkg std.core, impl Ord for Int
 pkg std.core, impl Ord for Text
+pkg std.core, impl PartialEq for Bool
+pkg std.core, impl PartialEq for Bytes
+pkg std.core, impl PartialEq for Text
+pkg std.core, impl PartialOrd for Bool
+pkg std.core, impl PartialOrd for Text
+pkg std.core, impl Pod for Bool
+pkg std.core, impl Pod for CVoid
+pkg std.core, impl Pod for MutPtr[T]
+pkg std.core, impl Pod for Ptr[T]
 pkg std.core, method (Float) abs(self) Float pure
+pkg std.core, method (Float) ceil_as_int(self) Option[Int] pure
+pkg std.core, method (Float) floor_as_int(self) Option[Int] pure
+pkg std.core, method (Float) is_finite(self) Bool pure
+pkg std.core, method (Float) is_infinite(self) Bool pure
 pkg std.core, method (Float) is_nan(self) Bool pure
 pkg std.core, method (Float) parse(s Text) Result[Float, Text] pure
+pkg std.core, method (Float) round_as_int(self) Option[Int] pure
 pkg std.core, method (Float) to_int(self) Int pure
 pkg std.core, method (Float) to_text(self) Text pure
+pkg std.core, method (Float) total_cmp(self, other Float) Int pure
+pkg std.core, method (Float) trunc_as_int(self) Option[Int] pure
+pkg std.core, method (Float32) ceil_as_int(self) Option[Int] pure
+pkg std.core, method (Float32) floor_as_int(self) Option[Int] pure
+pkg std.core, method (Float32) is_finite(self) Bool pure
+pkg std.core, method (Float32) is_infinite(self) Bool pure
+pkg std.core, method (Float32) is_nan(self) Bool pure
 pkg std.core, method (Float32) parse(s Text) Result[Float32, Text] pure
+pkg std.core, method (Float32) round_as_int(self) Option[Int] pure
+pkg std.core, method (Float32) total_cmp(self, other Float32) Int pure
+pkg std.core, method (Float32) trunc_as_int(self) Option[Int] pure
 pkg std.core, method (List[T]) all[T](self, pred fn(T) Bool) Bool pure
 pkg std.core, method (List[T]) any[T](self, pred fn(T) Bool) Bool pure
 pkg std.core, method (List[T]) as_full_slice[T](self) Slice[T] pure
 pkg std.core, method (List[T]) as_slice[T](self, start Int, end Int) Slice[T] pure
 pkg std.core, method (List[T]) clear[T](inout self) Unit pure
 pkg std.core, method (List[T]) concat[T](self, other List[T]) List[T] pure
-pkg std.core, method (List[T]) count_by[T](self, pred fn(T) Bool) NonNegative pure
+pkg std.core, method (List[T]) count_by[T](self, pred fn(T) Bool) NonNegative[Int] pure
 pkg std.core, method (List[T]) each[T](self, f fn(T)) Unit
 pkg std.core, method (List[T]) extend[T](inout self, other List[T]) Unit pure
 pkg std.core, method (List[T]) filled[T](count Int, init T) List[T] pure
 pkg std.core, method (List[T]) filter[T](self, pred fn(T) Bool) List[T] pure
 pkg std.core, method (List[T]) find_by[T](self, pred fn(T) Bool) Option[T] pure
-pkg std.core, method (List[T]) find_index[T](self, pred fn(T) Bool) Option[NonNegative] pure
+pkg std.core, method (List[T]) find_index[T](self, pred fn(T) Bool) Option[NonNegative[Int]] pure
 pkg std.core, method (List[T]) first[T](self) Option[T] pure
 pkg std.core, method (List[T]) flat_map[T, U](self, f fn(T) List[U]) List[U] pure
 pkg std.core, method (List[T]) fold[T, U](self, init U, f fn(U, T) U) U pure
-pkg std.core, method (List[T]) get[T](self, idx NonNegative) Option[T] pure
+pkg std.core, method (List[T]) get[T](self, idx NonNegative[Int]) Option[T] pure
 pkg std.core, method (List[T]) is_empty[T](self) Bool pure
 pkg std.core, method (List[T]) iter[T](self) ListIter[T] pure
 pkg std.core, method (List[T]) last[T](self) Option[T] pure
-pkg std.core, method (List[T]) len[T](self) NonNegative pure
+pkg std.core, method (List[T]) len[T](self) NonNegative[Int] pure
 pkg std.core, method (List[T]) map[T, U](self, f fn(T) U) List[U] pure
 pkg std.core, method (List[T]) pop[T](inout self) Option[T] pure
 pkg std.core, method (List[T]) push[T](inout self, item T) Unit pure
 pkg std.core, method (List[T]) reverse[T](inout self) Unit pure
 pkg std.core, method (List[T]) reversed[T](self) List[T] pure
-pkg std.core, method (List[T]) set[T](inout self, idx NonNegative, item T) Bool pure
-pkg std.core, method (List[T]) skip[T](self, count NonNegative) List[T] pure
-pkg std.core, method (List[T]) slice[T](self, start NonNegative, end NonNegative) List[T] pure
-pkg std.core, method (List[T]) swap[T](inout self, i NonNegative, j NonNegative) Bool pure
-pkg std.core, method (List[T]) take[T](self, count NonNegative) List[T] pure
+pkg std.core, method (List[T]) set[T](inout self, idx NonNegative[Int], item T) Bool pure
+pkg std.core, method (List[T]) skip[T](self, count NonNegative[Int]) List[T] pure
+pkg std.core, method (List[T]) slice[T](self, start NonNegative[Int], end NonNegative[Int]) List[T] pure
+pkg std.core, method (List[T]) swap[T](inout self, i NonNegative[Int], j NonNegative[Int]) Bool pure
+pkg std.core, method (List[T]) take[T](self, count NonNegative[Int]) List[T] pure
 pkg std.core, method (Option[T]) and_then[T, U](self, f fn(T) Option[U]) Option[U] pure
 pkg std.core, method (Option[T]) filter[T](self, pred fn(T) Bool) Option[T] pure
 pkg std.core, method (Option[T]) is_none[T](self) Bool pure
@@ -494,46 +518,59 @@ pkg std.core, record ListIter[T] (opaque)
 pkg std.core, record MapIter[I: Iterator, U] (opaque)
 pkg std.core, record RangeIter (opaque)
 pkg std.core, record SkipIter[I: Iterator] (opaque)
-pkg std.core, record SliceRange { pub start NonNegative, pub end NonNegative } where start <= end
+pkg std.core, record SliceRange { pub start NonNegative[Int], pub end NonNegative[Int] } where start <= end
 pkg std.core, record Slice[T] (opaque) where start >= 0 && count >= 0 && start + count <= len(owner)
 pkg std.core, record TakeIter[I: Iterator] (opaque)
 pkg std.core, record ZipIter[A: Iterator, B: Iterator] (opaque)
 pkg std.core, trait Add { fn add(self, other Self) Self pure }
 pkg std.core, trait AsyncIterator { type Item; fn next_async(inout self) Option[Self.Item] async }
+pkg std.core, trait Bitwise { fn shift_mask() Int pure; fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
+pkg std.core, trait Bounded: PartialOrd { fn min_value() Self pure; fn max_value() Self pure }
 pkg std.core, trait ByteReader { fn read_bytes(self, max_bytes Int) Bytes }
 pkg std.core, trait ByteWriter { fn write_bytes(self, data Bytes) Int }
 pkg std.core, trait Default { fn default() Self pure }
 pkg std.core, trait Display { fn display(self) Text pure }
 pkg std.core, trait Div { fn div(self, other Self) Self pure }
 pkg std.core, trait Drop { fn drop(inout self) Unit }
-pkg std.core, trait Eq { fn eq(self, other Self) Bool pure }
+pkg std.core, trait Eq: PartialEq {  }
+pkg std.core, trait Error: Display { fn message(self) Text pure = default }
+pkg std.core, trait Floating: Signed + PartialOrd { fn is_nan(self) Bool pure; fn is_infinite(self) Bool pure; fn is_finite(self) Bool pure; fn total_cmp(self, other Self) Int pure }
 pkg std.core, trait From[T] { fn from(val T) Self pure }
-pkg std.core, trait Hash { fn hash(self) NonNegative pure }
+pkg std.core, trait Hash { fn hash(self) NonNegative[Int] pure }
 pkg std.core, trait Index { type Key; type Output; fn index(self, key Self.Key) Self.Output pure }
 pkg std.core, trait IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Output) Unit }
-pkg std.core, trait Into[T] { fn into(self) T pure }
+pkg std.core, trait Integer: Numeric + Eq + Ord + Rem + Bounded { fn is_even(self) Bool pure; fn is_odd(self) Bool pure }
 pkg std.core, trait Iterator { type Item; fn next(inout self) Option[Self.Item] pure }
 pkg std.core, trait MatMul { fn matmul(self, other Self) Self pure }
 pkg std.core, trait Mul { fn mul(self, other Self) Self pure }
 pkg std.core, trait Neg { fn neg(self) Self pure }
-pkg std.core, trait Ord: Eq { fn cmp(self, other Self) Int pure }
-pkg std.core, trait PartialOrd { fn partial_cmp(self, other Self) Option[Int] pure }
+pkg std.core, trait Numeric: PartialEq + PartialOrd + Zero + One + Add + Sub + Mul + Div {  }
+pkg std.core, trait One { fn one() Self pure }
+pkg std.core, trait Ord: Eq + PartialOrd { fn cmp(self, other Self) Int pure }
+pkg std.core, trait PartialEq { fn eq(self, other Self) Bool pure; fn ne(self, other Self) Bool pure = default }
+pkg std.core, trait PartialOrd: PartialEq { fn partial_cmp(self, other Self) Option[Int] pure }
+pkg std.core, trait Pod {  }
 pkg std.core, trait Rem { fn rem(self, other Self) Self pure }
+pkg std.core, trait Signed: Numeric + Neg { fn abs(self) Self pure; fn is_negative(self) Bool pure; fn signum(self) Self pure }
+pkg std.core, trait SignedInt: Integer + Signed {  }
 pkg std.core, trait StateMachine { type Event; type Rejection; fn step(self, event Self.Event) Result[Self, Self.Rejection] pure }
 pkg std.core, trait Sub { fn sub(self, other Self) Self pure }
+pkg std.core, trait TryFrom[T] { fn try_from(val T) Option[Self] pure }
+pkg std.core, trait UnsignedInt: Integer {  }
 pkg std.core, trait Writer { fn write_str(inout self, s Text) Int ensures result >= 0; fn write_byte(inout self, b ByteVal) Int ensures result >= 0; fn write_line(inout self, s Text) Int = default }
 pkg std.core, trait Zero { fn zero() Self pure }
 pkg std.core, type ByteVal = Int where 0 <= self && self <= 255
-pkg std.core, type FiniteFloat = Float where is_finite(self)
+pkg std.core, type FiniteFloat = Finite[Float]
+pkg std.core, type Finite[T: Floating] = T where is_finite(self)
 pkg std.core, type HexNibble = Int where 0 <= self && self <= 15
 pkg std.core, type MaxBytes = Int where self >= 64
 pkg std.core, type NonNegFloat = Float where is_finite(self) && self >= 0.0
-pkg std.core, type NonNegative = Int where self >= 0
-pkg std.core, type NonNegativeOf[T: Zero + PartialOrd] = T where self >= 0
-pkg std.core, type NonZero = Int where self != 0
-pkg std.core, type Positive = Int where self >= 1
+pkg std.core, type NonNegative[T: PartialOrd + Zero] = T where self >= 0
+pkg std.core, type NonZero[T: PartialEq + Zero] = T where self != 0
 pkg std.core, type PositiveFloat = Float where is_finite(self) && self > 0.0
-pkg std.core, type UnitFloat = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pkg std.core, type Positive[T: PartialOrd + Zero] = T where self > 0
+pkg std.core, type UnitFloat = UnitInterval[Float]
+pkg std.core, type UnitInterval[T: Floating] = T where is_finite(self) && self >= 0.0 && self <= 1.0
 pkg std.crypto, enum CryptoError { InvalidKeyLength(Text), LowOrderPoint(Text), RngFailure(Text), InvalidNonceLength(Text), AuthenticationFailed(Text), InvalidInput(Text), InvalidSignature(Text) }
 pkg std.crypto, fn aes256_gcm_open(key Bytes, nonce Bytes, aad Bytes, ciphertext_and_tag Bytes) Result[Bytes, CryptoError] pure
 pkg std.crypto, fn aes256_gcm_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError] pure
@@ -606,7 +643,7 @@ pkg std.encoding.dotenv, method (Dotenv) lookup(content Text, key Text) Option[T
 pkg std.encoding.dotenv, method (Dotenv) parse(content Text) std.collections.Map[Text, Text] pure
 pkg std.encoding.dotenv, record Dotenv (opaque)
 pkg std.encoding.json, enum JsonValue { JNull, JBool(Bool), JInt(Int), JFloat(Float), JStr(Text), JArr(List[JsonValue]), JObj(List[JsonEntry]) }
-pkg std.encoding.json, fn codepoint_to_utf8(cp std.core.NonNegative) Text pure
+pkg std.encoding.json, fn codepoint_to_utf8(cp std.core.NonNegative[Int]) Text pure
 pkg std.encoding.json, fn decode[T: FromJson](src Text) Result[T, JsonError] pure
 pkg std.encoding.json, fn derive_from_json_impl(info TypeInfo) Text
 pkg std.encoding.json, fn derive_json_schema_impl(info TypeInfo) Text
@@ -617,7 +654,27 @@ pkg std.encoding.json, fn from_json_string[T: std.encoding.serde.Deserialize](sr
 pkg std.encoding.json, fn parse(src Text) Result[JsonValue, JsonError] pure
 pkg std.encoding.json, fn push_escaped(inout b std.text.TextBuilder, s Text) Unit pure
 pkg std.encoding.json, fn to_json_string[T: std.encoding.serde.Serialize](val T) Text pure
+pkg std.encoding.json, impl FromJson for Bool
+pkg std.encoding.json, impl FromJson for Float
+pkg std.encoding.json, impl FromJson for Int
+pkg std.encoding.json, impl FromJson for JsonValue
+pkg std.encoding.json, impl FromJson for List[T]
+pkg std.encoding.json, impl FromJson for Option[T]
+pkg std.encoding.json, impl FromJson for Text
+pkg std.encoding.json, impl JsonSchema for Bool
+pkg std.encoding.json, impl JsonSchema for Float
+pkg std.encoding.json, impl JsonSchema for Int
+pkg std.encoding.json, impl JsonSchema for JsonValue
+pkg std.encoding.json, impl JsonSchema for List[T]
+pkg std.encoding.json, impl JsonSchema for Option[T]
+pkg std.encoding.json, impl JsonSchema for Text
+pkg std.encoding.json, impl ToJson for Bool
+pkg std.encoding.json, impl ToJson for Float
+pkg std.encoding.json, impl ToJson for Int
 pkg std.encoding.json, impl ToJson for JsonValue
+pkg std.encoding.json, impl ToJson for List[T]
+pkg std.encoding.json, impl ToJson for Option[T]
+pkg std.encoding.json, impl ToJson for Text
 pkg std.encoding.json, impl std.core.Display for JsonValue
 pkg std.encoding.json, impl std.encoding.serde.Deserializer for JsonDeserializer
 pkg std.encoding.json, impl std.encoding.serde.Serializer for JsonSerializer
@@ -630,14 +687,14 @@ pkg std.encoding.json, method (JsonValue) as_bool(self) Option[Bool] pure
 pkg std.encoding.json, method (JsonValue) as_float(self) Option[Float] pure
 pkg std.encoding.json, method (JsonValue) as_int(self) Option[Int] pure
 pkg std.encoding.json, method (JsonValue) as_str(self) Option[Text] pure
-pkg std.encoding.json, method (JsonValue) at(self, idx std.core.NonNegative) Option[JsonValue] pure
+pkg std.encoding.json, method (JsonValue) at(self, idx std.core.NonNegative[Int]) Option[JsonValue] pure
 pkg std.encoding.json, method (JsonValue) get(self, key Text) Option[JsonValue] pure
 pkg std.encoding.json, method (JsonValue) get_bool(self, key Text) Option[Bool] pure
 pkg std.encoding.json, method (JsonValue) get_float(self, key Text) Option[Float] pure
 pkg std.encoding.json, method (JsonValue) get_int(self, key Text) Option[Int] pure
 pkg std.encoding.json, method (JsonValue) get_str(self, key Text) Option[Text] pure
 pkg std.encoding.json, method (JsonValue) is_empty(self) Bool pure
-pkg std.encoding.json, method (JsonValue) len(self) std.core.NonNegative pure
+pkg std.encoding.json, method (JsonValue) len(self) std.core.NonNegative[Int] pure
 pkg std.encoding.json, method (JsonValue) null() JsonValue pure
 pkg std.encoding.json, method (JsonValue) object() JsonValue pure
 pkg std.encoding.json, method (JsonValue) parse(src Text) Result[JsonValue, JsonError] pure
@@ -647,16 +704,18 @@ pkg std.encoding.json, method (JsonValue) set(self, key Text, val JsonValue) Jso
 pkg std.encoding.json, method (JsonValue) stringify(self) Text pure
 pkg std.encoding.json, record JsonDeserializer (opaque)
 pkg std.encoding.json, record JsonEntry (opaque)
-pkg std.encoding.json, record JsonError { pub pos std.core.NonNegative, pub message Text }
+pkg std.encoding.json, record JsonError { pub pos std.core.NonNegative[Int], pub message Text }
 pkg std.encoding.json, record JsonParsed (opaque)
 pkg std.encoding.json, record JsonSerializer (opaque)
 pkg std.encoding.json, trait FromJson { fn from_json(v JsonValue) Result[Self, JsonError] pure }
 pkg std.encoding.json, trait JsonSchema { fn json_schema() JsonValue pure }
 pkg std.encoding.json, trait ToJson { fn to_json(self) JsonValue pure }
 pkg std.encoding.serde, attr rename(name Text)
+pkg std.encoding.serde, attr rename_all(rule Text)
 pkg std.encoding.serde, attr skip()
 pkg std.encoding.serde, attr skip_if_none()
 pkg std.encoding.serde, attr tag(key Text)
+pkg std.encoding.serde, attr untagged_str()
 pkg std.encoding.serde, fn derive_deserialize_impl(info TypeInfo) Text
 pkg std.encoding.serde, fn derive_serialize_impl(info TypeInfo) Text
 pkg std.encoding.serde, fn serde_err(pos Int, message Text) SerdeError pure
@@ -694,7 +753,7 @@ pkg std.encoding.toml, method (TomlDoc) get_str(self, key Text) Result[Text, Tex
 pkg std.encoding.toml, method (TomlDoc) get_str_array(self, key Text) Result[List[Text], Text] pure
 pkg std.encoding.toml, method (TomlDoc) has_key(self, key Text) Bool pure
 pkg std.encoding.toml, method (TomlDoc) keys(self) List[Text] pure
-pkg std.encoding.toml, method (TomlDoc) len(self) std.core.NonNegative pure
+pkg std.encoding.toml, method (TomlDoc) len(self) std.core.NonNegative[Int] pure
 pkg std.encoding.toml, method (TomlDoc) section_keys(self, section Text) List[Text] pure
 pkg std.encoding.toml, method (TomlSerializer) finish(self) Text pure
 pkg std.encoding.toml, method (TomlSerializer) new() TomlSerializer pure
@@ -735,26 +794,26 @@ pkg std.ffi, fn with_list_u64_slice[R](xs List[UInt64], f fn(Ptr[UInt64], Int) R
 pkg std.ffi, fn with_text_cstr[R](s Text, f fn(Ptr[UInt8], Int) R) R
 pkg std.freestanding, const Q16_HALF Int
 pkg std.freestanding, const Q16_ONE Int
-pkg std.freestanding, fn arena_align_up(offset NonNegative, align Positive) NonNegative pure @mem.no_heap ensures result >= offset
-pkg std.freestanding, fn arena_alloc_offset(inout cursor NonNegative, capacity NonNegative, size NonNegative, align Positive) Int pure @mem.no_heap requires cursor <= capacity ensures cursor <= capacity && (result == -1 || result >= 0 && result + size <= capacity)
-pkg std.freestanding, fn arena_remaining(cursor NonNegative, capacity NonNegative) NonNegative pure @mem.no_heap requires cursor <= capacity ensures result == capacity - cursor
+pkg std.freestanding, fn arena_align_up(offset NonNegative[Int], align Positive[Int]) NonNegative[Int] pure @mem.no_heap ensures result >= offset
+pkg std.freestanding, fn arena_alloc_offset(inout cursor NonNegative[Int], capacity NonNegative[Int], size NonNegative[Int], align Positive[Int]) Int pure @mem.no_heap requires cursor <= capacity ensures cursor <= capacity && (result == -1 || result >= 0 && result + size <= capacity)
+pkg std.freestanding, fn arena_remaining(cursor NonNegative[Int], capacity NonNegative[Int]) NonNegative[Int] pure @mem.no_heap requires cursor <= capacity ensures result == capacity - cursor
 pkg std.freestanding, fn crc16_ccitt_byte(crc Int, byte_val ByteVal) Int pure @mem.no_heap ensures 0 <= result && result <= 65535
 pkg std.freestanding, fn crc32_ieee_byte(crc Int, byte_val ByteVal) Int pure @mem.no_heap ensures 0 <= result && result <= 4294967295
-pkg std.freestanding, fn crc32_ieee_ptr(buf Ptr[UInt8], count NonNegative) Int @mem.no_heap ensures 0 <= result && result <= 4294967295
+pkg std.freestanding, fn crc32_ieee_ptr(buf Ptr[UInt8], count NonNegative[Int]) Int @mem.no_heap ensures 0 <= result && result <= 4294967295
 pkg std.freestanding, fn q16_clamp(x Int, lo Int, hi Int) Int pure @mem.no_heap requires lo <= hi ensures result >= lo && result <= hi
-pkg std.freestanding, fn q16_div(a Int, b NonZero) Int pure @mem.no_heap
+pkg std.freestanding, fn q16_div(a Int, b NonZero[Int]) Int pure @mem.no_heap
 pkg std.freestanding, fn q16_from_int(n Int) Int pure @mem.no_heap
 pkg std.freestanding, fn q16_mul(a Int, b Int) Int pure @mem.no_heap
 pkg std.freestanding, fn q16_to_int_trunc(x Int) Int pure @mem.no_heap
-pkg std.freestanding, fn ring_advance(idx NonNegative, cap Positive) NonNegative pure @mem.no_heap requires idx < cap ensures result < cap
-pkg std.freestanding, fn ring_is_empty(head NonNegative, tail NonNegative) Bool pure @mem.no_heap
-pkg std.freestanding, fn ring_is_full(head NonNegative, tail NonNegative, cap Positive) Bool pure @mem.no_heap requires head < cap && tail < cap
+pkg std.freestanding, fn ring_advance(idx NonNegative[Int], cap Positive[Int]) NonNegative[Int] pure @mem.no_heap requires idx < cap ensures result < cap
+pkg std.freestanding, fn ring_is_empty(head NonNegative[Int], tail NonNegative[Int]) Bool pure @mem.no_heap
+pkg std.freestanding, fn ring_is_full(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) Bool pure @mem.no_heap requires head < cap && tail < cap
 pkg std.freestanding, fn ring_is_pow2(cap Int) Bool pure @mem.no_heap
-pkg std.freestanding, fn ring_len(head NonNegative, tail NonNegative, cap Positive) NonNegative pure @mem.no_heap requires head < cap && tail < cap ensures result < cap
-pkg std.freestanding, fn ring_mask(cap Positive) NonNegative pure @mem.no_heap ensures result == cap - 1
-pkg std.freestanding, fn ring_pop_u8(buf Ptr[UInt8], cap Positive, inout head NonNegative, tail NonNegative) Int @mem.no_heap requires head < cap && tail < cap ensures head < cap && -1 <= result && result <= 255
-pkg std.freestanding, fn ring_push_u8(buf MutPtr[UInt8], cap Positive, head NonNegative, inout tail NonNegative, val ByteVal) Bool @mem.no_heap requires head < cap && tail < cap ensures tail < cap
-pkg std.freestanding, fn ring_space(head NonNegative, tail NonNegative, cap Positive) NonNegative pure @mem.no_heap requires head < cap && tail < cap ensures result < cap
+pkg std.freestanding, fn ring_len(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) NonNegative[Int] pure @mem.no_heap requires head < cap && tail < cap ensures result < cap
+pkg std.freestanding, fn ring_mask(cap Positive[Int]) NonNegative[Int] pure @mem.no_heap ensures result == cap - 1
+pkg std.freestanding, fn ring_pop_u8(buf Ptr[UInt8], cap Positive[Int], inout head NonNegative[Int], tail NonNegative[Int]) Int @mem.no_heap requires head < cap && tail < cap ensures head < cap && -1 <= result && result <= 255
+pkg std.freestanding, fn ring_push_u8(buf MutPtr[UInt8], cap Positive[Int], head NonNegative[Int], inout tail NonNegative[Int], val ByteVal) Bool @mem.no_heap requires head < cap && tail < cap ensures tail < cap
+pkg std.freestanding, fn ring_space(head NonNegative[Int], tail NonNegative[Int], cap Positive[Int]) NonNegative[Int] pure @mem.no_heap requires head < cap && tail < cap ensures result < cap
 pkg std.io, enum IoError { UnexpectedEof(Text), WriteZero(Text), BufferFull(Text), InvalidInput(Text), LimitExceeded(Text), Other(Text) }
 pkg std.io, fn copy_all[R: Reader, W: Writer](inout r R, inout w W) Result[Int, IoError]
 pkg std.io, fn copy_with_buf[R: Reader, W: Writer](inout r R, inout w W, inout buf MutSpan[UInt8]) Result[Int, IoError]
@@ -768,6 +827,7 @@ pkg std.io, impl Writer for BufWriter[W]
 pkg std.io, impl Writer for BytesWriter
 pkg std.io, impl std.core.Display for IoError
 pkg std.io, impl std.core.Eq for IoError
+pkg std.io, impl std.core.PartialEq for IoError
 pkg std.io, method (BufWriter[W]) buffered[W: Writer](self) Int pure ensures result >= 0
 pkg std.io, method (BufWriter[W]) capacity[W: Writer](self) Int pure ensures result >= 1
 pkg std.io, method (BufWriter[W]) into_inner[W: Writer](inout self) Result[W, IoError]
@@ -830,22 +890,22 @@ pkg std.math, const TAU Float
 pkg std.math, fn abs(n Int) Int pure @mem.no_heap ensures result >= 0
 pkg std.math, fn abs(x Float) Float pure @mem.no_heap
 pkg std.math, fn approx_eq(a Float, b Float, eps Float) Bool pure @mem.no_heap
-pkg std.math, fn bit_count(x Int) NonNegative pure @mem.no_heap
+pkg std.math, fn bit_count(x Int) NonNegative[Int] pure @mem.no_heap
 pkg std.math, fn ceil(n Int) Int pure @mem.no_heap
 pkg std.math, fn ceil(x Float) Float pure @mem.no_heap
 pkg std.math, fn clamp(x Float, lo Float, hi Float) Float pure @mem.no_heap requires lo <= hi
 pkg std.math, fn clamp(x Int, lo Int, hi Int) Int pure @mem.no_heap requires lo <= hi ensures result >= lo && result <= hi
 pkg std.math, fn deg_to_rad(deg Float) Float pure @mem.no_heap
-pkg std.math, fn div_ceil(a NonNegative, b Positive) NonNegative pure @mem.no_heap
-pkg std.math, fn div_floor(a Int, b Positive) Int pure @mem.no_heap
+pkg std.math, fn div_ceil(a NonNegative[Int], b Positive[Int]) NonNegative[Int] pure @mem.no_heap
+pkg std.math, fn div_floor(a Int, b Positive[Int]) Int pure @mem.no_heap
 pkg std.math, fn floor(n Int) Int pure @mem.no_heap
 pkg std.math, fn floor(x Float) Float pure @mem.no_heap
-pkg std.math, fn gcd(a Int, b Int) NonNegative pure
-pkg std.math, fn ilog2(n Positive) NonNegative pure @mem.no_heap
-pkg std.math, fn ipow(base Int, exp NonNegative) Int pure @mem.no_heap
+pkg std.math, fn gcd(a Int, b Int) NonNegative[Int] pure
+pkg std.math, fn ilog2(n Positive[Int]) NonNegative[Int] pure @mem.no_heap
+pkg std.math, fn ipow(base Int, exp NonNegative[Int]) Int pure @mem.no_heap
 pkg std.math, fn is_pow2(n Int) Bool pure @mem.no_heap
-pkg std.math, fn lcm(a Int, b Int) NonNegative pure
-pkg std.math, fn leading_zeros(x Int) NonNegative pure @mem.no_heap
+pkg std.math, fn lcm(a Int, b Int) NonNegative[Int] pure
+pkg std.math, fn leading_zeros(x Int) NonNegative[Int] pure @mem.no_heap
 pkg std.math, fn lerp(a Float, b Float, t Float) Float pure @mem.no_heap
 pkg std.math, fn max(a Float, b Float) Float pure @mem.no_heap
 pkg std.math, fn max(a Int, b Int) Int pure @mem.no_heap ensures result >= a && result >= b
@@ -860,19 +920,19 @@ pkg std.math, fn min(a Float, b Float) Float pure @mem.no_heap
 pkg std.math, fn min(a Int, b Int) Int pure @mem.no_heap ensures result <= a && result <= b
 pkg std.math, fn min(first Float, ...rest Float) Float pure
 pkg std.math, fn min(first Int, ...rest Int) Int pure
-pkg std.math, fn mod_euclid(a Int, b Positive) NonNegative pure @mem.no_heap ensures result < b
-pkg std.math, fn next_pow2(n Int) Positive pure @mem.no_heap
+pkg std.math, fn mod_euclid(a Int, b Positive[Int]) NonNegative[Int] pure @mem.no_heap ensures result < b
+pkg std.math, fn next_pow2(n Int) Positive[Int] pure @mem.no_heap
 pkg std.math, fn rad_to_deg(rad Float) Float pure @mem.no_heap
 pkg std.math, fn round(n Int) Int pure @mem.no_heap
 pkg std.math, fn round(x Float) Float pure @mem.no_heap
-pkg std.math, fn sqrt(n NonNegative) Float pure @mem.no_heap
+pkg std.math, fn sqrt(n NonNegative[Int]) Float pure @mem.no_heap
 pkg std.math, fn sqrt(x NonNegFloat) Float pure @mem.no_heap
 pkg std.math, fn sqrt_nonnegative_float(x Float) Float pure @mem.no_heap
 pkg std.math, fn sum(first Float, ...rest Float) Float pure
 pkg std.math, fn sum(first Int, ...rest Int) Int pure
 pkg std.math, fn sum(xs List[Float]) Float pure
 pkg std.math, fn sum(xs List[Int]) Int pure
-pkg std.math, fn trailing_zeros(x Int) NonNegative pure @mem.no_heap
+pkg std.math, fn trailing_zeros(x Int) NonNegative[Int] pure @mem.no_heap
 pkg std.math, fn variance(xs List[Float]) Option[Float] pure
 pkg std.math.bigint, impl Add for BigInt
 pkg std.math.bigint, impl Default for BigInt
@@ -882,6 +942,8 @@ pkg std.math.bigint, impl Eq for BigInt
 pkg std.math.bigint, impl Mul for BigInt
 pkg std.math.bigint, impl Neg for BigInt
 pkg std.math.bigint, impl Ord for BigInt
+pkg std.math.bigint, impl PartialEq for BigInt
+pkg std.math.bigint, impl PartialOrd for BigInt
 pkg std.math.bigint, impl Rem for BigInt
 pkg std.math.bigint, impl Sub for BigInt
 pkg std.math.bigint, impl Zero for BigInt
@@ -938,31 +1000,31 @@ pkg std.math.fft, fn fft_energy(xs List[Complex]) Float pure
 pkg std.math.fft, fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Text] pure
 pkg std.math.fft, fn sin_f64(x Float) Float pure
 pkg std.math.fft, record Complex { pub re Float, pub im Float }
-pkg std.math.linalg, fn cholesky_solve(a List[Float], b List[Float], n std.core.Positive) Result[SolveResult, Text] pure
-pkg std.math.linalg, fn lu_solve(a List[Float], b List[Float], n std.core.Positive) Result[SolveResult, Text] pure
-pkg std.math.linalg, fn mat_norm_inf(a List[Float], rows std.core.NonNegative, cols std.core.NonNegative) Float pure
-pkg std.math.linalg, fn matvec_f64(a List[Float], x List[Float], rows std.core.NonNegative, cols std.core.NonNegative) List[Float] pure
-pkg std.math.linalg, fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n std.core.Positive) (Float, Float) pure
+pkg std.math.linalg, fn cholesky_solve(a List[Float], b List[Float], n std.core.Positive[Int]) Result[SolveResult, Text] pure
+pkg std.math.linalg, fn lu_solve(a List[Float], b List[Float], n std.core.Positive[Int]) Result[SolveResult, Text] pure
+pkg std.math.linalg, fn mat_norm_inf(a List[Float], rows std.core.NonNegative[Int], cols std.core.NonNegative[Int]) Float pure
+pkg std.math.linalg, fn matvec_f64(a List[Float], x List[Float], rows std.core.NonNegative[Int], cols std.core.NonNegative[Int]) List[Float] pure
+pkg std.math.linalg, fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n std.core.Positive[Int]) (Float, Float) pure
 pkg std.math.linalg, fn vec_norm_inf(v List[Float]) Float pure
 pkg std.math.linalg, record SolveResult { pub x List[Float], pub scaled_residual Float, pub max_abs_residual Float, pub min_pivot Float }
 pkg std.math.numerics, enum AccumMode { StrictFloat32, WideFloat64 }
 pkg std.math.numerics, enum DTypeKind { BoolD, Int8D, Int16D, Int32D, Int64D, UInt8D, UInt16D, UInt32D, UInt64D, Float16D, BFloat16D, Float32D, Float64D }
 pkg std.math.numerics, enum ReproMode { ContractBounded, SamePlanDeterministic, BitExact }
 pkg std.math.numerics, fn approx_eq_tol(actual Float, reference Float, atol std.core.NonNegFloat, rtol std.core.NonNegFloat) Bool pure
-pkg std.math.numerics, fn checked_numel(shape List[Int]) Result[std.core.NonNegative, Text] pure
-pkg std.math.numerics, fn dtype_byte_width(d DTypeKind) std.core.Positive pure
+pkg std.math.numerics, fn checked_numel(shape List[Int]) Result[std.core.NonNegative[Int], Text] pure
+pkg std.math.numerics, fn dtype_byte_width(d DTypeKind) std.core.Positive[Int] pure
 pkg std.math.numerics, fn dtype_eq(a DTypeKind, b DTypeKind) Bool pure
 pkg std.math.numerics, fn dtype_name(d DTypeKind) Text pure
-pkg std.math.numerics, fn matmul_f32_contract(a List[Float32], b List[Float32], m std.core.NonNegative, k std.core.NonNegative, n std.core.NonNegative, accum AccumMode) Result[List[Float32], Text] pure
+pkg std.math.numerics, fn matmul_f32_contract(a List[Float32], b List[Float32], m std.core.NonNegative[Int], k std.core.NonNegative[Int], n std.core.NonNegative[Int], accum AccumMode) Result[List[Float32], Text] pure
 pkg std.math.numerics, fn plan_graph(nodes List[OpRequirement], caps List[DeviceCap], input_device Text, policy PlacementPolicy) Result[ExecutionPlan, Text] pure
 pkg std.math.numerics, fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] pure
 pkg std.math.numerics, fn reduce_mean_f64(xs List[Float]) Result[Float, Text] pure
 pkg std.math.numerics, fn reduce_sum_f64_kahan(xs List[Float]) Float pure
-pkg std.math.numerics, record DeviceCap { pub name Text, pub supports_f64 Bool, pub supports_f16 Bool, pub supports_bf16 Bool, pub max_mem_bytes std.core.NonNegative, pub is_gpu Bool }
-pkg std.math.numerics, record ExecutionPlan { pub stages List[StageReceipt], pub total_copied_bytes std.core.NonNegative, pub total_workspace_bytes std.core.NonNegative }
-pkg std.math.numerics, record OpRequirement { pub node_id std.core.NonNegative, pub op_name Text, pub required_dtype DTypeKind, pub required_accum AccumMode, pub workspace_bytes std.core.NonNegative, pub tensor_bytes std.core.NonNegative }
+pkg std.math.numerics, record DeviceCap { pub name Text, pub supports_f64 Bool, pub supports_f16 Bool, pub supports_bf16 Bool, pub max_mem_bytes std.core.NonNegative[Int], pub is_gpu Bool }
+pkg std.math.numerics, record ExecutionPlan { pub stages List[StageReceipt], pub total_copied_bytes std.core.NonNegative[Int], pub total_workspace_bytes std.core.NonNegative[Int] }
+pkg std.math.numerics, record OpRequirement { pub node_id std.core.NonNegative[Int], pub op_name Text, pub required_dtype DTypeKind, pub required_accum AccumMode, pub workspace_bytes std.core.NonNegative[Int], pub tensor_bytes std.core.NonNegative[Int] }
 pkg std.math.numerics, record PlacementPolicy { pub keep_on_device Bool, pub forbid_host_copy Bool, pub pinned_device Text }
-pkg std.math.numerics, record StageReceipt { pub node_id std.core.NonNegative, pub op_name Text, pub backend_name Text, pub effective_accum AccumMode, pub copied_bytes std.core.NonNegative, pub fallback_reason Text }
+pkg std.math.numerics, record StageReceipt { pub node_id std.core.NonNegative[Int], pub op_name Text, pub backend_name Text, pub effective_accum AccumMode, pub copied_bytes std.core.NonNegative[Int], pub fallback_reason Text }
 pkg std.mem, attr align(...args Any)
 pkg std.mem, attr arena(...args Any)
 pkg std.mem, attr borrow()
@@ -1097,11 +1159,18 @@ pkg std.net.async_net, method (CancelToken) new() CancelToken
 pkg std.net.async_net, record AsyncExecutor (opaque)
 pkg std.net.async_net, record AsyncScope (opaque)
 pkg std.net.async_net, record CancelToken (opaque)
+pkg std.net.http, distinct type DrainTimeoutMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 600000
 pkg std.net.http, distinct type HttpHandle @derive(Display, Eq, Hash, Ord) = Int
+pkg std.net.http, distinct type SseEventCount @derive(Add, Display, Eq, Hash, Ord) = Int where self >= 0
+pkg std.net.http, distinct type SseRetryMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 3600000
 pkg std.net.http, enum HttpParseResult { Complete(HttpRequest, Int), Incomplete, BadRequest(Text) }
 pkg std.net.http, fn ascii_eq_ignore_case(a Text, b Text) Bool pure
 pkg std.net.http, fn encode_http_request(method Text, host Text, target Text, headers List[HttpHeader], body Text, keep_alive Bool) Text pure
+pkg std.net.http, fn encode_http_request_bytes(method Text, host Text, target Text, headers List[HttpHeader], body Bytes, keep_alive Bool) Bytes pure
 pkg std.net.http, fn encode_http_response(res HttpResponse) Text pure
+pkg std.net.http, fn encode_http_response_bytes(res HttpResponse) Bytes pure
+pkg std.net.http, fn format_http_chunk(payload Bytes) Bytes pure
+pkg std.net.http, fn format_sse_frame(event Text, data Text, id Text) Bytes pure
 pkg std.net.http, fn http_bad_request(msg Text) HttpResponse pure
 pkg std.net.http, fn http_connect(host_port Text) Result[HttpConn, Text]
 pkg std.net.http, fn http_default_limits() HttpConnLimits pure
@@ -1111,8 +1180,10 @@ pkg std.net.http, fn http_message_ready(b Bytes) Bool pure
 pkg std.net.http, fn http_not_found(msg Text) HttpResponse pure
 pkg std.net.http, fn http_ok(body Text) HttpResponse pure
 pkg std.net.http, fn http_post(host_port Text, target Text, content_type Text, body Text) Result[HttpResponse, Text]
+pkg std.net.http, fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
 pkg std.net.http, fn http_response(status Int, content_type Text, body Text) HttpResponse pure
 pkg std.net.http, fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_requests Int) Int
+pkg std.net.http, fn http_serve_graceful(addr Text, workers Int, port_out AtomicInt, stop AtomicInt, cfg GracefulShutdownConfig, handler fn(HttpRequest) HttpResponse) GracefulServeStats
 pkg std.net.http, fn http_serve_multiplexed(addr Text, port_out AtomicInt, stop AtomicInt, handler fn(HttpRequest) HttpResponse) Int
 pkg std.net.http, fn http_serve_multiplexed_hardened(addr Text, limits HttpConnLimits, port_out AtomicInt, stop AtomicInt, evicted_out AtomicInt, handler fn(HttpRequest) HttpResponse) Int
 pkg std.net.http, fn http_serve_reactor(addr Text, workers Int, port_out AtomicInt, stop AtomicInt, handler fn(HttpRequest) HttpResponse) Int
@@ -1120,27 +1191,56 @@ pkg std.net.http, fn http_serve_sharded(addr Text, workers Int, port_out AtomicI
 pkg std.net.http, fn http_status_reason(code Int) Text pure
 pkg std.net.http, fn http_text(status Int, body Text) HttpResponse pure
 pkg std.net.http, fn parse_http_request(raw Text) Option[(HttpRequest, Int)] pure
+pkg std.net.http, fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult pure
 pkg std.net.http, fn parse_http_request_strict(raw Text) HttpParseResult pure
 pkg std.net.http, fn parse_http_response(raw Text) Option[(HttpResponse, Int)] pure
+pkg std.net.http, fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)] pure
+pkg std.net.http, linear record SseStreamWriter (opaque)
+pkg std.net.http, method (GracefulShutdownConfig) default() GracefulShutdownConfig pure
+pkg std.net.http, method (GracefulShutdownConfig) with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals Bool) GracefulShutdownConfig pure
 pkg std.net.http, method (HttpConn) close(self) Unit
 pkg std.net.http, method (HttpConn) get(inout self, target Text) Result[HttpResponse, Text]
 pkg std.net.http, method (HttpConn) post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text]
+pkg std.net.http, method (HttpConn) post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
 pkg std.net.http, method (HttpConn) send_request(inout self, method Text, target Text, headers List[HttpHeader], body Text, keep_alive Bool) Result[HttpResponse, Text]
+pkg std.net.http, method (HttpConn) send_request_bytes(inout self, method Text, target Text, headers List[HttpHeader], body Bytes, keep_alive Bool) Result[HttpResponse, Text]
+pkg std.net.http, method (HttpRequest) body_as_bytes(self) Bytes pure
+pkg std.net.http, method (HttpRequest) body_len(self) Int pure
 pkg std.net.http, method (HttpRequest) header(self, name Text) Option[Text] pure
 pkg std.net.http, method (HttpRequest) query_param(self, key Text) Option[Text] pure
+pkg std.net.http, method (HttpResponse) body_as_bytes(self) Bytes pure
+pkg std.net.http, method (HttpResponse) body_len(self) Int pure
+pkg std.net.http, method (HttpResponse) bytes(status Int, content_type Text, data Bytes) HttpResponse pure
 pkg std.net.http, method (HttpResponse) header(self, name Text) Option[Text] pure
+pkg std.net.http, method (HttpResponse) with_body_bytes(self, data Bytes) HttpResponse pure
 pkg std.net.http, method (HttpResponse) with_header(self, name Text, value Text) HttpResponse pure
 pkg std.net.http, method (HttpStream) close(self) Result[Int, Text]
 pkg std.net.http, method (HttpStream) is_valid(self) Bool pure
 pkg std.net.http, method (HttpStream) next_line(self) Option[Text]
 pkg std.net.http, method (HttpStream) open(method Text, url Text, headers Text, body Text) HttpStream
 pkg std.net.http, method (HttpStream) raw_handle(self) HttpHandle pure
-pkg std.net.http, record HttpConn { pub fd Int, pub host Text, pub buf Text }
+pkg std.net.http, method (SseStreamWriter) abort(self) SseStreamSummary
+pkg std.net.http, method (SseStreamWriter) accept_conn(fd std.os.net.SocketFd) Result[(HttpRequest, SseStreamWriter), Text]
+pkg std.net.http, method (SseStreamWriter) accept_conn_with_headers(fd std.os.net.SocketFd, extra_headers List[HttpHeader]) Result[(HttpRequest, SseStreamWriter), Text]
+pkg std.net.http, method (SseStreamWriter) buffered() SseStreamWriter pure
+pkg std.net.http, method (SseStreamWriter) buffered_with_headers(extra_headers List[HttpHeader]) SseStreamWriter pure
+pkg std.net.http, method (SseStreamWriter) bytes_sent(inout self) Int pure
+pkg std.net.http, method (SseStreamWriter) events_sent(inout self) Int pure
+pkg std.net.http, method (SseStreamWriter) finish(self) Result[SseStreamSummary, Text]
+pkg std.net.http, method (SseStreamWriter) open(fd std.os.net.SocketFd) Result[SseStreamWriter, Text]
+pkg std.net.http, method (SseStreamWriter) open_with_headers(fd std.os.net.SocketFd, extra_headers List[HttpHeader]) Result[SseStreamWriter, Text]
+pkg std.net.http, method (SseStreamWriter) send_comment(inout self, comment Text) Result[Int, Text]
+pkg std.net.http, method (SseStreamWriter) send_event(inout self, event Text, data Text, id Text) Result[Int, Text]
+pkg std.net.http, method (SseStreamWriter) send_retry(inout self, retry_ms SseRetryMs) Result[Int, Text]
+pkg std.net.http, record GracefulServeStats { pub served Int, pub drained_inflight Int, pub stopped_by_signal Bool, pub bind_failed Bool }
+pkg std.net.http, record GracefulShutdownConfig { pub drain_timeout_ms DrainTimeoutMs, pub listen_for_signals Bool, pub ignore_sigpipe Bool }
+pkg std.net.http, record HttpConn { pub fd Int, pub host Text, pub buf Text, pub rx_bytes Option[Bytes] }
 pkg std.net.http, record HttpConnLimits { pub max_connections Int, pub max_header_bytes Int, pub max_buf_bytes Int, pub idle_timeout_ms Int }
 pkg std.net.http, record HttpHeader { pub name Text, pub value Text }
-pkg std.net.http, record HttpRequest { pub method Text, pub target Text, pub path Text, pub query Text, pub headers List[HttpHeader], pub body Text, pub keep_alive Bool }
-pkg std.net.http, record HttpResponse { pub status Int, pub reason Text, pub headers List[HttpHeader], pub body Text, pub keep_alive Bool }
+pkg std.net.http, record HttpRequest { pub method Text, pub target Text, pub path Text, pub query Text, pub headers List[HttpHeader], pub body Text, pub keep_alive Bool, pub body_bytes Option[Bytes] }
+pkg std.net.http, record HttpResponse { pub status Int, pub reason Text, pub headers List[HttpHeader], pub body Text, pub keep_alive Bool, pub body_bytes Option[Bytes] }
 pkg std.net.http, record HttpStream (opaque)
+pkg std.net.http, record SseStreamSummary { pub events_sent Int, pub bytes_sent Int, pub wire Bytes, pub aborted Bool }
 pkg std.net.http2, const H2_CLIENT_PREFACE Text
 pkg std.net.http2, const H2_DEFAULT_WINDOW_SIZE Int
 pkg std.net.http2, const H2_ERR_FLOW_CONTROL_ERROR Int
@@ -1168,40 +1268,40 @@ pkg std.net.http2, const H2_SETTING_MAX_CONCURRENT_STREAMS Int
 pkg std.net.http2, const H2_SETTING_MAX_FRAME_SIZE Int
 pkg std.net.http2, enum H2StreamState { StreamIdle, StreamOpen, StreamHalfClosedRemote, StreamHalfClosedLocal, StreamClosed }
 pkg std.net.http2, fn h2_bytes_concat(a Bytes, b Bytes) Bytes pure
-pkg std.net.http2, fn h2_conn_encode_response(conn H2Connection, stream_id std.core.Positive, headers List[H2Header], body Bytes) Result[H2StepResult, Text] pure
+pkg std.net.http2, fn h2_conn_encode_response(conn H2Connection, stream_id std.core.Positive[Int], headers List[H2Header], body Bytes) Result[H2StepResult, Text] pure
 pkg std.net.http2, fn h2_conn_new() H2Connection pure
 pkg std.net.http2, fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2StepResult, Text] pure
-pkg std.net.http2, fn h2_count_active_streams(streams List[H2Stream]) std.core.NonNegative pure
-pkg std.net.http2, fn h2_decode_frame(buf Bytes, offset std.core.NonNegative) Result[H2Frame, Text] pure
-pkg std.net.http2, fn h2_encode_frame(frame_type Int where self >= 0 && self <= 255, flags Int where self >= 0 && self <= 255, stream_id std.core.NonNegative, payload Bytes) Bytes pure
-pkg std.net.http2, fn h2_encode_goaway(last_stream_id std.core.NonNegative, error_code std.core.NonNegative) Bytes pure
+pkg std.net.http2, fn h2_count_active_streams(streams List[H2Stream]) std.core.NonNegative[Int] pure
+pkg std.net.http2, fn h2_decode_frame(buf Bytes, offset std.core.NonNegative[Int]) Result[H2Frame, Text] pure
+pkg std.net.http2, fn h2_encode_frame(frame_type Int where self >= 0 && self <= 255, flags Int where self >= 0 && self <= 255, stream_id std.core.NonNegative[Int], payload Bytes) Bytes pure
+pkg std.net.http2, fn h2_encode_goaway(last_stream_id std.core.NonNegative[Int], error_code std.core.NonNegative[Int]) Bytes pure
 pkg std.net.http2, fn h2_encode_ping(ack Bool, opaque8 Bytes) Bytes pure
-pkg std.net.http2, fn h2_encode_rst_stream(stream_id std.core.Positive, error_code std.core.NonNegative) Bytes pure
-pkg std.net.http2, fn h2_encode_setting(id std.core.NonNegative, value std.core.NonNegative) Bytes pure
+pkg std.net.http2, fn h2_encode_rst_stream(stream_id std.core.Positive[Int], error_code std.core.NonNegative[Int]) Bytes pure
+pkg std.net.http2, fn h2_encode_setting(id std.core.NonNegative[Int], value std.core.NonNegative[Int]) Bytes pure
 pkg std.net.http2, fn h2_encode_settings_ack() Bytes pure
-pkg std.net.http2, fn h2_encode_window_update(stream_id std.core.NonNegative, increment std.core.Positive) Bytes pure
+pkg std.net.http2, fn h2_encode_window_update(stream_id std.core.NonNegative[Int], increment std.core.Positive[Int]) Bytes pure
 pkg std.net.http2, fn hpack_decode_headers(tbl HpackTable, block Bytes) Result[HpackDecodeResult, Text] pure
 pkg std.net.http2, fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEncodeResult pure
-pkg std.net.http2, fn hpack_entry_size(h H2Header) std.core.Positive pure ensures result >= 32
-pkg std.net.http2, fn hpack_push_int(buf Bytes, val std.core.NonNegative, prefix_bits Int where self >= 4 && self <= 8, top_mask Int) Bytes pure
+pkg std.net.http2, fn hpack_entry_size(h H2Header) std.core.Positive[Int] pure ensures result >= 32
+pkg std.net.http2, fn hpack_push_int(buf Bytes, val std.core.NonNegative[Int], prefix_bits Int where self >= 4 && self <= 8, top_mask Int) Bytes pure
 pkg std.net.http2, fn hpack_push_str(buf Bytes, s Text) Bytes pure
-pkg std.net.http2, fn hpack_read_int(buf Bytes, off std.core.NonNegative, prefix_bits Int where self >= 4 && self <= 8) Result[HpackIntDecoded, Text] pure
-pkg std.net.http2, fn hpack_read_str(buf Bytes, off std.core.NonNegative) Result[HpackStrDecoded, Text] pure
+pkg std.net.http2, fn hpack_read_int(buf Bytes, off std.core.NonNegative[Int], prefix_bits Int where self >= 4 && self <= 8) Result[HpackIntDecoded, Text] pure
+pkg std.net.http2, fn hpack_read_str(buf Bytes, off std.core.NonNegative[Int]) Result[HpackStrDecoded, Text] pure
 pkg std.net.http2, fn hpack_static_find_exact(name Text, value Text) Int pure
-pkg std.net.http2, fn hpack_static_lookup(idx std.core.Positive) Option[H2Header] pure
-pkg std.net.http2, fn hpack_table_get(tbl HpackTable, index std.core.Positive) Option[H2Header] pure
+pkg std.net.http2, fn hpack_static_lookup(idx std.core.Positive[Int]) Option[H2Header] pure
+pkg std.net.http2, fn hpack_table_get(tbl HpackTable, index std.core.Positive[Int]) Option[H2Header] pure
 pkg std.net.http2, fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable pure
-pkg std.net.http2, fn hpack_table_new(max_bytes std.core.NonNegative) HpackTable pure
-pkg std.net.http2, record H2Connection { pub conn_send_window Int, pub conn_recv_window Int, pub initial_window_size std.core.Positive, pub max_concurrent_streams std.core.Positive, pub last_stream_id std.core.NonNegative, pub goaway_received Bool, pub hpack_enc HpackTable, pub hpack_dec HpackTable, pub streams List[H2Stream] }
-pkg std.net.http2, record H2Frame { pub frame_type Int where self >= 0 && self <= 255, pub flags Int where self >= 0 && self <= 255, pub stream_id std.core.NonNegative, pub payload Bytes, pub consumed std.core.NonNegative }
+pkg std.net.http2, fn hpack_table_new(max_bytes std.core.NonNegative[Int]) HpackTable pure
+pkg std.net.http2, record H2Connection { pub conn_send_window Int, pub conn_recv_window Int, pub initial_window_size std.core.Positive[Int], pub max_concurrent_streams std.core.Positive[Int], pub last_stream_id std.core.NonNegative[Int], pub goaway_received Bool, pub hpack_enc HpackTable, pub hpack_dec HpackTable, pub streams List[H2Stream] }
+pkg std.net.http2, record H2Frame { pub frame_type Int where self >= 0 && self <= 255, pub flags Int where self >= 0 && self <= 255, pub stream_id std.core.NonNegative[Int], pub payload Bytes, pub consumed std.core.NonNegative[Int] }
 pkg std.net.http2, record H2Header { pub name Text, pub value Text }
-pkg std.net.http2, record H2StepResult { pub conn H2Connection, pub outbound_frames Bytes, pub completed_sid std.core.NonNegative }
-pkg std.net.http2, record H2Stream { pub id std.core.Positive, pub state H2StreamState, pub send_window Int, pub recv_window Int, pub headers List[H2Header], pub body Bytes }
+pkg std.net.http2, record H2StepResult { pub conn H2Connection, pub outbound_frames Bytes, pub completed_sid std.core.NonNegative[Int] }
+pkg std.net.http2, record H2Stream { pub id std.core.Positive[Int], pub state H2StreamState, pub send_window Int, pub recv_window Int, pub headers List[H2Header], pub body Bytes }
 pkg std.net.http2, record HpackDecodeResult { pub table HpackTable, pub headers List[H2Header] }
 pkg std.net.http2, record HpackEncodeResult { pub table HpackTable, pub block Bytes }
-pkg std.net.http2, record HpackIntDecoded { pub value std.core.NonNegative, pub next std.core.NonNegative }
-pkg std.net.http2, record HpackStrDecoded { pub text Text, pub next std.core.NonNegative }
-pkg std.net.http2, record HpackTable { pub entries List[H2Header], pub current_bytes std.core.NonNegative, pub max_bytes std.core.NonNegative } where current_bytes <= max_bytes
+pkg std.net.http2, record HpackIntDecoded { pub value std.core.NonNegative[Int], pub next std.core.NonNegative[Int] }
+pkg std.net.http2, record HpackStrDecoded { pub text Text, pub next std.core.NonNegative[Int] }
+pkg std.net.http2, record HpackTable { pub entries List[H2Header], pub current_bytes std.core.NonNegative[Int], pub max_bytes std.core.NonNegative[Int] } where current_bytes <= max_bytes
 pkg std.net.reactor, const EVENT_EOF Int
 pkg std.net.reactor, const EVENT_READ Int
 pkg std.net.reactor, const EVENT_WRITE Int
@@ -1273,6 +1373,7 @@ pkg std.net.ws, const WS_OP_CONT Int
 pkg std.net.ws, const WS_OP_PING Int
 pkg std.net.ws, const WS_OP_PONG Int
 pkg std.net.ws, const WS_OP_TEXT Int
+pkg std.net.ws, fn base64_encode(data Bytes) Text pure
 pkg std.net.ws, fn sha1_digest(msg Text) Bytes pure
 pkg std.net.ws, fn ws_accept_key(client_key Text) Text pure
 pkg std.net.ws, fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] pure
@@ -1284,12 +1385,12 @@ pkg std.os.args, fn parse_args(argv List[Text], value_flags List[Text]) CliArgs 
 pkg std.os.args, fn parse_current(value_flags List[Text]) CliArgs
 pkg std.os.args, fn program_args() List[Text]
 pkg std.os.args, fn raw_args() List[Text]
-pkg std.os.args, method (CliArgs) flag_count(self) std.core.NonNegative pure
+pkg std.os.args, method (CliArgs) flag_count(self) std.core.NonNegative[Int] pure
 pkg std.os.args, method (CliArgs) get_int_opt(self, name Text, default Int) Result[Int, Text] pure
 pkg std.os.args, method (CliArgs) get_opt(self, name Text) Option[Text] pure
 pkg std.os.args, method (CliArgs) get_opt_or(self, name Text, default Text) Text pure
 pkg std.os.args, method (CliArgs) has_flag(self, name Text) Bool pure
-pkg std.os.args, method (CliArgs) positional_count(self) std.core.NonNegative pure
+pkg std.os.args, method (CliArgs) positional_count(self) std.core.NonNegative[Int] pure
 pkg std.os.args, method (CliArgs) positionals(self) List[Text] pure
 pkg std.os.args, record CliArgs (opaque)
 pkg std.os.env, method (Env) cwd() Text
@@ -1372,7 +1473,7 @@ pkg std.os.fs, fn symlink(target Text, linkpath Text) Result[Int, PosixError]
 pkg std.os.fs, fn symlinkat(target Text, dir_fd Int, linkpath Text) Result[Int, PosixError]
 pkg std.os.fs, fn unlinkat(dir_fd Int, path Text, flags Int) Result[Int, PosixError]
 pkg std.os.fs, fn utimensat(dir_fd Int, path Text, atime_ns Int, mtime_ns Int, flags Int) Result[Int, PosixError]
-pkg std.os.fs, fn write(path Text, content Text) Result[std.core.NonNegative, FsError]
+pkg std.os.fs, fn write(path Text, content Text) Result[std.core.NonNegative[Int], FsError]
 pkg std.os.fs, fn write_bytes(path Text, data Bytes) Result[Int, FsError]
 pkg std.os.fs, fn write_fd(fd Int, data Bytes) Result[Int, PosixError]
 pkg std.os.fs, impl FileSystem for MemFs
@@ -1406,7 +1507,7 @@ pkg std.os.fs, method (FsError) message(self) Text pure
 pkg std.os.fs, method (MemFs) new() MemFs pure
 pkg std.os.fs, method (OsFs) new() OsFs pure
 pkg std.os.fs, method (OsFs) read(path Text) Result[Text, FsError]
-pkg std.os.fs, method (OsFs) write(path Text, content Text) Result[std.core.NonNegative, FsError]
+pkg std.os.fs, method (OsFs) write(path Text, content Text) Result[std.core.NonNegative[Int], FsError]
 pkg std.os.fs, method (RawFd) is_valid(self) Bool pure
 pkg std.os.fs, method (RawFd) to_fd(self) Option[Fd] pure
 pkg std.os.fs, record DirRoot (opaque)
@@ -1416,7 +1517,7 @@ pkg std.os.fs, record MemFs (opaque)
 pkg std.os.fs, record OsFs (opaque)
 pkg std.os.fs, record PosixError { pub errno Int, pub kind Int }
 pkg std.os.fs, record PosixStat { pub dev Int, pub ino Int, pub nlink Int, pub mode Int, pub size Int, pub atime_ns Int, pub mtime_ns Int, pub ctime_ns Int, pub is_file Bool, pub is_dir Bool, pub is_symlink Bool }
-pkg std.os.fs, trait FileSystem { fn read_text(self, path Text) Result[Text, FsError]; fn write_text(inout self, path Text, content Text) Result[std.core.NonNegative, FsError] }
+pkg std.os.fs, trait FileSystem { fn read_text(self, path Text) Result[Text, FsError]; fn write_text(inout self, path Text, content Text) Result[std.core.NonNegative[Int], FsError] }
 pkg std.os.fs, type SeekWhence = Int where 0 <= self && self <= 2
 pkg std.os.io, fn eprint(b Bool) Unit
 pkg std.os.io, fn eprint(first Text, ...rest Text) Unit
@@ -1586,9 +1687,16 @@ pkg std.os.process, method (Process) exec(cmd Text) ExecOutput
 pkg std.os.process, method (Process) from_pid(pid ProcessId) Process pure
 pkg std.os.process, method (Process) id(self) ProcessId pure
 pkg std.os.process, method (Process) spawn_capture(prog Text, args List[Text]) CommandOutput
+pkg std.os.process, method (ShutdownSignals) clear() Unit
+pkg std.os.process, method (ShutdownSignals) install() Result[ShutdownSignals, Text]
+pkg std.os.process, method (ShutdownSignals) is_installed(self) Bool pure
+pkg std.os.process, method (ShutdownSignals) is_requested(self) Bool
+pkg std.os.process, method (ShutdownSignals) requested() Bool
+pkg std.os.process, method (ShutdownSignals) reset(self) Unit
 pkg std.os.process, record CommandOutput { pub exit_code Int, pub stdout Text, pub stderr Text }
 pkg std.os.process, record ExecOutput { pub exit_code Int, pub output Text }
 pkg std.os.process, record Process (opaque)
+pkg std.os.process, record ShutdownSignals (opaque)
 pkg std.os.vmem, const ERR_INVALID_ARG Int
 pkg std.os.vmem, const ERR_MAP_FAILED Int
 pkg std.os.vmem, const ERR_OPEN_FAILED Int
@@ -1637,6 +1745,54 @@ pkg std.os.vmem, method (WritableCodeMem) seal_exec(self) Result[ExecCodeMem, In
 pkg std.os.vmem, method (WritableCodeMem) size(self) Int pure ensures result == self.byte_len
 pkg std.os.vmem, method (WritableCodeMem) write_byte(inout self, offset Int, b UInt8) Bool requires offset >= 0
 pkg std.os.vmem, method (WritableCodeMem) write_bytes(inout self, offset Int, data Bytes) Bool requires offset >= 0
+pkg std.prelude, fn derive_default_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_display_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_enum_name_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_eq_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_from_repr_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_hash_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_name_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_ord_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_partial_eq_impl(info TypeInfo) Text
+pkg std.prelude, fn derive_partial_ord_impl(info TypeInfo) Text
+pkg std.prelude, record Span[T] (opaque) where len >= 0
+pkg std.prelude, trait Add { fn add(self, other Self) Self pure }
+pkg std.prelude, trait Bitwise { fn shift_mask() Int pure; fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
+pkg std.prelude, trait Bounded: PartialOrd { fn min_value() Self pure; fn max_value() Self pure }
+pkg std.prelude, trait Default { fn default() Self pure }
+pkg std.prelude, trait Display { fn display(self) Text pure }
+pkg std.prelude, trait Div { fn div(self, other Self) Self pure }
+pkg std.prelude, trait Drop { fn drop(inout self) Unit }
+pkg std.prelude, trait Eq: PartialEq {  }
+pkg std.prelude, trait Error: Display { fn message(self) Text pure = default }
+pkg std.prelude, trait Floating: Signed + PartialOrd { fn is_nan(self) Bool pure; fn is_infinite(self) Bool pure; fn is_finite(self) Bool pure; fn total_cmp(self, other Self) Int pure }
+pkg std.prelude, trait From[T] { fn from(val T) Self pure }
+pkg std.prelude, trait Hash { fn hash(self) NonNegative[Int] pure }
+pkg std.prelude, trait Index { type Key; type Output; fn index(self, key Self.Key) Self.Output pure }
+pkg std.prelude, trait IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Output) Unit }
+pkg std.prelude, trait Integer: Numeric + Eq + Ord + Rem + Bounded { fn is_even(self) Bool pure; fn is_odd(self) Bool pure }
+pkg std.prelude, trait MatMul { fn matmul(self, other Self) Self pure }
+pkg std.prelude, trait Mul { fn mul(self, other Self) Self pure }
+pkg std.prelude, trait Neg { fn neg(self) Self pure }
+pkg std.prelude, trait Numeric: PartialEq + PartialOrd + Zero + One + Add + Sub + Mul + Div {  }
+pkg std.prelude, trait One { fn one() Self pure }
+pkg std.prelude, trait Ord: Eq + PartialOrd { fn cmp(self, other Self) Int pure }
+pkg std.prelude, trait PartialEq { fn eq(self, other Self) Bool pure; fn ne(self, other Self) Bool pure = default }
+pkg std.prelude, trait PartialOrd: PartialEq { fn partial_cmp(self, other Self) Option[Int] pure }
+pkg std.prelude, trait Pod {  }
+pkg std.prelude, trait Rem { fn rem(self, other Self) Self pure }
+pkg std.prelude, trait Signed: Numeric + Neg { fn abs(self) Self pure; fn is_negative(self) Bool pure; fn signum(self) Self pure }
+pkg std.prelude, trait SignedInt: Integer + Signed {  }
+pkg std.prelude, trait StateMachine { type Event; type Rejection; fn step(self, event Self.Event) Result[Self, Self.Rejection] pure }
+pkg std.prelude, trait Sub { fn sub(self, other Self) Self pure }
+pkg std.prelude, trait TryFrom[T] { fn try_from(val T) Option[Self] pure }
+pkg std.prelude, trait UnsignedInt: Integer {  }
+pkg std.prelude, trait Zero { fn zero() Self pure }
+pkg std.prelude, type Finite[T: Floating] = T where is_finite(self)
+pkg std.prelude, type NonNegative[T: PartialOrd + Zero] = T where self >= 0
+pkg std.prelude, type NonZero[T: PartialEq + Zero] = T where self != 0
+pkg std.prelude, type Positive[T: PartialOrd + Zero] = T where self > 0
+pkg std.prelude, type UnitInterval[T: Floating] = T where is_finite(self) && self >= 0.0 && self <= 1.0
 pkg std.proof, attr inductive(...args Any)
 pkg std.proof, fn add_assoc(a Int, b Int, c Int) Unit pure ensures a + b + c == a + (b + c)
 pkg std.proof, fn add_comm(a Int, b Int) Unit pure ensures a + b == b + a
@@ -1689,10 +1845,10 @@ pkg std.proof, ghost linear record GhostToken (opaque)
 pkg std.random, method (Rng) choose[T](inout self, xs List[T]) Option[T] pure
 pkg std.random, method (Rng) from_seed(seed Int) Rng pure
 pkg std.random, method (Rng) next_bool(inout self) Bool pure @mem.no_heap
-pkg std.random, method (Rng) next_bounded(inout self, bound std.core.Positive) std.core.NonNegative pure @mem.no_heap ensures result < bound
+pkg std.random, method (Rng) next_bounded(inout self, bound std.core.Positive[Int]) std.core.NonNegative[Int] pure @mem.no_heap ensures result < bound
 pkg std.random, method (Rng) next_float01(inout self) Float pure @mem.no_heap
 pkg std.random, method (Rng) next_int(inout self) Int pure @mem.no_heap
-pkg std.random, method (Rng) next_non_neg(inout self) std.core.NonNegative pure @mem.no_heap
+pkg std.random, method (Rng) next_non_neg(inout self) std.core.NonNegative[Int] pure @mem.no_heap
 pkg std.random, method (Rng) range_int(inout self, lo Int, hi Int) Int pure @mem.no_heap requires lo < hi ensures result >= lo && result < hi
 pkg std.random, method (Rng) shuffle[T](inout self, inout xs List[T]) Unit pure
 pkg std.random, record Rng (opaque)
@@ -1802,10 +1958,14 @@ pkg std.sync, const WAIT_NOT_EQUAL Int
 pkg std.sync, const WAIT_OK Int
 pkg std.sync, const WAIT_TIMED_OUT Int
 pkg std.sync, distinct type AtomicPtr @derive(Display, Eq, Hash, Ord) = Int
+pkg std.sync, distinct type BlockingDrainTimeoutMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 600000
+pkg std.sync, distinct type BlockingPoolWorkers @derive(Display, Eq, Hash, Ord) = Int where self >= 1 && self <= 64
+pkg std.sync, distinct type BlockingQueueCap @derive(Display, Eq, Hash, Ord) = Int where self >= 1 && self <= 4096
 pkg std.sync, distinct type ChanHandle @derive(Display, Eq, Hash, Ord) = Int
 pkg std.sync, distinct type CondvarHandle @derive(Display, Eq, Hash, Ord) = Int
 pkg std.sync, distinct type MutexHandle @derive(Display, Eq, Hash, Ord) = Int
 pkg std.sync, distinct type ThreadHandle @derive(Display, Eq, Hash, Ord) = Int
+pkg std.sync, enum BlockingSubmitError { QueueFull, ShuttingDown }
 pkg std.sync, enum FutexStatus { Woken, NotEqual, TimedOut }
 pkg std.sync, fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) List[T] async
 pkg std.sync, fn atomic_mem_cas(addr MutPtr[UInt8], width Int, expected Int, desired Int) Int unsafe
@@ -1854,6 +2014,11 @@ pkg std.sync, impl std.core.Drop for Condvar
 pkg std.sync, linear record LinearTaskScope (opaque)
 pkg std.sync, linear record OneShotRx[T] (opaque)
 pkg std.sync, linear record OneShotTx[T] (opaque)
+pkg std.sync, method (AsyncBlockingPool) new(max_workers BlockingPoolWorkers, max_queue BlockingQueueCap) AsyncBlockingPool
+pkg std.sync, method (AsyncBlockingPool) shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool
+pkg std.sync, method (AsyncBlockingPool) stats(self) BlockingPoolStats
+pkg std.sync, method (AsyncBlockingPool) submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError]
+pkg std.sync, method (AsyncBlockingPool) try_submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError]
 pkg std.sync, method (AtomicInt) cas(self, expected Int, desired Int, ord Int) Bool
 pkg std.sync, method (AtomicInt) fetch_add(self, delta Int, ord Int) Int
 pkg std.sync, method (AtomicInt) fetch_sub(self, delta Int, ord Int) Int
@@ -1862,6 +2027,8 @@ pkg std.sync, method (AtomicInt) new(init Int) AtomicInt
 pkg std.sync, method (AtomicInt) store(self, val Int, ord Int) Unit
 pkg std.sync, method (AtomicInt) swap(self, val Int, ord Int) Int
 pkg std.sync, method (AtomicPtr) is_null(self) Bool pure
+pkg std.sync, method (BlockingHandle) try_take(self) Option[Int]
+pkg std.sync, method (BlockingHandle) wait(self) Option[Int]
 pkg std.sync, method (ChanHandle) is_valid(self) Bool pure
 pkg std.sync, method (ChannelStream[T]) next_async[T](inout self) Option[T] async
 pkg std.sync, method (Channel[T]) close[T](self) Unit
@@ -1906,6 +2073,9 @@ pkg std.sync, method (TaskScope) spawn(inout self, f fn() Int) Unit
 pkg std.sync, method (Thread) id(self) ThreadHandle pure
 pkg std.sync, method (Thread) join(self) Int
 pkg std.sync, method (ThreadHandle) is_valid(self) Bool pure
+pkg std.sync, record AsyncBlockingPool (opaque)
+pkg std.sync, record BlockingHandle (opaque)
+pkg std.sync, record BlockingPoolStats { pub max_workers Int, pub max_queue Int, pub queued Int, pub in_flight Int, pub completed Int, pub rejected Int, pub shutting_down Bool }
 pkg std.sync, record ChannelStream[T] (opaque)
 pkg std.sync, record Condvar (opaque)
 pkg std.sync, record DigestRefBlobArchetype (opaque)
@@ -1955,48 +2125,45 @@ pkg std.text, fn from_int(n Int) Text pure
 pkg std.text, fn is_valid_utf8(s Text) Bool pure
 pkg std.text, fn is_valid_utf8_bytes(data Bytes) Bool pure
 pkg std.text, fn join_text(parts List[Text], sep Text) Text pure
-pkg std.text, fn str_slice_checked(s Text, start std.core.NonNegative, end std.core.NonNegative) Text pure requires start <= end
+pkg std.text, fn str_slice_checked(s Text, start std.core.NonNegative[Int], end std.core.NonNegative[Int]) Text pure requires start <= end
 pkg std.text, fn unicode_case_fold_char(cp Int) List[Int] pure
 pkg std.text, fn utf8_case_fold(s Text) Result[Text, Text] pure
-pkg std.text, fn utf8_char_count(s Text) Option[std.core.NonNegative] pure
+pkg std.text, fn utf8_char_count(s Text) Option[std.core.NonNegative[Int]] pure
 pkg std.text, fn utf8_chars(s Text) Result[List[Int], Text] pure
 pkg std.text, fn utf8_encode_char(cp Int) Result[Text, Text] pure
 pkg std.text, fn utf8_eq_ignore_case(a Text, b Text) Bool pure
 pkg std.text, fn utf8_from_chars(cps List[Int]) Result[Text, Text] pure
-pkg std.text, fn utf8_grapheme_count(s Text) Option[std.core.NonNegative] pure
+pkg std.text, fn utf8_grapheme_count(s Text) Option[std.core.NonNegative[Int]] pure
 pkg std.text, fn utf8_graphemes(s Text) Result[List[Text], Text] pure
 pkg std.text, fn utf8_is_char_boundary(s Text, idx Int) Bool pure
 pkg std.text, fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)] pure
 pkg std.text, fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)] pure
-pkg std.text, fn utf8_slice_chars(s Text, start_cp std.core.NonNegative, end_cp std.core.NonNegative) Text pure
+pkg std.text, fn utf8_slice_chars(s Text, start_cp std.core.NonNegative[Int], end_cp std.core.NonNegative[Int]) Text pure
 pkg std.text, fn utf8_to_upper(s Text) Result[Text, Text] pure
-pkg std.text, impl std.core.Display for Bool
-pkg std.text, impl std.core.Display for Int
-pkg std.text, impl std.core.Display for Text
 pkg std.text, impl std.core.Writer for TextBuilder
 pkg std.text, method (Int) parse(s Text) Result[Int, Text] pure
 pkg std.text, method (Int) to_float(self) Float pure
 pkg std.text, method (Int) to_text(self) Text pure
 pkg std.text, method (Text) byte_at(self, idx Int) Int pure
-pkg std.text, method (Text) byte_len(self) std.core.NonNegative pure
+pkg std.text, method (Text) byte_len(self) std.core.NonNegative[Int] pure
 pkg std.text, method (Text) contains(self, needle Text) Bool pure
-pkg std.text, method (Text) count_byte(self, target Int) std.core.NonNegative pure
+pkg std.text, method (Text) count_byte(self, target Int) std.core.NonNegative[Int] pure
 pkg std.text, method (Text) ends_with(self, suffix Text) Bool pure
-pkg std.text, method (Text) find(self, needle Text) Option[std.core.NonNegative] pure
-pkg std.text, method (Text) find_byte(self, target Int) Option[std.core.NonNegative] pure
-pkg std.text, method (Text) find_from(self, needle Text, start std.core.NonNegative) Option[std.core.NonNegative] pure
+pkg std.text, method (Text) find(self, needle Text) Option[std.core.NonNegative[Int]] pure
+pkg std.text, method (Text) find_byte(self, target Int) Option[std.core.NonNegative[Int]] pure
+pkg std.text, method (Text) find_from(self, needle Text, start std.core.NonNegative[Int]) Option[std.core.NonNegative[Int]] pure
 pkg std.text, method (Text) is_empty(self) Bool pure
-pkg std.text, method (Text) len(self) std.core.NonNegative pure
+pkg std.text, method (Text) len(self) std.core.NonNegative[Int] pure
 pkg std.text, method (Text) lines(self) List[Text] pure
-pkg std.text, method (Text) pad_left(self, width std.core.NonNegative, ch std.core.ByteVal) Text pure
-pkg std.text, method (Text) pad_right(self, width std.core.NonNegative, ch std.core.ByteVal) Text pure
+pkg std.text, method (Text) pad_left(self, width std.core.NonNegative[Int], ch std.core.ByteVal) Text pure
+pkg std.text, method (Text) pad_right(self, width std.core.NonNegative[Int], ch std.core.ByteVal) Text pure
 pkg std.text, method (Text) parse_float(self) Result[Float, Text] pure
 pkg std.text, method (Text) parse_int(self) Result[Int, Text] pure
-pkg std.text, method (Text) repeat(self, count std.core.NonNegative) Text pure
+pkg std.text, method (Text) repeat(self, count std.core.NonNegative[Int]) Text pure
 pkg std.text, method (Text) replace_all(self, target Text, replacement Text) Text pure
 pkg std.text, method (Text) replace_first(self, target Text, replacement Text) Text pure
-pkg std.text, method (Text) rfind(self, needle Text) Option[std.core.NonNegative] pure
-pkg std.text, method (Text) slice(self, start std.core.NonNegative, end std.core.NonNegative) Text pure requires start <= end
+pkg std.text, method (Text) rfind(self, needle Text) Option[std.core.NonNegative[Int]] pure
+pkg std.text, method (Text) slice(self, start std.core.NonNegative[Int], end std.core.NonNegative[Int]) Text pure requires start <= end
 pkg std.text, method (Text) slice_range(self, r std.core.SliceRange) Text pure
 pkg std.text, method (Text) split(self, sep Text) List[Text] pure
 pkg std.text, method (Text) starts_with(self, prefix Text) Bool pure
@@ -2016,7 +2183,7 @@ pkg std.text, method (TextBuilder) push_bytes_range(self, src Bytes, off Int, co
 pkg std.text, method (TextBuilder) push_int(self, n Int) Unit pure
 pkg std.text, method (TextBuilder) push_line(self, s Text) Unit pure
 pkg std.text, method (TextBuilder) push_slice(self, s Text, start Int, end Int) Unit pure
-pkg std.text, method (TextBuilder) push_str(self, s Text) std.core.NonNegative pure
+pkg std.text, method (TextBuilder) push_str(self, s Text) std.core.NonNegative[Int] pure
 pkg std.text, record TextBuilder (opaque)
 pkg std.time, fn civil_from_days(z_in Int) (Int, Int, Int) pure
 pkg std.time, fn datetime_to_unix_secs(dt DateTime) Int pure
@@ -2036,28 +2203,30 @@ pkg std.time, fn parse_rfc3339(s Text) Result[DateTime, Text] pure
 pkg std.time, fn unix_secs_to_datetime(ts Int) DateTime pure
 pkg std.time, impl std.core.Eq for Duration
 pkg std.time, impl std.core.Ord for Duration
+pkg std.time, impl std.core.PartialEq for Duration
+pkg std.time, impl std.core.PartialOrd for Duration
 pkg std.time, method (DateTime) add_secs(self, delta Int) DateTime pure
 pkg std.time, method (DateTime) diff_secs(self, other DateTime) Int pure
 pkg std.time, method (DateTime) from_unix_secs(ts Int) DateTime pure
 pkg std.time, method (DateTime) parse_rfc3339(s Text) Result[DateTime, Text] pure
 pkg std.time, method (DateTime) to_rfc3339(self) Text pure
 pkg std.time, method (DateTime) to_unix_secs(self) Int pure
-pkg std.time, method (DateTime) weekday(self) std.core.NonNegative pure
+pkg std.time, method (DateTime) weekday(self) std.core.NonNegative[Int] pure
 pkg std.time, method (Duration) add(self, other Duration) Duration pure
-pkg std.time, method (Duration) as_micros(self) std.core.NonNegative pure @mem.no_heap
-pkg std.time, method (Duration) as_millis(self) std.core.NonNegative pure @mem.no_heap
-pkg std.time, method (Duration) as_nanos(self) std.core.NonNegative pure @mem.no_heap
-pkg std.time, method (Duration) as_secs(self) std.core.NonNegative pure @mem.no_heap
-pkg std.time, method (Duration) from_micros(us std.core.NonNegative) Duration pure
-pkg std.time, method (Duration) from_millis(ms std.core.NonNegative) Duration pure
-pkg std.time, method (Duration) from_nanos(ns std.core.NonNegative) Duration pure
-pkg std.time, method (Duration) from_secs(secs std.core.NonNegative) Duration pure
+pkg std.time, method (Duration) as_micros(self) std.core.NonNegative[Int] pure @mem.no_heap
+pkg std.time, method (Duration) as_millis(self) std.core.NonNegative[Int] pure @mem.no_heap
+pkg std.time, method (Duration) as_nanos(self) std.core.NonNegative[Int] pure @mem.no_heap
+pkg std.time, method (Duration) as_secs(self) std.core.NonNegative[Int] pure @mem.no_heap
+pkg std.time, method (Duration) from_micros(us std.core.NonNegative[Int]) Duration pure
+pkg std.time, method (Duration) from_millis(ms std.core.NonNegative[Int]) Duration pure
+pkg std.time, method (Duration) from_nanos(ns std.core.NonNegative[Int]) Duration pure
+pkg std.time, method (Duration) from_secs(secs std.core.NonNegative[Int]) Duration pure
 pkg std.time, method (Duration) is_zero(self) Bool pure @mem.no_heap
 pkg std.time, method (Duration) sub_sat(self, other Duration) Duration pure
 pkg std.time, method (Duration) zero() Duration pure
 pkg std.time, method (Instant) elapsed(self) Duration
-pkg std.time, method (Instant) elapsed_ms(self) std.core.NonNegative
-pkg std.time, method (Instant) elapsed_ns(self) std.core.NonNegative
+pkg std.time, method (Instant) elapsed_ms(self) std.core.NonNegative[Int]
+pkg std.time, method (Instant) elapsed_ns(self) std.core.NonNegative[Int]
 pkg std.time, method (Instant) now() Instant
 pkg std.time, method (TimeZone) fixed_offset(offset_secs Int) TimeZone pure
 pkg std.time, method (TimeZone) from_iana(name Text) Result[TimeZone, Text] pure
@@ -2070,17 +2239,21 @@ pkg std.time, method (ZonedDateTime) parse_rfc3339_zoned(s Text) Result[ZonedDat
 pkg std.time, method (ZonedDateTime) to_rfc3339(self) Text pure
 pkg std.time, method (ZonedDateTime) to_unix_secs(self) Int pure
 pkg std.time, record DateTime { pub year Int, pub month Int, pub day Int, pub hour Int, pub minute Int, pub second Int }
-pkg std.time, record Duration { pub nanos std.core.NonNegative }
+pkg std.time, record Duration { pub nanos std.core.NonNegative[Int] }
 pkg std.time, record Instant (opaque)
 pkg std.time, record TimeZone (opaque)
 pkg std.time, record ZonedDateTime { pub local_dt DateTime, pub offset_secs Int, pub zone_name Text }
 pkg std.verify, attr checkfree()
+pkg std.verify, attr gate(...args Any)
+pkg std.verify, attr gate_only_raw()
 pkg std.verify, attr induct()
 pkg std.verify, attr lean(...args Any)
 pkg std.verify, attr lemma()
 pkg std.verify, attr model_check(...args Any)
 pkg std.verify, attr opaque()
 pkg std.verify, attr pin(...args Any)
+pkg std.verify, attr requires_gate(...args Any)
 pkg std.verify, attr strict_match()
 pkg std.verify, attr trigger(...args Any)
+pkg std.verify, attr unique_result()
 pkg std.verify, fn verify_model_check_metadata() Unit

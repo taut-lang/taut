@@ -804,3 +804,255 @@ theorem bytesReadU64Le_writeU32Le_disjoint (b : Bytes) (off1 off2 x : Int)
   · rfl
 
 "#;
+
+/// Zero-custom-axiom D-80 typeclass & faithful IEEE-754 float-equality prelude emitted
+/// conditionally whenever an exported Lean 4 spec uses `TautUnsignedInt` or `tautFloat*`.
+pub(super) const LEAN4_D80_PRELUDE: &str = r#"-- Taut D-80 Formal Typeclasses & Faithful IEEE-754 Float Equality (zero custom axioms)
+class TautUnsignedInt (T : Type) extends LE T, LT T, OfNat T 0 where
+  nonneg : ∀ (x : T), (0 : T) ≤ x
+
+def tautFloatIsFinite (x : Float) : Prop :=
+  x.isNaN = false ∧ x.isInf = false
+
+def tautFloatEq (a b : Float) : Prop :=
+  a.isNaN = false ∧ b.isNaN = false ∧
+    (a = b ∨
+      (a.toBits = 0x8000000000000000 ∧ b.toBits = 0) ∨
+      (a.toBits = 0 ∧ b.toBits = 0x8000000000000000))
+
+theorem tautFloatEq_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautFloatEq x x :=
+  ⟨h.1, h.1, Or.inl rfl⟩
+
+theorem tautFloatEq_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEq x x :=
+  ⟨h, h, Or.inl rfl⟩
+
+"#;
+
+use super::{
+    LeanRenderCtx, ResolvedTypeDomain, TypeDomainResolver, expr_is_lean_float, sanitize_lean_ident,
+    subst_ident_in_expr,
+};
+use taut_syntax::*;
+
+pub(super) fn tp_has_unsigned_int_bound(f: &FnDecl, tp: &str) -> bool {
+    f.type_param_bounds.get(tp).is_some_and(|bs| {
+        bs.iter().any(|b| {
+            let s = b.rsplit('.').next().unwrap_or(b.as_str());
+            s == "UnsignedInt"
+        })
+    })
+}
+
+pub(super) fn append_d80_tp_class_binders(f: &FnDecl, out: &mut Vec<String>) {
+    for tp in &f.type_params {
+        let san = sanitize_lean_ident(tp);
+        if tp_has_unsigned_int_bound(f, tp) {
+            out.push(format!("[TautUnsignedInt {}]", san));
+        } else if let Some(bs) = f.type_param_bounds.get(tp) {
+            let needs_ord_zero = bs.iter().any(|b| {
+                matches!(
+                    b.rsplit('.').next().unwrap_or(b.as_str()),
+                    "PartialOrd" | "Ord" | "Zero" | "Numeric" | "Integer" | "Signed" | "SignedInt"
+                )
+            });
+            if needs_ord_zero {
+                out.push(format!("[LE {}] [LT {}] [OfNat {} 0]", san, san, san));
+            }
+        }
+    }
+}
+
+fn expr_uses_div_or_mod(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            matches!(op, BinOp::Div | BinOp::Mod)
+                || expr_uses_div_or_mod(left)
+                || expr_uses_div_or_mod(right)
+        }
+        ExprKind::Unary { expr: inner, .. } => expr_uses_div_or_mod(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_div_or_mod(cond)
+                || then_block.tail.as_deref().is_some_and(expr_uses_div_or_mod)
+                || else_branch.as_deref().is_some_and(expr_uses_div_or_mod)
+        }
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_uses_div_or_mod),
+        _ => false,
+    }
+}
+
+pub(super) fn build_ret_refinement_expr(ret_dom: &ResolvedTypeDomain, span: Span) -> Option<Expr> {
+    if ret_dom.refinements.is_empty() || ret_dom.refinements.iter().any(expr_uses_div_or_mod) {
+        return None;
+    }
+    let mut it = ret_dom.refinements.iter().map(|pred| {
+        let s1 = subst_ident_in_expr(pred, "self", "result");
+        subst_ident_in_expr(&s1, "value", "result")
+    });
+    let first = it.next()?;
+    Some(it.fold(first, |acc, next| Expr {
+        kind: ExprKind::Binary {
+            op: BinOp::And,
+            left: Box::new(acc),
+            right: Box::new(next),
+        },
+        span,
+        id: NodeId::DUMMY,
+    }))
+}
+
+fn expr_implies_var_finite_or_non_nan(expr: &Expr, var: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::And,
+            left,
+            right,
+        } => {
+            expr_implies_var_finite_or_non_nan(left, var)
+                || expr_implies_var_finite_or_non_nan(right, var)
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(c) = &callee.kind
+                && matches!(c.as_str(), "is_finite" | "float_is_finite")
+                && args.len() == 1
+                && matches!(&args[0].value.kind, ExprKind::Ident(v) if v == var)
+            {
+                return true;
+            }
+            if let ExprKind::Field { target, field } = &callee.kind
+                && field == "is_finite"
+                && args.is_empty()
+                && matches!(&target.kind, ExprKind::Ident(v) if v == var)
+            {
+                return true;
+            }
+            false
+        }
+        ExprKind::Unary {
+            op: UnOp::Not,
+            expr: inner,
+        } => {
+            if let ExprKind::Call { callee, args } = &inner.kind {
+                if let ExprKind::Ident(c) = &callee.kind
+                    && matches!(c.as_str(), "is_nan" | "float_is_nan")
+                    && args.len() == 1
+                    && matches!(&args[0].value.kind, ExprKind::Ident(v) if v == var)
+                {
+                    return true;
+                }
+                if let ExprKind::Field { target, field } = &callee.kind
+                    && field == "is_nan"
+                    && args.is_empty()
+                    && matches!(&target.kind, ExprKind::Ident(v) if v == var)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn try_synth_d80_proof(
+    f: &FnDecl,
+    goal: &Expr,
+    fname: &str,
+    emitted_def: bool,
+    render_ctx: &LeanRenderCtx<'_>,
+    domain_resolver: &TypeDomainResolver,
+) -> Option<String> {
+    // 1. Generic `T: UnsignedInt` non-negativity (`result >= 0` or `0 <= result` or `x >= 0`).
+    if let ExprKind::Binary { op, left, right } = &goal.kind {
+        let nonneg_var = match (op, &left.kind, &right.kind) {
+            (BinOp::Ge, ExprKind::Ident(v), ExprKind::Int(0)) => Some(v.as_str()),
+            (BinOp::Le, ExprKind::Int(0), ExprKind::Ident(v)) => Some(v.as_str()),
+            _ => None,
+        };
+        if let Some(v) = nonneg_var {
+            let v_ty = if v == "result" {
+                f.ret_ty.as_ref()
+            } else {
+                f.params.iter().find(|p| p.name == v).map(|p| &p.ty)
+            };
+            if let Some(ty) = v_ty {
+                let dom = domain_resolver.resolve(ty);
+                if let TypeExpr::Named { name, args, .. } = &dom.base_ty
+                    && args.is_empty()
+                    && tp_has_unsigned_int_bound(f, name)
+                {
+                    if emitted_def {
+                        return Some(format!(
+                            "by\n  dsimp only [{}]\n  exact TautUnsignedInt.nonneg _",
+                            fname
+                        ));
+                    }
+                    return Some("by\n  exact TautUnsignedInt.nonneg _".to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Faithful IEEE-754 float reflexivity (`tautFloatEq v v`) ONLY when `v` has an explicit
+    //    `Finite`/`UnitInterval`/`is_finite(v)`/`!v.is_nan()` hypothesis in scope.
+    if let ExprKind::Binary {
+        op: BinOp::Eq,
+        left,
+        right,
+    } = &goal.kind
+        && let (ExprKind::Ident(lv), ExprKind::Ident(rv)) = (&left.kind, &right.kind)
+        && lv == rv
+        && expr_is_lean_float(left, render_ctx)
+    {
+        let has_finite_hyp = f.requires.iter().any(|r| expr_implies_var_finite_or_non_nan(r, lv))
+            || f.params.iter().any(|p| {
+                if p.name != *lv {
+                    return false;
+                }
+                let pdom = domain_resolver.resolve(&p.ty);
+                pdom.refinements
+                    .iter()
+                    .any(|r| {
+                        let s = subst_ident_in_expr(r, "self", lv);
+                        expr_implies_var_finite_or_non_nan(&s, lv)
+                    })
+                    || p.predicate
+                        .as_ref()
+                        .is_some_and(|pr| {
+                            let s = subst_ident_in_expr(pr, "self", lv);
+                            expr_implies_var_finite_or_non_nan(&s, lv)
+                        })
+            });
+        if has_finite_hyp {
+            let tactic = "first | exact tautFloatEq_refl_of_finite _ (by assumption) | exact tautFloatEq_refl_of_non_nan _ (by assumption) | exact tautFloatEq_refl_of_finite _ (by simp_all [tautFloatIsFinite])";
+            if emitted_def {
+                return Some(format!("by\n  dsimp only [{}]\n  {}", fname, tactic));
+            }
+            return Some(format!("by\n  {}", tactic));
+        }
+    }
+
+    // 3. Direct identity return of a parameter whose refined alias matches the return type
+    //    (e.g. `pure fn id_fin(x Finite[Float]) Finite[Float] { x }`).
+    if emitted_def
+        && f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Ident(pname) = &tail.kind
+        && let Some(p) = f.params.iter().find(|p| p.name == *pname)
+        && let Some(rt) = &f.ret_ty
+    {
+        let pdom = domain_resolver.resolve(&p.ty);
+        let rdom = domain_resolver.resolve(rt);
+        if !rdom.refinements.is_empty()
+            && pdom.refinements.len() == rdom.refinements.len()
+            && format!("{:?}", pdom.refinements) == format!("{:?}", rdom.refinements)
+        {
+            return Some(format!("by\n  dsimp only [{}]\n  assumption", fname));
+        }
+    }
+
+    None
+}

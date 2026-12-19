@@ -111,7 +111,7 @@ impl<'a> BvEncoder<'a> {
             match cur {
                 TypeExpr::Named { name, args, .. } => {
                     if let Some(alias) = self.q.type_aliases.get(&name) {
-                        cur = alias.base.clone();
+                        cur = taut_syntax::instantiate_alias_base(alias, &args);
                         continue;
                     }
                     if args.is_empty() {

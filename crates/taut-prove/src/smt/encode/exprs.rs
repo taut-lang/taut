@@ -198,7 +198,6 @@ pub(in crate::smt) fn encode_expr_with_mode(
             mode,
         } => {
             let resolved_name = resolve_alias_base_name(ty, type_aliases)
-                .map(ToString::to_string)
                 .unwrap_or_else(|| ty.display_name());
             // NEVER propagate a narrowing destination precision (e.g. `as Float32`) down into
             // compound inner arithmetic expressions! `(16777217.0 - 16777216.0) as Float32`
@@ -657,10 +656,20 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     return Ok(format!("(=> {} {})", lb, rb));
                 }
                 BinOp::Eq => {
+                    let is_non_refl = expr_mentions_non_reflexive_eq_var(left, subst)
+                        || expr_mentions_non_reflexive_eq_var(right, subst);
+                    if is_non_refl {
+                        return Ok(format!("(__taut_partial_eq {} {})", l, r));
+                    }
                     let (lb, rb) = align_bool_int_pair_with_subst(left, l, right, r, subst);
                     return Ok(format!("(= {} {})", lb, rb));
                 }
                 BinOp::Ne => {
+                    let is_non_refl = expr_mentions_non_reflexive_eq_var(left, subst)
+                        || expr_mentions_non_reflexive_eq_var(right, subst);
+                    if is_non_refl {
+                        return Ok(format!("(not (__taut_partial_eq {} {}))", l, r));
+                    }
                     let (lb, rb) = align_bool_int_pair_with_subst(left, l, right, r, subst);
                     return Ok(format!("(not (= {} {}))", lb, rb));
                 }
@@ -1120,6 +1129,18 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 ) {
                     return Ok(l_s);
                 }
+            }
+            if let Some(res) = try_encode_d80_typeclass_call(
+                callee,
+                args,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            ) {
+                return res;
             }
             if let ExprKind::Ident(fname) = &callee.kind {
                 if fname == "is_finite" && args.len() == 1 {

@@ -169,11 +169,11 @@ impl CliArgs {
         self.positionals
     }
 
-    pub pure fn positional_count(self) types.NonNegative {
+    pub pure fn positional_count(self) types.NonNegative[Int] {
         types.clamp_non_neg(len(self.positionals))
     }
 
-    pub pure fn flag_count(self) types.NonNegative {
+    pub pure fn flag_count(self) types.NonNegative[Int] {
         self.flags.len()
     }
 }

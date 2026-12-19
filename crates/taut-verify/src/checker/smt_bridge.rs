@@ -169,10 +169,7 @@ impl CheckerCtx {
     }
 
     pub(super) fn target_int_domain(&self, name: &str) -> Option<taut_prove::IntRangeDomain> {
-        taut_prove::IntRangeDomain::from_scalar_name(
-            name,
-            taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
-        )
+        taut_prove::IntRangeDomain::from_scalar_name(name, self.defs.ptr_width_bits)
     }
 
     pub(super) fn target_scalar_kind(&self, name: &str) -> Option<ScalarKind> {
@@ -511,6 +508,11 @@ impl CheckerCtx {
         for mv in &self.fn_state.cur_map_vars {
             if mv != "_" {
                 q.map_vars.insert(mv.clone());
+            }
+        }
+        for nrv in &self.fn_state.cur_non_reflexive_eq_vars {
+            if nrv != "_" {
+                q.non_reflexive_eq_vars.insert(nrv.clone());
             }
         }
         for (fv, &sort) in &self.fn_state.cur_float_sorts {

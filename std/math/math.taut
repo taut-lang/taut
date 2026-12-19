@@ -15,7 +15,7 @@ pub const LN2 Float = 0.6931471805599453
 // ---------------------------------------------------------------------------
 
 /// Greatest common divisor (`gcd(0, 0) == 0`, always `>= 0`).
-pub pure fn gcd(a Int, b Int) NonNegative {
+pub pure fn gcd(a Int, b Int) NonNegative[Int] {
     var x = abs(a)
     var y = abs(b)
     while y != 0 {
@@ -30,7 +30,7 @@ pub pure fn gcd(a Int, b Int) NonNegative {
 }
 
 /// Least common multiple (`lcm(0, b) == 0`, `lcm(a, 0) == 0`).
-pub pure fn lcm(a Int, b Int) NonNegative {
+pub pure fn lcm(a Int, b Int) NonNegative[Int] {
     if a == 0 || b == 0 {
         return 0
     }
@@ -38,7 +38,7 @@ pub pure fn lcm(a Int, b Int) NonNegative {
     if g < 1 {
         return 0
     }
-    let d Positive = g
+    let d Positive[Int] = g
     clamp_non_neg(wrapping_mul(abs(a) / d, abs(b)))
 }
 
@@ -50,7 +50,7 @@ pub pure fn is_pow2(n Int) Bool {
 
 /// Smallest power of two `>= max(1, n)` (clamped before signed 64-bit overflow).
 @mem.no_heap
-pub pure fn next_pow2(n Int) Positive {
+pub pure fn next_pow2(n Int) Positive[Int] {
     if n <= 1 {
         return 1
     }
@@ -63,7 +63,7 @@ pub pure fn next_pow2(n Int) Positive {
 
 /// Floor base-2 logarithm `floor(log2(n))` for `n >= 1`.
 @mem.no_heap
-pub pure fn ilog2(n Positive) NonNegative {
+pub pure fn ilog2(n Positive[Int]) NonNegative[Int] {
     var x Int = n
     var k = 0
     while x > 1 && k < 63 {
@@ -75,7 +75,7 @@ pub pure fn ilog2(n Positive) NonNegative {
 
 /// Integer exponentiation `base^exp` via binary exponentiation (O(log exp)).
 @mem.no_heap
-pub pure fn ipow(base Int, exp NonNegative) Int {
+pub pure fn ipow(base Int, exp NonNegative[Int]) Int {
     var res = 1
     var b = base
     var e = exp
@@ -93,7 +93,7 @@ pub pure fn ipow(base Int, exp NonNegative) Int {
 
 /// Ceiling integer division for non-negative `a` and positive `b`.
 @mem.no_heap
-pub pure fn div_ceil(a NonNegative, b Positive) NonNegative {
+pub pure fn div_ceil(a NonNegative[Int], b Positive[Int]) NonNegative[Int] {
     if a == 0 {
         return 0
     }
@@ -102,7 +102,7 @@ pub pure fn div_ceil(a NonNegative, b Positive) NonNegative {
 
 /// Euclidean floor division `floor(a / b)` for positive divisor `b`.
 @mem.no_heap
-pub pure fn div_floor(a Int, b Positive) Int {
+pub pure fn div_floor(a Int, b Positive[Int]) Int {
     if a >= 0 {
         a / b
     } else {
@@ -118,7 +118,7 @@ pub pure fn div_floor(a Int, b Positive) Int {
 
 /// Euclidean remainder in `[0, b)` for positive divisor `b`.
 @mem.no_heap
-pub pure fn mod_euclid(a Int, b Positive) NonNegative
+pub pure fn mod_euclid(a Int, b Positive[Int]) NonNegative[Int]
     ensures result < b
 {
     let r = a % b
@@ -137,19 +137,19 @@ pub pure fn midpoint(a Int, b Int) Int {
 
 /// Hardware population count (number of set 1-bits in 64-bit integer).
 @mem.no_heap
-pub pure fn bit_count(x Int) NonNegative {
+pub pure fn bit_count(x Int) NonNegative[Int] {
     clamp_non_neg(popcnt(x))
 }
 
 /// Hardware count of leading zero bits in 64-bit integer.
 @mem.no_heap
-pub pure fn leading_zeros(x Int) NonNegative {
+pub pure fn leading_zeros(x Int) NonNegative[Int] {
     clamp_non_neg(clz(x))
 }
 
 /// Hardware count of trailing zero bits in 64-bit integer.
 @mem.no_heap
-pub pure fn trailing_zeros(x Int) NonNegative {
+pub pure fn trailing_zeros(x Int) NonNegative[Int] {
     clamp_non_neg(ctz(x))
 }
 
@@ -294,7 +294,7 @@ pub pure fn sqrt(x NonNegFloat) Float {
 
 /// Overloaded IEEE-754 hardware square root for non-negative integers (`NonNegative`).
 @mem.no_heap
-pub pure fn sqrt(n NonNegative) Float {
+pub pure fn sqrt(n NonNegative[Int]) Float {
     math_sqrt((n.as(Float)))
 }
 

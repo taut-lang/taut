@@ -29,7 +29,7 @@ pub alias Epoch    = Int where self >= 0
 pub record AgentLease {
     branch_id  BranchId
     epoch      Epoch
-    turns_done types.NonNegative
+    turns_done types.NonNegative[Int]
 }
 
 @mem.no_heap

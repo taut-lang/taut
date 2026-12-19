@@ -26,7 +26,7 @@ impl FsError {
 
 pub trait FileSystem {
     fn read_text(self, path Text) Result[Text, FsError]
-    fn write_text(inout self, path Text, content Text) Result[types.NonNegative, FsError]
+    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError]
 }
 
 pub record OsFs {
@@ -42,7 +42,7 @@ impl OsFs {
         OsFs.new().read_text(path)
     }
 
-    pub fn write(path Text, content Text) Result[types.NonNegative, FsError] {
+    pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError] {
         var os = OsFs.new()
         os.write_text(path, content)
     }
@@ -57,7 +57,7 @@ impl FileSystem for OsFs {
         Ok(data)
     }
 
-    fn write_text(inout self, path Text, content Text) Result[types.NonNegative, FsError] {
+    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError] {
         if !sys_write_file(path, content) {
             return Err(IoFailure("failed to write `" ++ path ++ "`"))
         }
@@ -84,7 +84,7 @@ impl FileSystem for MemFs {
         }
     }
 
-    fn write_text(inout self, path Text, content Text) Result[types.NonNegative, FsError] {
+    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError] {
         self.files.set(path, content)
         Ok(content.len())
     }
@@ -94,7 +94,7 @@ pub fn read(path Text) Result[Text, FsError] {
     OsFs.read(path)
 }
 
-pub fn write(path Text, content Text) Result[types.NonNegative, FsError] {
+pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError] {
     OsFs.write(path, content)
 }
 

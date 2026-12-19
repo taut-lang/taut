@@ -28,7 +28,7 @@ pub record GameWorld {
     transforms store.Store[Transform2D]
     velocities store.Store[Velocity2D]
     entities   List[store.Handle]
-    tick       types.NonNegative
+    tick       types.NonNegative[Int]
 }
 
 impl GameWorld {
@@ -41,7 +41,7 @@ impl GameWorld {
         }
     }
 
-    pub pure fn entity_count(self) types.NonNegative {
+    pub pure fn entity_count(self) types.NonNegative[Int] {
         self.transforms.len()
     }
 
@@ -69,10 +69,10 @@ impl GameWorld {
     }
 
     /// Advances all living entities by one fixed physics timestep `dt` (pure COW in-place reuse).
-    pub fn step_physics(inout self, dt Float) types.NonNegative
+    pub fn step_physics(inout self, dt Float) types.NonNegative[Int]
         requires dt >= 0.0
     {
-        var updated types.NonNegative = 0
+        var updated types.NonNegative[Int] = 0
         var i = 0
         let n = len(self.entities)
         while i < n {
@@ -97,8 +97,8 @@ impl GameWorld {
     }
 
     /// Broad-phase pairwise AABB collision count across active entities (calls `@mem.no_heap` kernel).
-    pub pure fn count_aabb_collisions(self) types.NonNegative {
-        var hits types.NonNegative = 0
+    pub pure fn count_aabb_collisions(self) types.NonNegative[Int] {
+        var hits types.NonNegative[Int] = 0
         let n = len(self.entities)
         var i = 0
         while i < n {
@@ -130,8 +130,8 @@ impl GameWorld {
 /// Verified GPU RenderPass descriptor (prevents zero-sized viewport or invalid MSAA sample count).
 pub record RenderPassSpec {
     name     Text
-    width    types.Positive
-    height   types.Positive
+    width    types.Positive[Int]
+    height   types.Positive[Int]
     samples  Int where self == 1 || self == 2 || self == 4 || self == 8
     clear_r  Float
     clear_g  Float
@@ -141,14 +141,14 @@ pub record RenderPassSpec {
 pub attr ecs_system(stage Text)
 
 @ecs_system("fixed_update")
-pub fn sys_integrate_physics(inout w GameWorld, dt Float) types.NonNegative
+pub fn sys_integrate_physics(inout w GameWorld, dt Float) types.NonNegative[Int]
     requires dt >= 0.0
 {
     w.step_physics(dt)
 }
 
 @ecs_system("collision")
-pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative {
+pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative[Int] {
     w.count_aabb_collisions()
 }
 

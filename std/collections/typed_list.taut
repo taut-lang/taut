@@ -45,19 +45,19 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Creates an empty `TypedList[K, V]` reserving logical capacity hint `cap`.
-    pub pure fn with_capacity(cap types.NonNegative) TypedList[K, V] {
+    pub pure fn with_capacity(cap types.NonNegative[Int]) TypedList[K, V] {
         discard cap
         let empty List[V] = []
         TypedList { items = empty }
     }
 
     /// Creates a `TypedList[K, V]` pre-filled with `n` copies of `init`.
-    pub pure fn filled(n types.NonNegative, init V) TypedList[K, V] {
+    pub pure fn filled(n types.NonNegative[Int], init V) TypedList[K, V] {
         TypedList { items = list_filled(n, init) }
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         len(self.items)
     }
 
