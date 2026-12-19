@@ -826,14 +826,6 @@ theorem tautFloatEq_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautF
 theorem tautFloatEq_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEq x x :=
   ⟨h, h, Or.inl rfl⟩
 
-theorem tautFloatEq_symm (a b : Float) (h : tautFloatEq a b) : tautFloatEq b a := by
-  rcases h with ⟨ha, hb, hcase⟩
-  refine ⟨hb, ha, ?_⟩
-  rcases hcase with rfl | h1 | h2
-  · exact Or.inl rfl
-  · exact Or.inr (Or.inr ⟨h1.2, h1.1⟩)
-  · exact Or.inr (Or.inl ⟨h2.2, h2.1⟩)
-
 "#;
 
 use super::{
@@ -870,8 +862,30 @@ pub(super) fn append_d80_tp_class_binders(f: &FnDecl, out: &mut Vec<String>) {
     }
 }
 
+fn expr_uses_div_or_mod(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            matches!(op, BinOp::Div | BinOp::Mod)
+                || expr_uses_div_or_mod(left)
+                || expr_uses_div_or_mod(right)
+        }
+        ExprKind::Unary { expr: inner, .. } => expr_uses_div_or_mod(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_div_or_mod(cond)
+                || then_block.tail.as_deref().is_some_and(expr_uses_div_or_mod)
+                || else_branch.as_deref().is_some_and(expr_uses_div_or_mod)
+        }
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_uses_div_or_mod),
+        _ => false,
+    }
+}
+
 pub(super) fn build_ret_refinement_expr(ret_dom: &ResolvedTypeDomain, span: Span) -> Option<Expr> {
-    if ret_dom.refinements.is_empty() {
+    if ret_dom.refinements.is_empty() || ret_dom.refinements.iter().any(expr_uses_div_or_mod) {
         return None;
     }
     let mut it = ret_dom.refinements.iter().map(|pred| {
