@@ -5,6 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 pub(crate) fn cmd_build_wasm(args: &[String]) -> ExitCode {
+    taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str("wasm32")));
+    let code = cmd_build_wasm_inner(args);
+    taut_syntax::set_active_target_cfg(None);
+    code
+}
+
+fn cmd_build_wasm_inner(args: &[String]) -> ExitCode {
     let Some(file) = args.iter().find(|a| !a.starts_with('-')) else {
         eprintln!("usage: taut build-wasm <app.taut> [-o <out.wasm>]");
         return ExitCode::from(2);

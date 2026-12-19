@@ -264,9 +264,56 @@ fn eval_mir_block_insts(
                         "UDiv" => BvExpr::Bin("bvudiv", Box::new(l), Box::new(r)),
                         "%" | "Mod" => BvExpr::Bin("bvsrem", Box::new(l), Box::new(r)),
                         "UMod" => BvExpr::Bin("bvurem", Box::new(l), Box::new(r)),
-                        "<<" | "Shl" => BvExpr::Bin("bvshl", Box::new(l), Box::new(r)),
-                        ">>" | "Shr" => BvExpr::Bin("bvashr", Box::new(l), Box::new(r)),
-                        "UShr" => BvExpr::Bin("bvlshr", Box::new(l), Box::new(r)),
+                        "<<" | "Shl" => {
+                            let raw = BvExpr::Bin("bvshl", Box::new(l), Box::new(r));
+                            if let Some((bits @ (8 | 16 | 32), signed)) =
+                                f.val_int_widths.get(dst).copied()
+                            {
+                                BvExpr::CastInt {
+                                    expr: Box::new(raw),
+                                    bits,
+                                    signed,
+                                }
+                            } else {
+                                raw
+                            }
+                        }
+                        ">>" | "Shr" => {
+                            let width = f.val_int_widths.get(dst).copied();
+                            match width {
+                                Some((bits @ (8 | 16 | 32), false)) => {
+                                    let base = BvExpr::CastInt {
+                                        expr: Box::new(l),
+                                        bits,
+                                        signed: false,
+                                    };
+                                    BvExpr::Bin("bvlshr", Box::new(base), Box::new(r))
+                                }
+                                Some((bits @ (8 | 16 | 32), true)) => {
+                                    let base = BvExpr::CastInt {
+                                        expr: Box::new(l),
+                                        bits,
+                                        signed: true,
+                                    };
+                                    BvExpr::Bin("bvashr", Box::new(base), Box::new(r))
+                                }
+                                _ => BvExpr::Bin("bvashr", Box::new(l), Box::new(r)),
+                            }
+                        }
+                        "UShr" => {
+                            let base = if let Some((bits @ (8 | 16 | 32), _)) =
+                                f.val_int_widths.get(dst).copied()
+                            {
+                                BvExpr::CastInt {
+                                    expr: Box::new(l),
+                                    bits,
+                                    signed: false,
+                                }
+                            } else {
+                                l
+                            };
+                            BvExpr::Bin("bvlshr", Box::new(base), Box::new(r))
+                        }
                         other => return Err(format!("unsupported MIR binop `{}`", other)),
                     }
                 };

@@ -15,6 +15,7 @@ type CallableIdx = usize;
 struct CallableInfo<'a> {
     display_name: String,
     fn_name: String,
+    file_id: u32,
     params: &'a [ParamDecl],
     has_self: bool,
     is_checkfree: bool,
@@ -34,6 +35,8 @@ enum ArgSource {
         inner_calls: Vec<CallSite>,
         span: Span,
     },
+    /// Union of conditional/match branch function values: safe only if EVERY branch is safe.
+    Choice(Vec<ArgSource>),
     /// Any other expression (opaque dynamic fn value if passed to an invoked callback slot).
     Other(Span),
 }
@@ -104,6 +107,7 @@ impl<'a> CallableIndex<'a> {
                     callables.push(CallableInfo {
                         display_name: f.name.clone(),
                         fn_name: f.name.clone(),
+                        file_id: f.span.file_id,
                         params: &f.params,
                         has_self: false,
                         is_checkfree: f.attrs.iter().any(|a| a.name == "verify.checkfree"),
@@ -135,6 +139,7 @@ impl<'a> CallableIndex<'a> {
                         callables.push(CallableInfo {
                             display_name: disp,
                             fn_name: m.name.clone(),
+                            file_id: m.span.file_id,
                             params: &m.params,
                             has_self,
                             is_checkfree: m.attrs.iter().any(|a| a.name == "verify.checkfree"),
@@ -459,6 +464,7 @@ struct CallSiteCollector<'a> {
     index: &'a CallableIndex<'a>,
     fn_name: &'a str,
     display_name: &'a str,
+    file_id: u32,
     /// Maps enclosing callable's parameter name -> parameter index in `CallableInfo.params`.
     param_indices: BTreeMap<String, usize>,
     /// Shadowed local variable names currently in scope (excluding unshadowed params).
@@ -470,6 +476,26 @@ struct CallSiteCollector<'a> {
 }
 
 impl<'a> CallSiteCollector<'a> {
+    fn resolve_fn_cands(&self, id: &str) -> Option<Vec<CallableIdx>> {
+        let cands = self.index.fn_by_name.get(id)?;
+        if cands.len() <= 1 {
+            return Some(cands.clone());
+        }
+        let same_pkg: Vec<CallableIdx> = cands
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                self.ctx
+                    .same_package(self.file_id, self.index.callables[idx].file_id)
+            })
+            .collect();
+        if !same_pkg.is_empty() {
+            Some(same_pkg)
+        } else {
+            Some(cands.clone())
+        }
+    }
+
     fn classify_arg(&self, expr: &Expr) -> ArgSource {
         match &expr.kind {
             ExprKind::Ident(id) => {
@@ -483,11 +509,46 @@ impl<'a> CallSiteCollector<'a> {
                 }
                 if !self.shadowed_locals.contains(id)
                     && !self.param_indices.contains_key(id)
-                    && let Some(cands) = self.index.fn_by_name.get(id)
+                    && let Some(cands) = self.resolve_fn_cands(id)
                 {
-                    return ArgSource::NamedFn(cands.clone(), id.clone(), expr.span);
+                    return ArgSource::NamedFn(cands, id.clone(), expr.span);
                 }
                 ArgSource::Other(expr.span)
+            }
+            ExprKind::Block(blk) => {
+                if blk.stmts.is_empty()
+                    && let Some(t) = &blk.tail
+                {
+                    self.classify_arg(t)
+                } else {
+                    ArgSource::Other(expr.span)
+                }
+            }
+            ExprKind::If {
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let mut branches = Vec::new();
+                if then_block.stmts.is_empty()
+                    && let Some(t) = &then_block.tail
+                {
+                    branches.push(self.classify_arg(t));
+                } else {
+                    branches.push(ArgSource::Other(then_block.span));
+                }
+                if let Some(eb) = else_branch {
+                    branches.push(self.classify_arg(eb));
+                } else {
+                    branches.push(ArgSource::Other(expr.span));
+                }
+                ArgSource::Choice(branches)
+            }
+            ExprKind::Match { arms, .. } => {
+                if arms.is_empty() {
+                    return ArgSource::Other(expr.span);
+                }
+                ArgSource::Choice(arms.iter().map(|a| self.classify_arg(&a.body)).collect())
             }
             ExprKind::Lambda { params, body, .. } => {
                 let mut inner_shadowed = self.shadowed_locals.clone();
@@ -514,6 +575,7 @@ impl<'a> CallSiteCollector<'a> {
                     index: self.index,
                     fn_name: self.fn_name,
                     display_name: self.display_name,
+                    file_id: self.file_id,
                     param_indices: self.param_indices.clone(),
                     shadowed_locals: inner_shadowed,
                     local_fn_aliases: inner_aliases,
@@ -706,6 +768,66 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                                     }
                                     self.calls.extend(inner_calls);
                                 }
+                                ArgSource::Choice(branches) => {
+                                    for br in branches {
+                                        match br {
+                                            ArgSource::Param(pidx) => {
+                                                self.calls.push(CallSite {
+                                                    target: CallTarget::ParamCallback {
+                                                        param_idx: pidx,
+                                                    },
+                                                    args: Vec::new(),
+                                                    span: expr.span,
+                                                });
+                                            }
+                                            ArgSource::NamedFn(cands, target_name, _) => {
+                                                let mapped = if cands.len() == 1 {
+                                                    self.resolve_args_for_params(
+                                                        self.index.callables[cands[0]].params,
+                                                        args,
+                                                    )
+                                                } else {
+                                                    args.iter()
+                                                        .map(|a| self.classify_arg(&a.value))
+                                                        .collect()
+                                                };
+                                                self.calls.push(CallSite {
+                                                    target: CallTarget::DirectFn {
+                                                        name: target_name,
+                                                        cands,
+                                                    },
+                                                    args: mapped,
+                                                    span: expr.span,
+                                                });
+                                            }
+                                            ArgSource::Lambda {
+                                                local_failure,
+                                                inner_calls,
+                                                span: lam_sp,
+                                            } => {
+                                                if let Some(msg) = local_failure {
+                                                    self.calls.push(CallSite {
+                                                        target: CallTarget::DynamicIndirect {
+                                                            desc: format!("{}: {}", fname, msg),
+                                                        },
+                                                        args: Vec::new(),
+                                                        span: lam_sp,
+                                                    });
+                                                }
+                                                self.calls.extend(inner_calls);
+                                            }
+                                            ArgSource::Choice(_) | ArgSource::Other(_) => {
+                                                self.calls.push(CallSite {
+                                                    target: CallTarget::DynamicIndirect {
+                                                        desc: fname.clone(),
+                                                    },
+                                                    args: Vec::new(),
+                                                    span: expr.span,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
                                 ArgSource::Other(_) => {
                                     self.calls.push(CallSite {
                                         target: CallTarget::DynamicIndirect { desc: fname.clone() },
@@ -730,7 +852,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                                 args: Vec::new(),
                                 span: expr.span,
                             });
-                        } else if let Some(cands) = self.index.fn_by_name.get(fname) {
+                        } else if let Some(cands) = self.resolve_fn_cands(fname) {
                             let mapped = if cands.len() == 1 {
                                 self.resolve_args_for_params(
                                     self.index.callables[cands[0]].params,
@@ -742,7 +864,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                             self.calls.push(CallSite {
                                 target: CallTarget::DirectFn {
                                     name: fname.clone(),
-                                    cands: cands.clone(),
+                                    cands,
                                 },
                                 args: mapped,
                                 span: expr.span,
@@ -942,6 +1064,18 @@ fn eval_arg_as_invoked_callback(
             }
             for cs in inner_calls {
                 eval_call_site(cs, own_failure, invoked_params, out_failure, out_invoked);
+            }
+        }
+        ArgSource::Choice(branches) => {
+            for br in branches {
+                eval_arg_as_invoked_callback(
+                    br,
+                    via_label,
+                    own_failure,
+                    invoked_params,
+                    out_failure,
+                    out_invoked,
+                );
             }
         }
         ArgSource::Other(sp) => {
@@ -1705,6 +1839,7 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
             index: &index,
             fn_name: &ci.fn_name,
             display_name: &ci.display_name,
+            file_id: ci.file_id,
             param_indices,
             shadowed_locals: BTreeSet::new(),
             local_fn_aliases: BTreeMap::new(),

@@ -819,3 +819,182 @@ pub pure fn non_nan_ok(x Float) Float
         rep_ok.diagnostics
     );
 }
+
+#[test]
+fn d80_shift32_and_shift64_lean4_export_zero_sorry_replay() {
+    let lean_bin = std::env::var_os("HOME")
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".elan/toolchains/leanprover--lean4---v4.36.0/bin/lean")
+        })
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::process::Command::new("which")
+                .arg("lean")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        });
+
+    for (label, target, shift_amt) in [
+        ("shift32", Some("wasm32"), 31),
+        ("shift64", None, 63),
+    ] {
+        let cfg = target.map(taut_syntax::TargetCfg::from_target_str);
+        taut_syntax::set_active_target_cfg(cfg.clone());
+        let src = format!(
+            "pub pure fn high(x USize) USize ensures result <= 1usize {{ x >> {shift_amt} }}\n\
+             pub pure fn highi(x ISize) ISize ensures result >= -1isize && result <= 0isize {{ x >> {shift_amt} }}\n"
+        );
+        let mut prog = parse(&src).expect("parse shift program");
+        if let Some(c) = cfg {
+            prog.target_cfg = c;
+        }
+        taut_syntax::set_active_target_cfg(None);
+
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "{label} must verify cleanly before Lean 4 export, got: {:?}",
+            rep.diagnostics
+        );
+
+        let exported = taut_verify::export_program_to_lean4(&prog, label);
+        let has_sorry = exported
+            .lean_source
+            .lines()
+            .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+        assert!(
+            !has_sorry,
+            "{label} Lean 4 export MUST contain 0 `sorry` lines, got:\n{}",
+            exported.lean_source
+        );
+
+        if let Some(ref lean) = lean_bin {
+            let out_path = std::env::temp_dir().join(format!(
+                "taut_{label}_lean4_{}.lean",
+                std::process::id()
+            ));
+            std::fs::write(&out_path, &exported.lean_source).expect("write lean file");
+            let output = std::process::Command::new(lean)
+                .arg(&out_path)
+                .output()
+                .expect("invoke lean");
+            let _ = std::fs::remove_file(&out_path);
+            assert!(
+                output.status.success(),
+                "{label} Lean 4 replay failed:\nstdout:\n{}\nstderr:\n{}\nsource:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                exported.lean_source
+            );
+        }
+    }
+}
+
+#[test]
+fn slice3a_no_heap_and_checkfree_callback_aliasing_fail_closed_and_std_mem_purity() {
+    let base = r#"
+import std.mem
+import std.verify
+
+@mem.no_heap
+pub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+@mem.no_heap
+pub fn wrap[effect F](x Int, f fn(Int) Int / F) Int / F { apply(x, f) }
+@mem.no_heap
+pub pure fn identity(x Int) Int { x }
+@mem.no_heap
+pub pure fn keep(a Int, x Int) Int { x }
+pub pure fn alloc_list(x Int) Int { let ys = [x]; ys[0] }
+pub pure fn alloc_list2(a Int, x Int) Int { let ys = [a, x]; ys[0] }
+pub pure fn inc(x Int) Int { x + 1 }
+"#;
+
+    // 1. Negative controls: `@mem.no_heap` callback aliasing MUST fail closed with E0701
+    for (case, tail) in [
+        (
+            "single_alias",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb = alloc_list; apply(x, cb) }",
+        ),
+        (
+            "typed_alias",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb fn(Int) Int = alloc_list; apply(x, cb) }",
+        ),
+        (
+            "chained_alias",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb = alloc_list; let g = cb; wrap(x, g) }",
+        ),
+        (
+            "fold_alias",
+            "@mem.no_heap\npub fn t(xs List[Int]) Int { let cb = alloc_list2; xs.fold(0, cb) }",
+        ),
+        (
+            "if_choice_bad",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb = if x > 0 { alloc_list } else { identity }; apply(x, cb) }",
+        ),
+        (
+            "if_choice_allocates_closure",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb = if x > 0 { identity } else { identity }; apply(x, cb) }",
+        ),
+        (
+            "direct_aliased_call",
+            "@mem.no_heap\npub fn t(x Int) Int { let cb = alloc_list; cb(x) }",
+        ),
+        (
+            "mutable_fn_var_fail_closed",
+            "@mem.no_heap\npub fn t(x Int) Int { var cb = identity; apply(x, cb) }",
+        ),
+    ] {
+        let src = format!("{base}\n{tail}\n");
+        let prog = parse(&src).unwrap_or_else(|e| panic!("parse {case}: {e}"));
+        let rep = check_program(&prog);
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0701"),
+            "case `{case}` MUST fail closed with E0701, got ok={} diags={:?}",
+            rep.ok,
+            rep.diagnostics
+        );
+    }
+
+    // 2. Negative controls: `@verify.checkfree` callback aliasing & branch choice MUST fail closed with E0622
+    for (case, tail) in [
+        (
+            "cf_chained_alias",
+            "@verify.checkfree\npub pure fn t(x Int) Int { let cb = inc; let g = cb; wrap(x, g) }",
+        ),
+        (
+            "cf_if_choice_bad",
+            "@verify.checkfree\npub pure fn t(x Int) Int { let cb = if x > 0 { inc } else { identity }; apply(x, cb) }",
+        ),
+    ] {
+        let src = format!("{base}\n{tail}\n");
+        let prog = parse(&src).unwrap_or_else(|e| panic!("parse {case}: {e}"));
+        let rep = check_program(&prog);
+        assert!(
+            !rep.ok && rep.diagnostics.iter().any(|d| d.code == "E0622"),
+            "case `{case}` MUST fail closed with E0622, got ok={} diags={:?}",
+            rep.ok,
+            rep.diagnostics
+        );
+    }
+
+    // 3. Positive controls: safe `@mem.no_heap` + `@verify.checkfree` aliased callbacks pass cleanly
+    let ok_src = format!(
+        "{base}\n\
+         @mem.no_heap\n@verify.checkfree\n\
+         pub pure fn t_alias(x Int, xs List[Int]) Int {{\n\
+             let cb = identity\n\
+             let cb2 = keep\n\
+             apply(xs.fold(x, cb2), cb)\n\
+         }}\n"
+    );
+    let ok_prog = parse(&ok_src).expect("parse positive alias control");
+    let ok_rep = check_program(&ok_prog);
+    assert!(
+        ok_rep.ok,
+        "safe aliased @mem.no_heap + @verify.checkfree callbacks MUST pass, got: {:?}",
+        ok_rep.diagnostics
+    );
+}

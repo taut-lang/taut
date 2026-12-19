@@ -167,6 +167,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     self.env.records,
                     self.env.record_names,
                     self.env.enum_names,
+                    self.env.c_abi_arch.pointer_bits() as u8,
                 )
             {
                 let (_stka, dst_p, obj, _, _) = self.emit_stack_array_alloca(&meta);

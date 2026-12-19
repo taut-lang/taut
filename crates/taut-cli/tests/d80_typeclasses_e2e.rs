@@ -504,3 +504,401 @@ pub pure fn finiteOK(f Finite[Float]) Bool
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn d80_32bit_usize_isize_casts_shifts_wasm32_and_64bit_parity() {
+    let dir = temp_dir("ptr32_casts");
+    let src_path = dir.join("width.taut");
+    let src = r#"
+import std.ffi
+
+@ffi.export
+pub pure fn hi() UInt64 { USize.max_value().as(UInt64) }
+@ffi.export
+pub pure fn lo() Int64 { ISize.min_value().as(Int64) }
+@ffi.export
+pub pure fn top() Int64 { ISize.max_value().as(Int64) }
+@ffi.export
+pub pure fn masku() Int { USize.shift_mask() }
+@ffi.export
+pub pure fn maski() Int { ISize.shift_mask() }
+@ffi.export
+pub pure fn down(x UInt64) UInt64 { x.wrapping_as(USize).as(UInt64) }
+@ffi.export
+pub pure fn narrow(x UInt64) UInt64 { x.as!(USize).as(UInt64) }
+@ffi.export
+pub pure fn lastbit(x USize) UInt64 { (x >> USize.shift_mask()).as(UInt64) }
+@ffi.export
+pub pure fn downi(x Int64) Int64 { x.wrapping_as(ISize).as(Int64) }
+@ffi.export
+pub pure fn comp(x USize) UInt64 { (x ^ USize.max_value()).as(UInt64) }
+"#;
+    fs::write(&src_path, src).expect("write width.taut");
+
+    let try_cast_src_path = dir.join("width_try.taut");
+    let try_cast_src = format!(
+        "{src}\n\
+@ffi.export\n\
+pub pure fn try_down_ok(x UInt64) Int {{\n\
+    match x.as?(USize) {{\n\
+        Some(_) => 1,\n\
+        None => 0,\n\
+    }}\n\
+}}\n\
+@ffi.export\n\
+pub pure fn try_downi_ok(x Int64) Int {{\n\
+    match x.as?(ISize) {{\n\
+        Some(_) => 1,\n\
+        None => 0,\n\
+    }}\n\
+}}\n"
+    );
+    fs::write(&try_cast_src_path, &try_cast_src).expect("write width_try.taut");
+
+    // 1. 32-bit LLVM IR checks on riscv32-unknown-none-elf and linux-x86
+    for target in ["riscv32-unknown-none-elf", "linux-x86"] {
+        let ll_path = dir.join(format!("width_{target}.ll"));
+        let obj_path = dir.join(format!("width_{target}.o"));
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_CACHE_DIR", dir.join(format!(".cache-{target}")))
+            .args([
+                "build",
+                "--backend",
+                "llvm",
+                "--target",
+                target,
+                "--lib",
+                "obj",
+                "--emit-llvm",
+                ll_path.to_str().unwrap(),
+                "-o",
+                obj_path.to_str().unwrap(),
+                src_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run 32-bit llvm build");
+        assert!(
+            out.status.success() && ll_path.is_file(),
+            "32-bit LLVM build failed for {target}:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ll = fs::read_to_string(&ll_path).expect("read llvm ir");
+        assert!(
+            ll.contains("trunc i64") && ll.contains("to i32") && ll.contains("zext i32"),
+            "{target}: expected 32-bit USize trunc/zext in LLVM IR"
+        );
+        assert!(
+            ll.contains("sext i32"),
+            "{target}: expected 32-bit ISize sext in LLVM IR"
+        );
+        assert!(
+            ll.contains("icmp ule i64") && ll.contains("4294967295"),
+            "{target}: expected 32-bit USize checked narrowing trap guard in LLVM IR"
+        );
+    }
+
+    // 2. Wasm32 execution via node (Kova Wasm32 + LLVM Wasm32)
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let verify_wasm = |wasm_path: &PathBuf, label: &str, check_try_cast: bool| {
+        if !has_node {
+            return;
+        }
+        let js = r#"
+const fs = require("fs");
+const checkTry = process.argv[2] === "1";
+WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {
+  env: {
+    __taut_trap: () => { throw new Error("TRAP"); },
+    __taut_abort: () => { throw new Error("ABORT"); }
+  }
+}).then(({ instance }) => {
+  const e = instance.exports;
+  const checks = [
+    ["hi", [], 4294967295n],
+    ["lo", [], -2147483648n],
+    ["top", [], 2147483647n],
+    ["masku", [], 31n],
+    ["maski", [], 31n],
+    ["down(2^32)", [4294967296n], 0n, "down"],
+    ["down(-1)", [-1n], 4294967295n, "down"],
+    ["downi(2^31)", [2147483648n], -2147483648n, "downi"],
+    ["narrow(2^32-1)", [4294967295n], 4294967295n, "narrow"],
+    ["lastbit(2^32)", [4294967296n], 0n, "lastbit"],
+    ["lastbit(2^31)", [2147483648n], 1n, "lastbit"],
+    ["comp(0)", [0n], 4294967295n, "comp"],
+    ["comp(2^32)", [4294967296n], 4294967295n, "comp"],
+  ];
+  if (checkTry) {
+    checks.push(
+      ["try_down_ok(2^32-1)", [4294967295n], 1n, "try_down_ok"],
+      ["try_down_ok(2^32)", [4294967296n], 0n, "try_down_ok"],
+      ["try_downi_ok(2^31-1)", [2147483647n], 1n, "try_downi_ok"],
+      ["try_downi_ok(2^31)", [2147483648n], 0n, "try_downi_ok"],
+    );
+  }
+  for (const [desc, args, exp, fnOpt] of checks) {
+    const fn = fnOpt || desc;
+    const got = e[fn](...args);
+    if (got !== exp) {
+      console.error(`MISMATCH ${desc}: got=${got} expected=${exp}`);
+      process.exit(2);
+    }
+  }
+  let trapped = false;
+  try {
+    e.narrow(4294967296n);
+  } catch (_) {
+    trapped = true;
+  }
+  if (!trapped) {
+    console.error("narrow(4294967296n) FAILED TO TRAP");
+    process.exit(3);
+  }
+  console.log("WASM32_OK");
+});
+"#;
+        let run = Command::new("node")
+            .args([
+                "-e",
+                js,
+                wasm_path.to_str().unwrap(),
+                if check_try_cast { "1" } else { "0" },
+            ])
+            .output()
+            .expect("run node wasm32 check");
+        assert!(
+            run.status.success() && String::from_utf8_lossy(&run.stdout).contains("WASM32_OK"),
+            "{label} wasm32 execution check failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    };
+
+    if taut_kova::is_kova_available() {
+        let wasm_kova = dir.join("width_kova.wasm");
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .env("TAUT_CACHE_DIR", dir.join(".cache-wasm-kova"))
+            .args([
+                "build",
+                "--backend",
+                "kova",
+                "--target",
+                "wasm32",
+                "-o",
+                wasm_kova.to_str().unwrap(),
+                src_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova wasm32");
+        assert!(
+            out.status.success() && wasm_kova.is_file(),
+            "kova wasm32 build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        verify_wasm(&wasm_kova, "kova", false);
+    }
+
+    // LLVM Wasm32 (with Perceus runtime for `Option` from `.as?(USize)` / `.as?(ISize)`)
+    let wasm_llvm = dir.join("width_llvm.wasm");
+    let llvm_w = Command::new(taut_bin())
+        .current_dir(repo_root())
+        .env("TAUT_CACHE_DIR", dir.join(".cache-wasm-llvm"))
+        .args([
+            "build",
+            "--backend",
+            "llvm",
+            "--target",
+            "wasm32",
+            "-o",
+            wasm_llvm.to_str().unwrap(),
+            try_cast_src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build llvm wasm32");
+    if llvm_w.status.success() && wasm_llvm.is_file() {
+        verify_wasm(&wasm_llvm, "llvm", true);
+    }
+
+    // Pure-Taut Wasm32 (`taut build-wasm` / `packages/taut-wasm` fallback path when `wasm-ld` is absent)
+    let wasm_pure = dir.join("width_pure.wasm");
+    let pure_w = Command::new(taut_bin())
+        .current_dir(repo_root())
+        .env("TAUT_CACHE_DIR", dir.join(".cache-wasm-pure"))
+        .args([
+            "build-wasm",
+            try_cast_src_path.to_str().unwrap(),
+            "-o",
+            wasm_pure.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build pure wasm32");
+    assert!(
+        pure_w.status.success() && wasm_pure.is_file(),
+        "pure wasm32 (`taut build-wasm`) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&pure_w.stdout),
+        String::from_utf8_lossy(&pure_w.stderr)
+    );
+    verify_wasm(&wasm_pure, "pure-wasm", true);
+
+    // 3. 64-bit host parity: `4294967296u64.wrapping_as(USize)` stays `4294967296` on 64-bit
+    let host_src = dir.join("width64_host.taut");
+    fs::write(
+        &host_src,
+        r#"
+pub pure fn down64(x UInt64) UInt64 { x.wrapping_as(USize).as(UInt64) }
+pub pure fn downi64(x Int64) Int64 { x.wrapping_as(ISize).as(Int64) }
+pub pure fn narrow64(x UInt64) UInt64 { x.as!(USize).as(UInt64) }
+pub fn main() {
+    discard print(down64(4294967296u64))
+    discard print(downi64(2147483648i64))
+    discard print(narrow64(4294967296u64))
+}
+"#,
+    )
+    .expect("write width64_host.taut");
+    let run64 = Command::new(taut_bin())
+        .current_dir(repo_root())
+        .env("TAUT_CACHE_DIR", dir.join(".cache-host64"))
+        .args(["run", "--backend", "jit", host_src.to_str().unwrap()])
+        .output()
+        .expect("run 64-bit host parity");
+    let out64 = String::from_utf8_lossy(&run64.stdout);
+    assert!(
+        run64.status.success()
+            && out64.contains("4294967296")
+            && out64.contains("2147483648"),
+        "64-bit host parity failed:\nstdout:\n{out64}\nstderr:\n{}",
+        String::from_utf8_lossy(&run64.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slice3a_alias_callback_all_backends_no_sigsegv_and_purity_import_std_mem() {
+    let dir = temp_dir("slice3a_alias_exec");
+    let alias_src = dir.join("aliascfok.taut");
+    fs::write(
+        &alias_src,
+        r#"
+import std.mem
+import std.verify
+
+@mem.no_heap
+pub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+
+@mem.no_heap
+pub pure fn unchanged_arg(x Int) Int { x }
+
+@mem.no_heap
+@verify.checkfree
+pub fn test(x Int) Int {
+    let cb = unchanged_arg
+    apply(x, cb)
+}
+
+pub fn main() {
+    discard print(test(37))
+}
+"#,
+    )
+    .expect("write aliascfok.taut");
+
+    let mut backends = vec!["mir", "jit", "aot"];
+    if taut_kova::is_kova_available() {
+        backends.push("kova");
+    }
+    for backend in &backends {
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .env("TAUT_CACHE_DIR", dir.join(format!(".cache-alias-{backend}")))
+            .args(["run", "--backend", backend, alias_src.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run aliascfok on --backend {backend}: {e}"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("37"),
+            "aliascfok.taut failed on --backend {backend} (no SIGSEGV allowed!):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    // Dynamic unspecialized fn-value selection (`let cb = if flag { inc } else { dec }`)
+    let dyn_src = dir.join("dyn_fn_val.taut");
+    fs::write(
+        &dyn_src,
+        r#"
+pub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+pub pure fn inc(x Int) Int { x + 1 }
+pub pure fn dec(x Int) Int { x - 1 }
+pub fn run_dyn(flag Bool, x Int) Int {
+    let cb = if flag { inc } else { dec }
+    apply(x, cb)
+}
+pub fn main() {
+    discard print(run_dyn(true, 41) + run_dyn(false, 43))
+}
+"#,
+    )
+    .expect("write dyn_fn_val.taut");
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_CACHE_DIR", dir.join(format!(".cache-dyn-{backend}")))
+            .args(["run", "--backend", backend, dyn_src.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run dyn_fn_val on --backend {backend}: {e}"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("84") && stdout.contains("live_objects=0"),
+            "dyn_fn_val.taut failed on --backend {backend}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    // `import std.mem` must not clobber local `pub pure fn take` purity lookup
+    let fold_src = dir.join("foldtakeimport.taut");
+    fs::write(
+        &fold_src,
+        r#"
+import std.mem
+import std.verify
+
+pub pure fn take(a Int, v Int) Int { v }
+
+@verify.checkfree
+pub pure fn last(xs List[Int]) Int { xs.fold(0, take) }
+
+pub fn main() {
+    discard print(last([10, 52]))
+}
+"#,
+    )
+    .expect("write foldtakeimport.taut");
+    for backend in &backends {
+        let out = Command::new(taut_bin())
+            .current_dir(repo_root())
+            .env("TAUT_KOVA_JOBS", "1")
+            .env("TAUT_CACHE_DIR", dir.join(format!(".cache-fold-{backend}")))
+            .args(["run", "--backend", backend, fold_src.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("run foldtakeimport on --backend {backend}: {e}"));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("52"),
+            "foldtakeimport.taut failed on --backend {backend}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -388,8 +388,13 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
-                    } else if let Some(cb_fn) = self.defs.all_fns.get(cb_name) {
-                        let cb_pure = cb_fn.is_pure || self.defs.inferred_pure_fns.contains(cb_name);
+                    } else if let Some(cb_fn) = self.resolve_callback_fn_decl(
+                        cb_name,
+                        Some(&eff_pty),
+                        cur_fn.span.file_id,
+                        a.value.span,
+                    ) {
+                        let cb_pure = self.fn_decl_is_pure(cb_name, &cb_fn);
                         if !cb_pure {
                             let eff_desc = if cb_fn.effects.is_empty() {
                                 "impure".to_string()
@@ -411,25 +416,6 @@ impl CheckerCtx {
                             });
                         }
                     }
-                }
-                if caller_no_heap
-                    && !var_types.contains_key(cb_name)
-                    && self.defs.all_fns.contains_key(cb_name)
-                    && !self.defs.no_heap_fns.contains(cb_name)
-                {
-                    self.acc.diagnostics.push(Diagnostic {
-                        code: "E0701".into(),
-                        message: format!(
-                            "`@mem.no_heap` contract violated in `{}`: callback `{}` passed to `{}` is not annotated `@mem.no_heap`",
-                            cur_fn.name, cb_name, label
-                        ),
-                        span: a.value.span,
-                        notes: vec![format!(
-                            "annotate `{}` with `@mem.no_heap` to pass it on a no-alloc hot path",
-                            cb_name
-                        )],
-                        counterexample: BTreeMap::new(), counterexample_kind: None,
-                    });
                 }
             }
             if let ExprKind::Lambda { params, ret_ty, body } = &a.value.kind {

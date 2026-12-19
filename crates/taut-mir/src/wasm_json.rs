@@ -708,13 +708,29 @@ fn emit_fn_json(
         }
         out.push_str("{\"name\":");
         push_json_str(out, &p.name);
+        let p_int_spec = mfn
+            .param_types
+            .get(idx)
+            .and_then(|t| t.int_spec())
+            .or_else(|| mfn.local_types.get(&p.name).and_then(|t| t.int_spec()));
         let _ = write!(
             out,
-            ",\"wty\":\"{}\",\"is_inout\":{},\"val_wty\":\"{}\"}}",
+            ",\"wty\":\"{}\",\"is_inout\":{},\"val_wty\":\"{}\"",
             sig.params[idx].as_str(),
             if sig.param_is_inout[idx] { "true" } else { "false" },
             sig.param_val_wtys[idx].as_str()
         );
+        if let Some((bits, signed)) = p_int_spec
+            && bits < 64
+        {
+            let _ = write!(
+                out,
+                ",\"bits\":{},\"signed\":{}",
+                bits,
+                if signed { "true" } else { "false" }
+            );
+        }
+        out.push('}');
     }
     out.push_str("],\"slots\":[");
     let mut first_slot = true;

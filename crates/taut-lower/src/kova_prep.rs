@@ -379,6 +379,7 @@ pub fn extract_program_meta_with_drops(
                     &f.name,
                     &type_aliases,
                     &alias_preds,
+                    prog.target_cfg.pointer_width,
                     &mut meta,
                 );
                 collect_ffi_attrs(&f.attrs, f.span.file_id, prog, target_os, &mut meta);
@@ -424,6 +425,7 @@ pub fn extract_program_meta_with_drops(
                         &mangled,
                         &type_aliases,
                         &alias_preds,
+                        prog.target_cfg.pointer_width,
                         &mut meta,
                     );
                     if let Some(rt) = &m.ret_ty {
@@ -475,6 +477,7 @@ fn extract_fn_entry_contracts(
     key_name: &str,
     type_aliases: &BTreeMap<String, String>,
     alias_preds: &BTreeMap<String, Expr>,
+    pointer_width: usize,
     meta: &mut KovaProgramMeta,
 ) {
     let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
@@ -543,7 +546,7 @@ fn extract_fn_entry_contracts(
                 is_nz = true;
             }
         }
-        let is_u64 = matches!(cur_ty.as_str(), "UInt64" | "USize");
+        let is_u64 = cur_ty == "UInt64" || (cur_ty == "USize" && pointer_width != 32);
         // DEF-145: For `UInt64`/`USize`, values >= 2^63 have sign bit 1 and compare negative
         // under signed `icmp.sge`/`sle`. Only emit signed range assumptions when an explicit
         // upper bound `0 <= hi <= i64::MAX` proves the bit pattern is non-negative!

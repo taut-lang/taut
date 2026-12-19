@@ -78,6 +78,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) fn_name: String,
     /// Current function's AST return type (for `?` `From` conversion and `return x.into()`).
     pub(crate) cur_fn_ret_ast: Option<TypeExpr>,
+    /// Target pointer width in bits (`32` for Wasm32/RV32/Cortex-M/x86, `64` otherwise).
+    pub(crate) ptr_width: u8,
     /// Current expected AST type (set during typed `let`, `return`, etc. for `.into()`).
     pub(crate) pending_expected_ast: Option<TypeExpr>,
     pub(crate) next_val: u32,
@@ -160,6 +162,7 @@ impl<'a> FnLowerer<'a> {
         node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
         self_type_name: Option<String>,
         cur_fn_ret_ast: Option<TypeExpr>,
+        ptr_width: u8,
     ) -> Self {
         let stack_promoted = hints
             .stack_promotable_vars
@@ -211,6 +214,7 @@ impl<'a> FnLowerer<'a> {
             self_type_name,
             fn_name: fn_name.to_string(),
             cur_fn_ret_ast,
+            ptr_width,
             pending_expected_ast: None,
             next_val: 0,
             next_slot_id: 0,

@@ -109,11 +109,15 @@ pub(super) struct LlvmTypeEnv<'a> {
     pub(super) extern_fns: Option<&'a BTreeMap<String, ExternFnDecl>>,
     pub(super) dyn_interfaces: Option<&'a BTreeMap<String, DynInterfaceLayout>>,
     pub(super) vtable_ifaces: Option<&'a BTreeMap<String, String>>,
+    pub(super) pointer_width: u8,
 }
 
 impl MirTypeEnv for LlvmTypeEnv<'_> {
     fn enable_flat_lists(&self) -> bool {
         true
+    }
+    fn pointer_width(&self) -> u8 {
+        self.pointer_width
     }
     fn alias_base(&self, name: &str) -> Option<&TypeExpr> {
         self.alias_bases.get(name)
@@ -220,6 +224,7 @@ pub(super) fn classify_type_name_str(
     records: &BTreeMap<String, LlvmRecordLayout>,
     record_names: &BTreeSet<String>,
     enum_names: &BTreeSet<String>,
+    pointer_width: u8,
 ) -> Option<MirValKind> {
     let env = LlvmTypeEnv {
         alias_bases,
@@ -231,6 +236,7 @@ pub(super) fn classify_type_name_str(
         extern_fns: None,
         dyn_interfaces: None,
         vtable_ifaces: None,
+        pointer_width,
     };
     taut_mir::type_analysis::classify_type_name_str(raw, &env)
 }
@@ -249,6 +255,7 @@ pub(super) fn analyze_llvm_fn_types(
     extern_fns: &BTreeMap<String, ExternFnDecl>,
     dyn_interfaces: &BTreeMap<String, DynInterfaceLayout>,
     vtable_ifaces: &BTreeMap<String, String>,
+    pointer_width: u8,
 ) -> MirFnTypeTable {
     let env = LlvmTypeEnv {
         alias_bases,
@@ -260,6 +267,7 @@ pub(super) fn analyze_llvm_fn_types(
         extern_fns: Some(extern_fns),
         dyn_interfaces: Some(dyn_interfaces),
         vtable_ifaces: Some(vtable_ifaces),
+        pointer_width,
     };
     MirFnTypeTable::analyze(&f.params, f.ret_ty.as_ref(), mfn, reachable, &env)
 }

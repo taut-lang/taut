@@ -813,8 +813,21 @@ pub(crate) fn lower_fn_subset_to_kir(
         }
         for (pi, (pname, _)) in f.params.iter().enumerate() {
             if !sig.inout_indices.contains(&pi) {
+                let mut param_reg = format!("%p{}", pi);
+                if opts.target_is_wasm32
+                    && sig.params[pi] == KirScalar::I64
+                    && let Some((bits @ (8 | 16 | 32), signed)) =
+                        f.param_types.get(pi).and_then(|t| t.int_spec())
+                {
+                    let tr = next_tmp("ptr");
+                    let ext = next_tmp("pnorm");
+                    let ext_op = if signed { "sext" } else { "zext" };
+                    let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, param_reg);
+                    let _ = writeln!(body_out, "    {} = {}.i64 {}", ext, ext_op, tr);
+                    param_reg = ext;
+                }
                 if ssa_locals.get(pname) == Some(&SsaLocalMode::ReadOnlyParam(pi)) {
-                    ssa_local_vals.insert(pname.clone(), (format!("%p{}", pi), sig.params[pi]));
+                    ssa_local_vals.insert(pname.clone(), (param_reg, sig.params[pi]));
                     continue;
                 }
                 let (sreg, lty) = &slot_regs[pname];
@@ -826,10 +839,10 @@ pub(crate) fn lower_fn_subset_to_kir(
                             == Some("f32"));
                 if is_esc_f32 {
                     let f32_v = next_tmp("f32p");
-                    let _ = writeln!(body_out, "    {} = ftrunc.f32 %p{}", f32_v, pi);
+                    let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", f32_v, param_reg);
                     let _ = writeln!(body_out, "    store {}, {}, align 4", sreg, f32_v);
                 } else {
-                    let _ = writeln!(body_out, "    store {}, %p{}, align {}", sreg, pi, lty.align());
+                    let _ = writeln!(body_out, "    store {}, {}, align {}", sreg, param_reg, lty.align());
                     if uses_taut_rt
                         && mutated_borrowed_rec_params.contains(pname)
                         && (exit_drops.contains_key(pname) || perceus_plan.is_managed(pname))
@@ -837,7 +850,7 @@ pub(crate) fn lower_fn_subset_to_kir(
                         super::record_cow::emit_rec_rc_inc(
                             &mut body_out,
                             &mut extern_decls,
-                            &format!("%p{}", pi),
+                            &param_reg,
                             local_ty_names.get(pname).map(String::as_str),
                             &layouts,
                             &unboxed_scalar_records,

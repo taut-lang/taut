@@ -237,7 +237,7 @@ impl<'a> FnLowerer<'a> {
         }
         if src_ty.is_int_like() {
             if let Some((bits, signed)) =
-                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases, self.ptr_width)
             {
                 // Unified D-08 checked narrowing / sign-changing integer casts:
                 // elided when statically proved in-range (`infallible_casts`), wrapped inside
@@ -351,7 +351,7 @@ impl<'a> FnLowerer<'a> {
                 return Some(v);
             }
             if let Some((bits, signed)) =
-                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases, self.ptr_width)
             {
                 let t_bb = self.new_block("b2i_true");
                 let f_bb = self.new_block("b2i_false");
@@ -415,7 +415,7 @@ impl<'a> FnLowerer<'a> {
                 return Some(d);
             }
             if let Some((bits, signed)) =
-                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases, self.ptr_width)
             {
                 let tmp_ty = if bits == 64 && !signed {
                     MirType::UInt64
@@ -482,7 +482,7 @@ impl<'a> FnLowerer<'a> {
                 return Some(d);
             }
             if let Some((bits, signed)) =
-                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                resolve_int_cast_spec(ty, self.aliases, self.refined_aliases, self.ptr_width)
             {
                 let tmp = self.fresh_val(MirType::Int);
                 let callee = if bits == 64 && !signed && self.is_val_float_like(v) {
@@ -574,7 +574,9 @@ impl<'a> FnLowerer<'a> {
         // Statically-verified refined scalar alias casts (`x as Range2to6`); note `as?`
         // routes through `lower_try_cast_expr` which keeps refined aliases fail-closed.
         let no_refined = BTreeSet::new();
-        if let Some((bits, signed)) = resolve_int_cast_spec(ty, self.aliases, &no_refined) {
+        if let Some((bits, signed)) =
+            resolve_int_cast_spec(ty, self.aliases, &no_refined, self.ptr_width)
+        {
             let op_v = if src_ty.is_int_like() {
                 v
             } else {
@@ -714,7 +716,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 let orig_src_ty = self.val_ty(raw);
                 if let Some((bits, signed)) =
-                    resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                    resolve_int_cast_spec(ty, self.aliases, self.refined_aliases, self.ptr_width)
                     && (orig_src_ty.is_int_like() || orig_src_ty == MirType::Any)
                 {
                     let (check_val, src_ty) = if orig_src_ty.is_int_like() {

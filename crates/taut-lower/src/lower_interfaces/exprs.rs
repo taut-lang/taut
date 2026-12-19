@@ -595,6 +595,84 @@ impl LowerCtx {
                         }
                         return lowered_c;
                     }
+                    if !s.starts_with("__")
+                        && !self.static_var_types.contains_key(s)
+                        && !self.enum_variants.contains_key(s)
+                        && !self.records.contains_key(s)
+                        && !self.enums.contains_key(s)
+                        && !self.enum_names.contains(s)
+                    {
+                        let target_fn = if let Some(ovs) = self.fn_overloads.get(s)
+                            && ovs.len() > 1
+                        {
+                            let expected_arity = expected_ty.and_then(|et| match self.resolve_alias(et) {
+                                TypeExpr::Fn { params, .. } => Some(params.len()),
+                                _ => None,
+                            });
+                            ovs.iter()
+                                .rev()
+                                .filter_map(|sym| self.fn_sigs.get(sym).map(|fd| (sym.clone(), fd.clone())))
+                                .find(|(_, fd)| {
+                                    !fd.is_ghost
+                                        && !fd.is_comptime
+                                        && expected_arity.is_none_or(|n| fd.params.len() == n)
+                                })
+                                .or_else(|| {
+                                    ovs.last()
+                                        .and_then(|sym| self.fn_sigs.get(sym).map(|fd| (sym.clone(), fd.clone())))
+                                })
+                        } else {
+                            self.fn_sigs.get(s).map(|fd| (s.clone(), fd.clone()))
+                        };
+                        if let Some((sym, fdecl)) = target_fn
+                            && !fdecl.is_ghost
+                            && !fdecl.is_comptime
+                            && !fdecl.type_params.iter().any(|tp| !tp.starts_with("effect "))
+                        {
+                            let lam_params: Vec<LambdaParam> = fdecl
+                                .params
+                                .iter()
+                                .enumerate()
+                                .map(|(i, p)| LambdaParam {
+                                    name: format!("__fnval_p{}", i),
+                                    ty: Some(p.ty.clone()),
+                                    is_inout: p.is_inout,
+                                    span: sp,
+                                })
+                                .collect();
+                            let call_args: Vec<CallArg> = lam_params
+                                .iter()
+                                .map(|lp| CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(lp.name.clone()),
+                                        span: sp,
+                                        id: Default::default(),
+                                    },
+                                })
+                                .collect();
+                            let body = Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident(sym),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }),
+                                    args: call_args,
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            };
+                            return self.lower_lambda(
+                                &lam_params,
+                                fdecl.ret_ty.as_ref(),
+                                &body,
+                                var_types,
+                                expected_ty,
+                                sp,
+                            );
+                        }
+                    }
                 }
                 ExprKind::Ident(s.clone())
             }

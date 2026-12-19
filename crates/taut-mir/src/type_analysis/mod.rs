@@ -87,6 +87,9 @@ pub struct MirFnSigInfo<'a> {
 /// Zero-allocation backend metadata interface for [`MirFnTypeTable::analyze`].
 pub trait MirTypeEnv {
     fn enable_flat_lists(&self) -> bool;
+    fn pointer_width(&self) -> u8 {
+        64
+    }
     fn alias_base(&self, name: &str) -> Option<&TypeExpr>;
     fn has_record(&self, name: &str) -> bool;
     fn has_enum(&self, name: &str) -> bool;
@@ -315,8 +318,18 @@ pub fn parse_fixed_array_str(s: &str, env: &dyn MirTypeEnv) -> Option<MirStackAr
         "Int32" | "CInt" => (MirType::Int32, 4, true),
         "UInt32" | "CUInt" => (MirType::UInt32, 4, false),
         "Float32" => (MirType::Float32, 4, false),
-        "Int" | "Int64" | "ISize" => (MirType::Int, 8, true),
-        "UInt64" | "USize" | "CSize" => (MirType::UInt64, 8, false),
+        "Int" | "Int64" => (MirType::Int, 8, true),
+        "ISize" => if env.pointer_width() == 32 {
+            (MirType::Int32, 4, true)
+        } else {
+            (MirType::Int, 8, true)
+        },
+        "UInt64" => (MirType::UInt64, 8, false),
+        "USize" | "CSize" => if env.pointer_width() == 32 {
+            (MirType::UInt32, 4, false)
+        } else {
+            (MirType::UInt64, 8, false)
+        },
         "Float" | "Float64" => (MirType::Float, 8, false),
         o if o.starts_with("Ptr[") || o.starts_with("MutPtr[") || o == "CStr" => (MirType::Int, 8, false),
         o if env.c_record_size(o).is_some() || o.starts_with('[') => {
@@ -342,6 +355,12 @@ pub fn classify_list_elem_str(elem_raw: &str, env: &dyn MirTypeEnv) -> MirListFl
             "UInt16" | "Float16" | "BFloat16" => return MirListFlatKind::Scalar2 { is_signed: false },
             "Int32" => return MirListFlatKind::Scalar4 { is_signed: true },
             "UInt32" | "Float32" => return MirListFlatKind::Scalar4 { is_signed: false },
+            "ISize" if env.pointer_width() == 32 => {
+                return MirListFlatKind::Scalar4 { is_signed: true };
+            }
+            "USize" | "CSize" if env.pointer_width() == 32 => {
+                return MirListFlatKind::Scalar4 { is_signed: false };
+            }
             "Int" | "Int64" | "ISize" | "UInt64" | "USize" | "Int8" | "UInt8" | "Byte" | "Bool"
             | "Float" | "Float64" | "CStr" | "CPtr" | "CCharPtr" | "RawPtr" | "Unit" => {
                 return MirListFlatKind::Prim64;
@@ -410,10 +429,24 @@ pub fn classify_type_name_str(raw: &str, env: &dyn MirTypeEnv) -> Option<MirValK
         return Some(if env.enable_flat_lists() { MirValKind::Simd(kind) } else { MirValKind::OpaqueRc });
     }
     match s {
-        "Int" | "Int64" | "ISize" | "CStr" | "CPtr" | "CCharPtr" | "RawPtr" | "CVoid" => {
+        "Int" | "Int64" | "CStr" | "CPtr" | "CCharPtr" | "RawPtr" | "CVoid" => {
             return Some(MirValKind::Scalar(MirType::Int));
         }
-        "UInt64" | "USize" | "CSize" => return Some(MirValKind::Scalar(MirType::UInt64)),
+        "ISize" => {
+            return Some(MirValKind::Scalar(if env.pointer_width() == 32 {
+                MirType::Int32
+            } else {
+                MirType::Int
+            }));
+        }
+        "UInt64" => return Some(MirValKind::Scalar(MirType::UInt64)),
+        "USize" | "CSize" => {
+            return Some(MirValKind::Scalar(if env.pointer_width() == 32 {
+                MirType::UInt32
+            } else {
+                MirType::UInt64
+            }));
+        }
         "Int32" | "CInt" => return Some(MirValKind::Scalar(MirType::Int32)),
         "UInt32" | "CUInt" => return Some(MirValKind::Scalar(MirType::UInt32)),
         "Int16" => return Some(MirValKind::Scalar(MirType::Int16)),
