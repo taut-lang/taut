@@ -104,7 +104,7 @@ pub(super) fn insert_var_and_root(v: &str, out: &mut BTreeSet<String>) {
     if let Some((root, _)) = v.split_once('.') {
         out.insert(root.to_string());
     }
-    for pfx in ["__len__", "__arr__", "__set__"] {
+    for pfx in ["__len__", "__arr__", "__set__", "__view__"] {
         if let Some(rest) = v.strip_prefix(pfx) {
             if rest.starts_with("old__") {
                 continue;

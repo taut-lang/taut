@@ -355,6 +355,624 @@ impl CheckerCtx {
         })
     }
 
+    fn extract_list_push_arg_for_target(expr: &Expr, target_path: &str) -> Option<Expr> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Field { target, field } = &callee.kind else {
+            return None;
+        };
+        if field == "push"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && expr_simple_path(target).as_deref() == Some(target_path)
+        {
+            Some(args[0].value.clone())
+        } else {
+            None
+        }
+    }
+
+    fn combine_branch_guard(cur: Option<Expr>, next: Expr) -> Expr {
+        match cur {
+            None => next,
+            Some(prev) => Expr {
+                span: next.span,
+                kind: ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(prev),
+                    right: Box::new(next),
+                },
+                id: Default::default(),
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_list_push_branches_if(
+        &self,
+        cond_e: &Expr,
+        then_blk: &Block,
+        else_opt: Option<&Expr>,
+        target_path: &str,
+        pre_ssa: &BTreeMap<String, String>,
+        forbidden: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        cur_guard: Option<Expr>,
+        cur_pushes: Vec<Expr>,
+        out_leaves: &mut Vec<(Option<Expr>, Vec<Expr>)>,
+    ) -> bool {
+        if out_leaves.len() >= 16 {
+            return false;
+        }
+        let Some(cond_ren) = self.rename_expr_with_pre_ssa(cond_e, pre_ssa, forbidden, var_types) else {
+            return false;
+        };
+        let then_guard = Some(Self::combine_branch_guard(cur_guard.clone(), cond_ren.clone()));
+        let neg_cond = Expr {
+            kind: ExprKind::Unary {
+                op: UnOp::Not,
+                expr: Box::new(cond_ren),
+            },
+            span: cond_e.span,
+            id: Default::default(),
+        };
+        let else_guard = Some(Self::combine_branch_guard(cur_guard, neg_cond));
+        if !block_always_diverges(then_blk)
+            && !self.extract_list_push_branches_block(
+                then_blk,
+                target_path,
+                pre_ssa,
+                forbidden,
+                var_types,
+                then_guard,
+                cur_pushes.clone(),
+                out_leaves,
+            )
+        {
+            return false;
+        }
+        match else_opt {
+            None => {
+                if out_leaves.len() >= 16 {
+                    return false;
+                }
+                out_leaves.push((else_guard, cur_pushes));
+                true
+            }
+            Some(eb) => {
+                if expr_always_diverges(eb) {
+                    true
+                } else {
+                    self.extract_list_push_branches_expr(
+                        eb,
+                        target_path,
+                        pre_ssa,
+                        forbidden,
+                        var_types,
+                        else_guard,
+                        cur_pushes,
+                        out_leaves,
+                    )
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_list_push_branches_expr(
+        &self,
+        expr: &Expr,
+        target_path: &str,
+        pre_ssa: &BTreeMap<String, String>,
+        forbidden: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        cur_guard: Option<Expr>,
+        mut cur_pushes: Vec<Expr>,
+        out_leaves: &mut Vec<(Option<Expr>, Vec<Expr>)>,
+    ) -> bool {
+        if out_leaves.len() >= 16 {
+            return false;
+        }
+        if let Some(arg) = Self::extract_list_push_arg_for_target(expr, target_path) {
+            let Some(ren_arg) = self.rename_expr_with_pre_ssa(&arg, pre_ssa, forbidden, var_types) else {
+                return false;
+            };
+            cur_pushes.push(ren_arg);
+            out_leaves.push((cur_guard, cur_pushes));
+            return true;
+        }
+        let mut muts = BTreeSet::new();
+        self.collect_mutated_targets_in_expr(expr, var_types, &mut muts);
+        if !muts.iter().any(|m| paths_overlap(m, target_path)) {
+            out_leaves.push((cur_guard, cur_pushes));
+            return true;
+        }
+        match &expr.kind {
+            ExprKind::Block(blk) => self.extract_list_push_branches_block(
+                blk,
+                target_path,
+                pre_ssa,
+                forbidden,
+                var_types,
+                cur_guard,
+                cur_pushes,
+                out_leaves,
+            ),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => self.extract_list_push_branches_if(
+                cond,
+                then_block,
+                else_branch.as_deref(),
+                target_path,
+                pre_ssa,
+                forbidden,
+                var_types,
+                cur_guard,
+                cur_pushes,
+                out_leaves,
+            ),
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_list_push_branches_block(
+        &self,
+        blk: &Block,
+        target_path: &str,
+        pre_ssa: &BTreeMap<String, String>,
+        base_forbidden: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        cur_guard: Option<Expr>,
+        cur_pushes: Vec<Expr>,
+        out_leaves: &mut Vec<(Option<Expr>, Vec<Expr>)>,
+    ) -> bool {
+        if out_leaves.len() >= 16 {
+            return false;
+        }
+        let mut blk_muts = BTreeSet::new();
+        self.collect_mutated_targets_in_block(blk, var_types, &mut blk_muts);
+        if !blk_muts.iter().any(|m| paths_overlap(m, target_path)) {
+            out_leaves.push((cur_guard, cur_pushes));
+            return true;
+        }
+        let mut written_so_far = base_forbidden.clone();
+        let mut active: Vec<(Option<Expr>, Vec<Expr>)> = vec![(cur_guard, cur_pushes)];
+        for stmt in &blk.stmts {
+            match stmt {
+                Stmt::Let { name, value, .. } => {
+                    if expr_always_diverges(value) || (name != "_" && paths_overlap(name, target_path)) {
+                        return false;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return false;
+                    }
+                    written_so_far.extend(vmuts);
+                    if name != "_" {
+                        written_so_far.insert(name.clone());
+                    }
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    if expr_always_diverges(value)
+                        || names.iter().any(|n| n != "_" && paths_overlap(n, target_path))
+                    {
+                        return false;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return false;
+                    }
+                    written_so_far.extend(vmuts);
+                    for n in names {
+                        if n != "_" {
+                            written_so_far.insert(n.clone());
+                        }
+                    }
+                }
+                Stmt::LetRecord { fields, value, .. } => {
+                    if expr_always_diverges(value)
+                        || fields
+                            .iter()
+                            .any(|(_, b, _)| b != "_" && paths_overlap(b, target_path))
+                    {
+                        return false;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return false;
+                    }
+                    written_so_far.extend(vmuts);
+                    for (_, b, _) in fields {
+                        if b != "_" {
+                            written_so_far.insert(b.clone());
+                        }
+                    }
+                }
+                Stmt::Assert { .. } => {}
+                Stmt::Assign { target, op, value, .. } => {
+                    if expr_always_diverges(value) {
+                        return false;
+                    }
+                    if *op == AssignOp::Set
+                        && expr_simple_path(target).as_deref() == Some(target_path)
+                        && let ExprKind::Call { callee, args } = &value.kind
+                        && matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "push")
+                        && args.len() == 2
+                        && args.iter().all(|a| a.name.is_none())
+                        && expr_simple_path(&args[0].value).as_deref() == Some(target_path)
+                    {
+                        let Some(ren_arg) = self.rename_expr_with_pre_ssa(
+                            &args[1].value,
+                            pre_ssa,
+                            &written_so_far,
+                            var_types,
+                        ) else {
+                            return false;
+                        };
+                        for (_, ps) in &mut active {
+                            ps.push(ren_arg.clone());
+                        }
+                    } else {
+                        let mut amuts = BTreeSet::new();
+                        self.collect_mutated_targets_in_expr(target, var_types, &mut amuts);
+                        self.collect_mutated_targets_in_expr(value, var_types, &mut amuts);
+                        if let Some(tp) = expr_simple_path(target) {
+                            amuts.insert(tp);
+                        } else if let Some(root) =
+                            extract_access_path(target).and_then(|ap| ap.into_iter().next())
+                        {
+                            amuts.insert(root);
+                        }
+                        if amuts.iter().any(|m| paths_overlap(m, target_path)) {
+                            return false;
+                        }
+                        written_so_far.extend(amuts);
+                    }
+                }
+                Stmt::Expr { expr, .. } => {
+                    if expr_always_diverges(expr) {
+                        return false;
+                    }
+                    let mut emuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(expr, var_types, &mut emuts);
+                    if emuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        let mut next_active = Vec::new();
+                        for (g, ps) in active {
+                            if !self.extract_list_push_branches_expr(
+                                expr,
+                                target_path,
+                                pre_ssa,
+                                &written_so_far,
+                                var_types,
+                                g,
+                                ps,
+                                &mut next_active,
+                            ) {
+                                return false;
+                            }
+                        }
+                        active = next_active;
+                    }
+                    written_so_far.extend(emuts);
+                }
+                _ => return false,
+            }
+        }
+        if let Some(tail) = &blk.tail {
+            if expr_always_diverges(tail) {
+                return false;
+            }
+            let mut tmuts = BTreeSet::new();
+            self.collect_mutated_targets_in_expr(tail, var_types, &mut tmuts);
+            if tmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                let mut next_active = Vec::new();
+                for (g, ps) in active {
+                    if !self.extract_list_push_branches_expr(
+                        tail,
+                        target_path,
+                        pre_ssa,
+                        &written_so_far,
+                        var_types,
+                        g,
+                        ps,
+                        &mut next_active,
+                    ) {
+                        return false;
+                    }
+                }
+                active = next_active;
+            }
+        }
+        if out_leaves.len() + active.len() > 16 {
+            return false;
+        }
+        out_leaves.extend(active);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_list_push_branch_phi(
+        &mut self,
+        mv: &str,
+        elem_ty: Option<&TypeExpr>,
+        leaves: Vec<(Option<Expr>, Vec<Expr>)>,
+        span: Span,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let flat = mv.replace('.', "__");
+        let lk = format!("__len__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
+        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+        self.copy_elem_int_kind(&prev_ak, mv);
+        smt_int_vars.insert(lk.clone());
+        smt_int_vars.insert(prev_lk.clone());
+
+        let resolved_elem_ty = elem_ty
+            .map(|t| self.resolve_repr_type(t))
+            .or_else(|| {
+                leaves
+                    .iter()
+                    .flat_map(|(_, ps)| ps.iter())
+                    .next()
+                    .map(|v| self.resolve_repr_type(&self.infer_expr_type(v, var_types)))
+            });
+        let elem_esort = resolved_elem_ty
+            .as_ref()
+            .map(|t| self.smt_array_elem_sort_of_ty(t))
+            .unwrap_or(crate::smt::SmtArrayElemSort::Unsupported);
+        self.fn_state
+            .cur_array_elem_sorts
+            .insert(ak.clone(), elem_esort.clone());
+        self.fn_state
+            .cur_array_elem_sorts
+            .insert(prev_ak.clone(), elem_esort.clone());
+
+        let mut soa_prevs: Vec<(String, String, String)> = Vec::new();
+        if let Some(ref rt) = resolved_elem_ty {
+            for (ef_name, ef_sort) in self.record_elem_soa_fields(rt) {
+                let fak = format!("__arr__{}__f_{}", flat, ef_name);
+                let prev_fak =
+                    self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef_name));
+                self.fn_state
+                    .cur_array_elem_sorts
+                    .insert(fak.clone(), ef_sort.clone());
+                self.fn_state
+                    .cur_array_elem_sorts
+                    .insert(prev_fak.clone(), ef_sort);
+                rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                soa_prevs.push((ef_name, fak, prev_fak));
+            }
+        }
+        rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+        rename_ident_in_premises(smt_premises, &lk, &prev_lk);
+
+        let view_update: Option<(String, String)> = if self.fn_state.cur_uses_list_view
+            && elem_esort == crate::smt::SmtArrayElemSort::Int
+        {
+            let vk = format!("__view__{}", flat);
+            let prev_vk = self.fresh_internal_name(&format!("__view__ssa_{}", flat));
+            self.fn_state
+                .cur_ghost_view_sorts
+                .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+            self.fn_state
+                .cur_ghost_view_sorts
+                .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+            rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+            Some((vk, prev_vk))
+        } else {
+            None
+        };
+
+        // Drop any remaining unmodeled pre-branch premises that still reference post-branch `mv`.
+        smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, mv));
+
+        smt_premises.push((
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Ident(prev_lk.clone()),
+                        span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            },
+            BTreeMap::new(),
+        ));
+
+        let wrap_guard = |guard_opt: &Option<Expr>, fact: Expr| -> Expr {
+            match guard_opt {
+                None => fact,
+                Some(g) => Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Implies,
+                        left: Box::new(g.clone()),
+                        right: Box::new(fact),
+                    },
+                    span,
+                    id: Default::default(),
+                },
+            }
+        };
+
+        let make_len_rhs = |k: usize| -> Expr {
+            let base = Expr {
+                kind: ExprKind::Ident(prev_lk.clone()),
+                span,
+                id: Default::default(),
+            };
+            if k == 0 {
+                base
+            } else {
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Add,
+                        left: Box::new(base),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(k as i64),
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                }
+            }
+        };
+
+        if let Some((_, first_ps)) = leaves.first() {
+            let k0 = first_ps.len();
+            if leaves.iter().all(|(_, ps)| ps.len() == k0) {
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident(lk.clone()),
+                                span,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(make_len_rhs(k0)),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+            }
+        }
+
+        for (guard_opt, pushes) in &leaves {
+            let len_eq = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Ident(lk.clone()),
+                        span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(make_len_rhs(pushes.len())),
+                },
+                span,
+                id: Default::default(),
+            };
+            smt_premises.push((wrap_guard(guard_opt, len_eq), BTreeMap::new()));
+
+            if elem_esort != crate::smt::SmtArrayElemSort::Unsupported {
+                let all_match_sort = pushes.iter().all(|val| {
+                    let vty = self.infer_expr_type(val, var_types);
+                    self.smt_array_elem_sort_of_ty(&vty) == elem_esort
+                });
+                if all_match_sort {
+                    let mut arr_expr = Expr {
+                        kind: ExprKind::Ident(prev_ak.clone()),
+                        span,
+                        id: Default::default(),
+                    };
+                    for (idx, val) in pushes.iter().enumerate() {
+                        arr_expr = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("__smt_store".into()),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: arr_expr },
+                                    CallArg { name: None, value: make_len_rhs(idx) },
+                                    CallArg { name: None, value: val.clone() },
+                                ],
+                            },
+                            span,
+                            id: Default::default(),
+                        };
+                    }
+                    smt_premises.push((
+                        wrap_guard(guard_opt, Self::make_bind_eq(ak.clone(), arr_expr, span)),
+                        BTreeMap::new(),
+                    ));
+
+                    if let Some((ref vk, ref prev_vk)) = view_update {
+                        let mut view_expr = Expr {
+                            kind: ExprKind::Ident(prev_vk.clone()),
+                            span,
+                            id: Default::default(),
+                        };
+                        for val in pushes {
+                            view_expr = Self::make_ghost_seq_push_expr(view_expr, val.clone(), span);
+                        }
+                        smt_premises.push((
+                            wrap_guard(guard_opt, Self::make_bind_eq(vk.clone(), view_expr, span)),
+                            BTreeMap::new(),
+                        ));
+                    }
+                }
+            } else if !soa_prevs.is_empty() {
+                for (ef_name, fak, prev_fak) in &soa_prevs {
+                    let mut fvals: Vec<Expr> = Vec::with_capacity(pushes.len());
+                    let mut ok = true;
+                    for val in pushes {
+                        if let Some(fv) = self.resolve_record_field_val_expr(val, ef_name, span)
+                            && self.expr_smt_encodable(&fv)
+                        {
+                            fvals.push(fv);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        let mut farr_expr = Expr {
+                            kind: ExprKind::Ident(prev_fak.clone()),
+                            span,
+                            id: Default::default(),
+                        };
+                        for (idx, fv) in fvals.into_iter().enumerate() {
+                            farr_expr = Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("__smt_store".into()),
+                                        span,
+                                        id: Default::default(),
+                                    }),
+                                    args: vec![
+                                        CallArg { name: None, value: farr_expr },
+                                        CallArg { name: None, value: make_len_rhs(idx) },
+                                        CallArg { name: None, value: fv },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            };
+                        }
+                        smt_premises.push((
+                            wrap_guard(guard_opt, Self::make_bind_eq(fak.clone(), farr_expr, span)),
+                            BTreeMap::new(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn merge_mutated_targets_after_branches(
         &mut self,
         mutated: &BTreeSet<String>,
@@ -488,6 +1106,48 @@ impl CheckerCtx {
             }
         }
 
+        // Pre-pass for `List[T]` push-only branch merges (`if cond { xs.push(a) } else { xs.push(b) }`):
+        // extract per-branch push sequences against pre-branch SSA before mutating `smt_premises`.
+        let mut list_push_phis: BTreeMap<String, (Option<TypeExpr>, Vec<(Option<Expr>, Vec<Expr>)>)> =
+            BTreeMap::new();
+        if let Some((cond_e, then_blk, else_opt)) = if_phi {
+            for mv in &active_mutated {
+                if !non_scalar_mutated.contains(mv)
+                    || mutated
+                        .iter()
+                        .any(|other| other != mv && paths_overlap(other, mv))
+                {
+                    continue;
+                }
+                let Some(tty) = self.resolve_target_type(mv, var_types) else {
+                    continue;
+                };
+                let base_tty = self.resolve_base_type(&tty);
+                let TypeExpr::Named { name: ln, args: la, .. } = &base_tty else {
+                    continue;
+                };
+                if ln != "List" {
+                    continue;
+                }
+                let mut leaves = Vec::new();
+                if self.extract_list_push_branches_if(
+                    cond_e,
+                    then_blk,
+                    else_opt,
+                    mv,
+                    &pre_ssa,
+                    &non_scalar_mutated,
+                    var_types,
+                    None,
+                    Vec::new(),
+                    &mut leaves,
+                ) && !leaves.is_empty()
+                {
+                    list_push_phis.insert(mv.clone(), (la.first().cloned(), leaves));
+                }
+            }
+        }
+
         for mv in &active_mutated {
             // 1. Collect candidate keys from branch 0 matching `mv` (including `mv.*` and `__len__<mv_flat>*`)
             let mut cand_keys = BTreeSet::new();
@@ -587,6 +1247,7 @@ impl CheckerCtx {
             //    or invalidate pre-branch SMT premises for non-scalar targets.
             let target_ty = self.resolve_target_type(mv, var_types);
             let mut emitted_phi = false;
+            let mut emitted_list_phi = false;
             if let Some(prev) = pre_ssa.get(mv) {
                 if let Some((cond_e, then_blk, else_opt)) = if_phi
                     && !mutated
@@ -610,12 +1271,28 @@ impl CheckerCtx {
                         emitted_phi = true;
                     }
                 }
+            } else if let Some((elem_ty_opt, leaves)) = list_push_phis.remove(mv) {
+                let phi_span = if_phi.map(|(c, _, _)| c.span).unwrap_or_default();
+                self.emit_list_push_branch_phi(
+                    mv,
+                    elem_ty_opt.as_ref(),
+                    leaves,
+                    phi_span,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
+                emitted_phi = true;
+                emitted_list_phi = true;
             } else {
                 smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, mv));
             }
 
             // 4. Restore declared type facts (`Pos`, `Fin`, `float_precisions`, etc.).
-            self.assume_target_type_facts(mv, var_types, env, smt_int_vars, smt_premises);
+            //    Skip redundant `seed_list_view_bridge` quantifier re-injection for exact list-push phis.
+            if !emitted_list_phi {
+                self.assume_target_type_facts(mv, var_types, env, smt_int_vars, smt_premises);
+            }
 
             // 5. Merge sound branch-joined L0 facts back into `env` (and integer bounds into SMT).
             for (k, sk) in joined_precs {

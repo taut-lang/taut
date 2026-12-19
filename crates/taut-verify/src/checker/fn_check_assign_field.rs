@@ -149,6 +149,8 @@ impl CheckerCtx {
                                                     notes: vec![],
                                                     counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
+                                            } else {
+                                                self.record_dyn_coercion_use(&eff_fty, &rhs_ty, value.span);
                                             }
                                         }
                                         // D-65 + DEF-91: Direct field mutation on an invariant-bearing

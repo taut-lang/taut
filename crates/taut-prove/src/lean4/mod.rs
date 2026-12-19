@@ -79,6 +79,10 @@ pub(super) fn instantiate_refined_alias_base(
     subst_type_expr(&entry.base, &subst)
 }
 
+pub(super) fn record_has_inv(rec: &RecordDecl) -> bool {
+    !rec.where_clauses.is_empty() || rec.fields.iter().any(|f| f.predicate.is_some())
+}
+
 pub(super) fn expr_is_lean_float(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
     match &expr.kind {
         ExprKind::Float(_) => true,
@@ -1068,6 +1072,8 @@ pub(super) fn render_lean_expr_with_ctx(
                         } else {
                             format!("({} = {})", l, r)
                         }
+                    } else if expr_is_lean_float(left, ctx) || expr_is_lean_float(right, ctx) {
+                        format!("(tautFloatEqb {} {})", l, r)
                     } else {
                         format!("({} == {})", l, r)
                     }
@@ -1079,6 +1085,8 @@ pub(super) fn render_lean_expr_with_ctx(
                         } else {
                             format!("({} ≠ {})", l, r)
                         }
+                    } else if expr_is_lean_float(left, ctx) || expr_is_lean_float(right, ctx) {
+                        format!("(!(tautFloatEqb {} {}))", l, r)
                     } else {
                         format!("({} != {})", l, r)
                     }

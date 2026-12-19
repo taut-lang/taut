@@ -729,3 +729,125 @@ impl Eq for BadWrapper {}
         rep2.diagnostics
     );
 }
+
+#[test]
+fn slice1_sealed_verify_law_forbids_impl_override_and_dyn_soundness() {
+    // Negative 1: concrete impl overriding `@verify.law` with `{ true }` to bypass failing body
+    // MUST fail closed with `E0504` (sealed override) AND invalidate certificate (`E0505` on caller).
+    let override_bad = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool ensures result == true { a.signal() >= 7 }
+}
+pub record Lamp { pub watt Int }
+impl Beacon for Lamp {
+    pub pure fn signal(self) Int { 0 }
+    pub pure fn lit(a Lamp) Bool ensures result == true { true }
+}
+pub pure fn observer[T Beacon](b T) Bool ensures result == true { b.signal() >= 7 }
+pub fn main() { discard print(observer(Lamp { watt = 0 })) }
+"#;
+    let rep1 = check_program(&parse(override_bad).expect("parse override_bad"));
+    assert!(!rep1.ok, "overriding `@verify.law` MUST fail closed");
+    assert!(
+        rep1.diagnostics
+            .iter()
+            .any(|d| d.code == "E0504" && d.message.contains("cannot override sealed `@verify.law`")),
+        "expected E0504 sealed-law override diagnostic, got: {:?}",
+        rep1.diagnostics
+    );
+    assert!(
+        rep1.diagnostics
+            .iter()
+            .any(|d| d.code == "E0504" && d.message.contains("`@verify.law` `lit` failed")),
+        "canonical trait law body must still be verified and fail with E0504, got: {:?}",
+        rep1.diagnostics
+    );
+    assert!(
+        has_code(&rep1, "E0505"),
+        "generic caller using overridden-law impl MUST be refused with E0505, got: {:?}",
+        rep1.diagnostics
+    );
+
+    // Negative 2: even when canonical law body holds, overriding `@verify.law` is STILL forbidden.
+    let override_even_valid = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool ensures result == true { a.signal() >= 7 }
+}
+pub record BrightLamp { pub watt Int }
+impl Beacon for BrightLamp {
+    pub pure fn signal(self) Int { 9 }
+    pub pure fn lit(a BrightLamp) Bool ensures result == true { true }
+}
+pub pure fn observer[T Beacon](b T) Bool ensures result == true { b.signal() >= 7 }
+pub fn main() { discard print(observer(BrightLamp { watt = 9 })) }
+"#;
+    let rep2 = check_program(&parse(override_even_valid).expect("parse override_even_valid"));
+    assert!(
+        !rep2.ok
+            && rep2
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0504" && d.message.contains("cannot override sealed `@verify.law`"))
+            && has_code(&rep2, "E0505"),
+        "overriding `@verify.law` must fail E0504 and invalidate certificate E0505 even if signal>=7, got: {:?}",
+        rep2.diagnostics
+    );
+
+    // Positive: `dyn Beacon` soundly assumes unary `@verify.law` when impl passes.
+    let dyn_ok = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool ensures result == true { a.signal() >= 7 }
+}
+pub record Lamp { pub watt Int }
+impl Beacon for Lamp {
+    pub pure fn signal(self) Int { 9 }
+}
+pub pure fn observer(b dyn Beacon) Bool ensures result == true { b.signal() >= 7 }
+pub fn main() { discard print(observer(Lamp { watt = 9 })) }
+"#;
+    let rep_dyn_ok = check_program(&parse(dyn_ok).expect("parse dyn_ok"));
+    assert!(
+        rep_dyn_ok.ok,
+        "`dyn Beacon` with verified impl must pass, got: {:?}",
+        rep_dyn_ok.diagnostics
+    );
+
+    // Negative: `dyn Beacon` coercion (call arg, return, let) refuses failed `@verify.law` impl (`E0505`).
+    let dyn_bad = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool ensures result == true { a.signal() >= 7 }
+}
+pub record BadLamp { pub watt Int }
+impl Beacon for BadLamp {
+    pub pure fn signal(self) Int { 0 }
+}
+pub pure fn observer(b dyn Beacon) Bool ensures result == true { b.signal() >= 7 }
+pub fn make_dyn() dyn Beacon { BadLamp { watt = 9 } }
+pub fn main() { discard print(observer(BadLamp { watt = 9 })) }
+"#;
+    let rep_dyn_bad = check_program(&parse(dyn_bad).expect("parse dyn_bad"));
+    assert!(!rep_dyn_bad.ok, "bad `dyn Beacon` impl MUST fail");
+    assert!(
+        has_code(&rep_dyn_bad, "E0504"),
+        "expected E0504 on failed law, got: {:?}",
+        rep_dyn_bad.diagnostics
+    );
+    let e0505_count = rep_dyn_bad
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0505")
+        .count();
+    assert!(
+        e0505_count >= 2,
+        "expected E0505 at BOTH return coercion and call-arg coercion to `dyn Beacon`, got: {:?}",
+        rep_dyn_bad.diagnostics
+    );
+}

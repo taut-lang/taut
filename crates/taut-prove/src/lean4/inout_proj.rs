@@ -190,7 +190,7 @@ pub(super) fn resolve_inout_state_kind<'a>(
                 lean_name: sanitize_lean_ident(short),
                 field_names,
                 list_fields,
-                has_inv: !rec.where_clauses.is_empty(),
+                has_inv: super::record_has_inv(&rec),
             });
         }
         if args.is_empty()

@@ -346,27 +346,47 @@ impl CheckerCtx {
             if inout_names.is_empty()
                 && let Some(body_expr) = pure_tail_body
             {
-                let eq_expr = Expr {
-                    kind: ExprKind::Binary {
-                        op: BinOp::Eq,
-                        left: Box::new(Expr {
-                            kind: ExprKind::Ident("result".into()),
-                            span,
-                            id: Default::default(),
-                        }),
-                        right: Box::new(body_expr.clone()),
-                    },
-                    span,
-                    id: Default::default(),
-                };
+                let is_float_body = post_env.expr_is_float(body_expr, None);
                 let abs = post_env.eval_abs_int(body_expr, None);
                 if abs.interval != Interval::TOP {
                     post_env.set_int("result", abs);
                 }
-                post_env.assume_expr(&eq_expr, None);
-                post_env.assume_float_expr(&eq_expr, None);
-                if self.expr_smt_encodable(&eq_expr) {
-                    post_premises.push((eq_expr, BTreeMap::new()));
+                if !is_float_body {
+                    let eq_expr = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident("result".into()),
+                                span,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(body_expr.clone()),
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    post_env.assume_expr(&eq_expr, None);
+                } else {
+                    if let Some(sk) = post_env.expr_float_scalar(body_expr, None) {
+                        post_env.float_precisions.insert("result".into(), sk);
+                        if post_env.eval_is_finite_with_prec(body_expr, None, Some(sk)) {
+                            post_env.finite_floats.insert("result".into());
+                        }
+                        if let Some((lo, hi)) = post_env.eval_abs_float_with_prec(body_expr, None, Some(sk)) {
+                            post_env.floats.insert("result".into(), (lo, hi));
+                        }
+                    }
+                    if let Some(v) = expr_simple_path(body_expr)
+                        && post_env.non_nan_floats.contains(&v)
+                    {
+                        post_env.non_nan_floats.insert("result".into());
+                    }
+                }
+                if self.expr_smt_encodable(body_expr) {
+                    post_premises.push((
+                        Self::make_bind_eq("result".into(), body_expr.clone(), span),
+                        BTreeMap::new(),
+                    ));
                 }
             }
             for ens in act_enss {

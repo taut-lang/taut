@@ -329,8 +329,14 @@ impl CheckerCtx {
                         .insert((expr.span.start, expr.span.end), crs);
                 }
                 let cast_valid = if let TypeExpr::Dyn { interface, .. } = &dst_ty {
-                    matches!(&src_ty, TypeExpr::Dyn { interface: si, .. } if si == interface)
-                        || self.type_implements(&src_ty, interface)
+                    if matches!(&src_ty, TypeExpr::Dyn { interface: si, .. } if si == interface) {
+                        true
+                    } else if self.type_implements(&src_ty, interface) {
+                        self.record_dyn_coercion_use(&dst_ty, &src_ty, expr.span);
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     src_is_prim && dst_is_prim
                 };

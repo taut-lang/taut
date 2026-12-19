@@ -301,3 +301,236 @@ pub fn main() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn slice1_user_verify_law_field_where_lean4_replay_and_sealed_override_cli() {
+    let dir = temp_dir("user_law_lean4");
+    let signal_path = dir.join("signal.taut");
+    let lean_dir = dir.join("lean_signal");
+    let signal_src = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool
+        ensures result == true
+    { a.signal() >= 7 }
+}
+pub record Lamp { pub watt Int where watt >= 7 }
+impl Beacon for Lamp {
+    pub pure fn signal(self) Int { self.watt }
+}
+pub pure fn observer[T Beacon](b T) Bool
+    ensures result == true
+{ b.signal() >= 7 }
+"#;
+    fs::write(&signal_path, signal_src).expect("write signal.taut");
+
+    let exp = Command::new(taut_bin())
+        .args([
+            "check",
+            "--export-lean4",
+            lean_dir.to_str().unwrap(),
+            signal_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --export-lean4 signal.taut");
+    assert!(
+        exp.status.success(),
+        "signal.taut check+export failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let lean_file = lean_dir.join("TautSpec.lean");
+    let lean_txt = fs::read_to_string(&lean_file).expect("read signal TautSpec.lean");
+    assert!(
+        lean_txt.contains("def Lamp.inv") && lean_txt.contains("h_inv_a : Lamp.inv a"),
+        "expected field-level `Lamp.inv` hypothesis in TautSpec.lean:\n{lean_txt}"
+    );
+    let has_sorry_code = lean_txt
+        .lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+    assert!(!has_sorry_code, "zero sorry allowed in code:\n{lean_txt}");
+
+    if let Some(lean) = find_lean4_bin() {
+        let lean_parent = lean.parent().expect("lean parent");
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let new_path = format!("{}:{}", lean_parent.display(), cur_path);
+        let audit = Command::new(taut_bin())
+            .env("PATH", &new_path)
+            .args(["verify-proofs", lean_dir.to_str().unwrap(), "--solver", "lean4"])
+            .output()
+            .expect("verify-proofs signal");
+        assert!(
+            audit.status.success(),
+            "Lean 4.36.0 audit of signal.taut failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&audit.stdout),
+            String::from_utf8_lossy(&audit.stderr)
+        );
+        let ax_file = dir.join("signal_axioms.lean");
+        fs::write(
+            &ax_file,
+            format!(
+                "{lean_txt}\n#print axioms signal.taut_obl_Lamp_Beacon_lit_ensures_0\n"
+            ),
+        )
+        .expect("write signal_axioms.lean");
+        let ax_out = Command::new(&lean)
+            .arg(&ax_file)
+            .output()
+            .expect("lean #print axioms signal");
+        let ax_stdout = String::from_utf8_lossy(&ax_out.stdout);
+        let ax_list_ok = ax_stdout.lines().all(|line| {
+            let Some((_, rhs)) = line.split_once("depends on axioms:") else {
+                return true;
+            };
+            rhs.trim()
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .all(|ax| matches!(ax, "propext" | "Classical.choice" | "Quot.sound"))
+        });
+        assert!(
+            ax_out.status.success() && !ax_stdout.contains("sorryAx") && ax_list_ok,
+            "signal.taut Lean 4 axioms must be strictly standard, got:\nstdout:\n{ax_stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&ax_out.stderr)
+        );
+    }
+
+    // Negative CLI control: overriding `@verify.law` MUST fail with E0504 + E0505.
+    let ov_path = dir.join("override.taut");
+    let ov_src = r#"
+import std.verify
+pub trait Beacon {
+    pure fn signal(self) Int
+    @verify.law pure fn lit(a Self) Bool ensures result == true { a.signal() >= 7 }
+}
+pub record Lamp { pub watt Int }
+impl Beacon for Lamp {
+    pub pure fn signal(self) Int { 0 }
+    pub pure fn lit(a Lamp) Bool ensures result == true { true }
+}
+pub pure fn observer[T Beacon](b T) Bool ensures result == true { b.signal() >= 7 }
+pub fn main() { discard print(observer(Lamp { watt = 0 })) }
+"#;
+    fs::write(&ov_path, ov_src).expect("write override.taut");
+    let ov_out = Command::new(taut_bin())
+        .args(["check", ov_path.to_str().unwrap()])
+        .output()
+        .expect("run taut check override.taut");
+    let ov_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&ov_out.stdout),
+        String::from_utf8_lossy(&ov_out.stderr)
+    );
+    assert!(
+        !ov_out.status.success() && ov_combined.contains("E0504") && ov_combined.contains("E0505"),
+        "override.taut MUST fail with E0504 and E0505, got:\n{ov_combined}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slice1_derive_eq_std_and_user_records_plus_helper_field_where_lean4_replay() {
+    let dir = temp_dir("derive_eq_and_field_where");
+    let src_path = dir.join("handles_and_dates.taut");
+    let lean_dir = dir.join("lean_out");
+    let src = r#"
+import std.collections.{Handle}
+
+@derive(Eq)
+pub record UserHandle {
+    pub index Int
+    pub gen Int
+}
+
+pub pure fn max_day(m Int) Int
+    requires 1 <= m && m <= 12
+    ensures 28 <= result && result <= 31
+{
+    if m == 2 { 28 } else { 31 }
+}
+
+pub record MiniDate {
+    pub month Int where 1 <= self && self <= 12
+    pub day Int where 1 <= self && self <= max_day(month)
+}
+
+pub pure fn check_refl[T Eq](x T) Bool
+    ensures result == true
+{
+    x.eq(x)
+}
+
+pub pure fn touch_std_handle(h Handle) Int
+    ensures result == h.index
+{
+    h.index
+}
+
+pub fn make_valid_date() MiniDate {
+    MiniDate { month = 2, day = 28 }
+}
+
+pub fn use_both(h UserHandle) Bool {
+    check_refl(h)
+}
+"#;
+    fs::write(&src_path, src).expect("write handles_and_dates.taut");
+
+    let exp = Command::new(taut_bin())
+        .args([
+            "check",
+            "--export-lean4",
+            lean_dir.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --export-lean4 handles_and_dates.taut");
+    assert!(
+        exp.status.success(),
+        "handles_and_dates.taut check+export failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let lean_file = lean_dir.join("TautSpec.lean");
+    let lean_txt = fs::read_to_string(&lean_file).expect("read TautSpec.lean");
+    assert!(
+        !lean_txt.contains("def Handle_Eq_law_"),
+        "must not emit synthetic std Handle Eq law obligations without Handle_eq:\n{lean_txt}"
+    );
+    assert!(
+        lean_txt.contains("def UserHandle_Eq_law_refl")
+            && lean_txt.contains("def UserHandle_Eq_law_sym")
+            && lean_txt.contains("def MiniDate.inv"),
+        "expected UserHandle Eq laws and deferred MiniDate.inv:\n{lean_txt}"
+    );
+    assert!(
+        lean_txt.find("def max_day") < lean_txt.find("def MiniDate.inv"),
+        "MiniDate.inv must be emitted AFTER referenced helper `max_day`:\n{lean_txt}"
+    );
+    let has_sorry_code = lean_txt
+        .lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+    assert!(!has_sorry_code, "zero sorry allowed in code:\n{lean_txt}");
+
+    if let Some(lean) = find_lean4_bin() {
+        let lean_parent = lean.parent().expect("lean parent");
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let new_path = format!("{}:{}", lean_parent.display(), cur_path);
+        let audit = Command::new(taut_bin())
+            .env("PATH", &new_path)
+            .args(["verify-proofs", lean_dir.to_str().unwrap(), "--solver", "lean4"])
+            .output()
+            .expect("verify-proofs handles_and_dates.taut");
+        assert!(
+            audit.status.success(),
+            "Lean 4.36.0 audit of handles_and_dates.taut failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&audit.stdout),
+            String::from_utf8_lossy(&audit.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

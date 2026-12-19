@@ -383,3 +383,76 @@ pub fn bad_corrupt(inout xs List[Int], v Int)
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn slice2_branch_merge_list_push_view_cli_and_negative_e2e() {
+    let dir = temp_dir("branch_push_view");
+    let std_dir = repo_root().join("std");
+    let ok_path = dir.join("branch_ok.taut");
+    let bad_path = dir.join("branch_bad.taut");
+
+    fs::write(
+        &ok_path,
+        r#"
+import std.proof.{list_view}
+
+pub fn both(inout xs List[Int], v Int, flag Bool)
+    ensures xs.len() == old(xs.len()) + 1
+    ensures forall j in 0..old(xs.len()): xs[j] == old(xs)[j]
+    ensures xs[old(xs.len())] == (if flag { v } else { 3 })
+{
+    if flag { xs.push(v) } else { xs.push(3) }
+}
+
+pub fn choose_view(inout xs List[Int], b Bool)
+    ensures list_view(xs) == old(list_view(xs)).push(if b { 1 } else { 2 })
+{
+    if b { xs.push(1) } else { xs.push(2) }
+}
+"#,
+    )
+    .expect("write branch_ok.taut");
+
+    let ok_out = Command::new(taut_bin())
+        .env("TAUT_STD_DIR", &std_dir)
+        .args(["check", ok_path.to_str().unwrap()])
+        .output()
+        .expect("run taut check branch_ok.taut");
+    assert!(
+        ok_out.status.success(),
+        "branch_ok.taut must pass `taut check`:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    fs::write(
+        &bad_path,
+        r#"
+pub fn both_bad(inout xs List[Int], v Int, flag Bool)
+    ensures xs.len() == old(xs.len()) + 1
+    ensures forall j in 0..old(xs.len()): xs[j] == old(xs)[j]
+    ensures xs[old(xs.len())] == (if flag { v } else { 3 })
+{
+    if flag { xs.push(v) } else { xs.push(4) }
+}
+"#,
+    )
+    .expect("write branch_bad.taut");
+
+    let bad_out = Command::new(taut_bin())
+        .env("TAUT_STD_DIR", &std_dir)
+        .args(["check", bad_path.to_str().unwrap()])
+        .output()
+        .expect("run taut check branch_bad.taut");
+    let bad_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&bad_out.stdout),
+        String::from_utf8_lossy(&bad_out.stderr)
+    );
+    assert!(
+        !bad_out.status.success() && bad_combined.contains("V1004"),
+        "branch_bad.taut MUST fail closed with V1004:\n{bad_combined}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -501,6 +501,8 @@ pub fn export_program_to_lean4_with_context(
     let rec_order = topo_sort_indices(records.len(), &rec_edges);
     let mut known_records: BTreeSet<String> = BTreeSet::new();
     let mut records_by_name: BTreeMap<String, &RecordDecl> = BTreeMap::new();
+    let mut emitted_record_invs: BTreeSet<String> = BTreeSet::new();
+    let mut deferred_record_invs: Vec<(String, BTreeSet<String>, String)> = Vec::new();
     for &idx in &rec_order {
         let rec = records[idx];
         let short = rec.name.rsplit('.').next().unwrap_or(rec.name.as_str());
@@ -536,51 +538,32 @@ pub fn export_program_to_lean4_with_context(
         if can_derive_inhabited {
             lean.push_str("  deriving Inhabited\n");
         }
-        if !rec.where_clauses.is_empty() {
-            let mut rec_locals = BTreeMap::new();
-            rec_locals.insert("self".to_string(), short.to_string());
-            let rec_ctx = LeanRenderCtx {
-                overloaded: &overloaded_names,
-                distinct_types: &distinct_types,
-                layout: Some(&layout),
-                local_types: &rec_locals,
-                record_field_types: &record_field_types,
-                fn_ret_types: &fn_ret_types,
-                repr_tag_fns: &repr_tag_fns,
-                repr_from_tag_fns: &repr_from_tag_fns,
-                lifted_method_fns: &lifted_method_fns,
-                enum_variant_sets: &enum_variant_sets,
-                ret_enum_hint: None,
-                known_consts: &known_const_names,
-            };
-            let inv_preds: Vec<String> = rec
-                .where_clauses
-                .iter()
-                .map(|inv| {
-                    let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
-                    render_lean_expr_with_ctx(&prefixed, true, &rec_ctx)
-                })
-                .collect();
-            let ty_app = if rec.type_params.is_empty() {
-                rname.clone()
+        if record_has_inv(rec)
+            && let Some((inv_deps, inv_def)) = prelude::build_record_inv_def(
+                rec,
+                short,
+                &rname,
+                &tps,
+                &rec_field_names,
+                &overloaded_names,
+                &distinct_types,
+                &layout,
+                &record_field_types,
+                &fn_ret_types,
+                &repr_tag_fns,
+                &repr_from_tag_fns,
+                &lifted_method_fns,
+                &enum_variant_sets,
+                &known_const_names,
+                &known_globals,
+            )
+        {
+            if inv_deps.is_empty() {
+                lean.push_str(&inv_def);
+                emitted_record_invs.insert(short.to_string());
             } else {
-                format!(
-                    "({} {})",
-                    rname,
-                    rec.type_params
-                        .iter()
-                        .map(|tp| sanitize_lean_ident(tp))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )
-            };
-            lean.push_str(&format!(
-                "def {}.inv{} (self : {}) : Prop :=\n  {}\n",
-                rname,
-                tps,
-                ty_app,
-                inv_preds.join(" ∧ ")
-            ));
+                deferred_record_invs.push((short.to_string(), inv_deps, inv_def));
+            }
         }
         lean.push('\n');
     }
@@ -646,6 +629,16 @@ pub fn export_program_to_lean4_with_context(
             // Collect body pure-callee dependencies so pure helpers emit topologically before
             // projected single-`inout` state-transition definitions (`D-78` Phase 3A.3).
             inout_proj::collect_inout_body_pure_deps(&f.body, &dctx, &locals, &mut sdeps);
+        }
+        for p in &f.params {
+            let pdom = domain_resolver.resolve(&p.ty);
+            if let TypeExpr::Named { name: rnm, .. } = &pdom.base_ty {
+                let rshort = rnm.rsplit('.').next().unwrap_or(rnm.as_str());
+                if let Some((_, deps, _)) = deferred_record_invs.iter().find(|(s, _, _)| s == rshort)
+                {
+                    sdeps.extend(deps.iter().cloned());
+                }
+            }
         }
         fn_spec_deps[i] = sdeps;
         let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
@@ -729,6 +722,7 @@ pub fn export_program_to_lean4_with_context(
         .collect();
     let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
     let mut pure_callees: BTreeMap<String, PureCalleeInfo<'_>> = BTreeMap::new();
+    let mut emitted_fn_keys: BTreeSet<String> = BTreeSet::new();
 
     for &fidx in &fn_order {
         let f = fn_list[fidx];
@@ -834,6 +828,13 @@ pub fn export_program_to_lean4_with_context(
                     body_str
                 ));
             }
+            emitted_fn_keys.insert(fn_key.clone());
+            prelude::flush_ready_record_invs(
+                &mut deferred_record_invs,
+                &emitted_fn_keys,
+                &mut emitted_record_invs,
+                &mut lean,
+            );
         }
 
         let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
@@ -1056,7 +1057,8 @@ pub fn export_program_to_lean4_with_context(
                     && let Some(rec) = records_by_name
                         .get(rnm.as_str())
                         .or_else(|| records_by_name.get(rnm.rsplit('.').next().unwrap_or(rnm.as_str())))
-                    && !rec.where_clauses.is_empty()
+                    && record_has_inv(rec)
+                    && emitted_record_invs.contains(rnm.rsplit('.').next().unwrap_or(rnm.as_str()))
                 {
                     let rsan = sanitize_lean_ident(rnm.rsplit('.').next().unwrap_or(rnm.as_str()));
                     hyps.push(format!("(h_inv_{} : {}.inv {})", pname_raw, rsan, pname_lean));

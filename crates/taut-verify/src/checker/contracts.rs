@@ -477,6 +477,10 @@ impl CheckerCtx {
             {
                 check_env.bit_pack_bindings.insert(ret_sym.clone(), pack);
             }
+            let is_float_ret = f.ret_ty.as_ref().is_some_and(|rt| self.is_float_ty(rt))
+                || env.expr_is_float(te, None);
+            let is_int_like_ret = f.ret_ty.as_ref().is_none_or(|rt| self.is_repr_int_ty(rt))
+                && !is_float_ret;
             if let Some(unpacked) = env.simplify_bit_unpack(te, None) {
                 let unpack_eq = Expr::new(
                     ExprKind::Binary {
@@ -487,7 +491,8 @@ impl CheckerCtx {
                     te.span,
                 );
                 check_env.assume_expr(&unpack_eq, None);
-            } else if let Some(lin_te) = Some(env.distinct_ctor_arg(te).unwrap_or(te))
+            } else if is_int_like_ret
+                && let Some(lin_te) = Some(env.distinct_ctor_arg(te).unwrap_or(te))
                 && taut_prove::l0::L0Env::extract_linear_form(lin_te, None).is_some()
             {
                 let lin_eq = Expr::new(
@@ -528,6 +533,11 @@ impl CheckerCtx {
                 if env.eval_is_finite_with_prec(te, None, Some(sk)) {
                     check_env.finite_floats.insert(ret_sym.clone());
                 }
+                if let Some(v) = expr_simple_path(te)
+                    && env.non_nan_floats.contains(&v)
+                {
+                    check_env.non_nan_floats.insert(ret_sym.clone());
+                }
                 if let Some((lo, hi)) = env.eval_abs_float_with_prec(te, None, Some(sk)) {
                     check_env.floats.insert(ret_sym.clone(), (lo, hi));
                 }
@@ -537,8 +547,12 @@ impl CheckerCtx {
                     let rf = format!("{}.{}", ret_sym, fname);
                     check_env.set_int(rf.clone(), self.eval_checked_expr_abs_int(fexpr, env));
                     if let Some(fp) = expr_simple_path(fexpr) {
-                        check_env.diffs.insert((rf.clone(), fp.clone()), 0);
-                        check_env.diffs.insert((fp.clone(), rf.clone()), 0);
+                        if !env.expr_is_float(fexpr, None) {
+                            check_env.diffs.insert((rf.clone(), fp.clone()), 0);
+                            check_env.diffs.insert((fp.clone(), rf.clone()), 0);
+                        } else if env.non_nan_floats.contains(&fp) {
+                            check_env.non_nan_floats.insert(rf.clone());
+                        }
                         let rlk = format!("__len__{}__{}", ret_sym, fname);
                         let slk = format!("__len__{}", fp.replace('.', "__"));
                         check_env.set_int(rlk.clone(), env.get_int(&slk));
@@ -566,8 +580,12 @@ impl CheckerCtx {
                     let rt = format!("{}.{}", ret_sym, tidx);
                     check_env.set_int(rt.clone(), self.eval_checked_expr_abs_int(eexpr, env));
                     if let Some(ep) = expr_simple_path(eexpr) {
-                        check_env.diffs.insert((rt.clone(), ep.clone()), 0);
-                        check_env.diffs.insert((ep.clone(), rt.clone()), 0);
+                        if !env.expr_is_float(eexpr, None) {
+                            check_env.diffs.insert((rt.clone(), ep.clone()), 0);
+                            check_env.diffs.insert((ep.clone(), rt.clone()), 0);
+                        } else if env.non_nan_floats.contains(&ep) {
+                            check_env.non_nan_floats.insert(rt.clone());
+                        }
                     }
                 }
             } else if let ExprKind::Ident(src_name) = &te.kind
@@ -579,19 +597,27 @@ impl CheckerCtx {
                     let rf = format!("{}.{}", ret_sym, fld.name);
                     let sf = format!("{}.{}", src_name, fld.name);
                     check_env.set_int(rf.clone(), env.get_int(&sf));
-                    check_env.diffs.insert((rf.clone(), sf.clone()), 0);
-                    check_env.diffs.insert((sf, rf), 0);
+                    if !self.is_float_ty(&fld.ty) && !env.float_precisions.contains_key(&sf) {
+                        check_env.diffs.insert((rf.clone(), sf.clone()), 0);
+                        check_env.diffs.insert((sf, rf), 0);
+                    } else if env.non_nan_floats.contains(&sf) {
+                        check_env.non_nan_floats.insert(rf);
+                    }
                 }
             } else if let ExprKind::Ident(src_name) = &te.kind
                 && let Some(TypeExpr::Tuple(telems, _)) =
                     f.ret_ty.as_ref().map(|rt| self.resolve_base_type(rt))
             {
-                for tidx in 0..telems.len() {
+                for (tidx, tty) in telems.iter().enumerate() {
                     let rt = format!("{}.{}", ret_sym, tidx);
                     let st = format!("{}.{}", src_name, tidx);
                     check_env.set_int(rt.clone(), env.get_int(&st));
-                    check_env.diffs.insert((rt.clone(), st.clone()), 0);
-                    check_env.diffs.insert((st, rt), 0);
+                    if !self.is_float_ty(tty) && !env.float_precisions.contains_key(&st) {
+                        check_env.diffs.insert((rt.clone(), st.clone()), 0);
+                        check_env.diffs.insert((st, rt), 0);
+                    } else if env.non_nan_floats.contains(&st) {
+                        check_env.non_nan_floats.insert(rt);
+                    }
                 }
             } else {
                 // Propagate symbolic length `__len__<ret_sym>` for direct List/Text/Bytes/Array returns!
@@ -1524,6 +1550,24 @@ impl CheckerCtx {
                 }
             } else if var_name != "_" && self.fn_state.cur_type_params.contains(name) {
                 env.non_reflexive_eq_vars.insert(var_name.to_string());
+            }
+        } else if let TypeExpr::Dyn { interface, span, .. } = ty {
+            if var_name != "_" {
+                let dyn_key = format!("__dyn_{}", interface);
+                smt_int_vars.insert(var_name.to_string());
+                let all_bounds = self.expand_supertraits(std::slice::from_ref(interface));
+                self.assume_generic_param_trait_laws(
+                    var_name,
+                    &dyn_key,
+                    &all_bounds,
+                    *span,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
+                if !self.trait_bounds_have_reflexive_eq_law(&all_bounds) {
+                    env.non_reflexive_eq_vars.insert(var_name.to_string());
+                }
             }
         }
     }

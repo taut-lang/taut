@@ -531,7 +531,7 @@ pub(super) fn try_emit_single_inout_projection(
             if let Some(&rec) = records_by_name
                 .get(name.as_str())
                 .or_else(|| records_by_name.get(short))
-                && !rec.where_clauses.is_empty()
+                && super::record_has_inv(rec)
             {
                 let inv_fn = format!("{}.inv", sanitize_lean_ident(short));
                 hyps.push(format!("(h_inv_{} : {} {})", pname_raw, inv_fn, pname_lean));

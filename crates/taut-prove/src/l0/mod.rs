@@ -36,7 +36,7 @@ pub fn key_matches_var(key: &str, name: &str) -> bool {
         }
     }
     let name_flat = name.replace('.', "__");
-    for pfx in ["__len__", "__arr__", "__set__"] {
+    for pfx in ["__len__", "__arr__", "__set__", "__view__"] {
         if let Some(after) = key.strip_prefix(pfx) {
             if after == name_flat
                 || after
@@ -61,7 +61,7 @@ pub fn rename_key_var(key: &str, old_var: &str, new_var: &str) -> Option<String>
     }
     let old_flat = old_var.replace('.', "__");
     let new_flat = new_var.replace('.', "__");
-    for pfx in ["__len__", "__arr__", "__set__"] {
+    for pfx in ["__len__", "__arr__", "__set__", "__view__"] {
         if let Some(after) = key.strip_prefix(pfx) {
             if after == old_flat {
                 return Some(format!("{}{}", pfx, new_flat));

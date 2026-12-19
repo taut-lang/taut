@@ -863,6 +863,18 @@ theorem tautFloatEq_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautF
 theorem tautFloatEq_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEq x x :=
   ⟨h, h, Or.inl rfl⟩
 
+def tautFloatEqb (a b : Float) : Bool :=
+  !a.isNaN && !b.isNaN &&
+    (a.toBits == b.toBits ||
+      (a.toBits == 0x8000000000000000 && b.toBits == 0) ||
+      (a.toBits == 0 && b.toBits == 0x8000000000000000))
+
+theorem tautFloatEqb_refl_of_non_nan (x : Float) (h : x.isNaN = false) : tautFloatEqb x x = true := by
+  simp [tautFloatEqb, h]
+
+theorem tautFloatEqb_refl_of_finite (x : Float) (h : tautFloatIsFinite x) : tautFloatEqb x x = true :=
+  tautFloatEqb_refl_of_non_nan x h.1
+
 "#;
 
 use super::{
@@ -1113,6 +1125,47 @@ pub(super) fn try_synth_d80_proof(
         }
     }
 
+    // 2b. Faithful IEEE-754 Bool float reflexivity (`ensures result == true` for body `v == v`)
+    //     ONLY when `v` has an explicit `Finite`/`UnitInterval`/`is_finite(v)`/`!v.is_nan()` hypothesis.
+    let goal_is_result_true = matches!(
+        &goal.kind,
+        ExprKind::Binary { op: BinOp::Eq, left, right }
+            if (matches!(&left.kind, ExprKind::Ident(n) if n == "result") && matches!(&right.kind, ExprKind::Bool(true)))
+                || (matches!(&right.kind, ExprKind::Ident(n) if n == "result") && matches!(&left.kind, ExprKind::Bool(true)))
+    ) || matches!(&goal.kind, ExprKind::Ident(n) if n == "result");
+    if emitted_def
+        && goal_is_result_true
+        && f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &tail.kind
+        && let (ExprKind::Ident(lv), ExprKind::Ident(rv)) = (&left.kind, &right.kind)
+        && lv == rv
+        && expr_is_lean_float(left, render_ctx)
+    {
+        let has_finite_hyp = f.requires.iter().any(|r| expr_implies_var_finite_or_non_nan(r, lv))
+            || f.params.iter().any(|p| {
+                if p.name != *lv {
+                    return false;
+                }
+                let pdom = domain_resolver.resolve(&p.ty);
+                pdom.refinements.iter().any(|r| {
+                    let s = subst_ident_in_expr(r, "self", lv);
+                    expr_implies_var_finite_or_non_nan(&s, lv)
+                }) || p.predicate.as_ref().is_some_and(|pr| {
+                    let s = subst_ident_in_expr(pr, "self", lv);
+                    expr_implies_var_finite_or_non_nan(&s, lv)
+                })
+            });
+        if has_finite_hyp {
+            let tactic = "first | exact tautFloatEqb_refl_of_finite _ (by assumption) | exact tautFloatEqb_refl_of_non_nan _ (by assumption) | exact tautFloatEqb_refl_of_finite _ (by simp_all [tautFloatIsFinite])";
+            return Some(format!("by\n  dsimp only [{}]\n  {}", fname, tactic));
+        }
+    }
+
     // 3. Direct identity return of a parameter whose refined alias matches the return type
     //    (e.g. `pure fn id_fin(x Finite[Float]) Finite[Float] { x }`).
     if emitted_def
@@ -1133,10 +1186,11 @@ pub(super) fn try_synth_d80_proof(
     }
 
     // 4. Concrete `@verify.law` obligations instantiated for a user `impl Trait for Type`:
-    //    unfold the law def, its target's lifted methods, and any record `.inv` hypotheses,
-    //    then discharge cleanly with core Lean 4 tactics (zero Mathlib, zero `sorry`).
+    //    unfold the law def first, discharge outer `decide`/`&&`/`==`, then unfold lifted methods
+    //    and record `.inv` hypotheses cleanly without breaking `Decidable` instances or emitting
+    //    `No goals to be solved`.
     if emitted_def && f.is_verify_law() {
-        let mut unfold_names: Vec<String> = vec![fname.to_string()];
+        let mut lifted_methods: Vec<String> = Vec::new();
         let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         seen.insert(fname.to_string());
         let mut inv_names: Vec<String> = Vec::new();
@@ -1149,7 +1203,7 @@ pub(super) fn try_synth_d80_proof(
                     if tn == short {
                         let sl = sanitize_lean_ident(lifted);
                         if seen.insert(sl.clone()) {
-                            unfold_names.push(sl);
+                            lifted_methods.push(sl);
                         }
                     }
                 }
@@ -1157,7 +1211,7 @@ pub(super) fn try_synth_d80_proof(
                     l.records
                         .get(name.as_str())
                         .or_else(|| l.records.get(short))
-                        .is_some_and(|r| !r.where_clauses.is_empty())
+                        .is_some_and(super::record_has_inv)
                 });
                 if has_rec_inv && seen_inv.insert(san_t.clone()) {
                     inv_names.push(format!("{}.inv", san_t));
@@ -1165,12 +1219,19 @@ pub(super) fn try_synth_d80_proof(
             }
         }
         let mut script = String::from("by\n");
-        script.push_str(&format!("  dsimp only [{}]\n", unfold_names.join(", ")));
+        script.push_str(&format!("  dsimp only [{}]\n", fname));
+        script.push_str("  try simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
+        if !lifted_methods.is_empty() {
+            script.push_str(&format!(
+                "  try simp only [{}]\n",
+                lifted_methods.join(", ")
+            ));
+        }
         for inv in &inv_names {
             script.push_str(&format!("  try simp only [{}] at *\n", inv));
         }
-        script.push_str("  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
-        script.push_str("  repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [beq_iff_eq, decide_eq_true_eq]; exact ⟨Eq.symm, Eq.symm⟩) | exact ⟨by omega, by omega⟩)\n");
+        script.push_str("  try simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
+        script.push_str("  all_goals repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]; constructor <;> intro h <;> simp_all) | exact ⟨by omega, by omega⟩)\n");
         script.push_str("  all_goals (try simp_all <;> try omega)");
         return Some(script);
     }
@@ -1460,6 +1521,8 @@ fn rewrite_law_block_for_lean(
 pub(super) fn collect_trait_law_export_fns(
     program: &Program,
     is_imported_std_fid: &impl Fn(u32) -> bool,
+    std_defined_types: &std::collections::BTreeSet<String>,
+    user_defined_types: &std::collections::BTreeSet<String>,
 ) -> Vec<FnDecl> {
     let mut interfaces: std::collections::BTreeMap<String, InterfaceDecl> =
         std::collections::BTreeMap::new();
@@ -1512,18 +1575,50 @@ pub(super) fn collect_trait_law_export_fns(
             .next()
             .unwrap_or("Self")
             .to_string();
+        // Match `pkg_export::collect_package_export_fns`: skip synthetic `@derive` impls for
+        // `std/`-defined types (whose `PartialEq.eq` etc. were not lifted as user defs).
+        let expanded_from_std = imp.methods.iter().any(|m| {
+            let tail_std = m
+                .body
+                .tail
+                .as_ref()
+                .and_then(|e| program.node_provenance.get(&e.id))
+                .and_then(|p| p.expansion_call_span)
+                .is_some_and(|s| is_imported_std_fid(s.file_id));
+            let stmt_std = m.body.stmts.iter().any(|st| {
+                let e_opt = match st {
+                    Stmt::Let { value, .. }
+                    | Stmt::LetTuple { value, .. }
+                    | Stmt::LetRecord { value, .. }
+                    | Stmt::Assign { value, .. }
+                    | Stmt::Expr { expr: value, .. } => Some(value),
+                    Stmt::Return { value, .. } => value.as_ref(),
+                    _ => None,
+                };
+                e_opt
+                    .and_then(|e| program.node_provenance.get(&e.id))
+                    .and_then(|p| p.expansion_call_span)
+                    .is_some_and(|s| is_imported_std_fid(s.file_id))
+            });
+            tail_std || stmt_std
+        });
+        let is_synthetic_std_derive = expanded_from_std
+            || (imp.span.file_id == 0
+                && std_defined_types.contains(&target_base)
+                && !user_defined_types.contains(&target_base)
+                && (imp.span.start == 0 || imp.methods.is_empty()));
+        if is_synthetic_std_derive {
+            continue;
+        }
         let target_san = super::sanitize_lean_ident_raw(&target_base);
         let iface_san = super::sanitize_lean_ident_raw(&iface_base);
         for im in &idecl.methods {
             if !im.is_verify_law() {
                 continue;
             }
-            let override_m = imp.methods.iter().find(|m| m.name == im.name);
-            let body = if let Some(om) = override_m {
-                om.body.clone()
-            } else if let Some(db) = &im.default_body {
-                db.clone()
-            } else {
+            // `@verify.law` obligations are sealed on the trait: ALWAYS export the trait's
+            // canonical law body, NEVER an `impl`-supplied override body.
+            let Some(body) = im.default_body.clone() else {
                 continue;
             };
             let params: Vec<ParamDecl> = im
@@ -1584,4 +1679,120 @@ pub(super) fn collect_trait_law_export_fns(
         }
     }
     out
+}
+
+/// Flushes every deferred `Record.inv` whose helper `def` dependencies have all been emitted.
+pub(super) fn flush_ready_record_invs(
+    deferred: &mut Vec<(String, std::collections::BTreeSet<String>, String)>,
+    emitted_fn_keys: &std::collections::BTreeSet<String>,
+    emitted_record_invs: &mut std::collections::BTreeSet<String>,
+    lean: &mut String,
+) {
+    if deferred.is_empty() {
+        return;
+    }
+    let mut remaining = Vec::with_capacity(deferred.len());
+    for (rshort, deps, inv_def) in std::mem::take(deferred) {
+        if deps.iter().all(|d| emitted_fn_keys.contains(d)) {
+            lean.push_str(&inv_def);
+            lean.push('\n');
+            emitted_record_invs.insert(rshort);
+        } else {
+            remaining.push((rshort, deps, inv_def));
+        }
+    }
+    *deferred = remaining;
+}
+
+/// Renders a record's `def <Record>.inv (self : <Record>) : Prop := ...` definition from both
+/// field-level `where` predicates and record-level `where` clauses, returning `Some((deps, def_str))`
+/// when all referenced helper functions are resolvable in `dctx`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_record_inv_def(
+    rec: &RecordDecl,
+    short: &str,
+    rname: &str,
+    tps: &str,
+    rec_field_names: &std::collections::BTreeSet<String>,
+    overloaded_names: &std::collections::BTreeSet<String>,
+    distinct_types: &std::collections::BTreeSet<String>,
+    layout: &taut_syntax::layout::LayoutEngine,
+    record_field_types: &std::collections::BTreeMap<(String, String), String>,
+    fn_ret_types: &std::collections::BTreeMap<String, String>,
+    repr_tag_fns: &std::collections::BTreeMap<String, String>,
+    repr_from_tag_fns: &std::collections::BTreeMap<String, String>,
+    lifted_method_fns: &std::collections::BTreeMap<(String, String), String>,
+    enum_variant_sets: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    known_const_names: &std::collections::BTreeSet<String>,
+    known_globals: &std::collections::BTreeSet<String>,
+) -> Option<(std::collections::BTreeSet<String>, String)> {
+    let mut rec_locals = std::collections::BTreeMap::new();
+    rec_locals.insert("self".to_string(), short.to_string());
+    let rec_ctx = LeanRenderCtx {
+        overloaded: overloaded_names,
+        distinct_types,
+        layout: Some(layout),
+        local_types: &rec_locals,
+        record_field_types,
+        fn_ret_types,
+        repr_tag_fns,
+        repr_from_tag_fns,
+        lifted_method_fns,
+        enum_variant_sets,
+        ret_enum_hint: None,
+        known_consts: known_const_names,
+    };
+    let rec_dctx = super::CallDepCtx {
+        known_globals,
+        overloaded: overloaded_names,
+        layout: Some(layout),
+        local_types: &rec_locals,
+        record_field_types,
+        repr_tag_fns,
+        repr_from_tag_fns,
+        lifted_method_fns,
+    };
+    let mut rec_dep_locals: std::collections::BTreeSet<String> = rec_field_names.clone();
+    rec_dep_locals.insert("self".to_string());
+    let mut inv_deps: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut inv_preds: Vec<String> = Vec::new();
+    for fld in &rec.fields {
+        if let Some(fpred) = &fld.predicate {
+            let with_self = subst_ident_in_expr(fpred, "self", &fld.name);
+            let prefixed = super::prefix_record_fields_in_expr(&with_self, rec_field_names);
+            if !super::collect_expr_call_deps(&prefixed, &rec_dctx, &rec_dep_locals, &mut inv_deps)
+            {
+                return None;
+            }
+            inv_preds.push(super::render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+        }
+    }
+    for inv in &rec.where_clauses {
+        let prefixed = super::prefix_record_fields_in_expr(inv, rec_field_names);
+        if !super::collect_expr_call_deps(&prefixed, &rec_dctx, &rec_dep_locals, &mut inv_deps) {
+            return None;
+        }
+        inv_preds.push(super::render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+    }
+    let ty_app = if rec.type_params.is_empty() {
+        rname.to_string()
+    } else {
+        format!(
+            "({} {})",
+            rname,
+            rec.type_params
+                .iter()
+                .map(|tp| sanitize_lean_ident(tp))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    let inv_def = format!(
+        "def {}.inv{} (self : {}) : Prop :=\n  {}\n",
+        rname,
+        tps,
+        ty_app,
+        inv_preds.join(" ∧ ")
+    );
+    Some((inv_deps, inv_def))
 }

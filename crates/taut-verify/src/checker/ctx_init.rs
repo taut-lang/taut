@@ -571,6 +571,12 @@ impl CheckerCtx {
                 let mut provided = BTreeSet::new();
                 for m in &imp.methods {
                     provided.insert(m.name.clone());
+                    // Sealed `@verify.law` methods on the trait cannot be overridden by concrete impls.
+                    if interfaces.get(&iname).is_some_and(|idecl| {
+                        idecl.methods.iter().any(|im| im.is_verify_law() && im.name == m.name)
+                    }) {
+                        continue;
+                    }
                     let m_sig = strip_fn_body(m);
                     let mut sub = subst_fn_with_assoc(&m_sig, &imp.target_ty, &eff_assoc_vec);
                     // Trait impl methods inherit visibility from the implemented trait (DEF-203).
@@ -903,7 +909,14 @@ impl CheckerCtx {
                             .map(type_head_name)
                             .unwrap_or_default();
                         for m in &imp.methods {
-                            if m.is_pure && !m.is_verify_law() && !m.params.iter().any(|p| p.is_inout) {
+                            let is_trait_law = !tr_name.is_empty()
+                                && interfaces.get(&tr_name).is_some_and(|idecl| {
+                                    idecl
+                                        .methods
+                                        .iter()
+                                        .any(|im| im.is_verify_law() && im.name == m.name)
+                                });
+                            if m.is_pure && !m.is_verify_law() && !is_trait_law && !m.params.iter().any(|p| p.is_inout) {
                                 let full = subst_fn_self(m, &imp.target_ty);
                                 trait_law_method_bodies
                                     .entry((tname.clone(), m.name.clone()))

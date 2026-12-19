@@ -752,3 +752,70 @@ impl PhysAddr {
         );
     }
 }
+
+#[test]
+fn d80_float_nan_self_equality_rejected_and_finite_accepted() {
+    let bad_cases = [
+        (
+            "nanspec_ret_x",
+            "pub pure fn fail(x Float) Float ensures x == x { x }",
+        ),
+        (
+            "nanspec_ret_result_eq_result",
+            "pub pure fn fail(x Float) Float ensures result == result { x }",
+        ),
+        (
+            "nanspec_fp32_is_nan",
+            "pub pure fn claim(x Float32) Float32 requires x.is_nan() ensures x == x { x }",
+        ),
+        (
+            "naneq_bool",
+            "pub pure fn claim(x Float) Bool ensures x == x { true }",
+        ),
+        (
+            "nanrefl_bool",
+            "pub pure fn fail(x Float) Bool ensures result == true { x == x }",
+        ),
+        (
+            "nan_record_field_diff",
+            "pub record BoxF { pub v Float }\npub pure fn wrap(x Float) BoxF ensures result.v <= x { BoxF { v = x } }",
+        ),
+    ];
+    for (label, src) in bad_cases {
+        let rep = check_program(&parse(src).expect(label));
+        assert!(
+            !rep.ok,
+            "IEEE-754 NaN negative control `{label}` MUST be rejected fail-closed, got ok!"
+        );
+    }
+
+    let ok_src = r#"
+pub pure fn finite_ok(f Finite[Float]) Bool
+    ensures f == f
+    ensures result == true
+{
+    f == f
+}
+
+pub pure fn finite_id(f Finite[Float]) Float
+    ensures f == f
+    ensures result == result
+{
+    f
+}
+
+pub pure fn non_nan_ok(x Float) Float
+    requires !x.is_nan()
+    ensures x == x
+    ensures result == result
+{
+    x
+}
+"#;
+    let rep_ok = check_program(&parse(ok_src).expect("parse finite/non-nan positive controls"));
+    assert!(
+        rep_ok.ok,
+        "Finite[Float] and !x.is_nan() reflexivity must succeed, got: {:?}",
+        rep_ok.diagnostics
+    );
+}
