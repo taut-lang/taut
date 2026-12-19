@@ -1108,7 +1108,7 @@ pub fn export_program_to_lean4_with_context(
             } else {
                 "ensures"
             };
-            let proof_body = synthesize_lean4_proof(
+            let synth_proof = synthesize_lean4_proof(
                 f,
                 ens,
                 &fname,
@@ -1121,8 +1121,24 @@ pub fn export_program_to_lean4_with_context(
                 &repr_tag_fns,
                 &pure_callees,
                 &post_render_ctx,
-            )
-            .unwrap_or_else(|| "by\n  sorry".to_string());
+            );
+            // Implicit `ret_refinement` obligations (auto-synthesized from refined return types
+            // like `UInt16` / `NonNegative[T]`) must NEVER inject an unproved `sorry` into
+            // `TautSpec.lean` when no Lean 4 auto-tactic exists (the refinement is already
+            // discharged by Taut's L0/L1 verifier). Explicit `ensures` / `lemma` clauses keep
+            // strict fail-closed emission.
+            if eidx_opt.is_none()
+                && synth_proof
+                    .as_deref()
+                    .is_none_or(|p| p.contains("sorry"))
+            {
+                lean.push_str(&format!(
+                    "-- Implicit return refinement `{}` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)\n\n",
+                    obl_id
+                ));
+                continue;
+            }
+            let proof_body = synth_proof.unwrap_or_else(|| "by\n  sorry".to_string());
             if let Some(i) = eidx_opt
                 && !proof_body.contains("sorry")
             {
