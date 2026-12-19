@@ -82,24 +82,30 @@ pub fn main() {
     assert i.display() == "-7"
     assert u.hash() >= 0
 
-    // 2. Float.total_cmp IEEE-754 totalOrder: -Inf < -1.0 < -0.0 < +0.0 < +1.0 < +Inf < NaN
+    // 2. Float.total_cmp IEEE-754 totalOrder: -qNaN < -Inf < -1.0 < -0.0 < +0.0 < +1.0 < +Inf < +qNaN
     let neg_inf = -1.0 / 0.0
     let pos_inf = 1.0 / 0.0
-    let nan = 0.0 / 0.0
+    // Use explicit bit patterns for +qNaN and -qNaN so totalOrder is architecture-independent
+    // (x86_64 `0.0 / 0.0` yields -qNaN 0xFFF8_0000_0000_0000, ARM64 yields +qNaN 0x7FF8_0000_0000_0000).
+    let pos_nan = Float.from_bits(9221120237041090560)
+    let neg_nan = Float.from_bits(-2251799813685248)
     let neg_zero = -0.0
     let pos_zero = 0.0
     assert neg_inf.is_infinite()
     assert !neg_inf.is_finite()
-    assert nan.is_nan()
-    assert !nan.is_finite()
+    assert pos_nan.is_nan()
+    assert neg_nan.is_nan()
+    assert !pos_nan.is_finite()
     assert (1.5).is_finite()
+    assert neg_nan.total_cmp(neg_inf) == -1
     assert neg_inf.total_cmp(-1.0) == -1
     assert (-1.0).total_cmp(neg_zero) == -1
     assert neg_zero.total_cmp(pos_zero) == -1
     assert pos_zero.total_cmp(1.0) == -1
     assert (1.0).total_cmp(pos_inf) == -1
-    assert pos_inf.total_cmp(nan) == -1
-    assert nan.total_cmp(nan) == 0
+    assert pos_inf.total_cmp(pos_nan) == -1
+    assert pos_nan.total_cmp(pos_nan) == 0
+    assert neg_nan.total_cmp(neg_nan) == 0
 
     // 3. Float32.total_cmp
     let f32_a Float32 = -0.0f32
