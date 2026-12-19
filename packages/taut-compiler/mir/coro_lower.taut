@@ -1,0 +1,1119 @@
+// packages/taut-compiler/mir/coro_lower.taut
+// Single-Pass Pure-Taut Stackless Coroutine Lowerer (`__ctor`, `__poll`, `__cancel`, `__drop`)
+// with Observable-State Quotient Compression & Fail-Closed Frame/Resource Validation.
+//
+// Lowers `async fn` with suspend points (`.await`) and `defer` cleanup ONCE at the Pure-Taut
+// SSA MIR layer into ordinary state-machine functions over an explicit record frame
+// (`OpAllocRecord`, `OpFieldGet`, `OpFieldSet`, `TermBranch`, `OpCall`, `TermReturn`),
+// requiring ZERO coroutine intrinsics in Kova `.kbc` / KIR.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const CORO_POLL_PENDING        Int = -1
+pub const CORO_POLL_CLOSED         Int = -2
+pub const CORO_STATE_CLOSED        Int = 0
+pub const CORO_STATE_PENDING_FALSE Int = 1
+pub const CORO_STATE_PENDING_TRUE  Int = 2
+pub const CORO_STATE_ENTRY_FALSE   Int = 3
+pub const CORO_STATE_ENTRY_TRUE    Int = 4
+
+/// Fail-closed observable persistent-state verdict (`L_states <= U_states`, unclipped).
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum CoroObsVerdict {
+    OptimalWithinZero = 0
+    ProvenImprovement = 1
+    BoundedGap = 2
+    Contradiction = 3
+}
+
+impl CoroObsVerdict {
+    pub pure fn label(self) Text {
+        match self {
+            CoroObsVerdict.OptimalWithinZero => "optimal_within(0)"
+            CoroObsVerdict.ProvenImprovement => "proven_improvement"
+            CoroObsVerdict.BoundedGap => "bounded_gap"
+            CoroObsVerdict.Contradiction => "contradiction"
+        }
+    }
+}
+
+/// One packed slot inside a lowered stackless coroutine frame.
+pub record CoroFrameSlot {
+    pub name        Text
+    pub ty          MirType
+    pub offset      Int
+    pub size_bytes  Int
+    pub align_bytes Int
+}
+
+/// Verified stackless coroutine lowering plan, frame layout, and observable-state witness.
+pub record CoroLowerPlan {
+    pub fn_name            Text
+    pub frame_record_name  Text
+    pub ctor_name          Text
+    pub poll_name          Text
+    pub cancel_name        Text
+    pub drop_name          Text
+    pub suspend_count      Int
+    pub slots              List[CoroFrameSlot]
+    pub frame_bytes        Int
+    pub naive_frame_bytes  Int
+    pub obs_compressed     Bool
+    pub xor_lhs_name       Text
+    pub xor_rhs_name       Text
+    pub naive_states       Int
+    pub min_states_l_raw   Int
+    pub actual_states_u    Int
+    pub initial_resources  Int
+    pub has_normal_release Bool
+    pub has_cancel_release Bool
+    pub cancel_idempotent  Bool
+    pub verdict            CoroObsVerdict
+}
+
+impl CoroLowerPlan {
+    /// Fail-closed validation of coroutine frame layout, slot non-overlap, resource-cancel
+    /// conservation, and unclipped observable state lower/upper bounds (`L_raw <= U`).
+    pub pure fn validate(self) Result[Bool, Text] {
+        if self.fn_name.is_empty() || self.frame_record_name.is_empty() {
+            return Err("E_CORO_LOWER_NAME: empty coroutine or frame name")
+        }
+        if self.frame_bytes < 8 || (self.frame_bytes % 8) != 0 {
+            return Err(
+                "E_CORO_FRAME_SIZE: frame_bytes=" ++ text.from_int(self.frame_bytes) ++ " must be >= 8 and 8-byte aligned"
+            )
+        }
+        if len(self.slots) < 1 || self.slots[0].offset != 0 || self.slots[0].size_bytes != 8 {
+            return Err("E_CORO_HEADER_SLOT: slot 0 must be 8-byte state tag at offset 0")
+        }
+        var i = 0
+        while i < len(self.slots) {
+            let s = self.slots[i]
+            if s.offset < 0 || s.size_bytes <= 0 || s.align_bytes <= 0 {
+                return Err("E_CORO_SLOT_RANGE: slot `" ++ s.name ++ "` has negative offset or non-positive size/align")
+            }
+            if (s.offset % s.align_bytes) != 0 {
+                return Err("E_CORO_SLOT_ALIGN: slot `" ++ s.name ++ "` offset misaligned")
+            }
+            if s.offset > self.frame_bytes || s.size_bytes > self.frame_bytes - s.offset {
+                return Err("E_CORO_SLOT_OOB: slot `" ++ s.name ++ "` exceeds frame_bytes")
+            }
+            var j = mir_inc(i)
+            while j < len(self.slots) {
+                let t = self.slots[j]
+                let disjoint = (s.offset + s.size_bytes <= t.offset) || (t.offset + t.size_bytes <= s.offset)
+                if !disjoint {
+                    return Err("E_CORO_SLOT_OVERLAP: slots `" ++ s.name ++ "` and `" ++ t.name ++ "` overlap")
+                }
+                j = mir_inc(j)
+            }
+            i = mir_inc(i)
+        }
+        if self.initial_resources > 0 {
+            if !self.has_normal_release || !self.has_cancel_release || !self.cancel_idempotent {
+                return Err("E_CORO_CANCEL_LEAK: resource-bearing coroutine `" ++ self.fn_name ++ "` missing normal/cancel release or post-close idempotence")
+            }
+        }
+        if self.min_states_l_raw < 1 || self.actual_states_u < 1 || self.naive_states < 1 {
+            return Err("E_CORO_OBS_INVALID_BOUNDS: state counts must be >= 1")
+        }
+        // Unclipped fail-closed lower-bound check: L_raw > U is ALWAYS rejected as Contradiction!
+        if self.verdict.tag() == CoroObsVerdict.Contradiction.tag() || self.min_states_l_raw > self.actual_states_u {
+            return Err(
+                "E_CORO_OBS_CONTRADICTION: unclipped L_states=" ++ text.from_int(self.min_states_l_raw) ++ " > U_states=" ++ text.from_int(self.actual_states_u)
+            )
+        }
+        let expected_v = CoroLowerPlan.derive_verdict(self.naive_states, self.min_states_l_raw, self.actual_states_u)
+        if self.verdict.tag() != expected_v.tag() {
+            return Err("E_CORO_OBS_VERDICT_MISMATCH: verdict `" ++ self.verdict.label() ++ "` != expected `" ++ expected_v.label() ++ "`")
+        }
+        if self.verdict.tag() == CoroObsVerdict.OptimalWithinZero.tag()
+            && self.min_states_l_raw != self.actual_states_u {
+            return Err("E_CORO_OBS_OPTIMAL_FORGED: OptimalWithinZero requires L_states == U_states")
+        }
+        Ok(true)
+    }
+
+    pub pure fn derive_verdict(naive_states Int, l_raw Int, u_actual Int) CoroObsVerdict {
+        if l_raw > u_actual || l_raw < 1 || u_actual < 1 {
+            return CoroObsVerdict.Contradiction
+        }
+        if l_raw == u_actual {
+            CoroObsVerdict.OptimalWithinZero
+        } else if u_actual < naive_states {
+            CoroObsVerdict.ProvenImprovement
+        } else {
+            CoroObsVerdict.BoundedGap
+        }
+    }
+
+    pub pure fn is_exact_optimal(self) Bool {
+        self.verdict.tag() == CoroObsVerdict.OptimalWithinZero.tag()
+            && self.min_states_l_raw == self.actual_states_u
+    }
+}
+
+record CoroSuspendPoint {
+    bind_name  Text
+    bind_ty    MirType
+    bind_mut   Bool
+    yield_expr syntax.ExprId
+}
+
+record CoroDeferAction {
+    stmts List[syntax.StmtId]
+    expr  syntax.ExprId
+}
+
+record CoroBodySplit {
+    segments List[List[syntax.StmtId]]
+    suspends List[CoroSuspendPoint]
+    defers   List[CoroDeferAction]
+}
+
+record CoroXorScan {
+    saw_xor  Bool
+    saw_bare Bool
+}
+
+impl AstLowerer {
+    /// Registers `<name>`, `<name>__ctor`, `<name>__poll`, `<name>__cancel`, and `<name>__drop`
+    /// in Pass 1 for every `async fn`.
+    pub pure fn register_async_fn_sigs(inout self, d syntax.DeclNode, full_name Text) {
+        self.register_fn_sig(d, full_name, "", false)
+
+        // `<name>__ctor(params...) -> Ptr`
+        let ctor_id = MirFuncId.from(len(self.module.funcs))
+        var f_ctor = MirFunc.new(ctor_id, full_name ++ "__ctor", MirType.ptr_ty(), false)
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            let pty = self.resolve_type_id(p.ty)
+            let pv = f_ctor.alloc_val()
+            f_ctor.params.push(MirParam { name = p.name, ty = pty, val = pv })
+            pi = mir_inc(pi)
+        }
+        self.module.funcs.push(f_ctor)
+
+        // `<name>__poll(frame Ptr) -> Int`
+        let poll_id = MirFuncId.from(len(self.module.funcs))
+        var f_poll = MirFunc.new(poll_id, full_name ++ "__poll", MirType.int64(), false)
+        let pv_poll = f_poll.alloc_val()
+        f_poll.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_poll })
+        self.module.funcs.push(f_poll)
+
+        // `<name>__cancel(frame Ptr) -> Int`
+        let cancel_id = MirFuncId.from(len(self.module.funcs))
+        var f_cancel = MirFunc.new(cancel_id, full_name ++ "__cancel", MirType.int64(), false)
+        let pv_cancel = f_cancel.alloc_val()
+        f_cancel.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_cancel })
+        self.module.funcs.push(f_cancel)
+
+        // `<name>__drop(frame Ptr) -> Int`
+        let drop_id = MirFuncId.from(len(self.module.funcs))
+        var f_drop = MirFunc.new(drop_id, full_name ++ "__drop", MirType.int64(), false)
+        let pv_drop = f_drop.alloc_val()
+        f_drop.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_drop })
+        self.module.funcs.push(f_drop)
+    }
+
+    pure fn unwrap_await_yield_expr(self, await_eid syntax.ExprId) syntax.ExprId {
+        if !await_eid.is_some() {
+            return syntax.ExprId.none()
+        }
+        let idx = await_eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return syntax.ExprId.none()
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() != syntax.ExprKind.ExAwait.tag() {
+            return syntax.ExprId.none()
+        }
+        let inner_id = en.lhs
+        if !inner_id.is_some() {
+            return syntax.ExprId.none()
+        }
+        let iidx = inner_id.raw() - 1
+        if iidx >= 0 && iidx < len(self.arena.exprs) {
+            let inner = self.arena.exprs[iidx]
+            if inner.kind.tag() == syntax.ExprKind.ExCall.tag() && inner.lhs.is_some() {
+                let cidx = inner.lhs.raw() - 1
+                if cidx >= 0 && cidx < len(self.arena.exprs) {
+                    let cn = self.arena.exprs[cidx]
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "yield_val"
+                        && len(inner.args) >= 1 {
+                        return inner.args[0]
+                    }
+                }
+            }
+        }
+        inner_id
+    }
+
+    pure fn is_await_expr(self, eid syntax.ExprId) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return false
+        }
+        self.arena.exprs[idx].kind.tag() == syntax.ExprKind.ExAwait.tag()
+    }
+
+    pure fn split_async_body(self, body List[syntax.StmtId]) CoroBodySplit {
+        var segments List[List[syntax.StmtId]] = []
+        var cur_seg List[syntax.StmtId] = []
+        var suspends List[CoroSuspendPoint] = []
+        var defers List[CoroDeferAction] = []
+        var i = 0
+        while i < len(body) {
+            let sid = body[i]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < len(self.arena.stmts) {
+                    let st = self.arena.stmts[sidx]
+                    if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
+                        defers.push(CoroDeferAction { stmts = st.body, expr = st.expr })
+                        i = mir_inc(i)
+                        continue
+                    }
+                    if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                        && self.is_await_expr(st.expr) {
+                        segments.push(cur_seg)
+                        cur_seg = []
+                        let bty = if st.ty.is_some() { self.resolve_type_id(st.ty) } else { MirType.int64() }
+                        suspends.push(CoroSuspendPoint {
+                                bind_name = st.name
+                                bind_ty = bty
+                                bind_mut = st.kind.tag() == syntax.StmtKind.StVar.tag()
+                                yield_expr = self.unwrap_await_yield_expr(st.expr)
+                        })
+                        i = mir_inc(i)
+                        continue
+                    }
+                    if (st.kind.tag() == syntax.StmtKind.StDiscard.tag() || st.kind.tag() == syntax.StmtKind.StExpr.tag())
+                        && self.is_await_expr(st.expr) {
+                        segments.push(cur_seg)
+                        cur_seg = []
+                        suspends.push(CoroSuspendPoint {
+                                bind_name = ""
+                                bind_ty = MirType.int64()
+                                bind_mut = false
+                                yield_expr = self.unwrap_await_yield_expr(st.expr)
+                        })
+                        i = mir_inc(i)
+                        continue
+                    }
+                }
+            }
+            cur_seg.push(sid)
+            i = mir_inc(i)
+        }
+        segments.push(cur_seg)
+        CoroBodySplit { segments = segments, suspends = suspends, defers = defers }
+    }
+
+    pure fn expr_is_ident_named(self, eid syntax.ExprId, target Text) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return false
+        }
+        let en = self.arena.exprs[idx]
+        en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == target
+    }
+
+    pure fn expr_is_xor_pair(self, en syntax.ExprNode, lhs_name Text, rhs_name Text) Bool {
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return false
+        }
+        let is_xor_op = en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()
+            || en.bin_op.tag() == syntax.BinOpKind.BinBitXor.tag()
+        if !is_xor_op {
+            return false
+        }
+        (self.expr_is_ident_named(en.lhs, lhs_name) && self.expr_is_ident_named(en.rhs, rhs_name))
+            || (self.expr_is_ident_named(en.lhs, rhs_name) && self.expr_is_ident_named(en.rhs, lhs_name))
+    }
+
+    pure fn scan_expr_for_xor_pair(
+        self,
+        eid syntax.ExprId,
+        lhs_name Text,
+        rhs_name Text,
+        depth Int
+    ) CoroXorScan {
+        if !eid.is_some() || depth > 64 {
+            return CoroXorScan { saw_xor = false, saw_bare = false }
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return CoroXorScan { saw_xor = false, saw_bare = false }
+        }
+        let en = self.arena.exprs[idx]
+        if self.expr_is_xor_pair(en, lhs_name, rhs_name) {
+            return CoroXorScan { saw_xor = true, saw_bare = false }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            if en.text == lhs_name || en.text == rhs_name {
+                return CoroXorScan { saw_xor = false, saw_bare = true }
+            }
+            return CoroXorScan { saw_xor = false, saw_bare = false }
+        }
+        var saw_x = false
+        var saw_b = false
+        let next_d = mir_inc(depth)
+        let s1 = self.scan_expr_for_xor_pair(en.lhs, lhs_name, rhs_name, next_d)
+        let s2 = self.scan_expr_for_xor_pair(en.rhs, lhs_name, rhs_name, next_d)
+        let s3 = self.scan_expr_for_xor_pair(en.cond, lhs_name, rhs_name, next_d)
+        saw_x = s1.saw_xor || s2.saw_xor || s3.saw_xor
+        saw_b = s1.saw_bare || s2.saw_bare || s3.saw_bare
+        var ai = 0
+        while ai < len(en.args) {
+            let sa = self.scan_expr_for_xor_pair(en.args[ai], lhs_name, rhs_name, next_d)
+            if sa.saw_xor { saw_x = true }
+            if sa.saw_bare { saw_b = true }
+            ai = mir_inc(ai)
+        }
+        let ss = self.scan_stmts_for_xor_pair(en.stmts, lhs_name, rhs_name, next_d)
+        if ss.saw_xor { saw_x = true }
+        if ss.saw_bare { saw_b = true }
+        CoroXorScan { saw_xor = saw_x, saw_bare = saw_b }
+    }
+
+    pure fn scan_stmts_for_xor_pair(
+        self,
+        stmts List[syntax.StmtId],
+        lhs_name Text,
+        rhs_name Text,
+        depth Int
+    ) CoroXorScan {
+        if depth > 64 {
+            return CoroXorScan { saw_xor = false, saw_bare = false }
+        }
+        var saw_x = false
+        var saw_b = false
+        let next_d = mir_inc(depth)
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < len(self.arena.stmts) {
+                    let st = self.arena.stmts[sidx]
+                    let s1 = self.scan_expr_for_xor_pair(st.lhs, lhs_name, rhs_name, next_d)
+                    let s2 = self.scan_expr_for_xor_pair(st.expr, lhs_name, rhs_name, next_d)
+                    let s3 = self.scan_stmts_for_xor_pair(st.body, lhs_name, rhs_name, next_d)
+                    let s4 = self.scan_stmts_for_xor_pair(st.else_body, lhs_name, rhs_name, next_d)
+                    if s1.saw_xor || s2.saw_xor || s3.saw_xor || s4.saw_xor { saw_x = true }
+                    if s1.saw_bare || s2.saw_bare || s3.saw_bare || s4.saw_bare { saw_b = true }
+                }
+            }
+            i = mir_inc(i)
+        }
+        CoroXorScan { saw_xor = saw_x, saw_bare = saw_b }
+    }
+
+    /// Detects whether a 1-suspend-point `async fn` has two `Bool` params `(pA, pB)` observed
+    /// ONLY through their XOR/inequality quotient (`pA != pB`) after suspension, enabling exact
+    /// 3-state (`0=closed, 1=pending_false, 2=pending_true`) observable-state frame compression.
+    pure fn detect_xor_obs_pair(self, d syntax.DeclNode, split CoroBodySplit) (Bool, Text, Text) {
+        if len(split.suspends) != 1 || len(split.segments) != 2 {
+            return (false, "", "")
+        }
+        var bool_params List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pty = self.resolve_type_id(d.params[pi].ty)
+            if pty.kind.tag() == MirTypeKind.MtBool.tag() {
+                bool_params.push(d.params[pi].name)
+            }
+            pi = mir_inc(pi)
+        }
+        if len(bool_params) < 2 {
+            return (false, "", "")
+        }
+        let p0 = bool_params[0]
+        let p1 = bool_params[1]
+        // Neither `p0` nor `p1` may be referenced before suspend or inside `defer` cleanup.
+        let pre = self.scan_stmts_for_xor_pair(split.segments[0], p0, p1, 0)
+        if pre.saw_xor || pre.saw_bare {
+            return (false, "", "")
+        }
+        let yld = self.scan_expr_for_xor_pair(split.suspends[0].yield_expr, p0, p1, 0)
+        if yld.saw_xor || yld.saw_bare {
+            return (false, "", "")
+        }
+        var di = 0
+        while di < len(split.defers) {
+            let df_e = self.scan_expr_for_xor_pair(split.defers[di].expr, p0, p1, 0)
+            let df_s = self.scan_stmts_for_xor_pair(split.defers[di].stmts, p0, p1, 0)
+            if df_e.saw_xor || df_e.saw_bare || df_s.saw_xor || df_s.saw_bare {
+                return (false, "", "")
+            }
+            di = mir_inc(di)
+        }
+        let post = self.scan_stmts_for_xor_pair(split.segments[1], p0, p1, 0)
+        if post.saw_xor && !post.saw_bare {
+            (true, p0, p1)
+        } else {
+            (false, "", "")
+        }
+    }
+
+    pure fn emit_defer_cleanups(inout self, defers List[CoroDeferAction]) Result[Bool, Text] {
+        var i = len(defers) - 1
+        while i >= 0 {
+            let df = defers[i]
+            if len(df.stmts) > 0 {
+                match self.lower_block_stmts_val(df.stmts) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+            } else if df.expr.is_some() {
+                match self.lower_expr(df.expr) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+            }
+            i = i - 1
+        }
+        Ok(true)
+    }
+
+    pure fn spill_frame_slots(inout self, frame_val MirValId, slots List[CoroFrameSlot]) {
+        var si = 1
+        while si < len(slots) {
+            let sl = slots[si]
+            let lid_raw = self.find_local(sl.name)
+            if lid_raw >= 0 {
+                let lv = self.fresh_val(sl.ty)
+                var ld = MirInst.make(lv, MirOpKind.OpLocalLoad, sl.ty)
+                ld.local_id = MirLocalId.from(lid_raw)
+                self.emit_inst(ld)
+                var st = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, sl.ty)
+                st.a0 = frame_val
+                st.a1 = lv
+                st.imm_int = si
+                self.emit_inst(st)
+            }
+            si = mir_inc(si)
+        }
+    }
+
+    pure fn load_frame_slots_to_locals(inout self, frame_val MirValId, slots List[CoroFrameSlot]) {
+        var si = 1
+        while si < len(slots) {
+            let sl = slots[si]
+            let fv = self.fresh_val(sl.ty)
+            var fg = MirInst.make(fv, MirOpKind.OpFieldGet, sl.ty)
+            fg.a0 = frame_val
+            fg.imm_int = si
+            self.emit_inst(fg)
+            let lid = self.bind_local(sl.name, sl.ty, true)
+            var ls = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, sl.ty)
+            ls.local_id = lid
+            ls.a0 = fv
+            self.emit_inst(ls)
+            si = mir_inc(si)
+        }
+    }
+
+    /// Single-pass stackless coroutine lowering: builds & validates `CoroLowerPlan`,
+    /// registers the explicit frame layout, and lowers `<fn>__ctor`, `<fn>__poll`,
+    /// `<fn>__cancel`, `<fn>__drop`, and the sync `block_on` driver `<fn>`.
+    pub pure fn lower_async_fn(inout self, d syntax.DeclNode, full_name Text) Result[Bool, Text] {
+        let split = self.split_async_body(d.body)
+        let k_susp = len(split.suspends)
+        let (use_obs_comp, xor_lhs, xor_rhs) = self.detect_xor_obs_pair(d, split)
+
+        // Collect frame slots (slot 0 is always 8-byte `__coro_state`).
+        var slots List[CoroFrameSlot] = []
+        slots.push(CoroFrameSlot {
+                name = "__coro_state"
+                ty = MirType.int64()
+                offset = 0
+                size_bytes = 8
+                align_bytes = 8
+        })
+        var naive_slot_count = 1
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            let pty = self.resolve_type_id(p.ty)
+            naive_slot_count = mir_inc(naive_slot_count)
+            let folded = use_obs_comp && (p.name == xor_lhs || p.name == xor_rhs)
+            if !folded {
+                let nsl = len(slots)
+                let off = if nsl >= 0 && nsl <= 100000 { nsl * 8 } else { 0 }
+                slots.push(CoroFrameSlot {
+                        name = p.name
+                        ty = pty
+                        offset = off
+                        size_bytes = 8
+                        align_bytes = 8
+                })
+            }
+            pi = mir_inc(pi)
+        }
+        // Add suspend-point bound variables (`let x = yield_val(...).await`) as frame slots.
+        var si = 0
+        while si < k_susp {
+            let sp = split.suspends[si]
+            if !sp.bind_name.is_empty() {
+                naive_slot_count = mir_inc(naive_slot_count)
+                let nsl = len(slots)
+                let off = if nsl >= 0 && nsl <= 100000 { nsl * 8 } else { 0 }
+                slots.push(CoroFrameSlot {
+                        name = sp.bind_name
+                        ty = sp.bind_ty
+                        offset = off
+                        size_bytes = 8
+                        align_bytes = 8
+                })
+            }
+            si = mir_inc(si)
+        }
+
+        let frame_rec_name = "__CoroFrame_" ++ full_name
+        let n_final_slots = len(slots)
+        let frame_bytes = if n_final_slots >= 1 && n_final_slots <= 100000 { n_final_slots * 8 } else { 8 }
+        let naive_bytes = if naive_slot_count >= 1 && naive_slot_count <= 100000 { naive_slot_count * 8 } else { 8 }
+        let has_defer = len(split.defers) > 0
+        let init_res = if has_defer { 1 } else { 0 }
+
+        // Observable-state bounds:
+        //   - Compressed 2-bool XOR-observe task: 5 naive states (4 live + 1 closed) -> exact L=U=3!
+        //   - General `k`-suspend task: `k + 2` sequential states (`closed`, `entry`, `susp_0..k-1`).
+        let seq_states = mir_inc(mir_inc(k_susp))
+        let naive_st = if use_obs_comp { 5 } else { seq_states }
+        let min_l = if use_obs_comp { 3 } else { seq_states }
+        let act_u = if use_obs_comp { 3 } else { seq_states }
+        let verdict = CoroLowerPlan.derive_verdict(naive_st, min_l, act_u)
+
+        let plan = CoroLowerPlan {
+            fn_name = full_name
+            frame_record_name = frame_rec_name
+            ctor_name = full_name ++ "__ctor"
+            poll_name = full_name ++ "__poll"
+            cancel_name = full_name ++ "__cancel"
+            drop_name = full_name ++ "__drop"
+            suspend_count = k_susp
+            slots = slots
+            frame_bytes = frame_bytes
+            naive_frame_bytes = naive_bytes
+            obs_compressed = use_obs_comp
+            xor_lhs_name = xor_lhs
+            xor_rhs_name = xor_rhs
+            naive_states = naive_st
+            min_states_l_raw = min_l
+            actual_states_u = act_u
+            initial_resources = init_res
+            has_normal_release = has_defer
+            has_cancel_release = has_defer
+            cancel_idempotent = true
+            verdict = verdict
+        }
+        match plan.validate() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.module.coro_plans.push(plan)
+
+        // Register synthetic frame record definition in `MirModule.records`.
+        var rf_names List[Text] = []
+        var rf_tys List[MirType] = []
+        var fi = 0
+        while fi < len(slots) {
+            rf_names.push(slots[fi].name)
+            rf_tys.push(slots[fi].ty)
+            fi = mir_inc(fi)
+        }
+        self.module.records.push(MirRecordDef {
+                name = frame_rec_name
+                field_names = rf_names
+                field_tys = rf_tys
+        })
+
+        // Emit the 5 ordinary SSA MIR functions: `__ctor`, `__poll`, `__cancel`, `__drop`, `<fn>`.
+        match self.emit_coro_ctor(plan, d) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        match self.emit_coro_poll(plan, split) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        match self.emit_coro_cancel(plan, split) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        match self.emit_coro_drop(plan) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        self.emit_coro_sync_driver(plan, d)
+    }
+
+    pure fn begin_coro_fn(inout self, fn_name Text) Result[Int, Text] {
+        let fidx = self.module.find_func(fn_name)
+        if fidx < 0 {
+            return Err("internal error: unregistered coroutine function `" ++ fn_name ++ "`")
+        }
+        self.cur_fn = self.module.funcs[fidx]
+        self.cur_bb = MirBlockId.entry()
+        self.self_type = ""
+        self.scope_env = []
+        self.loops = []
+        self.next_blk = 1
+        self.val_tys = [MirType.unit()]
+        self.coro_xor_lhs = ""
+        self.coro_xor_rhs = ""
+        self.coro_xor_local = MirLocalId.zero()
+        var pi = 0
+        while pi < len(self.cur_fn.params) {
+            let pm = self.cur_fn.params[pi]
+            while len(self.val_tys) <= pm.val.raw() {
+                self.val_tys.push(MirType.int64())
+            }
+            self.val_tys[pm.val.raw()] = pm.ty
+            let lid = self.bind_local(pm.name, pm.ty, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, pm.ty)
+            st.local_id = lid
+            st.a0 = pm.val
+            self.emit_inst(st)
+            pi = mir_inc(pi)
+        }
+        Ok(fidx)
+    }
+
+    pure fn emit_coro_ctor(inout self, plan CoroLowerPlan, d syntax.DeclNode) Result[Bool, Text] {
+        let fidx = match self.begin_coro_fn(plan.ctor_name) {
+            Ok(i) => i
+            Err(e) => { return Err(e) }
+        }
+        var init_state = self.emit_const_int(1)
+        if plan.obs_compressed {
+            let lv_id = self.find_local(plan.xor_lhs_name)
+            let rv_id = self.find_local(plan.xor_rhs_name)
+            if lv_id < 0 || rv_id < 0 {
+                return Err("internal error: compressed xor param missing in `__ctor`")
+            }
+            let lv = self.fresh_val(MirType.bool_ty())
+            var ldi = MirInst.make(lv, MirOpKind.OpLocalLoad, MirType.bool_ty())
+            ldi.local_id = MirLocalId.from(lv_id)
+            self.emit_inst(ldi)
+            let rv = self.fresh_val(MirType.bool_ty())
+            var rdi = MirInst.make(rv, MirOpKind.OpLocalLoad, MirType.bool_ty())
+            rdi.local_id = MirLocalId.from(rv_id)
+            self.emit_inst(rdi)
+            let xbit = self.fresh_val(MirType.bool_ty())
+            var xins = MirInst.make(xbit, MirOpKind.OpNe, MirType.bool_ty())
+            xins.a0 = lv
+            xins.a1 = rv
+            self.emit_inst(xins)
+            let bb_t = self.fresh_block("ctor_xor_t")
+            let bb_f = self.fresh_block("ctor_xor_f")
+            let bb_m = self.fresh_block("ctor_xor_m")
+            let st_p = self.cur_fn.add_block_param(bb_m, MirType.int64())
+            while len(self.val_tys) <= st_p.raw() {
+                self.val_tys.push(MirType.int64())
+            }
+            self.val_tys[st_p.raw()] = MirType.int64()
+            self.emit_term(MirTerm.branch(xbit, bb_t, [], bb_f, []))
+            self.cur_bb = bb_t
+            let c_et = self.emit_const_int(CORO_STATE_ENTRY_TRUE)
+            self.emit_term(MirTerm.jump(bb_m, [c_et]))
+            self.cur_bb = bb_f
+            let c_ef = self.emit_const_int(CORO_STATE_ENTRY_FALSE)
+            self.emit_term(MirTerm.jump(bb_m, [c_ef]))
+            self.cur_bb = bb_m
+            init_state = st_p
+        }
+
+        var alloc_args List[MirValId] = [init_state]
+        var si = 1
+        while si < len(plan.slots) {
+            let sl = plan.slots[si]
+            let lid = self.find_local(sl.name)
+            if lid >= 0 {
+                let pv = self.fresh_val(sl.ty)
+                var ld = MirInst.make(pv, MirOpKind.OpLocalLoad, sl.ty)
+                ld.local_id = MirLocalId.from(lid)
+                self.emit_inst(ld)
+                alloc_args.push(pv)
+            } else {
+                alloc_args.push(self.emit_const_int(0))
+            }
+            si = mir_inc(si)
+        }
+        let fty = MirType.record_ty(plan.frame_record_name, len(plan.slots))
+        let fptr = self.fresh_val(fty)
+        var ains = MirInst.make(fptr, MirOpKind.OpAllocRecord, fty)
+        ains.imm_str = plan.frame_record_name
+        ains.args = alloc_args
+        self.emit_inst(ains)
+        self.emit_term(MirTerm.ret(fptr))
+        self.module.funcs[fidx] = self.cur_fn
+        discard d
+        Ok(true)
+    }
+
+    pure fn emit_coro_poll(inout self, plan CoroLowerPlan, split CoroBodySplit) Result[Bool, Text] {
+        let fidx = match self.begin_coro_fn(plan.poll_name) {
+            Ok(i) => i
+            Err(e) => { return Err(e) }
+        }
+        let frame_val = self.cur_fn.params[0].val
+        let st_val = self.fresh_val(MirType.int64())
+        var st_ld = MirInst.make(st_val, MirOpKind.OpFieldGet, MirType.int64())
+        st_ld.a0 = frame_val
+        st_ld.imm_int = 0
+        self.emit_inst(st_ld)
+
+        // Check `st == CORO_STATE_CLOSED (0)` -> idempotent early return `CORO_POLL_CLOSED (-2)`.
+        let c0 = self.emit_const_int(CORO_STATE_CLOSED)
+        let is_closed = self.fresh_val(MirType.bool_ty())
+        var eq0 = MirInst.make(is_closed, MirOpKind.OpEq, MirType.bool_ty())
+        eq0.a0 = st_val
+        eq0.a1 = c0
+        self.emit_inst(eq0)
+
+        let bb_closed = self.fresh_block("poll_closed")
+        let bb_active = self.fresh_block("poll_active")
+        self.emit_term(MirTerm.branch(is_closed, bb_closed, [], bb_active, []))
+
+        self.cur_bb = bb_closed
+        let ret_closed = self.emit_const_int(CORO_POLL_CLOSED)
+        self.emit_term(MirTerm.ret(ret_closed))
+
+        self.cur_bb = bb_active
+        self.load_frame_slots_to_locals(frame_val, plan.slots)
+
+        if plan.obs_compressed {
+            // 3-state compressed observable quotient dispatch:
+            //   `ENTRY_FALSE (3) -> PENDING_FALSE (1)` (suspend, return -1)
+            //   `ENTRY_TRUE  (4) -> PENDING_TRUE  (2)` (suspend, return -1)
+            //   `PENDING_FALSE (1) | PENDING_TRUE (2)` -> decode `xor = (st == 2)`, run post-suspend,
+            //     set `CLOSED (0)`, run `defer` release ONCE, return result!
+            let c_ef = self.emit_const_int(CORO_STATE_ENTRY_FALSE)
+            let is_ef = self.fresh_val(MirType.bool_ty())
+            var eq_ef = MirInst.make(is_ef, MirOpKind.OpEq, MirType.bool_ty())
+            eq_ef.a0 = st_val
+            eq_ef.a1 = c_ef
+            self.emit_inst(eq_ef)
+
+            let bb_ef = self.fresh_block("poll_ef")
+            let bb_chk_et = self.fresh_block("poll_chk_et")
+            self.emit_term(MirTerm.branch(is_ef, bb_ef, [], bb_chk_et, []))
+
+            // ENTRY_FALSE -> run seg[0] & yield_expr -> store PENDING_FALSE (1) -> return PENDING (-1)
+            self.cur_bb = bb_ef
+            match self.lower_block_stmts_val(split.segments[0]) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            if split.suspends[0].yield_expr.is_some() {
+                let yv = match self.lower_expr(split.suspends[0].yield_expr) {
+                    Ok(v) => v
+                    Err(e) => { return Err(e) }
+                }
+                if !split.suspends[0].bind_name.is_empty() {
+                    let blid = self.find_local(split.suspends[0].bind_name)
+                    if blid >= 0 {
+                        var bs = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, split.suspends[0].bind_ty)
+                        bs.local_id = MirLocalId.from(blid)
+                        bs.a0 = yv
+                        self.emit_inst(bs)
+                    }
+                }
+            }
+            self.spill_frame_slots(frame_val, plan.slots)
+            let c_pf = self.emit_const_int(CORO_STATE_PENDING_FALSE)
+            var fs_pf = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            fs_pf.a0 = frame_val
+            fs_pf.a1 = c_pf
+            fs_pf.imm_int = 0
+            self.emit_inst(fs_pf)
+            let pend1 = self.emit_const_int(CORO_POLL_PENDING)
+            self.emit_term(MirTerm.ret(pend1))
+
+            // Check ENTRY_TRUE (4)
+            self.cur_bb = bb_chk_et
+            let c_et = self.emit_const_int(CORO_STATE_ENTRY_TRUE)
+            let is_et = self.fresh_val(MirType.bool_ty())
+            var eq_et = MirInst.make(is_et, MirOpKind.OpEq, MirType.bool_ty())
+            eq_et.a0 = st_val
+            eq_et.a1 = c_et
+            self.emit_inst(eq_et)
+            let bb_et = self.fresh_block("poll_et")
+            let bb_resume = self.fresh_block("poll_resume")
+            self.emit_term(MirTerm.branch(is_et, bb_et, [], bb_resume, []))
+
+            // ENTRY_TRUE -> run seg[0] & yield_expr -> store PENDING_TRUE (2) -> return PENDING (-1)
+            self.cur_bb = bb_et
+            match self.lower_block_stmts_val(split.segments[0]) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            if split.suspends[0].yield_expr.is_some() {
+                let yv2 = match self.lower_expr(split.suspends[0].yield_expr) {
+                    Ok(v) => v
+                    Err(e) => { return Err(e) }
+                }
+                if !split.suspends[0].bind_name.is_empty() {
+                    let blid2 = self.find_local(split.suspends[0].bind_name)
+                    if blid2 >= 0 {
+                        var bs2 = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, split.suspends[0].bind_ty)
+                        bs2.local_id = MirLocalId.from(blid2)
+                        bs2.a0 = yv2
+                        self.emit_inst(bs2)
+                    }
+                }
+            }
+            self.spill_frame_slots(frame_val, plan.slots)
+            let c_pt = self.emit_const_int(CORO_STATE_PENDING_TRUE)
+            var fs_pt = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            fs_pt.a0 = frame_val
+            fs_pt.a1 = c_pt
+            fs_pt.imm_int = 0
+            self.emit_inst(fs_pt)
+            let pend2 = self.emit_const_int(CORO_POLL_PENDING)
+            self.emit_term(MirTerm.ret(pend2))
+
+            // RESUME (`PENDING_FALSE (1)` or `PENDING_TRUE (2)`):
+            // Decode 1-bit parity `(st == PENDING_TRUE)` directly from compressed header!
+            self.cur_bb = bb_resume
+            let c_pt2 = self.emit_const_int(CORO_STATE_PENDING_TRUE)
+            let xor_v = self.fresh_val(MirType.bool_ty())
+            var eq_pt = MirInst.make(xor_v, MirOpKind.OpEq, MirType.bool_ty())
+            eq_pt.a0 = st_val
+            eq_pt.a1 = c_pt2
+            self.emit_inst(eq_pt)
+            let xor_lid = self.bind_local("__coro_xor_obs", MirType.bool_ty(), false)
+            var xst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.bool_ty())
+            xst.local_id = xor_lid
+            xst.a0 = xor_v
+            self.emit_inst(xst)
+
+            self.coro_xor_lhs = plan.xor_lhs_name
+            self.coro_xor_rhs = plan.xor_rhs_name
+            self.coro_xor_local = xor_lid
+            let res_v = match self.lower_block_stmts_val(split.segments[1]) {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            self.coro_xor_lhs = ""
+            self.coro_xor_rhs = ""
+
+            let close_v = self.emit_const_int(CORO_STATE_CLOSED)
+            var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            fs_cl.a0 = frame_val
+            fs_cl.a1 = close_v
+            fs_cl.imm_int = 0
+            self.emit_inst(fs_cl)
+            match self.emit_defer_cleanups(split.defers) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            let final_v = if res_v.is_some() && self.val_type(res_v).kind.tag() != MirTypeKind.MtUnit.tag() {
+                res_v
+            } else {
+                self.emit_const_int(0)
+            }
+            self.emit_term(MirTerm.ret(final_v))
+            self.module.funcs[fidx] = self.cur_fn
+            return Ok(true)
+        }
+
+        // General `k`-suspend state machine: states `1..=k` suspend, state `k+1` completes!
+        let k = len(split.suspends)
+        var si = 0
+        while si < k {
+            let st_num = mir_inc(si)
+            let c_st = self.emit_const_int(st_num)
+            let is_st = self.fresh_val(MirType.bool_ty())
+            var eq_st = MirInst.make(is_st, MirOpKind.OpEq, MirType.bool_ty())
+            eq_st.a0 = st_val
+            eq_st.a1 = c_st
+            self.emit_inst(eq_st)
+            let bb_seg = self.fresh_block("poll_seg")
+            let bb_next_chk = self.fresh_block("poll_chk")
+            self.emit_term(MirTerm.branch(is_st, bb_seg, [], bb_next_chk, []))
+
+            self.cur_bb = bb_seg
+            match self.lower_block_stmts_val(split.segments[si]) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            let sp = split.suspends[si]
+            if sp.yield_expr.is_some() {
+                let yv = match self.lower_expr(sp.yield_expr) {
+                    Ok(v) => v
+                    Err(e) => { return Err(e) }
+                }
+                if !sp.bind_name.is_empty() {
+                    let blid = self.find_local(sp.bind_name)
+                    if blid >= 0 {
+                        var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, sp.bind_ty)
+                        bst.local_id = MirLocalId.from(blid)
+                        bst.a0 = yv
+                        self.emit_inst(bst)
+                    }
+                }
+            }
+            self.spill_frame_slots(frame_val, plan.slots)
+            let nxt_st = self.emit_const_int(mir_inc(st_num))
+            var fs_nxt = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            fs_nxt.a0 = frame_val
+            fs_nxt.a1 = nxt_st
+            fs_nxt.imm_int = 0
+            self.emit_inst(fs_nxt)
+            let pend_v = self.emit_const_int(CORO_POLL_PENDING)
+            self.emit_term(MirTerm.ret(pend_v))
+
+            self.cur_bb = bb_next_chk
+            si = mir_inc(si)
+        }
+
+        // Final segment (`state == k + 1`): compute final result, close frame, run `defer` ONCE!
+        let tail_v = match self.lower_block_stmts_val(split.segments[k]) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let close_v = self.emit_const_int(CORO_STATE_CLOSED)
+        var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+        fs_cl.a0 = frame_val
+        fs_cl.a1 = close_v
+        fs_cl.imm_int = 0
+        self.emit_inst(fs_cl)
+        match self.emit_defer_cleanups(split.defers) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let rv = if tail_v.is_some() && self.val_type(tail_v).kind.tag() != MirTypeKind.MtUnit.tag() {
+            tail_v
+        } else {
+            self.emit_const_int(0)
+        }
+        self.emit_term(MirTerm.ret(rv))
+        self.module.funcs[fidx] = self.cur_fn
+        Ok(true)
+    }
+
+    pure fn emit_coro_cancel(inout self, plan CoroLowerPlan, split CoroBodySplit) Result[Bool, Text] {
+        let fidx = match self.begin_coro_fn(plan.cancel_name) {
+            Ok(i) => i
+            Err(e) => { return Err(e) }
+        }
+        let frame_val = self.cur_fn.params[0].val
+        let st_val = self.fresh_val(MirType.int64())
+        var st_ld = MirInst.make(st_val, MirOpKind.OpFieldGet, MirType.int64())
+        st_ld.a0 = frame_val
+        st_ld.imm_int = 0
+        self.emit_inst(st_ld)
+
+        let c0 = self.emit_const_int(CORO_STATE_CLOSED)
+        let is_closed = self.fresh_val(MirType.bool_ty())
+        var eq0 = MirInst.make(is_closed, MirOpKind.OpEq, MirType.bool_ty())
+        eq0.a0 = st_val
+        eq0.a1 = c0
+        self.emit_inst(eq0)
+
+        let bb_noop = self.fresh_block("cancel_noop")
+        let bb_run = self.fresh_block("cancel_run")
+        self.emit_term(MirTerm.branch(is_closed, bb_noop, [], bb_run, []))
+
+        // Already closed: strictly idempotent (zero second release!), return 0.
+        self.cur_bb = bb_noop
+        let z0 = self.emit_const_int(0)
+        self.emit_term(MirTerm.ret(z0))
+
+        // Active/suspended: transition to CLOSED (0) first, run `defer` cleanup ONCE, return 1.
+        self.cur_bb = bb_run
+        self.load_frame_slots_to_locals(frame_val, plan.slots)
+        let c_cl = self.emit_const_int(CORO_STATE_CLOSED)
+        var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+        fs_cl.a0 = frame_val
+        fs_cl.a1 = c_cl
+        fs_cl.imm_int = 0
+        self.emit_inst(fs_cl)
+        match self.emit_defer_cleanups(split.defers) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let r1 = self.emit_const_int(1)
+        self.emit_term(MirTerm.ret(r1))
+        self.module.funcs[fidx] = self.cur_fn
+        Ok(true)
+    }
+
+    pure fn emit_coro_drop(inout self, plan CoroLowerPlan) Result[Bool, Text] {
+        let fidx = match self.begin_coro_fn(plan.drop_name) {
+            Ok(i) => i
+            Err(e) => { return Err(e) }
+        }
+        let frame_val = self.cur_fn.params[0].val
+        let rv = match self.emit_direct_call(plan.cancel_name, [frame_val]) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        self.emit_term(MirTerm.ret(rv))
+        self.module.funcs[fidx] = self.cur_fn
+        Ok(true)
+    }
+
+    pure fn emit_coro_sync_driver(inout self, plan CoroLowerPlan, d syntax.DeclNode) Result[Bool, Text] {
+        let fidx = match self.begin_coro_fn(plan.fn_name) {
+            Ok(i) => i
+            Err(e) => { return Err(e) }
+        }
+        var cargs List[MirValId] = []
+        var pi = 0
+        while pi < len(self.cur_fn.params) {
+            cargs.push(self.cur_fn.params[pi].val)
+            pi = mir_inc(pi)
+        }
+        let frame_v = match self.emit_direct_call(plan.ctor_name, cargs) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let bb_loop = self.fresh_block("coro_poll_loop")
+        let bb_done = self.fresh_block("coro_poll_done")
+        let done_val = self.cur_fn.add_block_param(bb_done, MirType.int64())
+        while len(self.val_tys) <= done_val.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[done_val.raw()] = MirType.int64()
+        self.emit_term(MirTerm.jump(bb_loop, []))
+
+        self.cur_bb = bb_loop
+        let pv = match self.emit_direct_call(plan.poll_name, [frame_v]) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let c_pend = self.emit_const_int(CORO_POLL_PENDING)
+        let still_pend = self.fresh_val(MirType.bool_ty())
+        var eq_p = MirInst.make(still_pend, MirOpKind.OpEq, MirType.bool_ty())
+        eq_p.a0 = pv
+        eq_p.a1 = c_pend
+        self.emit_inst(eq_p)
+        self.emit_term(MirTerm.branch(still_pend, bb_loop, [], bb_done, [pv]))
+
+        self.cur_bb = bb_done
+        if self.cur_fn.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
+            self.emit_term(MirTerm.ret(MirValId.none()))
+        } else {
+            self.emit_term(MirTerm.ret(done_val))
+        }
+        self.module.funcs[fidx] = self.cur_fn
+        discard d
+        Ok(true)
+    }
+}

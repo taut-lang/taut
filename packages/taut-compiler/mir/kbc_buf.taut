@@ -237,7 +237,7 @@ impl KbcFnBuf {
 
     pure fn const_int(inout self, ty Int, v Int) Int {
         let ci = len(self.consts)
-        self.consts.push(v.as!(UInt64))
+        self.consts.push(v.wrapping_as(UInt64))
         self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
     }
 

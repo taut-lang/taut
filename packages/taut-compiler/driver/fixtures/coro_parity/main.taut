@@ -1,0 +1,33 @@
+// packages/taut-compiler/driver/fixtures/stackless_coro_aot_parity.taut
+// Cross-backend stackless coroutine parity fixture: compiles & runs identically on BOTH
+// `tautc-pure` (Pure-Taut MIR -> Kova `-O2` -> native) AND Stage-0 LLVM AOT (`taut run --backend aot`)!
+
+import std.os.io
+
+pub async fn xor_task_parity(a Bool, b Bool) Int {
+    let token = yield_val(1).await
+    if a != b { token } else { 0 }
+}
+
+pub async fn two_step_pipeline(seed Int) Int {
+    let first = yield_val(seed + 10).await
+    let second = yield_val(first + 5).await
+    second
+}
+
+pub fn main() Int {
+    let r00 = block_on(xor_task_parity(false, false))
+    let r01 = block_on(xor_task_parity(false, true))
+    let r10 = block_on(xor_task_parity(true, false))
+    let r11 = block_on(xor_task_parity(true, true))
+    let p = block_on(two_step_pipeline(7))
+    // Expected: r00=0, r01=1, r10=1, r11=0, p=22 -> checksum = 24
+    let sum = r00 + r01 + r10 + r11 + p
+    if r00 == 0 && r01 == 1 && r10 == 1 && r11 == 0 && p == 22 && sum == 24 {
+        io.println("STACKLESS_CORO_PARITY_OK sum=24")
+        0
+    } else {
+        io.println("STACKLESS_CORO_PARITY_FAIL")
+        1
+    }
+}
