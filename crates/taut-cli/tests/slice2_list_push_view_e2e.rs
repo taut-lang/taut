@@ -117,24 +117,7 @@ pub fn main() Int {
 "#;
     fs::write(&src_path, src).expect("write source");
 
-    let kova_bin = dir.join("app_kova");
     let llvm_bin = dir.join("app_llvm");
-
-    let build_kova = Command::new(taut_bin())
-        .env("TAUT_STD_DIR", &std_dir)
-        .env("TAUT_KOVA_JOBS", "1")
-        .args(["build", "--backend", "kova", "-o"])
-        .arg(&kova_bin)
-        .arg(&src_path)
-        .output()
-        .expect("build kova");
-    assert!(
-        build_kova.status.success(),
-        "kova build failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&build_kova.stdout),
-        String::from_utf8_lossy(&build_kova.stderr)
-    );
-
     let build_llvm = Command::new(taut_bin())
         .env("TAUT_STD_DIR", &std_dir)
         .args(["build", "--backend", "llvm", "-o"])
@@ -149,20 +132,11 @@ pub fn main() Int {
         String::from_utf8_lossy(&build_llvm.stderr)
     );
 
-    let run_kova = Command::new(&kova_bin).output().expect("run kova binary");
-    assert!(run_kova.status.success(), "kova run failed");
-    let kova_stdout = String::from_utf8_lossy(&run_kova.stdout);
-
     let run_llvm = Command::new(&llvm_bin).output().expect("run llvm binary");
     assert!(run_llvm.status.success(), "llvm run failed");
     let llvm_stdout = String::from_utf8_lossy(&run_llvm.stdout);
 
     // 7 + 0 + 10 + 20 + 30 + 40 + 2 + 100 + 200 = 409
-    assert!(
-        kova_stdout.contains("409"),
-        "expected Kova output to contain 409, got:\n{}",
-        kova_stdout
-    );
     assert!(
         llvm_stdout.contains("409"),
         "expected LLVM output to contain 409, got:\n{}",
@@ -179,8 +153,54 @@ pub fn main() Int {
         llvm_stdout
     );
 
-    // Verify 0-byte / 0-symbol ghost erasure in BOTH emitted native binaries.
-    for (label, bin) in [("kova", &kova_bin), ("llvm", &llvm_bin)] {
+    // Cranelift JIT parity (unconditional across hosted CI runners).
+    let run_jit = Command::new(taut_bin())
+        .env("TAUT_STD_DIR", &std_dir)
+        .args(["run", "--backend", "jit"])
+        .arg(&src_path)
+        .output()
+        .expect("run jit");
+    let jit_stdout = String::from_utf8_lossy(&run_jit.stdout);
+    assert!(
+        run_jit.status.success() && jit_stdout.contains("409"),
+        "JIT run failed:\nstatus={:?}\nstdout:\n{}\nstderr:\n{}",
+        run_jit.status,
+        jit_stdout,
+        String::from_utf8_lossy(&run_jit.stderr)
+    );
+
+    // Kova parity + 0-byte erasure whenever the `kova` compiler is installed.
+    let mut binaries_to_audit: Vec<(&str, PathBuf)> = vec![("llvm", llvm_bin)];
+    if taut_kova::is_kova_available() {
+        let kova_bin = dir.join("app_kova");
+        let build_kova = Command::new(taut_bin())
+            .env("TAUT_STD_DIR", &std_dir)
+            .env("TAUT_KOVA_JOBS", "1")
+            .args(["build", "--backend", "kova", "-o"])
+            .arg(&kova_bin)
+            .arg(&src_path)
+            .output()
+            .expect("build kova");
+        assert!(
+            build_kova.status.success(),
+            "kova build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build_kova.stdout),
+            String::from_utf8_lossy(&build_kova.stderr)
+        );
+        let run_kova = Command::new(&kova_bin).output().expect("run kova binary");
+        assert!(run_kova.status.success(), "kova run failed");
+        let kova_stdout = String::from_utf8_lossy(&run_kova.stdout);
+        assert!(
+            kova_stdout.contains("409"),
+            "expected Kova output to contain 409, got:\n{}",
+            kova_stdout
+        );
+        binaries_to_audit.push(("kova", kova_bin));
+    }
+
+    // Verify 0-byte / 0-symbol ghost erasure in emitted native binaries.
+    #[cfg(unix)]
+    for (label, bin) in &binaries_to_audit {
         let nm = Command::new("nm").arg(bin).output().expect("run nm");
         let syms = String::from_utf8_lossy(&nm.stdout).to_lowercase();
         for forbidden in ["list_view", "ghostseq", "seq_push", "seq_empty"] {
