@@ -72,7 +72,7 @@ impl SafetyChecker {
     }
 
     pure fn check_unconsumed_linears(inout self, env SafetyEnv, start_idx Int, exit_sp syntax.Span) {
-        var i = start_idx
+        var i = if start_idx < 0 { 0 } else { start_idx }
         while i < len(env.linears) {
             let slot = env.linears[i]
             if !lin_must_be_consumed(slot.state.tag().as(Int)) {
@@ -285,7 +285,7 @@ impl SafetyChecker {
         }
         if k == syntax.StmtKind.StDiscard.tag() {
             // Discarding a `@linear` binding or literal directly is illegal (E0821)!
-            let dlin = self.expr_linear_type(arena, sn.expr, TypeId.from(0), types)
+            let dlin = self.expr_linear_type(arena, sn.expr, SemTypeId.from(0), types)
             if !dlin.is_empty() {
                 self.add_diag(
                     DiagCode.E0821,
@@ -350,7 +350,7 @@ impl SafetyChecker {
                     let lidx = env.find_linear_idx(en.text)
                     if lidx >= 0 && is_return_pos {
                         self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, true, en.span)
-                    } else if lidx >= 0 {
+                    } else if lidx >= 0 && lidx < len(env.linears) {
                         // Reading a consumed linear variable is illegal (E0821)
                         if !lin_can_consume(env.linears[lidx].state.tag().as(Int)) {
                             self.add_diag(
@@ -726,7 +726,7 @@ impl SafetyChecker {
         let recv_name = self.expr_direct_ident(arena, en.lhs)
         if !recv_name.is_empty() {
             let lidx = env.find_linear_idx(recv_name)
-            if lidx >= 0 {
+            if lidx >= 0 && lidx < len(env.linears) {
                 let ty_name = env.linears[lidx].ty_name
                 let consumes_self = match types.find_method(ty_name, en.text) {
                     Some(m) => m.has_self && !m.is_inout_self

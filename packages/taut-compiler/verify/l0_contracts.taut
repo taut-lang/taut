@@ -570,16 +570,33 @@ impl L0Verifier {
             None => {}
         }
 
-        // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)`)
+        // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)` / `result < len(arr)`)
         match extract_ident_or_raw(arena, en.lhs) {
             Some(lname) => match extract_len_target_name(arena, en.rhs) {
                 Some(aname) => {
-                    if op_tag == syntax.BinOpKind.BinLt.tag() && env.proves_lt_len(lname, aname) {
-                        let fk = KernelProofBridge.certify_relational_lt_farkas(lname, aname ++ "_len")
-                        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
-                        return AtomicCheckRes.proved(tier, "relational < len proved", fk)
+                    let check_nm = if lname == "result" && allow_result && ret_eid.is_some() {
+                        extract_ident_or_raw(arena, ret_eid) ?? lname
+                    } else {
+                        lname
                     }
-                    if op_tag == syntax.BinOpKind.BinLe.tag() && env.proves_le_len(lname, aname) {
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        if env.proves_lt_len(check_nm, aname) {
+                            let fk = KernelProofBridge.certify_relational_lt_farkas(check_nm, aname ++ "_len")
+                            let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                            return AtomicCheckRes.proved(tier, "relational < len proved", fk)
+                        }
+                        if lname == "result" && allow_result && !ret_iv.empty {
+                            let lv = env.get_len(aname)
+                            if !lv.empty && ret_iv.hi < lv.lo {
+                                return AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "result interval < len proved",
+                                    false
+                                )
+                            }
+                        }
+                    }
+                    if op_tag == syntax.BinOpKind.BinLe.tag() && env.proves_le_len(check_nm, aname) {
                         return AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational <= len proved", false)
                     }
                 }
@@ -1072,6 +1089,81 @@ impl L0Verifier {
                             types,
                             0
                         )
+                    }
+                    if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                        && !st.name.is_empty() && st.expr.is_some() && split_depth < 6 {
+                        match arena_get_expr(arena, st.expr) {
+                            Some(ie) => {
+                                if ie.kind.tag() == syntax.ExprKind.ExIf.tag() && ie.rhs.is_some()
+                                    && len(ie.stmts) == 1 {
+                                    match arena_get_stmt(arena, ie.stmts[0]) {
+                                        Some(ts) => {
+                                            if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                                let else_expr = match arena_get_expr(arena, ie.rhs) {
+                                                    Some(er) => {
+                                                        if er.kind.tag() == syntax.ExprKind.ExBlock.tag()
+                                                            && len(er.stmts) == 1 {
+                                                            match arena_get_stmt(arena, er.stmts[0]) {
+                                                                Some(es) => {
+                                                                    if es.kind.tag() == syntax.StmtKind.StExpr.tag() { es.expr } else { ie.rhs }
+                                                                }
+                                                                None => ie.rhs
+                                                            }
+                                                        } else {
+                                                            ie.rhs
+                                                        }
+                                                    }
+                                                    None => ie.rhs
+                                                }
+                                                var rest List[syntax.StmtId] = []
+                                                var ri = v_inc(idx)
+                                                while ri < n {
+                                                    rest.push(stmts[ri])
+                                                    ri = v_inc(ri)
+                                                }
+                                                var cond_env = cur_env.clone_env()
+                                                discard self.eval_expr_silent_mut(arena, ie.cond, cond_env, types)
+                                                var t_env = cond_env.clone_env()
+                                                refine_env_from_cond(arena, ie.cond, true, t_env, 0)
+                                                let t_iv = self.eval_expr_silent(arena, ts.expr, t_env, types)
+                                                t_env.set(st.name, t_iv)
+                                                match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
+                                                    Some(tl) => { t_env.set_sym_lin(st.name, tl) }
+                                                    None => {}
+                                                }
+                                                let r_then = self.verify_ensures_on_stmt_list(
+                                                    arena,
+                                                    ecid,
+                                                    rest,
+                                                    t_env,
+                                                    types,
+                                                    v_inc(split_depth)
+                                                )
+                                                var e_env = cond_env.clone_env()
+                                                refine_env_from_cond(arena, ie.cond, false, e_env, 0)
+                                                let e_iv = self.eval_expr_silent(arena, else_expr, e_env, types)
+                                                e_env.set(st.name, e_iv)
+                                                match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
+                                                    Some(el) => { e_env.set_sym_lin(st.name, el) }
+                                                    None => {}
+                                                }
+                                                let r_else = self.verify_ensures_on_stmt_list(
+                                                    arena,
+                                                    ecid,
+                                                    rest,
+                                                    e_env,
+                                                    types,
+                                                    v_inc(split_depth)
+                                                )
+                                                return combine_conj_status(r_then, r_else)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
                     }
                     if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         match arena_get_expr(arena, st.expr) {

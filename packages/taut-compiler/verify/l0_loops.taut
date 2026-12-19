@@ -20,6 +20,35 @@ impl L0Verifier {
         }
         self.active_var_names.push(name)
         self.active_var_tys.push(ty_name)
+        self.active_var_elems.push("")
+    }
+
+    pure fn set_active_var_elem(inout self, name Text, elem_name Text) {
+        if name.is_empty() || elem_name.is_empty() {
+            return
+        }
+        var i = 0
+        while i < len(self.active_var_names) && i < len(self.active_var_elems) {
+            if self.active_var_names[i] == name {
+                self.active_var_elems[i] = elem_name
+                return
+            }
+            i = v_inc(i)
+        }
+        self.active_var_names.push(name)
+        self.active_var_tys.push("List")
+        self.active_var_elems.push(elem_name)
+    }
+
+    pure fn lookup_active_var_elem(self, name Text) Text {
+        var i = 0
+        while i < len(self.active_var_names) && i < len(self.active_var_elems) {
+            if self.active_var_names[i] == name {
+                return self.active_var_elems[i]
+            }
+            i = v_inc(i)
+        }
+        ""
     }
 
     pure fn lookup_active_var_ty(self, name Text) Text {
@@ -35,7 +64,7 @@ impl L0Verifier {
 
     /// Lightweight sound type-ID lookup for `self`, parameters, locals, field chains,
     /// index operations (`List[T]` -> `T`), record literals, and method/function calls.
-    pure fn infer_l0_ty_id(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) TypeId {
+    pure fn infer_l0_ty_id(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) SemTypeId {
         if depth > 8 || !eid.is_some() {
             return types.ty_unknown()
         }
@@ -78,8 +107,19 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             let base_id = self.infer_l0_ty_id(arena, en.lhs, types, v_inc(depth))
             let base_ty = types.get(base_id)
-            if base_ty.kind.tag() == TyKind.TyList.tag() {
+            if base_ty.kind.tag() == TyKind.TyList.tag() && base_ty.elem.raw() > 0 {
                 return base_ty.elem
+            }
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        let el_nm = self.lookup_active_var_elem(ln.text)
+                        if !el_nm.is_empty() {
+                            return self.lookup_ty_id_by_name(el_nm, types)
+                        }
+                    }
+                }
+                None => {}
             }
             return types.ty_unknown()
         }
@@ -109,7 +149,7 @@ impl L0Verifier {
         types.ty_unknown()
     }
 
-    pure fn lookup_ty_id_by_name(self, tname Text, types TypeTable) TypeId {
+    pure fn lookup_ty_id_by_name(self, tname Text, types TypeTable) SemTypeId {
         match types.find_record(tname) {
             Some(ri) => { return ri.ty_id }
             None => {}
@@ -201,7 +241,50 @@ impl L0Verifier {
         }
         match arena_get_expr(arena, init_eid) {
             Some(in_e) => {
-                if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                if in_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let src_v = in_e.text
+                    var li = 0
+                    while li < len(env.lt_len) {
+                        if env.lt_len[li].idx_var == src_v {
+                            let av = env.lt_len[li].arr_var
+                            env.add_lt_len(name, av)
+                        }
+                        li = v_inc(li)
+                    }
+                    var lj = 0
+                    while lj < len(env.le_len) {
+                        if env.le_len[lj].idx_var == src_v {
+                            let av = env.le_len[lj].arr_var
+                            env.add_le_len(name, av)
+                        }
+                        lj = v_inc(lj)
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 1 {
+                    match arena_get_expr(arena, in_e.lhs) {
+                        Some(cn) => {
+                            if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && (cn.text == "v_dec" || cn.text == "step_dec") {
+                                match extract_ident_or_raw(arena, in_e.args[0]) {
+                                    Some(arg_v) => {
+                                        let aiv = env.get(arg_v)
+                                        if !aiv.empty && aiv.lo >= 1 {
+                                            var lj = 0
+                                            while lj < len(env.le_len) {
+                                                if env.le_len[lj].idx_var == arg_v {
+                                                    let av = env.le_len[lj].arr_var
+                                                    env.add_lt_len(name, av)
+                                                }
+                                                lj = v_inc(lj)
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && in_e.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
                     match extract_len_target_name(arena, in_e.lhs) {
                         Some(aname) => {
@@ -544,6 +627,27 @@ impl L0Verifier {
         if len(en.arms) == 0 {
             return Interval.top()
         }
+        let scrut_tid = self.infer_l0_ty_id(arena, en.lhs, types, 0)
+        let scrut_ty = types.get(scrut_tid)
+        var scrut_ok_ty = if scrut_ty.kind.tag() == TyKind.TyOption.tag()
+            || scrut_ty.kind.tag() == TyKind.TyResult.tag() {
+            types.get(scrut_ty.elem)
+        } else {
+            types.get(types.ty_unknown())
+        }
+        if scrut_ok_ty.name.is_empty() || scrut_ok_ty.name == "Any" {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        let el_nm = self.lookup_active_var_elem(ln.text)
+                        if !el_nm.is_empty() {
+                            scrut_ok_ty = types.get(self.lookup_ty_id_by_name(el_nm, types))
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
         let base_env = env.clone_env()
         var joined = Interval.bottom()
         var joined_env = base_env.clone_env()
@@ -571,11 +675,31 @@ impl L0Verifier {
                     arm_env.reset_local_binding(pat_binds[pi])
                     pi = v_inc(pi)
                 }
+                // Seed Option/Result `Some(v)` / `Ok(v)` payload binding type & initial interval
+                var saved_var_nm = ""
+                var saved_var_ty = ""
+                if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && len(pat_binds) == 1 {
+                    match arena_get_pat(arena, arm.pat) {
+                        Some(pn) => {
+                            if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+                                && (pn.name == "Some" || pn.name == "Ok") {
+                                saved_var_nm = pat_binds[0]
+                                saved_var_ty = self.lookup_active_var_ty(saved_var_nm)
+                                self.set_active_var_ty(saved_var_nm, scrut_ok_ty.name)
+                                arm_env.set(saved_var_nm, self.initial_interval_for_ty(scrut_ok_ty, types))
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 if arm.guard.is_some() {
                     discard self.eval_expr(arena, arm.guard, arm_env, types, v_inc(depth))
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
+                if !saved_var_nm.is_empty() && !saved_var_ty.is_empty() {
+                    self.set_active_var_ty(saved_var_nm, saved_var_ty)
+                }
                 let arm_div = expr_diverges_all_paths(arena, arm.body, 0) || arm_env.is_unreachable()
                 if !arm_div {
                     var arm_out = base_env.clone_env()

@@ -317,6 +317,23 @@ impl L0Env {
         list_has_text(self.mutated_vars, name)
     }
 
+    /// True iff `fkey` (e.g. `"s.inner.pos"`), its root `base` (`"s"`), or any dotted ancestor
+    /// (`"s.inner"`) has been marked mutated in `self.mutated_vars`.
+    pub pure fn is_path_mutated(self, base Text, fkey Text) Bool {
+        if self.is_mutated(base) || self.is_mutated(fkey) {
+            return true
+        }
+        var i = 0
+        while i < len(self.mutated_vars) {
+            let mv = self.mutated_vars[i]
+            if fkey.starts_with(mv ++ ".") || mv.starts_with(fkey ++ ".") {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pub pure fn mark_mutated(inout self, name Text) {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
@@ -336,13 +353,25 @@ impl L0Env {
         var j = 0
         while j < len(self.rel_le) {
             let r = self.rel_le[j]
-            if r.lhs != name && r.rhs != name {
+            if r.lhs != name
+                && r.rhs != name
+                && !r.lhs.starts_with(field_prefix)
+                && !r.rhs.starts_with(field_prefix) {
                 kept_rel.push(r)
             }
             j = v_inc(j)
         }
         self.rel_le = kept_rel
-        self.clear_ne_consts(name)
+        var kept_ne List[VarNeConst] = []
+        var k = 0
+        while k < len(self.ne_consts) {
+            let nc = self.ne_consts[k]
+            if nc.name != name && !nc.name.starts_with(field_prefix) {
+                kept_ne.push(nc)
+            }
+            k = v_inc(k)
+        }
+        self.ne_consts = kept_ne
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
@@ -658,8 +687,15 @@ pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprI
     }
 }
 
-/// Extracts `(base_ident, "base.field")` for a simple field access expression `base.field`.
+/// Extracts `(root_ident, "root.f1.f2")` for arbitrarily nested dotted field chains (`s.inner.pos`).
 pub pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text)] {
+    extract_field_path_key_d(arena, eid, 0)
+}
+
+pure fn extract_field_path_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[(Text, Text)] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExField.tag() && !en.text.is_empty() {
@@ -667,6 +703,14 @@ pub pure fn extract_field_path_key(arena syntax.AstArena, eid syntax.ExprId) Opt
                     Some(base) => {
                         if base.kind.tag() == syntax.ExprKind.ExIdent.tag() && !base.text.is_empty() {
                             return Some((base.text, base.text ++ "." ++ en.text))
+                        }
+                        if base.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            match extract_field_path_key_d(arena, en.lhs, v_inc(depth)) {
+                                Some((root, prefix)) => {
+                                    return Some((root, prefix ++ "." ++ en.text))
+                                }
+                                None => {}
+                            }
                         }
                     }
                     None => {}
@@ -727,7 +771,7 @@ pub pure fn expr_to_lin(
                     Some(sl) => { return Some(sl) }
                     None => {}
                 }
-                if env.is_mutated(fkey) || env.is_mutated(base) {
+                if env.is_path_mutated(base, fkey) {
                     return None
                 }
                 return Some(LinExpr.var_term("old(" ++ fkey ++ ")"))
@@ -830,7 +874,7 @@ pub pure fn expr_struct_eq_pure(
 /// Returns true iff `stmts` contains any `break` statement (conservative: prevents falsely
 /// assuming `!while_cond` after a loop that may exit via `break`, e.g. `'find: while true`).
 pub pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if depth > 16 {
+    if depth > 96 {
         return true
     }
     var i = 0
@@ -858,7 +902,7 @@ pub pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId]
 }
 
 pure fn expr_has_break(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if depth > 16 {
+    if depth > 96 {
         return true
     }
     match arena_get_expr(arena, eid) {

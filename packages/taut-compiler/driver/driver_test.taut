@@ -18,6 +18,7 @@ import taut_compiler.lsp
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
+import taut_verify_pure
 
 fn find_driver_dir_for_tests() Text {
     var cur = env.Env.cwd()
@@ -429,7 +430,7 @@ pure fn driver_fnv1a_bytes(bs Bytes) Int {
 }
 
 @test
-fn test_gate_c1_24_module_syntax_mir_ddc_and_stage1_eq_stage2_kbc() {
+fn test_gate_c1_32_module_syntax_mir_verify_ddc_and_stage1_eq_stage2_kbc() {
     let kova = CompilerPipeline.find_kova_bin()
     if kova != "kova" && !fs.is_file(kova) {
         return
@@ -451,8 +452,8 @@ fn test_gate_c1_24_module_syntax_mir_ddc_and_stage1_eq_stage2_kbc() {
     let s1_fnv = driver_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
-    // 2. Self-compile ALL 24 production compiler files (`11 syntax` + `12 mir` + `ddc_spec`) with
-    //    FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact
+    // 2. Self-compile ALL 32 production compiler files (`11 syntax` + `12 mir` + `8 verify` + `ddc_spec`)
+    //    with FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact
     //    DDC (`S2A == S2B` `.kbc` & `.o`), AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
@@ -464,7 +465,7 @@ fn test_gate_c1_24_module_syntax_mir_ddc_and_stage1_eq_stage2_kbc() {
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
             assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK modules=24 fns="
+            let expected_banner = "SELFHOST_COMPILER_OK modules=32 fns="
                 ++ text.from_int(2 + mir.KBC_RT_HELPER_COUNT)
                 ++ " rc_plans=2 kbc_bytes="
                 ++ text.from_int(s1_kbc_len)
@@ -473,4 +474,56 @@ fn test_gate_c1_24_module_syntax_mir_ddc_and_stage1_eq_stage2_kbc() {
             assert rep.exec_stdout.contains(expected_banner)
         }
     }
+}
+
+@test
+fn test_d82_slice4_mir_frame_metadata_and_kbc_compat() {
+    let src = "pub record Account {\n    pub id Int\n    pub balance Int\n}\npub pure fn pure_add(a Int, b Int) Int {\n    a + b\n}\npub pure fn read_id(acc Account) Int {\n    acc.id\n}\npub fn bump_balance(inout acc Account, d Int) {\n    acc.balance += d\n}\npub fn main() Int {\n    pure_add(20, 22)\n}\n"
+    let vrep = taut_verify_pure.PureVerifier.check_source(src, false)
+    assert vrep.ok
+    let m = match CompilerPipeline.lower_source_with_frames("frame_mir_demo", src, vrep.hir.frames) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+
+    let idx_add = m.find_func("pure_add")
+    assert idx_add >= 0
+    assert m.funcs[idx_add].is_readonly
+    assert m.funcs[idx_add].is_readnone
+    assert m.funcs[idx_add].frame_digest != 0u64
+
+    let idx_rid = m.find_func("read_id")
+    assert idx_rid >= 0
+    assert m.funcs[idx_rid].is_readonly
+    assert !m.funcs[idx_rid].is_readnone
+    assert m.funcs[idx_rid].frame_digest != 0u64
+
+    let idx_bump = m.find_func("bump_balance")
+    assert idx_bump >= 0
+    assert !m.funcs[idx_bump].is_readonly
+    assert !m.funcs[idx_bump].is_readnone
+    assert m.funcs[idx_bump].frame_digest != 0u64
+
+    // Confirm .kbc v1 binary emission remains 100% compatible and deterministic
+    let emitter = mir.KbcEmitter.new()
+    let k1 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let k2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(k1).is_ok()
+    assert CompilerPipeline.sha256_hex_bytes(k1) == CompilerPipeline.sha256_hex_bytes(k2)
 }

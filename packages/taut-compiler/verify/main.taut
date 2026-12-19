@@ -56,15 +56,20 @@ impl PureVerifier {
 
                 // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
                 var resolver = Resolver.new()
-                let hir = resolver.resolve_program(parsed.arena, parsed.program)
+                var hir = resolver.resolve_program(parsed.arena, parsed.program)
                 var ri = 0
                 while ri < len(resolver.diagnostics) {
                     diags.push(resolver.diagnostics[ri])
                     ri = v_inc(ri)
                 }
 
+                // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
+                let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+                hir.frames = frames
+
                 // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
                 var l0 = L0Verifier.with_source(strict_overflow, src)
+                l0.with_frames(frames)
                 l0.verify_program(parsed.arena, parsed.program, hir.types)
                 var li = 0
                 while li < len(l0.diagnostics) {
@@ -132,7 +137,9 @@ impl PureVerifier {
             b.push("\"}")
             i = v_inc(i)
         }
-        b.push("]}")
+        b.push("],\"frames\":")
+        b.push(FrameAnalyzer.format_frames_json(report.hir.frames))
+        b.push("}")
         b.finish()
     }
 
@@ -228,8 +235,53 @@ pub fn main() Int {
     if cmd == "--help" || cmd == "-h" {
         io.println("taut-verify-pure: 100% Pure-Taut Semantic & Formal Verifier (D-75 Stage 2)")
         io.println("  check <file.taut> [--strict-overflow] [--json]")
+        io.println("  emit-lean-frames <file.taut>")
         io.println("  --self-test")
         return 0
+    }
+    if cmd == "emit-lean-frames" {
+        if len(argv) < 3 {
+            io.println("error: missing <file.taut> argument")
+            return 2
+        }
+        let in_path = argv[2]
+        var out_path = ""
+        var oi = 3
+        while oi < len(argv) {
+            if argv[oi] == "--out" && v_inc(oi) < len(argv) {
+                out_path = argv[v_inc(oi)]
+                oi = v_inc(v_inc(oi))
+            } else {
+                oi = v_inc(oi)
+            }
+        }
+        match fs.read(in_path) {
+            Err(_) => {
+                io.println("error: could not read file `" ++ in_path ++ "`")
+                return 2
+            }
+            Ok(src) => match syntax.Parser.parse_source(src) {
+                Err(se) => {
+                    io.println("error: syntax error: " ++ se.message)
+                    return 1
+                }
+                Ok(parsed) => {
+                    let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+                    let lean_out = FrameAnalyzer.emit_lean_frame_theorems(parsed.arena, parsed.program, frames)
+                    if !out_path.is_empty() {
+                        match fs.write(out_path, lean_out) {
+                            Ok(_) => { return 0 }
+                            Err(_) => {
+                                io.println("error: could not write file `" ++ out_path ++ "`")
+                                return 2
+                            }
+                        }
+                    }
+                    io.println(lean_out)
+                    return 0
+                }
+            }
+        }
     }
     if cmd == "--self-test" {
         if run_builtin_self_test() {
