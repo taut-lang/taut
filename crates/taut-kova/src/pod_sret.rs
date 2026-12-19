@@ -1592,14 +1592,27 @@ pub(crate) fn emit_pod_sret_copy_out(
     }
 }
 
-/// Extend `stack_only_flat_vals` with all `PodSret` call results and their transitively
-/// unwrapped `EnumFieldLoad`s / stack-only locals / `FieldStore`s so `drop_ir` and `rec_rc`
-/// emit ZERO `@__kova_drop_flat_shell`, ZERO `@__kova_drop_enum_*`, and ZERO `@kova_taut_rec_rc_inc`.
+/// Extend `stack_only_flat_vals` with all `PodSret` call results, stack-only flat-POD
+/// `AllocEnum`s, and their transitively unwrapped `EnumFieldLoad`s / stack-only locals /
+/// `FieldStore`s so `drop_ir` and `rec_rc` emit ZERO `@__kova_drop_flat_shell`, ZERO
+/// `@__kova_drop_enum_*`, and ZERO `@kova_taut_rec_rc_inc`.
+///
+/// Soundness invariant: EVERY `MirVal` placed in `stack_only_flat_vals` MUST be guaranteed
+/// stack-allocated or static `.rodata` with ZERO heap allocation, ZERO custom `Drop`, and
+/// ZERO RC-managed children — so `rec_rc` never skips `rc_inc` / `drop` on a heap-allocated
+/// or RC-bearing enum/record (e.g., `Option[MatchAlt]` where `MatchAlt` holds `List[PatId]`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extend_stack_only_flat_vals_with_pod_sret(
     f: &MirFunction,
     sigs: &BTreeMap<String, FnSig>,
     val_tys: &BTreeMap<MirVal, KirScalar>,
     val_ty_names: &BTreeMap<MirVal, String>,
+    escaped_vals: &BTreeSet<MirVal>,
+    disallowed_loop_agg_slots: &BTreeSet<MirVal>,
+    dead_return_enum_allocs: &BTreeSet<MirVal>,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
     stack_only_flat_vals: &mut BTreeSet<MirVal>,
 ) {
     // 1. Seed all `PodSret` Call / MethodCall results.
@@ -1630,8 +1643,8 @@ pub(crate) fn extend_stack_only_flat_vals_with_pod_sret(
         }
     }
 
-    // 2. Propagate through `EnumFieldLoad`, `FieldStore`, and locals that ONLY receive
-    //    `stack_only_flat_vals` (and are not non-inplace-inout params).
+    // 2. Propagate through stack-only flat-POD `AllocEnum`, `EnumFieldLoad`, `FieldStore`, and
+    //    locals that ONLY receive `stack_only_flat_vals` (and are not non-inplace-inout params).
     let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
     let mut changed = true;
     while changed {
@@ -1705,11 +1718,42 @@ pub(crate) fn extend_stack_only_flat_vals_with_pod_sret(
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match inst {
+                    MirInst::AllocEnum { dst, fields, .. }
+                        if !fields.is_empty()
+                            && !escaped_vals.contains(dst)
+                            && !disallowed_loop_agg_slots.contains(dst)
+                            && !dead_return_enum_allocs.contains(dst) =>
+                    {
+                        let tn = val_ty_names.get(dst).map(String::as_str);
+                        let is_flat_enum = !super::moving_enum::ty_has_custom_drop(tn, meta)
+                            && record_drop_graph
+                                .enum_drop_key_for(tn)
+                                .is_none_or(|ek| record_drop_graph.enum_is_flat_pod_only(&ek));
+                        let all_fields_stack_only = fields.iter().all(|fv| {
+                            val_tys.get(fv) != Some(&KirScalar::Ptr)
+                                || stack_only_flat_vals.contains(fv)
+                        });
+                        if is_flat_enum
+                            && all_fields_stack_only
+                            && stack_only_flat_vals.insert(*dst)
+                        {
+                            changed = true;
+                        }
+                    }
                     MirInst::EnumFieldLoad { dst, target, .. }
                         if stack_only_flat_vals.contains(target)
                             && val_tys.get(dst) == Some(&KirScalar::Ptr) =>
                     {
-                        if stack_only_flat_vals.insert(*dst) {
+                        // Defense-in-depth: NEVER mark an RC-managed payload (CoW List/Text/Map,
+                        // droppable record with RC fields, droppable enum, or custom-Drop type)
+                        // as stack-only/immortal even if `target` was only ever assigned `None`.
+                        let dst_tn = val_ty_names.get(dst).map(String::as_str);
+                        let payload_is_non_rc = dst_tn.is_some()
+                            && !super::record_cow::is_cow_rc_ty(dst_tn, flat_pod_enabled, meta)
+                            && record_drop_graph.descriptor_for(dst_tn).is_none()
+                            && record_drop_graph.enum_drop_key_for(dst_tn).is_none()
+                            && !super::moving_enum::ty_has_custom_drop(dst_tn, meta);
+                        if payload_is_non_rc && stack_only_flat_vals.insert(*dst) {
                             changed = true;
                         }
                     }

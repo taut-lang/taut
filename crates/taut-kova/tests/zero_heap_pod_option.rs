@@ -515,3 +515,92 @@ pub fn main() Int {
         assert_eq!(r_uar.stdout.trim(), "main() => 6912");
     }
 }
+
+#[test]
+fn non_pod_option_in_loop_preserves_rc_inc_on_enum_field_load() {
+    // Regression test for P0 SIGSEGV in `taut-lean` (`Elaborator.elab_match_on`):
+    // A local `var matched: Option[MatchAlt] = None` (where `MatchAlt` owns a `List[Int]`)
+    // assigned `Some(alt)` inside a loop and matched via `match matched { Some(a) => a, None => ... }`
+    // MUST NOT have its `AllocEnum` or `EnumFieldLoad` placed in `stack_only_flat_vals` /
+    // `immortal_vals`. Otherwise `StoreLocal` skips `kova_taut_rec_rc_inc`, causing `MatchAlt`
+    // (still owned by `alts`) to be prematurely freed on the next loop iteration and overwritten
+    // with `tag = 1` (SIGSEGV at `0x11` in `__kova_mk_len`).
+    let src = r#"
+pub record MatchAlt {
+    pub pats List[Int]
+    pub rhs Int
+}
+
+fn process_alts(alts List[MatchAlt], n Int) Int {
+    var total = 0
+    var ci = 0
+    while ci < n {
+        var matched Option[MatchAlt] = None
+        var j = 0
+        while j < alts.len() {
+            let alt = alts[j]
+            if alt.pats.len() == 0 {
+                j = j + 1
+                continue
+            }
+            if alt.pats[0] == ci {
+                matched = Some(alt)
+                break
+            }
+            if alt.pats[0] == -1 && matched.is_none() {
+                matched = Some(alt)
+            }
+            j = j + 1
+        }
+        let chosen = match matched {
+            Some(a) => a
+            None => return -1
+        }
+        total = total + chosen.rhs + chosen.pats.len()
+        ci = ci + 1
+    }
+    total
+}
+
+pub fn main() Int {
+    let alts = [
+        MatchAlt { pats = [0, 10], rhs = 100 },
+        MatchAlt { pats = [1, 20, 30], rhs = 200 },
+        MatchAlt { pats = [2], rhs = 300 },
+        MatchAlt { pats = [-1, 99], rhs = 400 },
+    ]
+    process_alts(alts, 5)
+}
+"#;
+    let (mir, meta) = load_and_prepare(src, "reg_non_pod_option_loop");
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "reg_non_pod_option_loop".to_string(),
+            rename_main_for_c_entry: false,
+            meta: Some(meta.clone()),
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit KIR for reg_non_pod_option_loop");
+    // Verify `process_alts` does NOT treat `MatchAlt` unwrap as immortal; `kova_taut_rec_rc_inc`
+    // MUST be emitted when copying `MatchAlt` out of `matched` into `chosen`.
+    let fn_start = kir
+        .kir_text
+        .find("fn @taut_fn_process_alts(")
+        .expect("missing taut_fn_process_alts in KIR");
+    let fn_tail = &kir.kir_text[fn_start..];
+    let fn_end = fn_tail.find("\n}\n").map_or(fn_tail.len(), |i| i + 3);
+    let fn_kir = &fn_tail[..fn_end];
+    assert!(
+        fn_kir.contains("@kova_taut_rec_rc_inc"),
+        "expected `@kova_taut_rec_rc_inc` in `process_alts` for RC-bearing `Option[MatchAlt]`:\n{fn_kir}"
+    );
+    if is_kova_available() {
+        let res = run_mir_with_kova_with_meta(&mir, "reg_non_pod_option_loop", true, Some(meta))
+            .expect("run reg_non_pod_option_loop");
+        assert_eq!(res.exit_code, 0, "stdout: {}", res.stdout);
+        // ci=0: 100+2=102; ci=1: 200+3=203; ci=2: 300+1=301; ci=3: 400+2=402; ci=4: 400+2=402 => 1410
+        assert_eq!(res.stdout.trim(), "main() => 1410");
+    }
+}

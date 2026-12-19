@@ -57,6 +57,9 @@ pub struct KovaProgramMeta {
     pub flat_pod_records: BTreeMap<String, usize>,
     /// Records with explicit C-ABI byte layout attributes (`@ffi.repr(C)`, `@ffi.packed`, `@ffi.align`).
     pub c_repr_records: BTreeSet<String>,
+    /// Subset of `c_repr_records` annotated with `@ffi.packed` or `@ffi.align` (custom byte packing
+    /// or alignment that never matches Kova's natural 8-byte word-slot record layout).
+    pub packed_or_aligned_c_records: BTreeSet<String>,
     /// Function/method name -> local variable name -> `(elem_base_type_name, fixed_len)` for `[T; N]` stack arrays.
     pub local_fixed_arrays: BTreeMap<String, BTreeMap<String, (String, usize)>>,
     /// `pub` top-level functions (excluded from entry contract `assume.precond` in `--lib` export mode).
@@ -268,13 +271,20 @@ pub fn extract_program_meta_with_drops(
                     .iter()
                     .map(|fd| (fd.name.clone(), ty_kova_name(&fd.ty)))
                     .collect();
-                let is_ffi_layout = r.attrs.iter().any(|a| {
-                    matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
-                });
+                let is_packed_or_aligned = r
+                    .attrs
+                    .iter()
+                    .any(|a| matches!(a.name.as_str(), "ffi.packed" | "ffi.align"));
+                let is_ffi_layout = is_packed_or_aligned
+                    || r.attrs.iter().any(|a| a.name == "ffi.repr");
                 if is_ffi_layout {
                     let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
                     meta.c_repr_records.insert(r.name.clone());
-                    meta.c_repr_records.insert(short);
+                    meta.c_repr_records.insert(short.clone());
+                    if is_packed_or_aligned {
+                        meta.packed_or_aligned_c_records.insert(r.name.clone());
+                        meta.packed_or_aligned_c_records.insert(short);
+                    }
                 }
                 let all_scalar = !is_ffi_layout
                     && r.type_params.is_empty()

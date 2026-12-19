@@ -298,7 +298,7 @@ fn compute_global_module_digest(
         if let Some(m) = &prep.opts.meta {
             let _ = write!(
                 w,
-                "|META|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                "|META|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                 m.record_fields,
                 m.enum_variant_fields,
                 m.extern_fns,
@@ -306,6 +306,7 @@ fn compute_global_module_digest(
                 m.int_scalar_types,
                 m.flat_pod_records,
                 m.c_repr_records,
+                m.packed_or_aligned_c_records,
                 m.std_ffi_scoped_view_fns,
             );
         }
