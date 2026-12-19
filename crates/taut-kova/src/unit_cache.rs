@@ -784,10 +784,17 @@ impl UnitSidecarMeta {
 }
 
 fn fn_sig_to_extern_decl(sig: &FnSig) -> String {
-    let params: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
-    let ret = match sig.ret {
-        KirRet::Void => String::new(),
-        KirRet::Scalar(s) => s.kir_name().to_string(),
+    let mut params: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
+    if sig.pod_sret.is_some() {
+        params.push("ptr<as0>");
+    }
+    let ret = if sig.pod_sret.is_some() {
+        String::new()
+    } else {
+        match sig.ret {
+            KirRet::Void => String::new(),
+            KirRet::Scalar(s) => s.kir_name().to_string(),
+        }
     };
     format!(
         "extern fn @{}({}) -> ({}) cc(c)",
@@ -1643,6 +1650,102 @@ fn main() Int {{
             art_edit_leaf.cache_total
         );
 
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn fn_sig_to_extern_decl_appends_sret_out_param_for_pod_sret() {
+        use crate::types::KirScalar;
+        let mut sig = FnSig {
+            kir_name: "taut_fn___m__EmbedDir__get".to_string(),
+            params: vec![KirScalar::Ptr, KirScalar::Ptr],
+            param_ty_names: vec!["EmbedDir".to_string(), "Text".to_string()],
+            inout_indices: BTreeSet::new(),
+            ret: KirRet::Scalar(KirScalar::Ptr),
+            ret_ty_name: "Option[Span[UInt8]]".to_string(),
+            is_pure_readonly: false,
+            non_escaping_ro_param_mask: 0,
+            shell_non_escaping_ro_mask: 0,
+            uses_borrowed_cow_params: false,
+            raw_ptr_return_param_mask: 0,
+            pure_raw_ptr_return_mask: 0,
+            raw_ptr_escape_param_mask: 0,
+            non_escaping_inplace_inout_param_mask: 0,
+            pod_sret: None,
+        };
+        assert_eq!(
+            fn_sig_to_extern_decl(&sig),
+            "extern fn @taut_fn___m__EmbedDir__get(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)"
+        );
+        sig.pod_sret = Some(super::super::pod_sret::PodSretKind::OptionPod {
+            rec_name: "Span".to_string(),
+            field_scalars: vec![KirScalar::Ptr, KirScalar::I64],
+            some_tag: 0,
+            none_tag: 1,
+        });
+        assert_eq!(
+            fn_sig_to_extern_decl(&sig),
+            "extern fn @taut_fn___m__EmbedDir__get(ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)"
+        );
+    }
+
+    #[test]
+    fn split_unit_cross_package_pod_sret_call_links_and_runs() {
+        if !crate::is_kova_available() {
+            return;
+        }
+        let src = r#"
+pub record Pair {
+    pub lo Int
+    pub hi Int
+}
+
+pub fn make_pair(a Int, b Int) Option[Pair] {
+    if a <= 0 || b < a { return None }
+    Some(Pair { lo = a, hi = b })
+}
+
+pub fn main() Int {
+    match make_pair(10, 42) {
+        Some(p) => p.hi - p.lo
+        None => -1
+    }
+}
+"#;
+        let ws = std::env::temp_dir().join(format!("taut_podsret_split_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).expect("create ws");
+        let prog = taut_syntax::parse(src).expect("parse");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep mir");
+        let mut fn_to_pkg = BTreeMap::new();
+        fn_to_pkg.insert("make_pair".to_string(), 1u32);
+        fn_to_pkg.insert("main".to_string(), 2u32);
+        let mut pkg_buckets = BTreeMap::new();
+        pkg_buckets.insert(1u32, "pkg_provider".to_string());
+        pkg_buckets.insert(2u32, "pkg_caller".to_string());
+        let bin = ws.join("podsret_split_bin");
+        let opts = KovaBuildOptions {
+            module_name: "podsret_split".into(),
+            opt_level: "O2".into(),
+            checked_overflow: true,
+            print_return_value: true,
+            force_run_stats_main: true,
+            meta: Some(meta),
+            pkg_map: Some(KovaPkgMap {
+                fn_packages: fn_to_pkg,
+                pkg_buckets,
+                std_fns: BTreeSet::new(),
+            }),
+            build_cache_dir: Some(ws.join("cache")),
+            ..Default::default()
+        };
+        compile_mir_with_kova(&mir, &bin, &opts).expect("split-unit pod_sret compile");
+        let out = Command::new(&bin).output().expect("run");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "run failed: stdout={stdout}");
+        assert!(stdout.contains("main() => 32"), "unexpected stdout={stdout}");
         let _ = fs::remove_dir_all(&ws);
     }
 }
