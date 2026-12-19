@@ -578,52 +578,77 @@ pure fn is_ascii_ident_byte(b Int) Bool {
         || b == (b'_'.as(Int))
 }
 
-/// Classifies a function contract clause as `requires`, `ensures`, `decreases`, or `where`
-/// directly from its preceding keyword in `src` (falling back to `result` mention only when
-/// source text is unavailable). Guarantees `ensures false` / `ensures x > 0` are NEVER misread as `requires`!
-pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
-    match arena_get_expr(arena, cid) {
+pure fn expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+    if depth > 24 || !eid.is_some() {
+        return -1
+    }
+    match arena_get_expr(arena, eid) {
         Some(en) => {
-            let slen = src.len()
-            let st = en.span.start.raw()
-            if slen > 0 && st > 0 && st <= slen {
-                var p = st
-                while p > 0 {
-                    let prev = v_dec(p)
-                    let ch = src.byte_at(prev)
-                    if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'(' {
-                        p = prev
-                    } else {
-                        break
-                    }
-                }
-                let word_end = p
-                while p > 0 {
-                    let prev = v_dec(p)
-                    if is_ascii_ident_byte(src.byte_at(prev)) {
-                        p = prev
-                    } else {
-                        break
-                    }
-                }
-                if p >= 0 && word_end >= 0 && p < word_end && word_end <= slen {
-                    let kw = src.slice(p, word_end)
-                    if kw == "ensures" {
-                        return FnClauseKind.FnEnsures
-                    }
-                    if kw == "requires" {
-                        return FnClauseKind.FnRequires
-                    }
-                    if kw == "decreases" {
-                        return FnClauseKind.FnDecreases
-                    }
-                    if kw == "where" {
-                        return FnClauseKind.FnWhere
+            let k = en.kind.tag()
+            if k == syntax.ExprKind.ExBinary.tag()
+                || k == syntax.ExprKind.ExImplies.tag()
+                || k == syntax.ExprKind.ExRange.tag()
+                || k == syntax.ExprKind.ExCoalesce.tag()
+                || k == syntax.ExprKind.ExCast.tag()
+                || k == syntax.ExprKind.ExCall.tag()
+                || k == syntax.ExprKind.ExMethodCall.tag()
+                || k == syntax.ExprKind.ExField.tag()
+                || k == syntax.ExprKind.ExIndex.tag() {
+                if en.lhs.is_some() {
+                    let ls = expr_leftmost_start(arena, en.lhs, v_inc(depth))
+                    if ls >= 0 {
+                        return ls
                     }
                 }
             }
+            en.span.start.raw()
         }
-        None => {}
+        None => -1
+    }
+}
+
+/// Classifies a function contract clause as `requires`, `ensures`, `decreases`, or `where`
+/// directly from its preceding keyword in `src` (falling back to `result` mention only when
+/// source text is unavailable). Guarantees `ensures false` / `ensures x > 0` / `ensures x == x`
+/// are NEVER misread as `requires`!
+pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+    let slen = src.len()
+    let st = expr_leftmost_start(arena, cid, 0)
+    if slen > 0 && st > 0 && st <= slen {
+        var p = st
+        while p > 0 {
+            let prev = v_dec(p)
+            let ch = src.byte_at(prev)
+            if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'(' {
+                p = prev
+            } else {
+                break
+            }
+        }
+        let word_end = p
+        while p > 0 {
+            let prev = v_dec(p)
+            if is_ascii_ident_byte(src.byte_at(prev)) {
+                p = prev
+            } else {
+                break
+            }
+        }
+        if p >= 0 && word_end >= 0 && p < word_end && word_end <= slen {
+            let kw = src.slice(p, word_end)
+            if kw == "ensures" {
+                return FnClauseKind.FnEnsures
+            }
+            if kw == "requires" {
+                return FnClauseKind.FnRequires
+            }
+            if kw == "decreases" {
+                return FnClauseKind.FnDecreases
+            }
+            if kw == "where" {
+                return FnClauseKind.FnWhere
+            }
+        }
     }
     if expr_mentions_ident(arena, cid, "result", 0) {
         FnClauseKind.FnEnsures

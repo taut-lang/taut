@@ -19,7 +19,7 @@ pub attr api_endpoint(spec Text)
 @derive(SqlDdl, Eq, Display)
 pub record AccountEntity {
     @db.primary_key
-    id          types.Positive
+    id          types.Positive[Int]
     @db.unique
     @db.col("account_email")
     email       Text
@@ -92,24 +92,24 @@ pub record ApiEnvelope {
 
 /// Verified token-bucket rate limiter: dependent record invariant guarantees `0 <= tokens <= capacity`!
 pub record RateLimiter {
-    capacity   types.Positive
+    capacity   types.Positive[Int]
     tokens     Int where self >= 0 && self <= capacity
-    refill_per types.Positive
+    refill_per types.Positive[Int]
 }
 
 impl RateLimiter {
-    pub pure fn new(capacity types.Positive, refill_per types.Positive) RateLimiter {
+    pub pure fn new(capacity types.Positive[Int], refill_per types.Positive[Int]) RateLimiter {
         RateLimiter { capacity, tokens = capacity, refill_per }
     }
 
-    pub pure fn refill(self, ticks types.NonNegative) RateLimiter {
+    pub pure fn refill(self, ticks types.NonNegative[Int]) RateLimiter {
         let cap = self.capacity
         let added = self.tokens + ticks * self.refill_per
         let next = math.clamp(added, 0, cap)
         RateLimiter { capacity = cap, tokens = next, refill_per = self.refill_per }
     }
 
-    pub pure fn try_acquire(self, cost types.Positive) (RateLimiter, Bool) {
+    pub pure fn try_acquire(self, cost types.Positive[Int]) (RateLimiter, Bool) {
         if self.tokens >= cost {
             let rem = self.tokens - cost
             (RateLimiter { ..self, tokens = rem }, true)
@@ -174,7 +174,7 @@ pub enum OrderEvent {
 }
 
 pub record OrderWorkflow {
-    order_id types.Positive
+    order_id types.Positive[Int]
     stage    OrderStage
 }
 

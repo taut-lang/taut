@@ -1769,6 +1769,25 @@ pub(super) fn check_float_refinement_l0(pred: &Expr, self_val: f64) -> Option<bo
         {
             Some(eval_float_term(&args[0].value, self_val)?.is_finite())
         }
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "float_is_nan" || f == "is_nan")
+                && args.len() == 1 =>
+        {
+            Some(eval_float_term(&args[0].value, self_val)?.is_nan())
+        }
+        ExprKind::Call { callee, args } if args.is_empty() => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                let v = eval_float_term(target, self_val)?;
+                match field.as_str() {
+                    "is_finite" => Some(v.is_finite()),
+                    "is_nan" => Some(v.is_nan()),
+                    "is_infinite" => Some(v.is_infinite()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

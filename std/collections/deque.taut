@@ -13,13 +13,13 @@ pub record Deque[T] {
     /// Power-of-2 circular ring buffer (empty when lazily uninitialized)
     buf      List[T]
     /// Physical index of logical front element (always in `[0, cap)` when `cap > 0`, `0` when empty)
-    head     types.NonNegative
+    head     types.NonNegative[Int]
     /// Number of live elements in `[0, cap]`
-    count    types.NonNegative
+    count    types.NonNegative[Int]
     /// Cached backing buffer capacity (`== len(buf)`, 0 or power-of-2) for register-SROA fast path
-    cap      types.NonNegative
+    cap      types.NonNegative[Int]
     /// Minimum initial power-of-2 capacity when lazily materializing `buf`
-    init_cap types.Positive
+    init_cap types.Positive[Int]
     where len(buf) == cap
     where count <= cap
     where cap == 0 || head < cap
@@ -30,7 +30,7 @@ pure fn deque_grow_push_back_buf[T](
     buf List[T],
     head Int,
     count Int,
-    new_cap types.Positive,
+    new_cap types.Positive[Int],
     item T
 ) List[T]
     ensures len(result) == new_cap
@@ -54,7 +54,7 @@ pure fn deque_grow_push_front_buf[T](
     buf List[T],
     head Int,
     count Int,
-    new_cap types.Positive,
+    new_cap types.Positive[Int],
     item T
 ) List[T]
     ensures len(result) == new_cap
@@ -86,7 +86,7 @@ impl[T] Deque[T] {
         }
     }
 
-    pub pure fn with_capacity(min_cap types.NonNegative) Deque[T] {
+    pub pure fn with_capacity(min_cap types.NonNegative[Int]) Deque[T] {
         let icap = map_next_pow2_cap(min_cap)
         let empty List[T] = []
         Deque {
@@ -121,7 +121,7 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         self.count
     }
 
@@ -131,7 +131,7 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn capacity(self) types.NonNegative {
+    pub pure fn capacity(self) types.NonNegative[Int] {
         self.cap
     }
 
@@ -259,7 +259,7 @@ impl[T] Deque[T] {
         Some(self.buf[back_idx])
     }
 
-    pub pure fn get(self, idx types.NonNegative) Option[T] {
+    pub pure fn get(self, idx types.NonNegative[Int]) Option[T] {
         if idx >= self.count {
             return None
         }
@@ -267,14 +267,14 @@ impl[T] Deque[T] {
     }
 
     /// Direct O(1) indexed read with fallback (zero `Option` boxing).
-    pub pure fn get_or(self, idx types.NonNegative, fallback T) T {
+    pub pure fn get_or(self, idx types.NonNegative[Int], fallback T) T {
         if idx >= self.count {
             return fallback
         }
         self.buf[wrapping_add(self.head, idx) & (self.cap - 1)]
     }
 
-    pub pure fn set(inout self, idx types.NonNegative, item T) Bool {
+    pub pure fn set(inout self, idx types.NonNegative[Int], item T) Bool {
         if idx >= self.count {
             return false
         }
@@ -284,7 +284,7 @@ impl[T] Deque[T] {
     }
 
     /// Rotates elements left by `k` positions in O(min(k, n-k)) time.
-    pub pure fn rotate_left(inout self, k types.NonNegative) {
+    pub pure fn rotate_left(inout self, k types.NonNegative[Int]) {
         if self.count <= 1 {
             return
         }
@@ -300,7 +300,7 @@ impl[T] Deque[T] {
     }
 
     /// Rotates elements right by `k` positions in O(min(k, n-k)) time.
-    pub pure fn rotate_right(inout self, k types.NonNegative) {
+    pub pure fn rotate_right(inout self, k types.NonNegative[Int]) {
         if self.count <= 1 {
             return
         }
@@ -345,7 +345,7 @@ impl[T] Deque[T] {
 /// Lazy zero-allocation iterator over `Deque[T]`.
 pub record DequeIter[T] {
     dq     Deque[T]
-    offset types.NonNegative
+    offset types.NonNegative[Int]
 }
 
 impl[T] iter.Iterator for DequeIter[T] {

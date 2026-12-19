@@ -5,9 +5,9 @@
 import std.core as types
 import taut_ui.scene
 
-pub const GLYPH_CELL_W types.Positive = 5
-pub const GLYPH_CELL_H types.Positive = 7
-pub const GLYPH_PAD_X  types.Positive = 1
+pub const GLYPH_CELL_W types.Positive[Int] = 5
+pub const GLYPH_CELL_H types.Positive[Int] = 7
+pub const GLYPH_PAD_X  types.Positive[Int] = 1
 
 /// Deterministic 5-bit row bitmask for crisp built-in 5x7 ASCII font (rows 0..6).
 pub pure fn bitmap_5x7_row(cp Int, row Int where self >= 0 && self < 7) Int {
@@ -45,13 +45,13 @@ pub pure fn bitmap_5x7_row(cp Int, row Int where self >= 0 && self < 7) Int {
 }
 
 pub record GlyphAtlasBuffer {
-    pub atlas_w types.Positive
-    pub atlas_h types.Positive
+    pub atlas_w types.Positive[Int]
+    pub atlas_h types.Positive[Int]
     pub packer  scene.GlyphAtlasPacker
     pub pixels  List[Int]
 }
 
-pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive, atlas_h types.Positive) GlyphAtlasBuffer
+pub pure fn glyph_atlas_buffer_new(atlas_w types.Positive[Int], atlas_h types.Positive[Int]) GlyphAtlasBuffer
     ensures result.atlas_w == atlas_w && result.atlas_h == atlas_h && len(result.pixels) == atlas_w * atlas_h
 {
     let px = List.filled(atlas_w * atlas_h, 0)
@@ -95,10 +95,10 @@ pub pure fn find_packed_glyph(glyphs List[scene.GlyphAtlasRect], cp Int) Option[
 /// Blits a single 5x7 glyph bitmap into `pixels` at `(gx, gy)` with compile-time bounds safety.
 pub pure fn blit_glyph_5x7(
     pixels List[Int],
-    atlas_w types.Positive,
-    atlas_h types.Positive,
-    gx types.NonNegative,
-    gy types.NonNegative,
+    atlas_w types.Positive[Int],
+    atlas_h types.Positive[Int],
+    gx types.NonNegative[Int],
+    gy types.NonNegative[Int],
     cp Int,
 ) List[Int]
     requires len(pixels) == atlas_w * atlas_h && gx + 5 <= atlas_w && gy + 7 <= atlas_h
@@ -125,10 +125,10 @@ pub pure fn blit_glyph_5x7(
 
 pub pure fn maybe_blit_glyph_5x7(
     pixels List[Int],
-    atlas_w types.Positive,
-    atlas_h types.Positive,
-    gx types.NonNegative,
-    gy types.NonNegative,
+    atlas_w types.Positive[Int],
+    atlas_h types.Positive[Int],
+    gx types.NonNegative[Int],
+    gy types.NonNegative[Int],
     cp Int,
 ) List[Int]
     requires len(pixels) == atlas_w * atlas_h

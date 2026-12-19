@@ -13,7 +13,7 @@ pub record JsonEntry {
 }
 
 pub record JsonError {
-    pub pos     types.NonNegative
+    pub pos     types.NonNegative[Int]
     pub message Text
 }
 
@@ -29,7 +29,7 @@ pub enum JsonValue {
 
 pub record JsonParsed {
     value JsonValue
-    next  types.NonNegative
+    next  types.NonNegative[Int]
 }
 
 // =========================================================================
@@ -118,7 +118,7 @@ impl JsonValue {
         }
     }
 
-    pub pure fn at(self, idx types.NonNegative) Option[JsonValue] {
+    pub pure fn at(self, idx types.NonNegative[Int]) Option[JsonValue] {
         match self {
             JArr(items) => items.get(idx)
             JNull => None
@@ -130,7 +130,7 @@ impl JsonValue {
         }
     }
 
-    pub pure fn len(self) types.NonNegative {
+    pub pure fn len(self) types.NonNegative[Int] {
         match self {
             JArr(items) => items.len()
             JObj(entries) => entries.len()

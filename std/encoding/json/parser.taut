@@ -9,13 +9,13 @@ import std.text as builder
 // 5. Full Recursive-Descent Parser (backing `JsonValue.parse`)
 // =========================================================================
 
-pub pure fn codepoint_to_utf8(cp types.NonNegative) Text {
+pub pure fn codepoint_to_utf8(cp types.NonNegative[Int]) Text {
     let b = builder.TextBuilder.new()
     json_push_codepoint_utf8(b, cp)
     b.finish()
 }
 
-pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative) {
+pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative[Int]) {
     if cp < 128 {
         b.push_byte(cp)
         return

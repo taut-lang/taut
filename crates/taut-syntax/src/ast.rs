@@ -374,6 +374,12 @@ impl TypeAliasDecl {
                     "Json" | "ToJson" | "FromJson" | "Serialize" | "Deserialize"
                 )
             }),
+            "PartialEq" => derives
+                .iter()
+                .any(|d| matches!(d.as_str(), "PartialEq" | "Eq" | "PartialOrd" | "Ord")),
+            "PartialOrd" => derives
+                .iter()
+                .any(|d| matches!(d.as_str(), "PartialOrd" | "Ord")),
             other => derives.iter().any(|d| d == other),
         }
     }

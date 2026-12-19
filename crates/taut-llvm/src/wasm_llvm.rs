@@ -935,7 +935,7 @@ const bytes = fs.readFileSync({});
 import std.core as ops
 import std.encoding.json
 
-@derive(Default, Eq, Json)
+@derive(Default, PartialEq, Json)
 pub record CounterState {
     label Text
     steps Int = 10

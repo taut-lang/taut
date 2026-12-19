@@ -30,7 +30,7 @@ pub pure fn vec_norm_inf(v List[Float]) Float {
     m
 }
 
-pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative, cols types.NonNegative) Float {
+pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative[Int], cols types.NonNegative[Int]) Float {
     let alen = len(a)
     var best = 0.0
     var r = 0
@@ -56,7 +56,12 @@ pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative, cols types.NonNe
     best
 }
 
-pub pure fn matvec_f64(a List[Float], x List[Float], rows types.NonNegative, cols types.NonNegative) List[Float] {
+pub pure fn matvec_f64(
+    a List[Float],
+    x List[Float],
+    rows types.NonNegative[Int],
+    cols types.NonNegative[Int]
+) List[Float] {
     let alen = len(a)
     var out List[Float] = list_filled(rows, 0.0)
     var r = 0
@@ -83,7 +88,7 @@ pub pure fn matvec_f64(a List[Float], x List[Float], rows types.NonNegative, col
 }
 
 /// Computes independent LAPACK scaled residual `||Ax - b||_inf / (||A||_inf * ||x||_inf + ||b||_inf)`.
-pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n types.Positive) (Float, Float) {
+pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n types.Positive[Int]) (Float, Float) {
     let ax = matvec_f64(a, x, n, n)
     var max_r = 0.0
     var i = 0
@@ -101,7 +106,7 @@ pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n
 
 /// Solves dense linear system `A x = b` (`n x n`) via Gaussian elimination with partial pivoting
 /// plus one step of iterative refinement. Fails closed on singular/rank-deficient matrices.
-pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[SolveResult, Text] {
+pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text] {
     if n > 3037000499 || len(a) != n * n {
         return Err("lu_solve: matrix A length must equal n * n")
     }
@@ -241,7 +246,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[Solv
 
 /// Solves symmetric positive-definite system `A x = b` via Cholesky `A = L L^T`.
 /// Rejects non-positive-definite or asymmetric matrices with explicit row diagnostics.
-pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive) Result[SolveResult, Text] {
+pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive[Int]) Result[SolveResult, Text] {
     if n > 3037000499 || len(a) != n * n || len(b) != n {
         return Err("cholesky_solve: invalid matrix/vector dimensions")
     }

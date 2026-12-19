@@ -28,7 +28,7 @@ pub pure fn exp_float(x Float) Float {
 }
 
 /// Deterministic integer-exponent power `base^n` for optimizer bias correction (`beta^step`).
-pub pure fn pow_int_float(base Float, n types.NonNegative) Float {
+pub pure fn pow_int_float(base Float, n types.NonNegative[Int]) Float {
     var acc = 1.0
     var b = base
     var e = n
@@ -62,9 +62,9 @@ pub pure fn ai_dot(a List[Float], b List[Float]) Float
 pub pure fn verified_matmul(
     a List[Float],
     b List[Float],
-    m types.Positive,
-    k types.Positive,
-    n types.Positive
+    m types.Positive[Int],
+    k types.Positive[Int],
+    n types.Positive[Int]
 ) List[Float]
     requires len(a) == m * k && len(b) == k * n
     ensures len(result) == m * n
@@ -225,7 +225,7 @@ pub record AdamWState {
     param List[Float]
     m     List[Float]
     v     List[Float]
-    step  types.Positive
+    step  types.Positive[Int]
 }
 
 pub pure fn verified_adamw_step(
@@ -285,9 +285,9 @@ pub pure fn ai_q8_dot(a List[Int], b List[Int], scale_a Float, scale_b Float) Fl
 pub pure fn ai_q8_matmul(
     a List[Int],
     b List[Int],
-    m types.Positive,
-    k types.Positive,
-    n types.Positive,
+    m types.Positive[Int],
+    k types.Positive[Int],
+    n types.Positive[Int],
     scale_a Float,
     scale_b Float
 ) List[Float]

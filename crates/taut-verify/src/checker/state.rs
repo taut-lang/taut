@@ -89,6 +89,8 @@ pub(crate) struct TypeDefsState {
     pub(crate) prelude_file_ids: Arc<BTreeSet<u32>>,
     /// `true` when any item in the program opted out of implicit prelude resolution via `@no_prelude`.
     pub(crate) no_prelude: bool,
+    /// Target pointer width in bits (`32` for Wasm32/Cortex-M/ARM32, `64` otherwise) for `ISize`/`USize` (`D-80`).
+    pub(crate) ptr_width_bits: u8,
 }
 
 impl TypeDefsState {
@@ -148,6 +150,7 @@ impl TypeDefsState {
             model_check_fns: Arc::clone(&self.model_check_fns),
             prelude_file_ids: Arc::clone(&self.prelude_file_ids),
             no_prelude: self.no_prelude,
+            ptr_width_bits: self.ptr_width_bits,
         }
     }
 
@@ -333,6 +336,7 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_elem_int_kinds: BTreeMap<String, ScalarKind>,
     pub(crate) cur_array_elem_sorts: BTreeMap<String, crate::smt::SmtArrayElemSort>,
     pub(crate) cur_map_vars: BTreeSet<String>,
+    pub(crate) cur_non_reflexive_eq_vars: BTreeSet<String>,
     pub(crate) cur_shadowed_consts: BTreeSet<String>,
     pub(crate) cur_used_idents: BTreeSet<String>,
     pub(crate) cur_call_ret_syms: BTreeMap<(usize, usize), String>,
@@ -437,6 +441,7 @@ impl FnCheckState {
         self.cur_elem_int_kinds = BTreeMap::new();
         self.cur_array_elem_sorts = BTreeMap::new();
         self.cur_map_vars = BTreeSet::new();
+        self.cur_non_reflexive_eq_vars = BTreeSet::new();
         self.in_wrapping = false;
         self.cur_shadowed_consts = BTreeSet::new();
         self.cur_used_idents = BTreeSet::new();

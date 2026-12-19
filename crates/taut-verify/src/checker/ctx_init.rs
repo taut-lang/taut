@@ -46,6 +46,11 @@ fn fn_needs_body_in_all_fns(f: &FnDecl) -> bool {
 
 impl CheckerCtx {
     pub(crate) fn new(program: &Program) -> Self {
+        let ptr_width_bits: u8 = if program.target_cfg.pointer_width == 32 {
+            32
+        } else {
+            64
+        };
         let mut type_aliases = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut enums = BTreeMap::new();
@@ -805,6 +810,64 @@ impl CheckerCtx {
             }
         }
 
+        // Seed canonical primitive trait `impl`s directly from `std/core/ops.taut` when `!no_prelude`
+        // (zero hardcoded primitive trait whitelists in Rust; zero cold-verify body overhead).
+        if !no_prelude {
+            for imp in taut_syntax::prelude::prelude_primitive_impl_decls_for_ptr_width(ptr_width_bits) {
+                let Some(iface_ty) = &imp.interface else {
+                    continue;
+                };
+                let tname = type_head_name(&imp.target_ty);
+                let iname = type_head_name(iface_ty);
+                if interface_impls.contains(&(iname.clone(), tname.clone())) {
+                    continue;
+                }
+                interface_impls.insert((iname.clone(), tname.clone()));
+                for m in &imp.methods {
+                    let sub = strip_fn_body(m);
+                    let sym = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
+                    method_lowered_syms
+                        .entry((
+                            tname.clone(),
+                            m.name.clone(),
+                            (m.span.file_id, m.span.start, m.span.end),
+                        ))
+                        .or_insert(sym);
+                    impl_methods
+                        .entry((tname.clone(), m.name.clone()))
+                        .or_default()
+                        .push((iname.clone(), sub));
+                }
+                if let Some(idecl) = interfaces.get(&iname).cloned() {
+                    let provided: BTreeSet<&str> =
+                        imp.methods.iter().map(|m| m.name.as_str()).collect();
+                    for im in &idecl.methods {
+                        if !provided.contains(im.name.as_str()) && im.default_body.is_some() {
+                            let mut sub = strip_fn_body(&iface_method_to_fn_decl_with_assoc(
+                                im,
+                                &imp.target_ty,
+                                &imp.assoc_bindings,
+                            ));
+                            sub.is_pub = true;
+                            let sym =
+                                taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
+                            method_lowered_syms
+                                .entry((
+                                    tname.clone(),
+                                    im.name.clone(),
+                                    (im.span.file_id, im.span.start, im.span.end),
+                                ))
+                                .or_insert(sym);
+                            impl_methods
+                                .entry((tname.clone(), im.name.clone()))
+                                .or_default()
+                                .push((iname.clone(), sub));
+                        }
+                    }
+                }
+            }
+        }
+
         // Transitive linear container closure (Milestone M2):
         // Any `record` holding a linear field or `enum` with a variant carrying a linear payload
         // (e.g. `enum TxStep { Ok(Tx), Fail(FailedTx, DbErr) }`) is transitively linear so it
@@ -965,9 +1028,13 @@ impl CheckerCtx {
         let recursive_sccs = Arc::new(compute_recursive_fn_sccs(program, &all_fn_names));
         let non_total_fns = Arc::new(compute_non_total_fns(program, &all_fn_names, &recursive_sccs));
         let resolve_scalar_smt_ty = |ty: &TypeExpr| -> Option<TypeExpr> {
-            let mut cur = ty;
+            let mut cur = ty.clone();
             for _ in 0..8 {
-                if let TypeExpr::Named { name, args, .. } = cur {
+                if let TypeExpr::Named { ref name, ref args, .. } = cur {
+                    if let Some(alias) = type_aliases_arc.get(name) {
+                        cur = instantiate_alias_base(alias, args);
+                        continue;
+                    }
                     if !args.is_empty() {
                         return None;
                     }
@@ -975,11 +1042,7 @@ impl CheckerCtx {
                         || name == "Bool"
                         || adt_registry.enums.contains_key(name)
                     {
-                        return Some(cur.clone());
-                    }
-                    if let Some(alias) = type_aliases_arc.get(name) {
-                        cur = &alias.base;
-                        continue;
+                        return Some(cur);
                     }
                     return None;
                 }
@@ -1175,7 +1238,8 @@ impl CheckerCtx {
                         .with_type_aliases(Arc::clone(&type_aliases_arc))
                         .with_pure_fn_overloads(smt_pure_overloads.clone())
                         .with_pure_methods(tmp_methods)
-                        .with_adt_registry(Arc::clone(&adt_registry));
+                        .with_adt_registry(Arc::clone(&adt_registry))
+                        .with_ptr_width_bits(ptr_width_bits);
                     for p in &f_inlined.params {
                         if let Some(ename) = adt_registry.adt_name_for_type(&p.ty, &type_aliases_arc)
                         {
@@ -1455,6 +1519,7 @@ impl CheckerCtx {
                 model_check_fns: Arc::new(model_check_fns),
                 prelude_file_ids: Arc::new(prelude_file_ids),
                 no_prelude,
+                ptr_width_bits,
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),

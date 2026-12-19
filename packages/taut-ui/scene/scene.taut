@@ -192,24 +192,24 @@ pub pure fn scene_clip_quads(scene SceneGraph, clip ClipRect) SceneGraph {
 
 pub record GlyphAtlasRect {
     pub codepoint Int
-    pub x         types.NonNegative
-    pub y         types.NonNegative
-    pub w         types.Positive
-    pub h         types.Positive
+    pub x         types.NonNegative[Int]
+    pub y         types.NonNegative[Int]
+    pub w         types.Positive[Int]
+    pub h         types.Positive[Int]
 }
 
 /// Verified shelf bin-packer for GPU glyph texture atlases (`0 <= cursor_x <= atlas_w`, `0 <= cursor_y <= atlas_h`).
 pub record GlyphAtlasPacker {
-    pub atlas_w  types.Positive
-    pub atlas_h  types.Positive
-    pub cursor_x types.NonNegative
-    pub cursor_y types.NonNegative
-    pub shelf_h  types.NonNegative
+    pub atlas_w  types.Positive[Int]
+    pub atlas_h  types.Positive[Int]
+    pub cursor_x types.NonNegative[Int]
+    pub cursor_y types.NonNegative[Int]
+    pub shelf_h  types.NonNegative[Int]
     pub glyphs   List[GlyphAtlasRect]
 }
 
 impl GlyphAtlasPacker {
-    pub pure fn new(atlas_w types.Positive, atlas_h types.Positive) GlyphAtlasPacker {
+    pub pure fn new(atlas_w types.Positive[Int], atlas_h types.Positive[Int]) GlyphAtlasPacker {
         GlyphAtlasPacker {
             atlas_w,
             atlas_h,
@@ -223,8 +223,8 @@ impl GlyphAtlasPacker {
     pub pure fn alloc_glyph(
         self,
         codepoint Int,
-        gw types.Positive,
-        gh types.Positive,
+        gw types.Positive[Int],
+        gh types.Positive[Int],
     ) Result[(GlyphAtlasPacker, GlyphAtlasRect), Text] {
         var cx = self.cursor_x
         var cy = self.cursor_y

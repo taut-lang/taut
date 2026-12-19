@@ -22,14 +22,14 @@ import taut_nn as safetensors
 
 /// Compile-time refined Transformer architecture configuration (supports MHA & GQA!).
 pub record TransformerConfig {
-    pub vocab_size  types.Positive
-    pub d_model     types.Positive
-    pub n_layers    types.Positive
-    pub n_heads     types.Positive
-    pub n_kv_heads  types.Positive
-    pub d_head      types.Positive
-    pub d_ff        types.Positive
-    pub max_seq_len types.Positive
+    pub vocab_size  types.Positive[Int]
+    pub d_model     types.Positive[Int]
+    pub n_layers    types.Positive[Int]
+    pub n_heads     types.Positive[Int]
+    pub n_kv_heads  types.Positive[Int]
+    pub d_head      types.Positive[Int]
+    pub d_ff        types.Positive[Int]
+    pub max_seq_len types.Positive[Int]
 }
 
 // =========================================================================

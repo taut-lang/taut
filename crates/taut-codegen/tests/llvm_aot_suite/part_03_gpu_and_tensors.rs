@@ -1270,7 +1270,7 @@ pure fn embedded_crc_test() Int {
 
 @mem.no_heap
 pure fn embedded_arena_and_q16_test() Int {
-    var cursor types.NonNegative = 0
+    var cursor types.NonNegative[Int] = 0
     let o1 = freestanding.arena_alloc_offset(cursor, 64, 5, 4)
     let o2 = freestanding.arena_alloc_offset(cursor, 64, 16, 8)
     let o3 = freestanding.arena_alloc_offset(cursor, 64, 100, 8)
@@ -1368,8 +1368,8 @@ pub fn main() Int {
     var raw = Bytes.filled(8, 0)
     let p = raw.as_ptr()
     let mp = p.as(MutPtr[UInt8])
-    var rhead types.NonNegative = 0
-    var rtail types.NonNegative = 0
+    var rhead types.NonNegative[Int] = 0
+    var rtail types.NonNegative[Int] = 0
     let p1 = freestanding.ring_push_u8(mp, 8, rhead, rtail, 65)
     let p2 = freestanding.ring_push_u8(mp, 8, rhead, rtail, 66)
     let b1 = freestanding.ring_pop_u8(p, 8, rhead, rtail)
@@ -1452,7 +1452,7 @@ import std.core as types
 import taut_nn as safetensors
 import taut_nn as tensor
 
-pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive, k types.Positive, eps tensor.PosFloat) Float {
+pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive[Int], k types.Positive[Int], eps tensor.PosFloat) Float {
     let y = match train.rmsnorm_forward(x, w, rows, k, eps) {
         Ok(v) => v
         Err(_) => []
@@ -1636,8 +1636,8 @@ pub fn main() Int {
     var w_train = rw
     var adam_st = tensor.adamw_state_new(5)
     var scale = 1024.0
-    var consumed types.NonNegative = 0
-    var committed types.NonNegative = 0
+    var consumed types.NonNegative[Int] = 0
+    var committed types.NonNegative[Int] = 0
     let rkey = train.rng_key_new(2026)
     let st1 = match train.rmsnorm_amp_train_step(rx, tgt, 2, 5, reps, w_train, adam_st, scale, consumed, committed, rkey, 0.8, 0.01, false) {
         Ok(rec) => !rec.skipped_overflow && rec.consumed_batches == 1 && rec.committed_steps == 1

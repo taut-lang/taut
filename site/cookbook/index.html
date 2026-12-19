@@ -886,8 +886,8 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
     var weight = [1.0, 1.0, 1.0, 1.0]
     var adam   = nn.adamw_state_new(4)
     var scale  = 1024.0
-    var batches types.NonNegative = 0
-    var steps   types.NonNegative = 0
+    var batches types.NonNegative[Int] = 0
+    var steps   types.NonNegative[Int] = 0
     nn.rmsnorm_amp_train_step(
         x, target, 1, 4, 0.00001,
         weight, adam, scale, batches, steps,

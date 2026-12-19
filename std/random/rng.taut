@@ -33,7 +33,7 @@ impl Rng {
 
     /// Returns a 63-bit non-negative pseudo-random integer in `[0, i64::MAX]`.
     @mem.no_heap
-    pub pure fn next_non_neg(inout self) types.NonNegative {
+    pub pure fn next_non_neg(inout self) types.NonNegative[Int] {
         let raw = self.next_int() & 9223372036854775807
         types.clamp_non_neg(raw)
     }
@@ -46,7 +46,7 @@ impl Rng {
 
     /// Returns a uniform integer in `[0, bound)` (rejection-sampled to eliminate modulo bias).
     @mem.no_heap
-    pub pure fn next_bounded(inout self, bound types.Positive) types.NonNegative
+    pub pure fn next_bounded(inout self, bound types.Positive[Int]) types.NonNegative[Int]
         ensures result < bound
     {
         if bound == 1 {

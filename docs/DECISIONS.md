@@ -897,3 +897,30 @@
   - **Gate C1 (Self-Compilation Fixed Point)**: `tautc-pure` (`packages/taut-compiler/`) compiles itself via `kova` to a Stage-2 == Stage-3 bit-exact DDC fixed point (`0`-byte `.kbc` and `.o` SHA-256 diff).
   - **Gate C2 (Ecosystem Compilation Parity)**: `tautc-pure` compiles and passes tests across all ecosystem repositories (`kova`, `keel`, `carve`, `gantry`, `pivot`, `p9ir`, `wasmvm`, `taut-kit`, `taut-lean`).
   - **Gate C3 (Pure-Taut Verification & Physical Extraction)**: Pure-Taut verifier (`packages/taut-compiler/verify/`) is wired end-to-end to `taut-lean` and `packages/taut-kernel/`, after which frozen `crates/` is physically extracted into `taut-lang/taut-stage0`.
+
+### D-80 · Formal Law-Carrying Typeclasses, `ISize`/`USize` Completeness & Unified Generic Refinements
+- **Zero Grammar / Keyword Changes (`D-01`, `D-78`) & Pure-Taut Implementation (`D-79`)**:
+  - Adds zero lexer hard keywords, zero grammar extensions, and zero default type parameters on `alias`.
+  - All core typeclasses and primitive implementations are defined in Pure Taut (`std/prelude/prelude.taut`, `std/core/ops.taut`, `std/core/types.taut`) with zero hardcoded compiler trait whitelists for primitive types.
+- **Sound `PartialEq`/`Eq` & `PartialOrd`/`Ord` Separation (IEEE-754 `NaN` Soundness)**:
+  - `pub trait PartialEq { pure fn eq(self, other Self) Bool; pure fn ne(self, other Self) Bool { !self.eq(other) } }` governs `==`/`!=` without assuming reflexivity.
+  - `pub trait Eq: PartialEq {}` is a law-carrying equivalence marker guaranteeing reflexivity (`x == x`), symmetry, and transitivity; IEEE-754 floating-point types (`Float`, `Float32`, `Float64`) MUST NOT implement `Eq`.
+  - `pub trait PartialOrd: PartialEq { pure fn partial_cmp(self, other Self) Option[Int] }` models partial ordering (`None` for `NaN`).
+  - `pub trait Ord: Eq + PartialOrd { pure fn cmp(self, other Self) Int }` models total ordering; IEEE-754 floating-point types MUST NOT implement `Ord` and expose total ordering explicitly via `Floating.total_cmp` (`Float.total_cmp` / `Float32.total_cmp`).
+  - `@derive(Eq)` and `@derive(Ord)` reject floating-point fields fail-closed; `@derive(PartialEq)` and `@derive(PartialOrd)` support floating-point fields soundly.
+- **Complete Algebraic, Systems & `ISize`/`USize` Primitive Hierarchy**:
+  - Canonical prelude traits: `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Zero`, `One`, `Bounded: PartialOrd`, `Numeric: PartialEq + PartialOrd + Zero + One + Add + Sub + Mul + Div`, `Signed: Numeric + Neg`, `Integer: Numeric + Eq + Ord + Rem + Bounded`, `SignedInt: Integer + Signed`, `UnsignedInt: Integer`, `Floating: Signed + PartialOrd`, `Bitwise` (including target-width `shift_mask() Int`), `Pod`, `Error: Display`, alongside `Display`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `MatMul`, `Neg`, `Index`, `IndexMut`, `From[T]`, `TryFrom[T]`, `Drop`, and `StateMachine`.
+  - All 12 integer primitives (`Int`, `Int8`, `Int16`, `Int32`, `Int64`, `ISize`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) and all 3 IEEE-754 float primitives (`Float`, `Float32`, `Float64`) receive complete `comptime`-generated trait implementations in `std/core/ops.taut`; `ISize` and `USize` `Bounded` bounds (`min_value`, `max_value`) and `Bitwise` shift masks (`shift_mask`, `shl`, `shr`) adapt to the active target pointer width (`32`-bit for Wasm32/Cortex-M/ARM32 vs `64`-bit), isolated in all verification cache keys.
+- **Unified Parameterized Generic Refinement Aliases (Zero Default Type Parameters)**:
+  - `std/prelude/prelude.taut` (re-exported by `std/core/types.taut`) defines the sole unified refinement aliases:
+    - `pub alias NonNegative[T PartialOrd + Zero] = T where self >= 0`
+    - `pub alias Positive[T PartialOrd + Zero] = T where self > 0`
+    - `pub alias NonZero[T PartialEq + Zero] = T where self != 0`
+    - `pub alias Finite[T Floating] = T where is_finite(self)`
+    - `pub alias UnitInterval[T Floating] = T where is_finite(self) && self >= 0.0 && self <= 1.0`
+  - Non-generic `NonNegative` and duplicate `NonNegativeOf` are retired in favor of explicit parameterized applications (`NonNegative[Int]`, `NonNegative[USize]`, `NonNegative[Float]`, `Positive[Int]`, `NonZero[Int]`, `Finite[Float]`, `UnitInterval[Float]`).
+- **Typeclass-Driven Formal Verification Axioms (Lockstep Stage-0 & Pure-Taut Verifier)**:
+  - **`UnsignedInt` Axiom**: Any parameter or binding `x: T` with bound `T: UnsignedInt` automatically seeds `x >= 0` in L0 and L1-Z3 (discharging `NonNegative[T]` with zero `requires`).
+  - **`Bounded` / `Integer` Axiom**: Concrete and generic `Bounded` types seed `[min_value, max_value]` (and `T.min_value() <= x && x <= T.max_value()`) in L0 and L1-Z3.
+  - **`Eq` vs `PartialEq` Reflexivity Soundness**: L0 and L1-Z3 prove `x == x` for `T: Eq` and for `Float` values proved non-`NaN` (`Finite[Float]` or `!x.is_nan()`), and fail closed (rejecting `ensures x == x` with a `NaN`/non-reflexive counterexample) for unconstrained `Float`/`Float32`/`Float64` and bare `T: PartialEq` parameters.
+  - **`Pod` Zero-RC / No-`Drop` Enforcement**: Implementing `Pod` on any type implementing `Drop` or transitively containing managed RC heap storage (`Text`, `Bytes`, `List`, `Map`, `Set`, `Deque`, `Channel`, `Mutex`, `Weak`, closures, `dyn Trait`, or non-`Pod` generics) fails closed at compile time with `E0505`.

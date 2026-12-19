@@ -12,11 +12,11 @@ import std.mem
 
 pub record BitVec {
     words List[Int]
-    nbits types.NonNegative
+    nbits types.NonNegative[Int]
 }
 
 @mem.no_heap
-pure fn bitvec_word_count(nbits types.NonNegative) types.NonNegative
+pure fn bitvec_word_count(nbits types.NonNegative[Int]) types.NonNegative[Int]
     ensures result >= 0
     ensures nbits == 0 || result >= 1
 {
@@ -27,7 +27,7 @@ pure fn bitvec_word_count(nbits types.NonNegative) types.NonNegative
 }
 
 @mem.no_heap
-pure fn bitvec_tail_mask(nbits types.NonNegative) Int {
+pure fn bitvec_tail_mask(nbits types.NonNegative[Int]) Int {
     let rem = nbits % 64
     if rem == 0 {
         return -1
@@ -41,7 +41,7 @@ impl BitVec {
         BitVec { words = ew, nbits = 0 }
     }
 
-    pub pure fn with_bits(nbits types.NonNegative) BitVec {
+    pub pure fn with_bits(nbits types.NonNegative[Int]) BitVec {
         let wc = bitvec_word_count(nbits)
         let ws = if wc == 0 {
             let ew List[Int] = []
@@ -52,7 +52,7 @@ impl BitVec {
         BitVec { words = ws, nbits }
     }
 
-    pub pure fn filled(nbits types.NonNegative, value Bool) BitVec {
+    pub pure fn filled(nbits types.NonNegative[Int], value Bool) BitVec {
         let wc = bitvec_word_count(nbits)
         if wc == 0 {
             let ew List[Int] = []
@@ -67,7 +67,7 @@ impl BitVec {
     }
 
     @mem.no_cow
-    pub pure fn len(self) types.NonNegative
+    pub pure fn len(self) types.NonNegative[Int]
         ensures result == self.nbits
     {
         self.nbits
@@ -81,7 +81,7 @@ impl BitVec {
     }
 
     @mem.no_cow
-    pub pure fn get(self, idx types.NonNegative) Bool {
+    pub pure fn get(self, idx types.NonNegative[Int]) Bool {
         if idx >= self.nbits {
             return false
         }
@@ -93,7 +93,7 @@ impl BitVec {
         ((self.words[wi] >> bi) & 1) != 0
     }
 
-    pub pure fn set(inout self, idx types.NonNegative) {
+    pub pure fn set(inout self, idx types.NonNegative[Int]) {
         if idx >= self.nbits {
             return
         }
@@ -104,7 +104,7 @@ impl BitVec {
         }
     }
 
-    pub pure fn clear_bit(inout self, idx types.NonNegative) {
+    pub pure fn clear_bit(inout self, idx types.NonNegative[Int]) {
         if idx >= self.nbits {
             return
         }
@@ -116,7 +116,7 @@ impl BitVec {
         }
     }
 
-    pub pure fn toggle(inout self, idx types.NonNegative) {
+    pub pure fn toggle(inout self, idx types.NonNegative[Int]) {
         if idx >= self.nbits {
             return
         }
@@ -144,7 +144,7 @@ impl BitVec {
 
     /// Counts all set bits in O(nbits / 64) using hardware `popcnt`.
     @mem.no_cow
-    pub pure fn count_ones(self) types.NonNegative {
+    pub pure fn count_ones(self) types.NonNegative[Int] {
         let wc = len(self.words)
         var total = 0
         var i = 0
@@ -158,7 +158,7 @@ impl BitVec {
     }
 
     @mem.no_cow
-    pub pure fn count_zeros(self) types.NonNegative
+    pub pure fn count_zeros(self) types.NonNegative[Int]
         ensures result <= self.nbits
     {
         let ones = self.count_ones()
@@ -187,7 +187,7 @@ impl BitVec {
 
     /// Returns index of the first set bit in O(nbits / 64) using hardware `ctz`, or `None`.
     @mem.no_cow
-    pub pure fn first_set(self) Option[types.NonNegative] {
+    pub pure fn first_set(self) Option[types.NonNegative[Int]] {
         let wc = len(self.words)
         var i = 0
         while i < wc

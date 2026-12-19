@@ -693,6 +693,7 @@ pub(super) fn is_supported_lean_builtin_method(
         "contains" | "count" | "union" => {
             argc == 1 && target_ty.is_none_or(|t| is_lean_set_like_type(t, layout))
         }
+        "is_finite" | "is_nan" | "is_infinite" => argc == 0,
         "wrapping_add"
         | "wrapping_sub"
         | "wrapping_mul"
@@ -1767,10 +1768,22 @@ pub(super) fn build_fn_local_types(
 ) -> BTreeMap<String, String> {
     let mut locals = BTreeMap::new();
     for p in &f.params {
-        if let Some(t) = short_named_type(&p.ty) {
+        let eff_ty = match &p.ty {
+            TypeExpr::Named { name, args, .. }
+                if args.len() == 1
+                    && matches!(
+                        name.rsplit('.').next().unwrap_or(name.as_str()),
+                        "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+                    ) =>
+            {
+                &args[0]
+            }
+            other => other,
+        };
+        if let Some(t) = short_named_type(eff_ty) {
             locals.insert(p.name.clone(), t);
         }
-        insert_container_elem_type(&mut locals, &p.name, &p.ty, true);
+        insert_container_elem_type(&mut locals, &p.name, eff_ty, true);
     }
     collect_block_local_types(
         &f.body,
@@ -1802,10 +1815,22 @@ pub(super) fn build_fn_post_local_types(
     let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns, fn_ret_types);
     locals.remove("__elem__result");
     if let Some(rt) = &f.ret_ty {
-        if let Some(t) = short_named_type(rt) {
+        let eff_rt = match rt {
+            TypeExpr::Named { name, args, .. }
+                if args.len() == 1
+                    && matches!(
+                        name.rsplit('.').next().unwrap_or(name.as_str()),
+                        "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
+                    ) =>
+            {
+                &args[0]
+            }
+            other => other,
+        };
+        if let Some(t) = short_named_type(eff_rt) {
             locals.insert("result".to_string(), t);
         }
-        insert_container_elem_type(&mut locals, "result", rt, true);
+        insert_container_elem_type(&mut locals, "result", eff_rt, true);
     }
     locals
 }

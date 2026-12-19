@@ -90,9 +90,9 @@ pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text
 
 pub record GltfSummary {
     version        Text
-    mesh_count     types.NonNegative
-    node_count     types.NonNegative
-    accessor_count types.NonNegative
+    mesh_count     types.NonNegative[Int]
+    node_count     types.NonNegative[Int]
+    accessor_count types.NonNegative[Int]
 }
 
 /// Parses a glTF 2.0 JSON asset header & structural scene inventory.

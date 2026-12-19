@@ -40,7 +40,7 @@ impl ops.Display for IoError {
     }
 }
 
-impl ops.Eq for IoError {
+impl ops.PartialEq for IoError {
     pub pure fn eq(self, other IoError) Bool {
         match self {
             UnexpectedEof(a) => match other {
@@ -70,6 +70,8 @@ impl ops.Eq for IoError {
         }
     }
 }
+
+impl ops.Eq for IoError {}
 
 /// Portable byte-stream reader trait (zero-copy, Tier-0 / `@mem.no_heap`-compatible).
 /// Reads up to `dst.len()` bytes into `dst`, returning the number of bytes read (`0` indicates EOF).

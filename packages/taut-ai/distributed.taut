@@ -22,8 +22,8 @@ pub pure fn comm_backend_name(b CommBackend) Text {
 /// Every rank receives the exact bit-identical sum across all ranks (zero heap leaks).
 pub pure fn ring_allreduce_sum_flat(
     rank_bufs List[Float],
-    world_size types.Positive,
-    count types.Positive,
+    world_size types.Positive[Int],
+    count types.Positive[Int],
 ) List[Float]
     requires len(rank_bufs) == world_size * count
     ensures len(result) == world_size * count
@@ -58,8 +58,8 @@ pub pure fn ring_allreduce_sum_flat(
 /// Division by zero is statically eliminated because `world_size: Positive` (`>= 1`).
 pub pure fn ring_allreduce_mean_flat(
     rank_bufs List[Float],
-    world_size types.Positive,
-    count types.Positive,
+    world_size types.Positive[Int],
+    count types.Positive[Int],
 ) List[Float]
     requires len(rank_bufs) == world_size * count
     ensures len(result) == world_size * count
@@ -79,9 +79,9 @@ pub pure fn ring_allreduce_mean_flat(
 /// Verified Ring-Broadcast: replicates `root_rank`'s slice `[0..count)` to all ranks.
 pub pure fn ring_broadcast_flat(
     rank_bufs List[Float],
-    world_size types.Positive,
-    count types.Positive,
-    root_rank types.NonNegative,
+    world_size types.Positive[Int],
+    count types.Positive[Int],
+    root_rank types.NonNegative[Int],
 ) List[Float]
     requires len(rank_bufs) == world_size * count && root_rank < world_size
     ensures len(result) == world_size * count
@@ -107,8 +107,8 @@ pub pure fn ring_broadcast_flat(
 /// Verified AllGather: collects `count` elements from each of `world_size` ranks into a contiguous vector.
 pub pure fn ring_allgather_slice(
     rank_bufs List[Float],
-    world_size types.Positive,
-    count types.Positive,
+    world_size types.Positive[Int],
+    count types.Positive[Int],
 ) List[Float]
     requires len(rank_bufs) == world_size * count
     ensures len(result) == world_size * count
@@ -123,7 +123,7 @@ pub pure fn ring_allgather_slice(
     out
 }
 
-pub pure fn clamp_class_target(tgt types.NonNegative, num_classes types.Positive) types.NonNegative
+pub pure fn clamp_class_target(tgt types.NonNegative[Int], num_classes types.Positive[Int]) types.NonNegative[Int]
     ensures result < num_classes
 {
     if tgt < num_classes { tgt } else { 0 }
@@ -143,11 +143,11 @@ pub record DpTrainResult {
 pub pure fn dp_allreduce_train_step(
     w_state AdamWState,
     b_state AdamWState,
-    d_in types.Positive,
-    d_out types.Positive,
+    d_in types.Positive[Int],
+    d_out types.Positive[Int],
     rank_xs List[Float],
-    rank_targets List[types.NonNegative],
-    world_size types.Positive,
+    rank_targets List[types.NonNegative[Int]],
+    world_size types.Positive[Int],
     lr Float,
 ) DpTrainResult
     requires len(w_state.param) == d_in * d_out &&

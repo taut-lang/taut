@@ -580,6 +580,7 @@ impl PkgTypeLayoutAcc {
         fn_contract_by_sym: &BTreeMap<String, Vec<(u32, ContractDepEntry)>>,
         body_dep_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
         opaque_or_loop_pure_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
+        ptr_width_bits: u8,
     ) -> BTreeMap<u32, String> {
         let mut out = BTreeMap::new();
         for (pid, list) in self.entries {
@@ -597,7 +598,11 @@ impl PkgTypeLayoutAcc {
                 .map(|s| s.as_str())
                 .unwrap_or("<unknown>");
             let mut w = Sha256FmtWriter::new();
-            let _ = writeln!(w, "pkg_type_layout:{}:{}", FN_VERIFY_CACHE_VERSION, pcanon);
+            let _ = writeln!(
+                w,
+                "pkg_type_layout:{}:{}:pw={}",
+                FN_VERIFY_CACHE_VERSION, pcanon, ptr_width_bits
+            );
             for (k, eh) in hashed_entries {
                 let _ = writeln!(w, "e:{}:{}", k, eh);
             }
@@ -1133,8 +1138,11 @@ pub(crate) fn compute_pkg_public_interface_digest(
     let mut w = Sha256FmtWriter::new();
     let _ = writeln!(
         w,
-        "taut_pkg_pub_iface:v{}:{}:{}",
-        PKG_META_FORMAT_VERSION, VERIFY_CACHE_VERSION, FN_VERIFY_CACHE_VERSION
+        "taut_pkg_pub_iface:v{}:{}:{}:pw={}",
+        PKG_META_FORMAT_VERSION,
+        VERIFY_CACHE_VERSION,
+        FN_VERIFY_CACHE_VERSION,
+        prog.target_cfg.pointer_width
     );
     for (k, v) in entries {
         let _ = writeln!(w, "k:{}", k);

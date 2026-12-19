@@ -11,7 +11,7 @@ pub record DesktopAppSession {
     pub state        DesktopState
     pub assets       List[VirtualAsset]
     pub js_eval_log  List[Text]
-    pub ipc_handled  types.NonNegative
+    pub ipc_handled  types.NonNegative[Int]
 }
 
 pub pure fn desktop_app_session_new(title Text) DesktopAppSession {

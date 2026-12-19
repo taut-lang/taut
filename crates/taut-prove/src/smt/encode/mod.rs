@@ -157,21 +157,21 @@ pub(crate) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
     CallNameCollector(out).visit_block(blk);
 }
 
-/// Resolves `ty` through any chain of `type_aliases` to its base named type identifier.
-pub fn resolve_alias_base_name<'a>(
-    ty: &'a TypeExpr,
-    type_aliases: &'a BTreeMap<String, TypeAliasDecl>,
-) -> Option<&'a str> {
-    let mut cur = ty;
+/// Resolves `ty` through any chain of `type_aliases` (instantiating generic aliases) to its base named type identifier.
+pub fn resolve_alias_base_name(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<String> {
+    let mut cur = ty.clone();
     for _ in 0..16 {
         match cur {
             TypeExpr::Named { name, args, .. } => {
-                if let Some(alias) = type_aliases.get(name) {
-                    cur = &alias.base;
+                if let Some(alias) = type_aliases.get(&name) {
+                    cur = taut_syntax::instantiate_alias_base(alias, &args);
                     continue;
                 }
                 if args.is_empty() {
-                    return Some(name.as_str());
+                    return Some(name);
                 }
                 return None;
             }
@@ -1440,6 +1440,134 @@ pub fn encode_smt_tmod(l: &str, r: &str) -> String {
     )
 }
 
+
+pub(super) fn expr_mentions_non_reflexive_eq_var(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(name) => {
+            let resolved = subst.get(name).map(String::as_str).unwrap_or(name.as_str());
+            is_active_non_reflexive_eq_var(name) || is_active_non_reflexive_eq_var(resolved)
+        }
+        ExprKind::Unary { expr: inner, .. } | ExprKind::Old(inner) => {
+            expr_mentions_non_reflexive_eq_var(inner, subst)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_mentions_non_reflexive_eq_var(left, subst)
+                || expr_mentions_non_reflexive_eq_var(right, subst)
+        }
+        ExprKind::Block(b) if b.stmts.is_empty() => b
+            .tail
+            .as_deref()
+            .is_some_and(|t| expr_mentions_non_reflexive_eq_var(t, subst)),
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_encode_d80_typeclass_call(
+    callee: &Expr,
+    args: &[CallArg],
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    default_fp: Option<SmtSort>,
+) -> Option<Result<String, String>> {
+    if args.is_empty()
+        && let ExprKind::Field { target, field } = &callee.kind
+    {
+        if let ExprKind::Ident(tname) = &target.kind {
+            if let Some(ir) = crate::IntRangeDomain::from_scalar_name(
+                tname,
+                active_smt_ptr_width_bits(),
+            ) {
+                match field.as_str() {
+                    "min_value" => {
+                        return Some(Ok(if ir.min < 0 {
+                            format!("(- {})", ir.min.unsigned_abs())
+                        } else {
+                            ir.min.to_string()
+                        }));
+                    }
+                    "max_value" => return Some(Ok(ir.max.to_string())),
+                    "shift_mask" => return Some(Ok((ir.bits - 1).to_string())),
+                    "zero" => return Some(Ok("0".into())),
+                    "one" => return Some(Ok("1".into())),
+                    _ => {}
+                }
+            } else if matches!(field.as_str(), "min_value" | "max_value") {
+                return Some(Ok(format!("__taut_{}__{}", field, tname)));
+            }
+        }
+        if matches!(field.as_str(), "is_finite" | "is_nan" | "is_infinite") {
+            let arg_sort = expr_float_sort_with_aliases(
+                target,
+                subst,
+                float_vars,
+                float_fns,
+                type_aliases,
+                default_fp,
+            );
+            if matches!(arg_sort, Some(SmtSort::Float64 | SmtSort::Float32)) {
+                let arg_s = match encode_expr_with_float_env_and_aliases(
+                    target,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                ) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
+                };
+                return Some(match field.as_str() {
+                    "is_finite" => Ok(format!(
+                        "(and (not (fp.isNaN {})) (not (fp.isInfinite {})))",
+                        arg_s, arg_s
+                    )),
+                    "is_nan" => Ok(format!("(fp.isNaN {})", arg_s)),
+                    "is_infinite" => Ok(format!("(fp.isInfinite {})", arg_s)),
+                    _ => unreachable!(),
+                });
+            }
+        }
+    }
+    if let ExprKind::Ident(fname) = &callee.kind
+        && (fname == "float_is_nan" || fname == "is_nan")
+        && args.len() == 1
+    {
+        let arg_sort = expr_float_sort_with_aliases(
+            &args[0].value,
+            subst,
+            float_vars,
+            float_fns,
+            type_aliases,
+            default_fp,
+        );
+        let arg_s = match encode_expr_with_float_env_and_aliases(
+            &args[0].value,
+            subst,
+            float_vars,
+            float_fns,
+            fn_param_sorts,
+            type_aliases,
+            default_fp,
+        ) {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        return Some(match arg_sort {
+            Some(SmtSort::Float64 | SmtSort::Float32) => Ok(format!("(fp.isNaN {})", arg_s)),
+            Some(SmtSort::Real) => Ok("false".into()),
+            _ => Err("float_is_nan argument has unresolved/non-FP SMT sort (Fail-Closed)".into()),
+        });
+    }
+    None
+}
 
 mod bytes;
 mod collections;

@@ -1236,7 +1236,7 @@ impl CheckerCtx {
         let resolver = taut_prove::TypeDomainResolver::from_defs(
             &self.defs.type_aliases,
             &self.defs.enums,
-            taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+            self.defs.ptr_width_bits,
         );
         let dom = resolver.resolve(elem_ty);
         let alias_pred = self
@@ -1254,6 +1254,7 @@ impl CheckerCtx {
             pure_fn_overloads: base_env.pure_fn_overloads.clone(),
             type_aliases: base_env.type_aliases.clone(),
             overridden_distinct_ctors: base_env.overridden_distinct_ctors.clone(),
+            ptr_width_bits: self.defs.ptr_width_bits,
             ..Default::default()
         };
         if let Some(pred) = &alias_pred {
@@ -1485,20 +1486,103 @@ impl CheckerCtx {
                     real_vars.insert(var_name.to_string());
                 }
             } else if let Some(alias) = self.defs.type_aliases.get(name) {
-                self.assume_type_facts_readonly(var_name, &alias.base, env, smt_int_vars, real_vars, smt_premises);
                 let ty_args: &[TypeExpr] = match ty {
                     TypeExpr::Named { args, .. } => args.as_slice(),
                     _ => &[],
                 };
+                let inst_base = instantiate_alias_base(alias, ty_args);
+                self.assume_type_facts_readonly(var_name, &inst_base, env, smt_int_vars, real_vars, smt_premises);
                 if let Some(pred) = instantiate_alias_predicate(alias, ty_args) {
                     env.assume_expr(&pred, Some(var_name));
-                    if self.is_float_ty(&alias.base) {
+                    if self.is_float_ty(&inst_base) {
                         env.assume_float_expr(&pred, Some(var_name));
                     }
                     let mut subst = BTreeMap::new();
                     subst.insert("self".into(), var_name.to_string());
                     smt_premises.push((pred, subst));
                 }
+            } else if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name) {
+                let all_bounds = self.expand_supertraits(bounds);
+                if all_bounds.iter().any(|b| b == "UnsignedInt") {
+                    env.set_int(
+                        var_name,
+                        AbsInt::from_interval(Interval {
+                            min: 0,
+                            max: u64::MAX as i128,
+                        }),
+                    );
+                    if var_name != "_" {
+                        smt_int_vars.insert(var_name.to_string());
+                        let ge0 = Expr::new(
+                            ExprKind::Binary {
+                                op: BinOp::Ge,
+                                left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                                right: Box::new(Expr::new(ExprKind::Int(0), *span)),
+                            },
+                            *span,
+                        );
+                        smt_premises.push((ge0, BTreeMap::new()));
+                    }
+                } else if all_bounds.iter().any(|b| b == "Floating") {
+                    if var_name != "_" {
+                        env.float_precisions.insert(var_name.to_string(), ScalarKind::F64);
+                        real_vars.insert(var_name.to_string());
+                    }
+                }
+                if var_name != "_" && all_bounds.iter().any(|b| b == "Bounded") {
+                    smt_int_vars.insert(var_name.to_string());
+                    let min_call = Expr::new(
+                        ExprKind::Call {
+                            callee: Box::new(Expr::new(
+                                ExprKind::Field {
+                                    target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
+                                    field: "min_value".into(),
+                                },
+                                *span,
+                            )),
+                            args: Vec::new(),
+                        },
+                        *span,
+                    );
+                    let max_call = Expr::new(
+                        ExprKind::Call {
+                            callee: Box::new(Expr::new(
+                                ExprKind::Field {
+                                    target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
+                                    field: "max_value".into(),
+                                },
+                                *span,
+                            )),
+                            args: Vec::new(),
+                        },
+                        *span,
+                    );
+                    let ge_min = Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                            right: Box::new(min_call),
+                        },
+                        *span,
+                    );
+                    let le_max = Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::Le,
+                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
+                            right: Box::new(max_call),
+                        },
+                        *span,
+                    );
+                    env.assume_expr(&ge_min, None);
+                    env.assume_expr(&le_max, None);
+                    smt_premises.push((ge_min, BTreeMap::new()));
+                    smt_premises.push((le_max, BTreeMap::new()));
+                }
+                if var_name != "_" && !all_bounds.iter().any(|b| b == "Eq") {
+                    env.non_reflexive_eq_vars.insert(var_name.to_string());
+                }
+            } else if var_name != "_" && self.fn_state.cur_type_params.contains(name) {
+                env.non_reflexive_eq_vars.insert(var_name.to_string());
             }
         }
     }

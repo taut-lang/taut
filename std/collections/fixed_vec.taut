@@ -11,8 +11,8 @@ import std.mem
 
 pub record FixedVec[T] {
     buf      List[T]
-    count    types.NonNegative
-    max_cap  types.NonNegative
+    count    types.NonNegative[Int]
+    max_cap  types.NonNegative[Int]
     reserved Bool
     where count <= max_cap
     where len(buf) == count
@@ -33,7 +33,7 @@ pure fn fixed_vec_clear_buf[T](b List[T]) List[T]
 
 impl[T] FixedVec[T] {
     /// Creates an empty capacity-bounded vector that will never exceed `cap` elements.
-    pub pure fn with_capacity(cap types.NonNegative) FixedVec[T]
+    pub pure fn with_capacity(cap types.NonNegative[Int]) FixedVec[T]
         ensures result.count == 0
         ensures result.max_cap == cap
     {
@@ -56,7 +56,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn len(self) types.NonNegative
+    pub pure fn len(self) types.NonNegative[Int]
         ensures result == self.count
         ensures result <= self.max_cap
     {
@@ -65,7 +65,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn cap(self) types.NonNegative
+    pub pure fn cap(self) types.NonNegative[Int]
         ensures result == self.max_cap
     {
         self.max_cap
@@ -73,7 +73,7 @@ impl[T] FixedVec[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn remaining(self) types.NonNegative
+    pub pure fn remaining(self) types.NonNegative[Int]
         ensures result == self.max_cap - self.count
     {
         self.max_cap - self.count

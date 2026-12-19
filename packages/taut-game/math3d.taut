@@ -7,8 +7,8 @@ import std.ffi
 import std.mem
 
 /// Comptime target simulation rate (60 Hz) and fixed timestep delta.
-pub const TARGET_FPS types.Positive = comptime { 60 }
-pub const MAX_FRAME_SUBSTEPS types.Positive = comptime { 8 }
+pub const TARGET_FPS types.Positive[Int] = comptime { 60 }
+pub const MAX_FRAME_SUBSTEPS types.Positive[Int] = comptime { 8 }
 
 /// 8-byte C/GPU-aligned 2D vector (exact match for WGSL `vec2<f32>` / MSL `float2`).
 @ffi.repr(C)
@@ -102,7 +102,7 @@ pub pure fn aabb3_overlaps(
 /// Fixed-timestep accumulator step count: statically verified zero-allocation and bounded
 /// by `MAX_FRAME_SUBSTEPS` to prevent spiral-of-death frame stalls!
 @mem.no_heap
-pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Positive) Int
+pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Positive[Int]) Int
     requires accum_ms >= 0 && frame_dt_ms >= 0
     ensures result >= 0 && result <= MAX_FRAME_SUBSTEPS
 {
@@ -113,7 +113,11 @@ pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Po
 
 /// Deterministic 2D spatial hash grid cell index (allocation-free broad-phase collision key).
 @mem.no_heap
-pub pure fn spatial_cell_index(cx types.NonNegative, cy types.NonNegative, grid_w types.Positive) types.NonNegative
+pub pure fn spatial_cell_index(
+    cx types.NonNegative[Int],
+    cy types.NonNegative[Int],
+    grid_w types.Positive[Int]
+) types.NonNegative[Int]
     requires cx < grid_w
 {
     cy * grid_w + cx

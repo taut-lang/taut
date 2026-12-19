@@ -211,6 +211,24 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                             program.comptime_diagnostics.extend(eval.diagnostics);
                             let mut items = splice_items_from_ctval(&val, 0)?;
                             if !items.is_empty() {
+                                items.retain(|it| {
+                                    if let Item::Impl(imp) = it
+                                        && let Some(iface) = &imp.interface
+                                    {
+                                        let iname = iface.display_name();
+                                        let tgt = match &imp.target_ty {
+                                            TypeExpr::Named { name, .. } => name.as_str(),
+                                            _ => tname.as_str(),
+                                        };
+                                        return !existing_explicit_impls
+                                            .contains(&(tgt.to_string(), iname.clone()))
+                                            && !existing_explicit_impls
+                                                .contains(&(imp.target_ty.display_name(), iname));
+                                    }
+                                    true
+                                });
+                            }
+                            if !items.is_empty() {
                                 crate::mark_expanded_items_provenance(
                                     &mut items,
                                     span,
