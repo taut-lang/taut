@@ -582,7 +582,7 @@ fn cmd_check_with_artifact_tracker(
                         let _ = fs::create_dir_all(parent);
                     }
                     let tmp_path = opath.with_extension("opt.tmp");
-                    let json = serde_json::to_string_pretty(&out.section).unwrap_or_default();
+                    let json = serde_json::to_string_pretty(&out.to_json_value()).unwrap_or_default();
                     if let Err(e) =
                         fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, opath))
                     {
@@ -911,7 +911,7 @@ fn cmd_check_with_artifact_tracker(
                 obj.insert("spec_audit".into(), serde_json::to_value(sa).unwrap());
             }
             if let Some(ref oa) = opt_audit_opt {
-                obj.insert("optimality".into(), serde_json::to_value(&oa.section).unwrap());
+                obj.insert("optimality".into(), oa.to_json_value());
             }
             if let Some(ref pa) = paranoid_audit_opt {
                 obj.insert("paranoid_audit".into(), pa.to_json_value());
@@ -1126,7 +1126,7 @@ fn cmd_check_with_artifact_tracker(
     if let Some(ref oa) = opt_audit_opt {
         print!(
             "{}",
-            super::audit_optimality::render_optimality_table(file, &oa.section)
+            super::audit_optimality::render_optimality_table(file, oa)
         );
     }
     if let Some(ref pa) = paranoid_audit_opt {
