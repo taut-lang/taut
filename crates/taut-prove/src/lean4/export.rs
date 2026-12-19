@@ -323,7 +323,9 @@ pub fn export_program_to_lean4_with_context(
                 .collect();
             format!(" {}", ps.join(" "))
         };
-        if let Some(pred) = &ta.predicate {
+        if let Some(pred) = &ta.predicate
+            && ta.type_params.is_empty()
+        {
             let norm_pred = subst_ident_in_expr(pred, "self", "value");
             let mut ta_locals = BTreeMap::new();
             if let Some(bt) = short_named_type(&ta.base) {
@@ -483,9 +485,9 @@ pub fn export_program_to_lean4_with_context(
             let extra: Vec<String> = refs
                 .iter()
                 .filter_map(|r| refined_aliases.get(r))
-                .flat_map(|(base, _)| {
+                .flat_map(|entry| {
                     let mut brefs = BTreeSet::new();
-                    collect_type_named_refs(base, &mut brefs);
+                    collect_type_named_refs(&entry.base, &mut brefs);
                     brefs
                 })
                 .collect();
@@ -934,11 +936,32 @@ pub fn export_program_to_lean4_with_context(
             lifted_method_fns: &lifted_method_fns,
         };
         let mut fn_verified_ensures: Vec<(String, &Expr)> = Vec::new();
-        for (eidx, ens) in f.ensures.iter().enumerate() {
+        let ret_ref_expr: Option<Expr> = if emitted_def && !is_lemma {
+            f.ret_ty
+                .as_ref()
+                .map(|rt| domain_resolver.resolve(rt))
+                .and_then(|rdom| build_ret_refinement_expr(&rdom, f.span))
+        } else {
+            None
+        };
+        let mut goal_items: Vec<(Option<usize>, &Expr)> = f
+            .ensures
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (Some(i), e))
+            .collect();
+        if let Some(ref rre) = ret_ref_expr {
+            goal_items.push((None, rre));
+        }
+        for (eidx_opt, ens) in goal_items {
+            let obl_suffix = match eidx_opt {
+                Some(i) => format!("ensures_{}", i),
+                None => "ret_refinement".to_string(),
+            };
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
                 lean.push_str(&format!(
-                    "-- Imperative/loop obligation `{}::ensures_{}` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)\n\n",
-                    f.name, eidx
+                    "-- Imperative/loop obligation `{}::{}` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)\n\n",
+                    f.name, obl_suffix
                 ));
                 continue;
             }
@@ -977,14 +1000,20 @@ pub fn export_program_to_lean4_with_context(
                 .all(|dep| fn_index.get(dep).is_some_and(|&di| can_emit_def[di]));
             if !reqs_ok || !cb_ok || !ens_ok || !callees_emitted {
                 lean.push_str(&format!(
-                    "-- Obligation `{}::ensures_{}` references an unexported pure callee/method (skipped fail-closed; verified by Taut L0/L1)\n\n",
-                    f.name, eidx
+                    "-- Obligation `{}::{}` references an unexported pure callee/method (skipped fail-closed; verified by Taut L0/L1)\n\n",
+                    f.name, obl_suffix
                 ));
                 continue;
             }
-            let obl_id = format!("{}::ensures_{}", fn_key, eidx);
-            let thm_name = format!("taut_obl_{}_ensures_{}", sanitize_lean_ident_raw(fn_key), eidx);
-            let mut thm_binders = all_binders.clone();
+            let obl_id = format!("{}::{}", fn_key, obl_suffix);
+            let thm_name = format!(
+                "taut_obl_{}_{}",
+                sanitize_lean_ident_raw(fn_key),
+                obl_suffix
+            );
+            let mut thm_binders = tp_binders.clone();
+            append_d80_tp_class_binders(f, &mut thm_binders);
+            thm_binders.extend(param_binders.clone());
             if expr_uses_old_recursive(ens) {
                 for p in &f.params {
                     if p.is_inout {
@@ -1072,7 +1101,13 @@ pub fn export_program_to_lean4_with_context(
             };
             let statement = format!("theorem {} {} : {}", thm_name, binder_str, goal);
             let stmt_sha = sha256_hex(&statement);
-            let kind = if is_lemma { "lemma" } else { "ensures" };
+            let kind = if eidx_opt.is_none() {
+                "ret_refinement"
+            } else if is_lemma {
+                "lemma"
+            } else {
+                "ensures"
+            };
             let proof_body = synthesize_lean4_proof(
                 f,
                 ens,
@@ -1088,8 +1123,10 @@ pub fn export_program_to_lean4_with_context(
                 &post_render_ctx,
             )
             .unwrap_or_else(|| "by\n  sorry".to_string());
-            if !proof_body.contains("sorry") {
-                fn_verified_ensures.push((thm_name.clone(), ens));
+            if let Some(i) = eidx_opt
+                && !proof_body.contains("sorry")
+            {
+                fn_verified_ensures.push((thm_name.clone(), &f.ensures[i]));
             }
             lean.push_str(&format!(
                 "-- Taut Obligation: {} [{}] sha256={}\n{} := {}\n\n",
@@ -1154,6 +1191,9 @@ pub fn export_program_to_lean4_with_context(
     }
     if needs_bytes_prelude {
         full_lean.push_str(LEAN4_BYTES_PRELUDE);
+    }
+    if lean.contains("tautFloat") || lean.contains("TautUnsignedInt") {
+        full_lean.push_str(LEAN4_D80_PRELUDE);
     }
     full_lean.push_str(&lean);
 
@@ -1541,7 +1581,9 @@ pub(super) fn export_verify_lean_bridge_spec(
         };
         let base_ty = render_lean_type_erased(&ta.base, &refined_aliases);
         out.push_str(&format!("abbrev {}{} := {}\n", tname, tps, base_ty));
-        if let Some(pred) = &ta.predicate {
+        if let Some(pred) = &ta.predicate
+            && ta.type_params.is_empty()
+        {
             let mut ta_locals = BTreeMap::new();
             if let Some(bt) = short_named_type(&ta.base) {
                 ta_locals.insert("self".to_string(), bt);
@@ -1686,8 +1728,8 @@ pub(super) fn export_verify_lean_bridge_spec(
             }
             let mut resolved = refs.clone();
             for r in &refs {
-                if let Some((base_ty, _)) = refined_aliases.get(r) {
-                    collect_type_named_refs(base_ty, &mut resolved);
+                if let Some(entry) = refined_aliases.get(r) {
+                    collect_type_named_refs(&entry.base, &mut resolved);
                 }
             }
             resolved
@@ -1937,6 +1979,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 .iter()
                 .map(|tp| format!("({} : Type)", sanitize_lean_ident(tp)))
                 .collect();
+            append_d80_tp_class_binders(f, &mut forall_binders);
             forall_binders.extend(f.params.iter().map(|p| {
                 format!(
                     "({} : {})",
@@ -2095,6 +2138,9 @@ pub(super) fn export_verify_lean_bridge_spec(
     }
     if needs_bytes_prelude {
         full_lean.push_str(LEAN4_BYTES_PRELUDE);
+    }
+    if lean.contains("tautFloat") || lean.contains("TautUnsignedInt") {
+        full_lean.push_str(LEAN4_D80_PRELUDE);
     }
     full_lean.push_str(&lean);
 

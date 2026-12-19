@@ -1368,6 +1368,7 @@ impl CheckerCtx {
                                         field.as_str(),
                                         "min_value"
                                             | "max_value"
+                                            | "shift_mask"
                                             | "zero"
                                             | "one"
                                             | "is_finite"

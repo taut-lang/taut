@@ -53,8 +53,8 @@ pub trait One {
     pure fn one() Self
 }
 
-/// Exact finite minimum and maximum value bounds for bounded scalar types.
-pub trait Bounded {
+/// Exact finite minimum and maximum value bounds for bounded scalar types (`D-80`).
+pub trait Bounded: PartialOrd {
     pure fn min_value() Self
     pure fn max_value() Self
 }
@@ -127,6 +127,7 @@ pub trait Floating: Signed + PartialOrd {
 
 /// Bitwise logical and masked-shift operations over integer types.
 pub trait Bitwise {
+    pure fn shift_mask() Int
     pure fn bit_and(self, other Self) Self
     pure fn bit_or(self, other Self) Self
     pure fn bit_xor(self, other Self) Self

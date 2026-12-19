@@ -110,7 +110,8 @@ impl ComptimeContext {
                     ctx.aliases.insert(ta.name.clone(), ta.clone());
                 }
             }
-            for imp in crate::prelude::prelude_primitive_impl_decls() {
+            let pw = if prog.target_cfg.pointer_width == 32 { 32 } else { 64 };
+            for imp in crate::prelude::prelude_primitive_impl_decls_for_ptr_width(pw) {
                 if let Some(iface) = &imp.interface {
                     ctx.impls.insert((imp.target_ty.display_name(), iface.display_name()));
                 }

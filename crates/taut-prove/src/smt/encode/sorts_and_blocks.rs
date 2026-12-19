@@ -1630,6 +1630,8 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
     static ACTIVE_SMT_NON_REFLEXIVE_EQ_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_PTR_WIDTH_BITS: std::cell::Cell<u8> =
+        const { std::cell::Cell::new(crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS) };
     static ACTIVE_SMT_ARRAY_ELEM_SORTS: std::cell::RefCell<
         Option<*const BTreeMap<String, SmtArrayElemSort>>,
     > = const { std::cell::RefCell::new(None) };
@@ -1907,6 +1909,25 @@ pub(super) fn is_active_non_reflexive_eq_var(name: &str) -> bool {
             set.contains(name)
         })
     })
+}
+
+pub(in crate::smt) fn with_active_ptr_width_bits<R>(ptr_width_bits: u8, f: impl FnOnce() -> R) -> R {
+    let eff = if ptr_width_bits == 32 { 32 } else { 64 };
+    ACTIVE_SMT_PTR_WIDTH_BITS.with(|cell| {
+        let prev = cell.replace(eff);
+        struct Reset<'a>(&'a std::cell::Cell<u8>, u8);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(super) fn active_smt_ptr_width_bits() -> u8 {
+    ACTIVE_SMT_PTR_WIDTH_BITS.with(|cell| cell.get())
 }
 
 /// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,

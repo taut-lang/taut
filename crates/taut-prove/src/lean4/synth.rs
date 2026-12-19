@@ -82,9 +82,9 @@ pub(super) fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap
                 return true;
             }
             let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            if let Some((base, _)) = refined_aliases.get(name).or_else(|| refined_aliases.get(short))
-            {
-                return is_int_or_bool_ty(base, refined_aliases);
+            if let Some(entry) = refined_aliases.get(name).or_else(|| refined_aliases.get(short)) {
+                let base = super::instantiate_refined_alias_base(entry, args);
+                return is_int_or_bool_ty(&base, refined_aliases);
             }
             false
         }
@@ -1273,6 +1273,16 @@ pub(super) fn synthesize_lean4_proof(
     pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
     render_ctx: &super::LeanRenderCtx<'_>,
 ) -> Option<String> {
+    if let Some(pf) = super::try_synth_d80_proof(
+        f,
+        ens,
+        fname,
+        emitted_def,
+        render_ctx,
+        domain_resolver,
+    ) {
+        return Some(pf);
+    }
     if !emitted_def || is_self_rec || !f.type_params.is_empty() {
         return None;
     }

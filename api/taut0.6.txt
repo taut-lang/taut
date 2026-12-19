@@ -524,8 +524,8 @@ pkg std.core, record TakeIter[I: Iterator] (opaque)
 pkg std.core, record ZipIter[A: Iterator, B: Iterator] (opaque)
 pkg std.core, trait Add { fn add(self, other Self) Self pure }
 pkg std.core, trait AsyncIterator { type Item; fn next_async(inout self) Option[Self.Item] async }
-pkg std.core, trait Bitwise { fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
-pkg std.core, trait Bounded { fn min_value() Self pure; fn max_value() Self pure }
+pkg std.core, trait Bitwise { fn shift_mask() Int pure; fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
+pkg std.core, trait Bounded: PartialOrd { fn min_value() Self pure; fn max_value() Self pure }
 pkg std.core, trait ByteReader { fn read_bytes(self, max_bytes Int) Bytes }
 pkg std.core, trait ByteWriter { fn write_bytes(self, data Bytes) Int }
 pkg std.core, trait Default { fn default() Self pure }
@@ -1757,8 +1757,8 @@ pkg std.prelude, fn derive_partial_eq_impl(info TypeInfo) Text
 pkg std.prelude, fn derive_partial_ord_impl(info TypeInfo) Text
 pkg std.prelude, record Span[T] (opaque) where len >= 0
 pkg std.prelude, trait Add { fn add(self, other Self) Self pure }
-pkg std.prelude, trait Bitwise { fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
-pkg std.prelude, trait Bounded { fn min_value() Self pure; fn max_value() Self pure }
+pkg std.prelude, trait Bitwise { fn shift_mask() Int pure; fn bit_and(self, other Self) Self pure; fn bit_or(self, other Self) Self pure; fn bit_xor(self, other Self) Self pure; fn bit_not(self) Self pure; fn shl(self, shift Int) Self pure; fn shr(self, shift Int) Self pure }
+pkg std.prelude, trait Bounded: PartialOrd { fn min_value() Self pure; fn max_value() Self pure }
 pkg std.prelude, trait Default { fn default() Self pure }
 pkg std.prelude, trait Display { fn display(self) Text pure }
 pkg std.prelude, trait Div { fn div(self, other Self) Self pure }

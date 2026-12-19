@@ -537,17 +537,30 @@ impl TypeDomainResolver {
         self.repr_unit_enums.get(canon)
     }
 
-    /// Builds a resolver from `program` using Taut's canonical `D-08` value-domain width
-    /// ([`IntRangeDomain::VALUE_PTR_WIDTH_BITS`]) so L0, L1 Z3/BV, Lean 4 export, and MIR/LLVM
-    /// agree 100% on integer value ranges. Use [`Self::from_program_with_ptr_width`] when
-    /// explicitly resolving target-width (`32` vs `64`) C-ABI pointer domains.
+    /// Builds a resolver from `program` honoring `program.target_cfg.pointer_width` (`32` or `64`)
+    /// so L0, L1 Z3/BV, Lean 4 export, and MIR/LLVM/Kova agree 100% on `ISize`/`USize` domains.
     pub fn from_program(program: &Program) -> Self {
-        Self::from_program_with_ptr_width(program, IntRangeDomain::VALUE_PTR_WIDTH_BITS)
+        let pw = if program.target_cfg.pointer_width == 32 {
+            32
+        } else {
+            IntRangeDomain::VALUE_PTR_WIDTH_BITS
+        };
+        Self::from_program_with_ptr_width(program, pw)
     }
 
     /// Builds a resolver from `program` with an explicit target pointer width (`32` or `64`).
     pub fn from_program_with_ptr_width(program: &Program, ptr_width_bits: u8) -> Self {
         let mut this = Self::empty(ptr_width_bits);
+        if !taut_syntax::prelude::program_has_no_prelude(program) {
+            for item in taut_syntax::prelude::prelude_items() {
+                if let Item::TypeAlias(ta) = item {
+                    this.register_alias(
+                        ta.name.clone(),
+                        (ta.type_params.clone(), ta.base.clone(), ta.predicate.clone()),
+                    );
+                }
+            }
+        }
 
         for item in &program.items {
             match item {

@@ -729,6 +729,8 @@ pub struct SmtQuery {
     /// Generic variables whose type parameter only implements `PartialEq` (without `Eq`),
     /// encoded via uninterpreted symmetric non-reflexive `__taut_partial_eq` (`D-80`).
     pub non_reflexive_eq_vars: BTreeSet<String>,
+    /// Target pointer width in bits (`32` or `64`) for `ISize`/`USize` `Bounded`/`Bitwise` (`D-80`).
+    pub ptr_width_bits: u8,
     /// Explicit SMT element sorts for tracked array symbols (`__arr__*`), covering both direct
     /// container arrays (`__arr__<flat>`) and `List[Record]` / `Array[Record, N]` SoA field
     /// arrays (`__arr__<flat>__f_<field>`), plus their SSA (`__arr__ssa_*`) and `old`
@@ -893,6 +895,7 @@ impl SmtQuery {
             elem_int_kinds: BTreeMap::new(),
             map_vars: BTreeSet::new(),
             non_reflexive_eq_vars: BTreeSet::new(),
+            ptr_width_bits: crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
             array_elem_sorts: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
             const_int_kinds: Arc::new(BTreeMap::new()),
@@ -988,6 +991,11 @@ impl SmtQuery {
         bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
     ) -> Self {
         self.bitfields = bitfields.into();
+        self
+    }
+
+    pub fn with_ptr_width_bits(mut self, ptr_width_bits: u8) -> Self {
+        self.ptr_width_bits = if ptr_width_bits == 32 { 32 } else { 64 };
         self
     }
 

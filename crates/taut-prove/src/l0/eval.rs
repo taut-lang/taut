@@ -974,11 +974,16 @@ impl L0Env {
                     {
                         if let Some(ir) = crate::IntRangeDomain::from_scalar_name(
                             tname,
-                            crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                            if self.ptr_width_bits == 32 {
+                                32
+                            } else {
+                                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS
+                            },
                         ) {
                             match field.as_str() {
                                 "min_value" => return AbsInt::exact(ir.min),
                                 "max_value" => return AbsInt::exact(ir.max),
+                                "shift_mask" => return AbsInt::exact((ir.bits as i128) - 1),
                                 "zero" => return AbsInt::exact(0),
                                 "one" => return AbsInt::exact(1),
                                 _ => {}

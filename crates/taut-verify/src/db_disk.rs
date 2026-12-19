@@ -691,7 +691,8 @@ pub(super) fn program_full_hash_parallel(prog: &Program) -> String {
     }
     let _ = write!(
         w,
-        "|cfg:{:?}|pkgs:{:?}|tests:{:?}|vis:{:?}|cdiags:{:?}|carts:{:?}",
+        "|pw:{}|cfg:{:?}|pkgs:{:?}|tests:{:?}|vis:{:?}|cdiags:{:?}|carts:{:?}",
+        prog.target_cfg.pointer_width,
         prog.build_config,
         prog.file_packages,
         prog.test_file_ids,

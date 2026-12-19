@@ -46,6 +46,11 @@ fn fn_needs_body_in_all_fns(f: &FnDecl) -> bool {
 
 impl CheckerCtx {
     pub(crate) fn new(program: &Program) -> Self {
+        let ptr_width_bits: u8 = if program.target_cfg.pointer_width == 32 {
+            32
+        } else {
+            64
+        };
         let mut type_aliases = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut enums = BTreeMap::new();
@@ -808,7 +813,7 @@ impl CheckerCtx {
         // Seed canonical primitive trait `impl`s directly from `std/core/ops.taut` when `!no_prelude`
         // (zero hardcoded primitive trait whitelists in Rust; zero cold-verify body overhead).
         if !no_prelude {
-            for imp in taut_syntax::prelude::prelude_primitive_impl_decls() {
+            for imp in taut_syntax::prelude::prelude_primitive_impl_decls_for_ptr_width(ptr_width_bits) {
                 let Some(iface_ty) = &imp.interface else {
                     continue;
                 };
@@ -1233,7 +1238,8 @@ impl CheckerCtx {
                         .with_type_aliases(Arc::clone(&type_aliases_arc))
                         .with_pure_fn_overloads(smt_pure_overloads.clone())
                         .with_pure_methods(tmp_methods)
-                        .with_adt_registry(Arc::clone(&adt_registry));
+                        .with_adt_registry(Arc::clone(&adt_registry))
+                        .with_ptr_width_bits(ptr_width_bits);
                     for p in &f_inlined.params {
                         if let Some(ename) = adt_registry.adt_name_for_type(&p.ty, &type_aliases_arc)
                         {
@@ -1516,6 +1522,7 @@ impl CheckerCtx {
                 model_check_fns: Arc::new(model_check_fns),
                 prelude_file_ids: Arc::new(prelude_file_ids),
                 no_prelude,
+                ptr_width_bits,
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),

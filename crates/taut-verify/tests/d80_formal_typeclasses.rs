@@ -439,3 +439,91 @@ impl Pod for Vertex {}
         );
     }
 }
+
+#[test]
+fn d80_target_pointer_width_32_vs_64_isize_usize_bounds_and_cache_isolation() {
+    let parse_with_target = |src: &str, target: &str| {
+        let cfg = taut_syntax::TargetCfg::from_target_str(target);
+        taut_syntax::set_active_target_cfg(Some(cfg.clone()));
+        let mut prog = parse(src).expect("parse program");
+        prog.target_cfg = cfg;
+        taut_syntax::set_active_target_cfg(None);
+        prog
+    };
+
+    let src32_ok = r#"
+pub pure fn check_32bit_bounds() Bool
+    ensures result == true
+{
+    ISize.max_value() == 2147483647isize
+        && ISize.min_value() == -2147483648isize
+        && USize.max_value() == 4294967295usize
+        && ISize.shift_mask() == 31
+}
+
+pub pure fn usize_fits_i64_on_32bit(u USize) Int64 {
+    u.as(Int64)
+}
+"#;
+    let prog32 = parse_with_target(src32_ok, "wasm32");
+    let rep32 = check_program(&prog32);
+    assert!(
+        rep32.ok,
+        "32-bit target (wasm32) must prove 32-bit ISize/USize bounds & lossless USize->Int64, got: {:?}",
+        rep32.diagnostics
+    );
+
+    // Same 32-bit assertions MUST fail under 64-bit target!
+    let prog64_same = parse_with_target(src32_ok, "linux-x86_64");
+    let rep64_same = check_program(&prog64_same);
+    assert!(
+        !rep64_same.ok,
+        "32-bit ISize/USize assertions MUST fail under 64-bit target"
+    );
+
+    // Verification cache keys MUST isolate 32-bit vs 64-bit pointer widths!
+    assert_ne!(
+        taut_verify::db::program_signature_hash(&prog32),
+        taut_verify::db::program_signature_hash(&prog64_same),
+        "program_signature_hash must differ between 32-bit and 64-bit targets"
+    );
+    assert_ne!(
+        taut_verify::db::program_full_hash(&prog32),
+        taut_verify::db::program_full_hash(&prog64_same),
+        "program_full_hash must differ between 32-bit and 64-bit targets"
+    );
+    let cache_dir = std::env::temp_dir().join(format!("taut_d80_pw_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let (disk32, hit32) = taut_verify::check_program_cached_on_disk(&prog32, &cache_dir);
+    assert!(disk32.ok && !hit32, "32-bit cold check must succeed");
+    let (disk64, hit64) = taut_verify::check_program_cached_on_disk(&prog64_same, &cache_dir);
+    assert!(
+        !disk64.ok && !hit64,
+        "64-bit check sharing disk cache dir MUST miss 32-bit entry and fail closed!"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    let src64_ok = r#"
+pub pure fn check_64bit_bounds() Bool
+    ensures result == true
+{
+    ISize.max_value() == 9223372036854775807isize
+        && ISize.min_value() == -9223372036854775808isize
+        && USize.max_value() == 18446744073709551615usize
+        && ISize.shift_mask() == 63
+}
+"#;
+    let rep64 = check_program(&parse_with_target(src64_ok, "linux-x86_64"));
+    assert!(
+        rep64.ok,
+        "64-bit target must prove 64-bit ISize/USize bounds, got: {:?}",
+        rep64.diagnostics
+    );
+
+    // 64-bit assertions MUST fail under 32-bit target!
+    let rep32_bad = check_program(&parse_with_target(src64_ok, "wasm32"));
+    assert!(
+        !rep32_bad.ok,
+        "64-bit ISize/USize assertions MUST fail under 32-bit wasm32 target"
+    );
+}

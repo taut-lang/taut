@@ -152,7 +152,7 @@ pub(crate) fn compute_fn_env_index_with_opts(
     let mut w = Sha256FmtWriter::new();
     let mut single_tl_w = Sha256FmtWriter::new();
     if !skip_base_env {
-        let _ = writeln!(w, "fn_env:{}", FN_VERIFY_CACHE_VERSION);
+        let _ = writeln!(w, "fn_env:{}:pw={}", FN_VERIFY_CACHE_VERSION, prog.target_cfg.pointer_width);
         let _ = writeln!(w, "file_pkgs:{:?}", prog.file_packages);
         let _ = writeln!(w, "test_files:{:?}", prog.test_file_ids);
         write_span_agnostic_debug(&mut w, &format!("comptime_art:{:?}\n", prog.comptime_artifacts));
@@ -163,7 +163,7 @@ pub(crate) fn compute_fn_env_index_with_opts(
             let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, meta.dir_id, meta.entry_count);
         }
 
-        let _ = writeln!(single_tl_w, "fn_single_tl:{}", FN_VERIFY_CACHE_VERSION);
+        let _ = writeln!(single_tl_w, "fn_single_tl:{}:pw={}", FN_VERIFY_CACHE_VERSION, prog.target_cfg.pointer_width);
         let _ = writeln!(single_tl_w, "cfg:{:?}", prog.build_config);
         let _ = writeln!(single_tl_w, "file_pkgs:{:?}", prog.file_packages);
         let _ = writeln!(single_tl_w, "test_files:{:?}", prog.test_file_ids);
@@ -292,7 +292,11 @@ pub(crate) fn compute_fn_env_index_with_opts(
     }
 
     let mut user_global_w = Sha256FmtWriter::new();
-    let _ = writeln!(user_global_w, "user_global:{}", FN_VERIFY_CACHE_VERSION);
+    let _ = writeln!(
+        user_global_w,
+        "user_global:{}:pw={}",
+        FN_VERIFY_CACHE_VERSION, prog.target_cfg.pointer_width
+    );
     let _ = writeln!(user_global_w, "cfg:{:?}", prog.build_config);
     for (k, v) in &prog.comptime_artifacts {
         if matches!(k.as_str(), "sync.manifest" | "verify.protocol_cases") {
@@ -976,7 +980,11 @@ pub(crate) fn compute_fn_env_index_with_opts(
     for (pdir, mut entries) in std_pkg_sig_lines {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut sw = Sha256FmtWriter::new();
-        let _ = writeln!(sw, "std_pkg:{}:{}", FN_VERIFY_CACHE_VERSION, pdir);
+        let _ = writeln!(
+            sw,
+            "std_pkg:{}:{}:pw={}",
+            FN_VERIFY_CACHE_VERSION, pdir, prog.target_cfg.pointer_width
+        );
         for (k, line) in entries {
             let _ = writeln!(sw, "k:{}", k);
             write_span_and_file_id_agnostic_debug(&mut sw, &line);
@@ -984,11 +992,17 @@ pub(crate) fn compute_fn_env_index_with_opts(
         std_pkg_sig_hashes.insert(pdir, sw.finish_hex());
     }
 
+    let ptr_width_bits: u8 = if prog.target_cfg.pointer_width == 32 {
+        32
+    } else {
+        64
+    };
     let user_pkg_type_layout_hashes = user_pkg_tl_acc.finish(
         &pkg_id_to_canon,
         &fn_contract_by_sym,
         &body_dep_by_sym,
         &opaque_or_loop_pure_by_sym,
+        ptr_width_bits,
     );
 
     FnEnvIndex {
@@ -1079,8 +1093,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
             let mut w = Sha256FmtWriter::new();
             let _ = writeln!(
                 w,
-                "std_item:{}:{}:sem={}",
-                FN_VERIFY_CACHE_VERSION, std_rel, collect_semantic
+                "std_item:{}:{}:sem={}:pw={}",
+                FN_VERIFY_CACHE_VERSION, std_rel, collect_semantic, prog.target_cfg.pointer_width
             );
             let _ = writeln!(w, "cfg:{:?}", prog.build_config);
             let std_target_sensitive = env.target_sensitive_pkgs.iter().any(|pid| {
