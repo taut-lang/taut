@@ -80,7 +80,9 @@ impl RateLimiter {
         false
     }
 }
+```
 
+```taut ignore
 // DON'T: Procedural constructors, mirrors duplicating `impl` types (S020 / H13 Error),
 // or new pre-OOP procedural records taking `Rec`/`inout Rec` as first arg (S046)!
 pub fn rate_limiter_new(limit Int) RateLimiter { ... }                 // FORBIDDEN (S020)
@@ -125,7 +127,9 @@ extern "C" fn fread(ptr MutPtr[CVoid], size USize, nmemb USize, stream FileStrea
 extern "C" fn fclose(stream FileStreamPtr) CInt
 extern "C" fn dlopen(path CStr, mode CInt) DlHandle
 extern "C" fn readlink(path CStr, buf MutPtr[UInt8], bufsiz USize) ISize
+```
 
+```taut ignore
 // DON'T: Bare `Int` for pointers/handles/sizes, or `Ptr[UInt8]` for `void*` / `char*`!
 extern "C" fn malloc(size Int) MutPtr[UInt8]                         // WRONG: Int size, UInt8*
 extern "C" fn fopen(path Ptr[UInt8], mode Ptr[UInt8]) MutPtr[UInt8]  // WRONG: use CStr & FileStreamPtr
@@ -139,6 +143,8 @@ extern "C" fn pthread_self() Int                                     // WRONG: u
 
 ```taut
 // DO: Compile-time layout reflection + `.rodata` C strings
+import std.ffi
+
 @ffi.repr(C)
 pub record PyObjectHdr {
     pub ob_tid        UInt64
@@ -148,9 +154,14 @@ pub record PyObjectHdr {
     pub ob_type       Ptr[CVoid]
 }
 
+extern "C" fn fopen(path CStr, mode CStr) MutPtr[CVoid]
+
 pub const PY_HDR_SIZE Int = PyObjectHdr.type.size
 pub const OFF_OB_TYPE Int = PyObjectHdr.type.offset_of(ob_type)
-let fp = unsafe { fopen(c"/etc/hosts", c"rb") }
+
+pub fn open_hosts() MutPtr[CVoid] {
+    unsafe { fopen(c"/etc/hosts", c"rb") }
+}
 ```
 
 ---
@@ -185,7 +196,11 @@ pub pure fn parse_port(raw Int) Result[Port, Text] {
 }
 
 // Explicit `.raw()` for indexing (D-71 rejects bare nominal `blocks[blk]` with E0205):
-let b = blocks[blk.raw().as(Int)]
+pub pure fn get_block(blocks List[Int], blk BlockId) Int
+    requires blk.raw().as(Int) < len(blocks)
+{
+    blocks[blk.raw().as(Int)]
+}
 ```
 
 ### 4.2 `@ffi.repr(<IntTy>)` Unit Enums vs. Raw `const` Tables (`D-60`)
@@ -195,6 +210,8 @@ let b = blocks[blk.raw().as(Int)]
 
 ```taut
 // DO: Compact `@ffi.repr(UInt8)` unit enum with niche `Option` & exhaustive matching
+import std.ffi
+
 @ffi.repr(UInt8)
 @derive(FromRepr, Name)
 @layout.niche(255u8)
@@ -203,7 +220,9 @@ pub enum CoroPollStatus {
     Parked = 1
     Yield  = 2
 }
+```
 
+```taut ignore
 // DON'T: Untyped integer tag constants that bypass exhaustiveness checking
 pub const CORO_DONE   Int = 0   // WRONG: arbitrary Int accepted, no E0301 exhaustiveness
 pub const CORO_PARKED Int = 1
@@ -246,8 +265,15 @@ pub record ExecCodeMem {
 }
 
 impl WritableCodeMem {
-    pub fn seal_exec(self) Result[ExecCodeMem, Text] { ... }
-    pub fn abort(self) { ... }
+    pub fn seal_exec(self) Result[ExecCodeMem, Text] {
+        let ro = self.base.as(Ptr[CVoid])
+        let n = self.len
+        Ok(ExecCodeMem { base = ro, len = n })
+    }
+
+    pub fn abort(self) {
+        discard self.len
+    }
 }
 ```
 
