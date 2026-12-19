@@ -971,6 +971,7 @@ impl CheckerCtx {
         if ordered_phase2.len() > 128 {
             crate::rss_profile::release_allocator_memory();
         }
+        self.enforce_trait_law_certificates();
         crate::rss_profile::checkpoint("verify:after_phase2");
     }
 }

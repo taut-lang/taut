@@ -827,11 +827,26 @@ theorem bytesReadU64Le_writeU32Le_disjoint (b : Bytes) (off1 off2 x : Int)
 
 "#;
 
-/// Zero-custom-axiom D-80 typeclass & faithful IEEE-754 float-equality prelude emitted
-/// conditionally whenever an exported Lean 4 spec uses `TautUnsignedInt` or `tautFloat*`.
-pub(super) const LEAN4_D80_PRELUDE: &str = r#"-- Taut D-80 Formal Typeclasses & Faithful IEEE-754 Float Equality (zero custom axioms)
+/// Zero-custom-axiom D-80 / Slice-1 typeclass & faithful IEEE-754 float-equality prelude emitted
+/// conditionally whenever an exported Lean 4 spec uses `TautUnsignedInt`, `TautEq`, `TautOrd`,
+/// `TautBounded`, or `tautFloat*`.
+pub(super) const LEAN4_D80_PRELUDE: &str = r#"-- Taut D-80 & @verify.law Formal Typeclasses & Faithful IEEE-754 Float Equality (zero custom axioms)
 class TautUnsignedInt (T : Type) extends LE T, LT T, OfNat T 0 where
   nonneg : ∀ (x : T), (0 : T) ≤ x
+
+class TautEq (T : Type) where
+  eq : T → T → Bool
+  law_refl : ∀ (x : T), eq x x = true
+  law_sym : ∀ (x y : T), eq x y = eq y x
+
+class TautOrd (T : Type) extends TautEq T, LE T, LT T where
+  cmp : T → T → Int
+  law_cmp_eq : ∀ (x y : T), (cmp x y == 0) = TautEq.eq x y
+
+class TautBounded (T : Type) [LE T] [LT T] where
+  min_value : T
+  max_value : T
+  law_bounds : ∀ (x : T), min_value ≤ x ∧ x ≤ max_value
 
 def tautFloatIsFinite (x : Float) : Prop :=
   x.isNaN = false ∧ x.isInf = false
@@ -856,30 +871,62 @@ use super::{
 };
 use taut_syntax::*;
 
-pub(super) fn tp_has_unsigned_int_bound(f: &FnDecl, tp: &str) -> bool {
+pub(super) fn tp_has_bound(f: &FnDecl, tp: &str, wanted: &str) -> bool {
     f.type_param_bounds.get(tp).is_some_and(|bs| {
         bs.iter().any(|b| {
             let s = b.rsplit('.').next().unwrap_or(b.as_str());
-            s == "UnsignedInt"
+            s == wanted
         })
     })
+}
+
+pub(super) fn tp_has_unsigned_int_bound(f: &FnDecl, tp: &str) -> bool {
+    tp_has_bound(f, tp, "UnsignedInt")
 }
 
 pub(super) fn append_d80_tp_class_binders(f: &FnDecl, out: &mut Vec<String>) {
     for tp in &f.type_params {
         let san = sanitize_lean_ident(tp);
-        if tp_has_unsigned_int_bound(f, tp) {
-            out.push(format!("[TautUnsignedInt {}]", san));
-        } else if let Some(bs) = f.type_param_bounds.get(tp) {
-            let needs_ord_zero = bs.iter().any(|b| {
+        let has_uint = tp_has_unsigned_int_bound(f, tp);
+        let has_ord = tp_has_bound(f, tp, "Ord");
+        let has_eq = tp_has_bound(f, tp, "Eq");
+        let has_bounded = tp_has_bound(f, tp, "Bounded");
+        let has_other_ord_zero = f.type_param_bounds.get(tp).is_some_and(|bs| {
+            bs.iter().any(|b| {
                 matches!(
                     b.rsplit('.').next().unwrap_or(b.as_str()),
-                    "PartialOrd" | "Ord" | "Zero" | "Numeric" | "Integer" | "Signed" | "SignedInt"
+                    "PartialOrd" | "Zero" | "Numeric" | "Integer" | "Signed" | "SignedInt"
                 )
-            });
-            if needs_ord_zero {
-                out.push(format!("[LE {}] [LT {}] [OfNat {} 0]", san, san, san));
+            })
+        });
+        let mut has_le_lt = false;
+        if has_uint {
+            out.push(format!("[TautUnsignedInt {}]", san));
+            has_le_lt = true;
+        } else if has_ord {
+            out.push(format!("[TautOrd {}]", san));
+            has_le_lt = true;
+        } else {
+            if has_eq {
+                out.push(format!("[TautEq {}]", san));
             }
+            if has_other_ord_zero {
+                out.push(format!("[LE {}] [LT {}] [OfNat {} 0]", san, san, san));
+                has_le_lt = true;
+            }
+        }
+        if has_bounded {
+            if !has_le_lt {
+                out.push(format!("[LE {}] [LT {}]", san, san));
+                has_le_lt = true;
+            }
+            out.push(format!("[TautBounded {}]", san));
+        }
+        if has_le_lt && (has_bounded || has_ord || has_uint) {
+            out.push(format!(
+                "[DecidableRel (· ≤ · : {} → {} → Prop)] [DecidableRel (· < · : {} → {} → Prop)]",
+                san, san, san, san
+            ));
         }
     }
 }
@@ -987,11 +1034,20 @@ pub(super) fn try_synth_d80_proof(
     render_ctx: &LeanRenderCtx<'_>,
     domain_resolver: &TypeDomainResolver,
 ) -> Option<String> {
-    // 1. Generic `T: UnsignedInt` non-negativity (`result >= 0` or `0 <= result` or `x >= 0`).
+    // 1. Generic `T: UnsignedInt` non-negativity (`result >= 0`, `x >= 0`, `x >= T.zero()`, etc.).
+    let is_zero_expr = |e: &Expr| -> bool {
+        matches!(&e.kind, ExprKind::Int(0))
+            || matches!(
+                &e.kind,
+                ExprKind::Call { callee, args }
+                    if args.is_empty()
+                        && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "zero")
+            )
+    };
     if let ExprKind::Binary { op, left, right } = &goal.kind {
         let nonneg_var = match (op, &left.kind, &right.kind) {
-            (BinOp::Ge, ExprKind::Ident(v), ExprKind::Int(0)) => Some(v.as_str()),
-            (BinOp::Le, ExprKind::Int(0), ExprKind::Ident(v)) => Some(v.as_str()),
+            (BinOp::Ge, ExprKind::Ident(v), _) if is_zero_expr(right) => Some(v.as_str()),
+            (BinOp::Le, _, ExprKind::Ident(v)) if is_zero_expr(left) => Some(v.as_str()),
             _ => None,
         };
         if let Some(v) = nonneg_var {
@@ -1076,5 +1132,456 @@ pub(super) fn try_synth_d80_proof(
         }
     }
 
+    // 4. Concrete `@verify.law` obligations instantiated for a user `impl Trait for Type`:
+    //    unfold the law def, its target's lifted methods, and any record `.inv` hypotheses,
+    //    then discharge cleanly with core Lean 4 tactics (zero Mathlib, zero `sorry`).
+    if emitted_def && f.is_verify_law() {
+        let mut unfold_names: Vec<String> = vec![fname.to_string()];
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        seen.insert(fname.to_string());
+        let mut inv_names: Vec<String> = Vec::new();
+        let mut seen_inv: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for p in &f.params {
+            if let TypeExpr::Named { name, .. } = &p.ty {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                let san_t = sanitize_lean_ident(short);
+                for ((tn, _), lifted) in render_ctx.lifted_method_fns {
+                    if tn == short {
+                        let sl = sanitize_lean_ident(lifted);
+                        if seen.insert(sl.clone()) {
+                            unfold_names.push(sl);
+                        }
+                    }
+                }
+                let has_rec_inv = render_ctx.layout.is_some_and(|l| {
+                    l.records
+                        .get(name.as_str())
+                        .or_else(|| l.records.get(short))
+                        .is_some_and(|r| !r.where_clauses.is_empty())
+                });
+                if has_rec_inv && seen_inv.insert(san_t.clone()) {
+                    inv_names.push(format!("{}.inv", san_t));
+                }
+            }
+        }
+        let mut script = String::from("by\n");
+        script.push_str(&format!("  dsimp only [{}]\n", unfold_names.join(", ")));
+        for inv in &inv_names {
+            script.push_str(&format!("  try simp only [{}] at *\n", inv));
+        }
+        script.push_str("  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
+        script.push_str("  repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [beq_iff_eq, decide_eq_true_eq]; exact ⟨Eq.symm, Eq.symm⟩) | exact ⟨by omega, by omega⟩)\n");
+        script.push_str("  all_goals (try simp_all <;> try omega)");
+        return Some(script);
+    }
+
+    // 5. Generic callers bounded by `@verify.law` traits (`Eq`, `Ord`, `Bounded`):
+    //    discharge directly via the zero-axiom Lean 4 typeclass laws (`TautEq`, `TautOrd`, `TautBounded`).
+    if !f.type_params.is_empty() {
+        let has_eq_tp = f
+            .type_params
+            .iter()
+            .any(|tp| tp_has_bound(f, tp, "Eq") || tp_has_bound(f, tp, "Ord"));
+        let has_ord_tp = f.type_params.iter().any(|tp| tp_has_bound(f, tp, "Ord"));
+        let has_bounded_tp = f.type_params.iter().any(|tp| tp_has_bound(f, tp, "Bounded"));
+        if has_eq_tp || has_ord_tp || has_bounded_tp {
+            let mut tactics = Vec::new();
+            if has_eq_tp {
+                tactics.push("exact TautEq.law_refl _");
+                tactics.push("exact TautEq.law_sym _ _");
+                tactics.push("(simp only [beq_iff_eq]; exact TautEq.law_sym _ _)");
+            }
+            if has_ord_tp {
+                tactics.push("exact TautOrd.law_cmp_eq _ _");
+                tactics.push("(simp only [beq_iff_eq]; exact TautOrd.law_cmp_eq _ _)");
+            }
+            if has_bounded_tp {
+                tactics.push("exact TautBounded.law_bounds _");
+                tactics.push("exact (TautBounded.law_bounds _).1");
+                tactics.push("exact (TautBounded.law_bounds _).2");
+                tactics.push(
+                    "(simp only [Bool.and_eq_true, decide_eq_true_eq]; exact TautBounded.law_bounds _)",
+                );
+                tactics.push("(simp only [decide_eq_true_eq]; exact (TautBounded.law_bounds _).1)");
+                tactics.push("(simp only [decide_eq_true_eq]; exact (TautBounded.law_bounds _).2)");
+            }
+            let prefix = if emitted_def {
+                format!("by\n  dsimp only [{}]\n  ", fname)
+            } else {
+                "by\n  ".to_string()
+            };
+            return Some(format!(
+                "{}first | {}",
+                prefix,
+                tactics.join(" | ")
+            ));
+        }
+    }
+
     None
+}
+
+fn is_lean_native_op_type(tname: &str) -> bool {
+    matches!(
+        tname,
+        "Int"
+            | "Int8"
+            | "Int16"
+            | "Int32"
+            | "Int64"
+            | "ISize"
+            | "UInt8"
+            | "Byte"
+            | "UInt16"
+            | "UInt32"
+            | "UInt64"
+            | "USize"
+            | "Bool"
+            | "Text"
+            | "Float"
+            | "Float32"
+            | "Float64"
+    )
+}
+
+fn subst_self_ty_lean(ty: &TypeExpr, target: &TypeExpr) -> TypeExpr {
+    match ty {
+        TypeExpr::Named { name, args, version, span } => {
+            if name == "Self" && args.is_empty() {
+                target.clone()
+            } else {
+                TypeExpr::Named {
+                    name: name.clone(),
+                    version: version.clone(),
+                    args: args.iter().map(|a| subst_self_ty_lean(a, target)).collect(),
+                    span: *span,
+                }
+            }
+        }
+        TypeExpr::Tuple(ts, sp) => {
+            TypeExpr::Tuple(ts.iter().map(|t| subst_self_ty_lean(t, target)).collect(), *sp)
+        }
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_self_ty_lean(elem, target)),
+            len: *len,
+            span: *span,
+        },
+        other => other.clone(),
+    }
+}
+
+fn rewrite_law_expr_for_lean(
+    expr: &Expr,
+    target_base: &str,
+    target_vars: &std::collections::BTreeSet<String>,
+) -> Expr {
+    let sp = expr.span;
+    let is_target_val = |e: &Expr| -> bool {
+        match &e.kind {
+            ExprKind::Ident(v) => target_vars.contains(v),
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Field { target, field } = &callee.kind
+                    && let ExprKind::Ident(tn) = &target.kind
+                    && (tn == target_base || tn == "Self")
+                    && matches!(
+                        field.as_str(),
+                        "min_value" | "max_value" | "zero" | "one" | "default"
+                    )
+                {
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    };
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) if s == "Self" => ExprKind::Ident(target_base.to_string()),
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(rewrite_law_expr_for_lean(target, target_base, target_vars)),
+            field: field.clone(),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(rewrite_law_expr_for_lean(callee, target_base, target_vars)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: rewrite_law_expr_for_lean(&a.value, target_base, target_vars),
+                })
+                .collect(),
+        },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(rewrite_law_expr_for_lean(inner, target_base, target_vars)),
+        },
+        ExprKind::Binary { op, left, right } => {
+            let nl = rewrite_law_expr_for_lean(left, target_base, target_vars);
+            let nr = rewrite_law_expr_for_lean(right, target_base, target_vars);
+            if !is_lean_native_op_type(target_base) && (is_target_val(&nl) || is_target_val(&nr)) {
+                match op {
+                    BinOp::Eq => {
+                        return Expr::new(
+                            ExprKind::Call {
+                                callee: Box::new(Expr::new(
+                                    ExprKind::Field {
+                                        target: Box::new(nl),
+                                        field: "eq".to_string(),
+                                    },
+                                    sp,
+                                )),
+                                args: vec![CallArg { name: None, value: nr }],
+                            },
+                            sp,
+                        );
+                    }
+                    BinOp::Ne => {
+                        return Expr::new(
+                            ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: Box::new(Expr::new(
+                                    ExprKind::Call {
+                                        callee: Box::new(Expr::new(
+                                            ExprKind::Field {
+                                                target: Box::new(nl),
+                                                field: "eq".to_string(),
+                                            },
+                                            sp,
+                                        )),
+                                        args: vec![CallArg { name: None, value: nr }],
+                                    },
+                                    sp,
+                                )),
+                            },
+                            sp,
+                        );
+                    }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        let cmp_call = Expr::new(
+                            ExprKind::Call {
+                                callee: Box::new(Expr::new(
+                                    ExprKind::Field {
+                                        target: Box::new(nl),
+                                        field: "cmp".to_string(),
+                                    },
+                                    sp,
+                                )),
+                                args: vec![CallArg { name: None, value: nr }],
+                            },
+                            sp,
+                        );
+                        return Expr::new(
+                            ExprKind::Binary {
+                                op: *op,
+                                left: Box::new(cmp_call),
+                                right: Box::new(Expr::new(ExprKind::Int(0), sp)),
+                            },
+                            sp,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Binary {
+                op: *op,
+                left: Box::new(nl),
+                right: Box::new(nr),
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(rewrite_law_expr_for_lean(cond, target_base, target_vars)),
+            then_block: rewrite_law_block_for_lean(then_block, target_base, target_vars),
+            else_branch: else_branch
+                .as_deref()
+                .map(|eb| Box::new(rewrite_law_expr_for_lean(eb, target_base, target_vars))),
+        },
+        ExprKind::Block(b) => ExprKind::Block(rewrite_law_block_for_lean(b, target_base, target_vars)),
+        other => other.clone(),
+    };
+    Expr::new(kind, sp)
+}
+
+fn rewrite_law_block_for_lean(
+    blk: &Block,
+    target_base: &str,
+    target_vars: &std::collections::BTreeSet<String>,
+) -> Block {
+    let stmts = blk
+        .stmts
+        .iter()
+        .map(|st| match st {
+            Stmt::Let {
+                is_mut,
+                name,
+                ty,
+                value,
+                span,
+            } => Stmt::Let {
+                is_mut: *is_mut,
+                name: name.clone(),
+                ty: ty.clone(),
+                value: rewrite_law_expr_for_lean(value, target_base, target_vars),
+                span: *span,
+            },
+            Stmt::Expr {
+                expr,
+                is_discard,
+                span,
+            } => Stmt::Expr {
+                expr: rewrite_law_expr_for_lean(expr, target_base, target_vars),
+                is_discard: *is_discard,
+                span: *span,
+            },
+            Stmt::Return { value, span } => Stmt::Return {
+                value: value
+                    .as_ref()
+                    .map(|v| rewrite_law_expr_for_lean(v, target_base, target_vars)),
+                span: *span,
+            },
+            other => other.clone(),
+        })
+        .collect();
+    Block {
+        stmts,
+        tail: blk
+            .tail
+            .as_deref()
+            .map(|t| Box::new(rewrite_law_expr_for_lean(t, target_base, target_vars))),
+        span: blk.span,
+    }
+}
+
+/// Synthesizes Lean 4 `FnDecl` obligations for every `@verify.law` method declared by
+/// traits implemented in non-std `impl Trait for ConcreteType` blocks.
+pub(super) fn collect_trait_law_export_fns(
+    program: &Program,
+    is_imported_std_fid: &impl Fn(u32) -> bool,
+) -> Vec<FnDecl> {
+    let mut interfaces: std::collections::BTreeMap<String, InterfaceDecl> =
+        std::collections::BTreeMap::new();
+    for item in taut_syntax::prelude::prelude_items() {
+        if let Item::Interface(idecl) = item {
+            let short = idecl.name.rsplit('.').next().unwrap_or(idecl.name.as_str());
+            interfaces.insert(idecl.name.clone(), idecl.clone());
+            interfaces
+                .entry(short.to_string())
+                .or_insert_with(|| idecl.clone());
+        }
+    }
+    for item in &program.items {
+        if let Item::Interface(idecl) = item {
+            let short = idecl.name.rsplit('.').next().unwrap_or(idecl.name.as_str());
+            interfaces.insert(idecl.name.clone(), idecl.clone());
+            interfaces.insert(short.to_string(), idecl.clone());
+        }
+    }
+
+    let mut out = Vec::new();
+    for item in &program.items {
+        let Item::Impl(imp) = item else {
+            continue;
+        };
+        if is_imported_std_fid(imp.span.file_id) || !imp.type_params.is_empty() {
+            continue;
+        }
+        let Some(iface_ty) = &imp.interface else {
+            continue;
+        };
+        let iface_raw = iface_ty.display_name();
+        let iface_base = iface_raw
+            .split('[')
+            .next()
+            .unwrap_or(iface_raw.as_str())
+            .rsplit('.')
+            .next()
+            .unwrap_or(iface_raw.as_str())
+            .to_string();
+        let Some(idecl) = interfaces.get(&iface_base) else {
+            continue;
+        };
+        let target_raw = imp.target_ty.display_name();
+        let target_base = target_raw
+            .split('[')
+            .next()
+            .unwrap_or("Self")
+            .rsplit('.')
+            .next()
+            .unwrap_or("Self")
+            .to_string();
+        let target_san = super::sanitize_lean_ident_raw(&target_base);
+        let iface_san = super::sanitize_lean_ident_raw(&iface_base);
+        for im in &idecl.methods {
+            if !im.is_verify_law() {
+                continue;
+            }
+            let override_m = imp.methods.iter().find(|m| m.name == im.name);
+            let body = if let Some(om) = override_m {
+                om.body.clone()
+            } else if let Some(db) = &im.default_body {
+                db.clone()
+            } else {
+                continue;
+            };
+            let params: Vec<ParamDecl> = im
+                .params
+                .iter()
+                .map(|p| {
+                    let mut cp = p.clone();
+                    cp.ty = subst_self_ty_lean(&cp.ty, &imp.target_ty);
+                    cp
+                })
+                .collect();
+            let target_vars: std::collections::BTreeSet<String> = params
+                .iter()
+                .filter(|p| {
+                    matches!(&p.ty, TypeExpr::Named { name, .. }
+                        if name.rsplit('.').next().unwrap_or(name.as_str()) == target_base)
+                })
+                .map(|p| p.name.clone())
+                .collect();
+            let ret_ty = im
+                .ret_ty
+                .as_ref()
+                .map(|rt| subst_self_ty_lean(rt, &imp.target_ty));
+            let requires: Vec<Expr> = im
+                .requires
+                .iter()
+                .map(|r| rewrite_law_expr_for_lean(r, &target_base, &target_vars))
+                .collect();
+            let ensures: Vec<Expr> = im
+                .ensures
+                .iter()
+                .map(|e| rewrite_law_expr_for_lean(e, &target_base, &target_vars))
+                .collect();
+            let rewritten_body = rewrite_law_block_for_lean(&body, &target_base, &target_vars);
+            out.push(FnDecl {
+                attrs: im.attrs.clone(),
+                is_pub: true,
+                is_pub_pkg: false,
+                is_pure: true,
+                is_ghost: false,
+                is_unsafe: false,
+                is_async: false,
+                is_test: false,
+                is_comptime: false,
+                name: format!("{}_{}_{}", target_san, iface_san, im.name),
+                type_params: Vec::new(),
+                type_param_bounds: std::collections::BTreeMap::new(),
+                type_param_where: std::collections::BTreeMap::new(),
+                params,
+                ret_ty,
+                effects: Vec::new(),
+                requires,
+                ensures,
+                decreases: Vec::new(),
+                body: rewritten_body,
+                span: imp.span,
+            });
+        }
+    }
+    out
 }

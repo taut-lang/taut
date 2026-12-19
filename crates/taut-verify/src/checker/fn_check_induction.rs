@@ -115,7 +115,7 @@ impl CheckerCtx {
         {
             no_auto.insert(smt_key.clone());
         }
-        SmtQuery::new(Arc::clone(&self.smt.smt_pure_fns))
+        let mut q = SmtQuery::new(Arc::clone(&self.smt.smt_pure_fns))
             .with_type_aliases(Arc::clone(&self.defs.type_aliases))
             .with_pure_fn_overloads(Arc::clone(&self.smt.smt_pure_overloads))
             .with_pure_methods(Arc::clone(&self.smt.smt_pure_methods))
@@ -129,7 +129,9 @@ impl CheckerCtx {
             .with_const_ints(Arc::clone(&self.smt.smt_const_ints))
             .with_const_int_kinds(Arc::clone(&self.smt.smt_const_int_kinds))
             .with_bitfields(Arc::clone(&self.smt.smt_bitfields))
-            .with_ptr_width_bits(self.defs.ptr_width_bits)
+            .with_ptr_width_bits(self.defs.ptr_width_bits);
+        self.register_cur_generic_trait_method_ufs(&mut q);
+        q
     }
 
     #[inline(never)]
@@ -1797,6 +1799,9 @@ impl CheckerCtx {
                     self.fn_state
                         .cur_var_type_names
                         .insert(var_name.to_string(), name.clone());
+                    if self.fn_state.in_trait_law_check {
+                        smt_int_vars.insert(var_name.to_string());
+                    }
                     self.register_container_array_sorts(var_name, ty);
                     let lk = format!("__len__{}", var_name.replace('.', "__"));
                     let cur = env.get_int(&lk);
@@ -1815,6 +1820,9 @@ impl CheckerCtx {
             }
             if name == "Text" && args.is_empty() {
                 if var_name != "_" {
+                    if self.fn_state.in_trait_law_check {
+                        smt_int_vars.insert(var_name.to_string());
+                    }
                     let lk = format!("__len__{}", var_name.replace('.', "__"));
                     let cur = env.get_int(&lk);
                     env.set_int(
@@ -1841,7 +1849,7 @@ impl CheckerCtx {
                         .cur_int_var_kinds
                         .insert(var_name.to_string(), sk);
                 }
-                if ir.is_narrow_or_unsigned() {
+                if ir.is_narrow_or_unsigned() || self.fn_state.in_trait_law_check {
                     env.set_int(
                         var_name,
                         AbsInt::from_interval(Interval {
@@ -1897,28 +1905,14 @@ impl CheckerCtx {
                     smt_premises.push((pred, subst));
                 }
             } else if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name).cloned() {
+                if var_name != "_" {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                    smt_int_vars.insert(var_name.to_string());
+                }
                 let all_bounds = self.expand_supertraits(&bounds);
-                if all_bounds.iter().any(|b| b == "UnsignedInt") {
-                    env.set_int(
-                        var_name,
-                        AbsInt::from_interval(Interval {
-                            min: 0,
-                            max: u64::MAX as i128,
-                        }),
-                    );
-                    if var_name != "_" {
-                        smt_int_vars.insert(var_name.to_string());
-                        let ge0 = Expr::new(
-                            ExprKind::Binary {
-                                op: BinOp::Ge,
-                                left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                                right: Box::new(Expr::new(ExprKind::Int(0), *span)),
-                            },
-                            *span,
-                        );
-                        smt_premises.push((ge0, BTreeMap::new()));
-                    }
-                } else if all_bounds.iter().any(|b| b == "Floating") {
+                if all_bounds.iter().any(|b| b == "Floating") {
                     if var_name != "_" {
                         env.float_precisions.insert(var_name.to_string(), ScalarKind::F64);
                         self.fn_state
@@ -1926,45 +1920,16 @@ impl CheckerCtx {
                             .insert(var_name.to_string(), crate::smt::SmtSort::Float64);
                     }
                 }
-                if var_name != "_" && all_bounds.iter().any(|b| b == "Bounded") {
-                    smt_int_vars.insert(var_name.to_string());
-                    let mk_bound = |field: &str| {
-                        Expr::new(
-                            ExprKind::Call {
-                                callee: Box::new(Expr::new(
-                                    ExprKind::Field {
-                                        target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
-                                        field: field.into(),
-                                    },
-                                    *span,
-                                )),
-                                args: Vec::new(),
-                            },
-                            *span,
-                        )
-                    };
-                    let ge_min = Expr::new(
-                        ExprKind::Binary {
-                            op: BinOp::Ge,
-                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                            right: Box::new(mk_bound("min_value")),
-                        },
-                        *span,
-                    );
-                    let le_max = Expr::new(
-                        ExprKind::Binary {
-                            op: BinOp::Le,
-                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                            right: Box::new(mk_bound("max_value")),
-                        },
-                        *span,
-                    );
-                    env.assume_expr(&ge_min, None);
-                    env.assume_expr(&le_max, None);
-                    smt_premises.push((ge_min, BTreeMap::new()));
-                    smt_premises.push((le_max, BTreeMap::new()));
-                }
-                if var_name != "_" && !all_bounds.iter().any(|b| b == "Eq") {
+                self.assume_generic_param_trait_laws(
+                    var_name,
+                    name,
+                    &all_bounds,
+                    *span,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
+                if var_name != "_" && !self.trait_bounds_have_reflexive_eq_law(&all_bounds) {
                     env.non_reflexive_eq_vars.insert(var_name.to_string());
                     self.fn_state.cur_non_reflexive_eq_vars.insert(var_name.to_string());
                 }

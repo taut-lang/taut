@@ -781,6 +781,7 @@ pub fn export_program_to_lean4_with_context(
             .map(|tp| format!("{{{} : Type}}", sanitize_lean_ident(tp)))
             .collect();
         let mut all_binders = tp_binders.clone();
+        append_d80_tp_class_binders(f, &mut all_binders);
         all_binders.extend(param_binders.clone());
 
         let is_self_rec =
@@ -1051,6 +1052,15 @@ pub fn export_program_to_lean4_with_context(
                 {
                     hyps.push(format!("(h_alias_{} : {})", pname_raw, alias_prop));
                 }
+                if let TypeExpr::Named { name: rnm, .. } = &pdom.base_ty
+                    && let Some(rec) = records_by_name
+                        .get(rnm.as_str())
+                        .or_else(|| records_by_name.get(rnm.rsplit('.').next().unwrap_or(rnm.as_str())))
+                    && !rec.where_clauses.is_empty()
+                {
+                    let rsan = sanitize_lean_ident(rnm.rsplit('.').next().unwrap_or(rnm.as_str()));
+                    hyps.push(format!("(h_inv_{} : {}.inv {})", pname_raw, rsan, pname_lean));
+                }
                 if let Some(ed) = pdom.elem_domain.as_deref()
                     && let Some(elem_prop) =
                         render_domain_elem_prop(ed, &p.name, "k_idx", &render_ctx)
@@ -1101,7 +1111,9 @@ pub fn export_program_to_lean4_with_context(
             };
             let statement = format!("theorem {} {} : {}", thm_name, binder_str, goal);
             let stmt_sha = sha256_hex(&statement);
-            let kind = if eidx_opt.is_none() {
+            let kind = if f.is_verify_law() {
+                "trait_law"
+            } else if eidx_opt.is_none() {
                 "ret_refinement"
             } else if is_lemma {
                 "lemma"
@@ -1208,7 +1220,12 @@ pub fn export_program_to_lean4_with_context(
     if needs_bytes_prelude {
         full_lean.push_str(LEAN4_BYTES_PRELUDE);
     }
-    if lean.contains("tautFloat") || lean.contains("TautUnsignedInt") {
+    if lean.contains("tautFloat")
+        || lean.contains("TautUnsignedInt")
+        || lean.contains("TautEq")
+        || lean.contains("TautOrd")
+        || lean.contains("TautBounded")
+    {
         full_lean.push_str(LEAN4_D80_PRELUDE);
     }
     full_lean.push_str(&lean);
@@ -1860,6 +1877,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             .iter()
             .map(|tp| format!("{{{} : Type}}", sanitize_lean_ident(tp)))
             .collect();
+        append_d80_tp_class_binders(f, &mut all_binders);
         all_binders.extend(f.params.iter().map(|p| {
             format!(
                 "({} : {})",
@@ -2155,7 +2173,12 @@ pub(super) fn export_verify_lean_bridge_spec(
     if needs_bytes_prelude {
         full_lean.push_str(LEAN4_BYTES_PRELUDE);
     }
-    if lean.contains("tautFloat") || lean.contains("TautUnsignedInt") {
+    if lean.contains("tautFloat")
+        || lean.contains("TautUnsignedInt")
+        || lean.contains("TautEq")
+        || lean.contains("TautOrd")
+        || lean.contains("TautBounded")
+    {
         full_lean.push_str(LEAN4_D80_PRELUDE);
     }
     full_lean.push_str(&lean);

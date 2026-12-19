@@ -246,6 +246,26 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                             && let Some(lifted) = self.dctx.lifted_method_fns.get(&(ty_name.to_string(), field.clone()))
                         {
                             self.deps.insert(lifted.clone());
+                        } else if target_ty.is_none()
+                            && let Some(tn) = static_type_target_name(target)
+                            && let Some(lifted) = self.dctx.lifted_method_fns.get(&(
+                                tn.rsplit('.').next().unwrap_or(tn).to_string(),
+                                field.clone(),
+                            ))
+                        {
+                            self.deps.insert(lifted.clone());
+                            for a in args {
+                                self.visit_expr(&a.value);
+                            }
+                            return;
+                        } else if args.is_empty()
+                            && target_ty.is_none()
+                            && matches!(field.as_str(), "min_value" | "max_value" | "zero" | "one")
+                            && static_type_target_name(target).is_some()
+                        {
+                            return;
+                        } else if args.len() == 1 && matches!(field.as_str(), "eq" | "cmp") {
+                            // Generic typeclass dispatch (`TautEq.eq` / `TautOrd.cmp`).
                         } else {
                             self.ok = false;
                             return;

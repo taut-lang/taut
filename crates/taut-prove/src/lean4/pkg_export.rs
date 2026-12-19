@@ -393,6 +393,9 @@ pub(super) fn collect_package_export_fns(
                 let target_san = sanitize_lean_ident_raw(&target_base);
                 let target_has_inv = records_with_where_inv.contains(&target_base);
                 for m in &imp.methods {
+                    if m.is_verify_law() {
+                        continue;
+                    }
                     let has_inout = m.params.iter().any(|p| p.is_inout);
                     let collect_inout_method = has_inout
                         && !m.is_unsafe
@@ -426,6 +429,10 @@ pub(super) fn collect_package_export_fns(
             _ => {}
         }
     }
+    raw.extend(super::prelude::collect_trait_law_export_fns(
+        program,
+        is_imported_std_fid,
+    ));
 
     // 1b. Emit derived `@ffi.repr` unit-enum helpers (`<Enum>_tag`, `<Enum>_from_tag`,
     //     `<Enum>_name`) before user `impl` methods/functions so Lean 4 definitions always see
@@ -589,9 +596,12 @@ pub(super) fn build_lifted_method_fn_map(
                 .to_string();
             let target_san = sanitize_lean_ident_raw(&target_base);
             for m in &imp.methods {
+                let is_instance = m.params.first().is_some_and(|p| p.name == "self");
+                let is_static_nullary = m.params.is_empty();
                 if !m.is_pure
+                    || m.is_verify_law()
                     || m.params.iter().any(|p| p.is_inout)
-                    || !m.params.first().is_some_and(|p| p.name == "self")
+                    || (!is_instance && !is_static_nullary)
                 {
                     continue;
                 }
@@ -825,6 +835,31 @@ pub(super) fn render_lean_method_call(
                     recv,
                     rargs.join(" ")
                 );
+            }
+            if target_ty.is_none()
+                && let Some(lifted) = ctx
+                    .lifted_method_fns
+                    .get(&(recv.to_string(), field.to_string()))
+            {
+                if rargs.is_empty() {
+                    return sanitize_lean_ident(lifted);
+                }
+                return format!("({} {})", sanitize_lean_ident(lifted), rargs.join(" "));
+            }
+            if rargs.is_empty() && target_ty.is_none() {
+                match field {
+                    "min_value" => return format!("(TautBounded.min_value : {})", recv),
+                    "max_value" => return format!("(TautBounded.max_value : {})", recv),
+                    "zero" => return format!("(0 : {})", recv),
+                    "one" => return format!("(1 : {})", recv),
+                    _ => {}
+                }
+            }
+            if field == "eq" && rargs.len() == 1 {
+                return format!("(TautEq.eq {} {})", recv, rargs[0]);
+            }
+            if field == "cmp" && rargs.len() == 1 {
+                return format!("(TautOrd.cmp {} {})", recv, rargs[0]);
             }
             if rargs.is_empty() {
                 format!("({}.{})", recv, sanitize_lean_ident(field))

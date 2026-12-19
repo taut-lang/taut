@@ -654,7 +654,7 @@ impl CheckerCtx {
                         }
                     }
                     for im in &idecl.methods {
-                        if provided.contains(&im.name) {
+                        if im.is_verify_law() || provided.contains(&im.name) {
                             continue;
                         }
                         let mut agg_cand: Option<FnDecl> = None;
@@ -842,7 +842,7 @@ impl CheckerCtx {
                     let provided: BTreeSet<&str> =
                         imp.methods.iter().map(|m| m.name.as_str()).collect();
                     for im in &idecl.methods {
-                        if !provided.contains(im.name.as_str()) && im.default_body.is_some() {
+                        if !im.is_verify_law() && !provided.contains(im.name.as_str()) && im.default_body.is_some() {
                             let mut sub = strip_fn_body(&iface_method_to_fn_decl_with_assoc(
                                 im,
                                 &imp.target_ty,
@@ -862,6 +862,75 @@ impl CheckerCtx {
                                 .entry((tname.clone(), im.name.clone()))
                                 .or_default()
                                 .push((iname.clone(), sub));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut trait_law_method_bodies: BTreeMap<(String, String), Vec<(String, FnDecl)>> =
+            BTreeMap::new();
+        {
+            // Collect target types that implement any trait carrying `@verify.law` methods,
+            // so we retain full unstripped pure bodies ONLY for law-checked types.
+            let law_traits: BTreeSet<String> = interfaces
+                .iter()
+                .filter(|(_, idecl)| idecl.methods.iter().any(|m| m.is_verify_law()))
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut law_targets: BTreeSet<String> = BTreeSet::new();
+            for item in &program.items {
+                if let Item::Impl(imp) = item
+                    && let Some(iface_ty) = &imp.interface
+                    && law_traits.contains(&type_head_name(iface_ty))
+                {
+                    law_targets.insert(type_head_name(&imp.target_ty));
+                }
+            }
+            if !law_targets.is_empty() {
+                for item in &program.items {
+                    if let Item::Impl(imp) = item {
+                        let tname = type_head_name(&imp.target_ty);
+                        if !law_targets.contains(&tname) {
+                            continue;
+                        }
+                        let tr_name = imp
+                            .interface
+                            .as_ref()
+                            .map(type_head_name)
+                            .unwrap_or_default();
+                        for m in &imp.methods {
+                            if m.is_pure && !m.is_verify_law() && !m.params.iter().any(|p| p.is_inout) {
+                                let full = subst_fn_self(m, &imp.target_ty);
+                                trait_law_method_bodies
+                                    .entry((tname.clone(), m.name.clone()))
+                                    .or_default()
+                                    .push((tr_name.clone(), full));
+                            }
+                        }
+                    }
+                }
+                if !no_prelude {
+                    for pimp in
+                        taut_syntax::prelude::prelude_primitive_impl_decls_for_ptr_width(ptr_width_bits)
+                    {
+                        let tname = type_head_name(&pimp.target_ty);
+                        if !law_targets.contains(&tname) {
+                            continue;
+                        }
+                        let tr_name = pimp
+                            .interface
+                            .as_ref()
+                            .map(type_head_name)
+                            .unwrap_or_default();
+                        for m in &pimp.methods {
+                            if m.is_pure && !m.is_verify_law() && !m.params.iter().any(|p| p.is_inout) {
+                                let full = subst_fn_self(m, &pimp.target_ty);
+                                trait_law_method_bodies
+                                    .entry((tname.clone(), m.name.clone()))
+                                    .or_default()
+                                    .push((tr_name.clone(), full));
+                            }
                         }
                     }
                 }
@@ -1475,6 +1544,7 @@ impl CheckerCtx {
                 interfaces: Arc::new(interfaces),
                 inherent_methods: Arc::new(inherent_methods),
                 aggregated_inherent_bodies: Arc::new(aggregated_inherent_bodies),
+                trait_law_method_bodies: Arc::new(trait_law_method_bodies),
                 interface_impls: Arc::new(interface_impls),
                 from_impls: Arc::new(from_impls),
                 from_impl_decls: Arc::new(from_impl_decls),

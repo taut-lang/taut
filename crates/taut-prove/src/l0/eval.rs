@@ -988,6 +988,10 @@ impl L0Env {
                                 "one" => return AbsInt::exact(1),
                                 _ => {}
                             }
+                        } else if field == "zero" {
+                            return AbsInt::exact(0);
+                        } else if field == "one" {
+                            return AbsInt::exact(1);
                         }
                     }
                     if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {

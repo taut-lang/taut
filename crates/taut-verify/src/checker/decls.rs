@@ -1143,6 +1143,12 @@ impl CheckerCtx {
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
                                             counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
+                                    } else {
+                                        self.acc.generic_bound_uses.push((
+                                            b.clone(),
+                                            type_head_name(ta),
+                                            span,
+                                        ));
                                     }
                                 }
                             }
@@ -1189,6 +1195,12 @@ impl CheckerCtx {
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
                                             counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
+                                    } else {
+                                        self.acc.generic_bound_uses.push((
+                                            b.clone(),
+                                            type_head_name(ta),
+                                            span,
+                                        ));
                                     }
                                 }
                             }
@@ -1247,6 +1259,12 @@ impl CheckerCtx {
                                                     )],
                                                     counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
+                                            } else {
+                                                self.acc.generic_bound_uses.push((
+                                                    b.clone(),
+                                                    type_head_name(ta),
+                                                    span,
+                                                ));
                                             }
                                         }
                                     }
@@ -1455,6 +1473,9 @@ impl CheckerCtx {
                 });
             let same_defining_pkg = type_def_pkg.is_none_or(|dp| dp == imp_pkg);
             for im in &idecl.methods {
+                if im.is_verify_law() {
+                    continue;
+                }
                 let mut expected =
                     iface_method_to_fn_decl_with_assoc(im, &imp.target_ty, &eff_assoc_bindings);
                 if !iface_tp_subst.is_empty() {
@@ -1779,6 +1800,18 @@ impl CheckerCtx {
                     );
                 }
             }
+
+            // 2. Instantiate and verify all `@verify.law` obligations declared on `idecl`
+            //    against `imp.target_ty`'s actual implementation.
+            self.verify_impl_laws(
+                imp,
+                &iname,
+                &tname,
+                &idecl,
+                &eff_assoc_bindings,
+                &iface_tp_subst,
+                &provided_map,
+            );
         } else {
             // Inherent `impl Target { ... }`
             for m in &imp.methods {

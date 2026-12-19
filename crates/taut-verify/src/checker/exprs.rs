@@ -926,6 +926,7 @@ impl CheckerCtx {
                             },
                             span: right.span,
                          id: Default::default() };
+                        let mut smt_proved_nz = false;
                         if matches!(env.check_predicate(&ne_zero, None), L0Result::Proved) {
                             let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
                                 || self.type_depends_on_active_tparam(&rt);
@@ -940,7 +941,32 @@ impl CheckerCtx {
                                 expr.span,
                                 "division denominator != 0",
                             );
-                        } else {
+                            smt_proved_nz = true;
+                        } else if !smt_premises.is_empty() {
+                            let ne_res = self.replace_call_ret_syms(&ne_zero);
+                            let mut q = self.new_smt_query();
+                            self.declare_query_vars(&mut q, smt_int_vars);
+                            for (p, s) in smt_premises.iter() {
+                                let _ = q.add_premise_expr(p, s);
+                            }
+                            if q.is_expr_declared(&ne_res, &BTreeMap::new())
+                                && q.set_goal_expr(&ne_res, &BTreeMap::new()).is_ok()
+                                && matches!(q.solve(), SmtOutcome::Proved)
+                            {
+                                let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
+                                    || self.type_depends_on_active_tparam(&rt);
+                                self.record_proved_nonzero_div(expr.id, ty_dep);
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::DivZero,
+                                    ProofTier::L1Smt,
+                                    expr.span,
+                                    "division denominator != 0",
+                                );
+                                smt_proved_nz = true;
+                            }
+                        }
+                        if !smt_proved_nz {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0430".into(),
                                 message: "potential division/modulo by zero: denominator is not proved NonZero".into(),

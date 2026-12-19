@@ -635,13 +635,17 @@ where
 
     // Build canonical DynInterfaceLayout for every object-safe interface
     for (iname, idecl) in &ctx.interfaces {
-        let object_safe = idecl
+        let runtime_methods: Vec<&InterfaceMethodDecl> = idecl
             .methods
+            .iter()
+            .filter(|m| !m.is_verify_law())
+            .collect();
+        let object_safe = runtime_methods
             .iter()
             .all(|m| m.params.first().is_some_and(|p| p.name == "self") && m.type_params.is_empty());
         if object_safe {
             let mut dmethods = Vec::new();
-            for (slot_idx, m) in idecl.methods.iter().enumerate() {
+            for (slot_idx, m) in runtime_methods.iter().enumerate() {
                 let is_inout_self = m.params.first().is_some_and(|p| p.is_inout);
                 let params_inout: Vec<bool> = m.params.iter().skip(1).map(|p| p.is_inout).collect();
                 let param_tys: Vec<TypeExpr> = m.params.iter().skip(1).map(|p| p.ty.clone()).collect();
@@ -825,6 +829,9 @@ where
             let is_try_from_iface = iname == "TryFrom" || iname.ends_with(".TryFrom");
             let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
             for m in &imp.methods {
+                if m.is_verify_law() {
+                    continue;
+                }
                 let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
                 let mut f = subst_fn_types(m, &self_subst);
                 f.name = mangled.clone();
@@ -943,6 +950,9 @@ where
             }
             if let Some(idecl) = ctx.interfaces.get(&iname).cloned() {
                 for im in &idecl.methods {
+                    if im.is_verify_law() {
+                        continue;
+                    }
                     if method_fn_map.contains_key(&im.name) {
                         continue;
                     }
@@ -1063,6 +1073,9 @@ where
                     let mut fn_names = Vec::new();
                     let mut complete = true;
                     for im in &idecl.methods {
+                        if im.is_verify_law() {
+                            continue;
+                        }
                         if let Some(fn_name) = method_fn_map.get(&im.name) {
                             fn_names.push(fn_name.clone());
                         } else {

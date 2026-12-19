@@ -799,6 +799,12 @@ impl CheckerCtx {
                 self.defs.bitfields.contains_key(name)
                     && fields.iter().all(|(_, e)| self.expr_smt_encodable(e))
             }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr_smt_encodable(scrutinee)
+                    && arms.iter().all(|a| {
+                        a.guard.is_none() && self.expr_smt_encodable(&a.body)
+                    })
+            }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if (field == "raw" || field == "tag") && args.is_empty() && self.expr_smt_encodable(target) {
@@ -922,10 +928,31 @@ impl CheckerCtx {
                             return true;
                         }
                     }
+                    if matches!(
+                        field.as_str(),
+                        "min_value" | "max_value" | "zero" | "one" | "shift_mask"
+                    ) && args.is_empty()
+                        && matches!(&target.kind, ExprKind::Ident(_))
+                    {
+                        return true;
+                    }
+                    if !self.fn_state.cur_type_param_bounds.is_empty()
+                        && self.is_active_generic_trait_method(field)
+                        && self.expr_smt_encodable(target)
+                        && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                    {
+                        return true;
+                    }
                 }
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return false;
                 };
+                if fname == "bytes_eq_range"
+                    && args.len() == 5
+                    && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                {
+                    return true;
+                }
                 if (fname == "len" || fname == "bytes_len")
                     && args.len() == 1
                     && (expr_simple_path(&args[0].value).is_some()

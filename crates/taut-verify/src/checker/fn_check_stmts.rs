@@ -246,21 +246,28 @@ impl CheckerCtx {
                                     notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, inferred.display_name())],
                                     counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
-                            } else if !matches!(inferred, TypeExpr::Dyn { .. })
-                                && cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap")
-                            {
-                                self.acc.diagnostics.push(Diagnostic {
-                                    code: "E0701".into(),
-                                    message: format!(
-                                        "`@mem.no_heap` contract violated in `{}`: boxing `{}` into `dyn {}` allocates",
-                                        cur_fn.name,
-                                        inferred.display_name(),
-                                        interface
-                                    ),
-                                    span: *span,
-                                    notes: vec!["use static generic parameter `[T Interface]` on `@mem.no_heap` paths".into()],
-                                    counterexample: BTreeMap::new(), counterexample_kind: None,
-                                });
+                            } else {
+                                self.acc.generic_bound_uses.push((
+                                    interface.clone(),
+                                    type_head_name(&inferred),
+                                    *span,
+                                ));
+                                if !matches!(inferred, TypeExpr::Dyn { .. })
+                                    && cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap")
+                                {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0701".into(),
+                                        message: format!(
+                                            "`@mem.no_heap` contract violated in `{}`: boxing `{}` into `dyn {}` allocates",
+                                            cur_fn.name,
+                                            inferred.display_name(),
+                                            interface
+                                        ),
+                                        span: *span,
+                                        notes: vec!["use static generic parameter `[T Interface]` on `@mem.no_heap` paths".into()],
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
+                                    });
+                                }
                             }
                         } else if !self.is_reported_dot_variant_expr(value)
                             && !self.types_compatible(t, &inferred)

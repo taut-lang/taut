@@ -1503,82 +1503,22 @@ impl CheckerCtx {
                 }
             } else if let Some(bounds) = self.fn_state.cur_type_param_bounds.get(name) {
                 let all_bounds = self.expand_supertraits(bounds);
-                if all_bounds.iter().any(|b| b == "UnsignedInt") {
-                    env.set_int(
-                        var_name,
-                        AbsInt::from_interval(Interval {
-                            min: 0,
-                            max: u64::MAX as i128,
-                        }),
-                    );
-                    if var_name != "_" {
-                        smt_int_vars.insert(var_name.to_string());
-                        let ge0 = Expr::new(
-                            ExprKind::Binary {
-                                op: BinOp::Ge,
-                                left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                                right: Box::new(Expr::new(ExprKind::Int(0), *span)),
-                            },
-                            *span,
-                        );
-                        smt_premises.push((ge0, BTreeMap::new()));
-                    }
-                } else if all_bounds.iter().any(|b| b == "Floating") {
+                if all_bounds.iter().any(|b| b == "Floating") {
                     if var_name != "_" {
                         env.float_precisions.insert(var_name.to_string(), ScalarKind::F64);
                         real_vars.insert(var_name.to_string());
                     }
                 }
-                if var_name != "_" && all_bounds.iter().any(|b| b == "Bounded") {
-                    smt_int_vars.insert(var_name.to_string());
-                    let min_call = Expr::new(
-                        ExprKind::Call {
-                            callee: Box::new(Expr::new(
-                                ExprKind::Field {
-                                    target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
-                                    field: "min_value".into(),
-                                },
-                                *span,
-                            )),
-                            args: Vec::new(),
-                        },
-                        *span,
-                    );
-                    let max_call = Expr::new(
-                        ExprKind::Call {
-                            callee: Box::new(Expr::new(
-                                ExprKind::Field {
-                                    target: Box::new(Expr::new(ExprKind::Ident(name.clone()), *span)),
-                                    field: "max_value".into(),
-                                },
-                                *span,
-                            )),
-                            args: Vec::new(),
-                        },
-                        *span,
-                    );
-                    let ge_min = Expr::new(
-                        ExprKind::Binary {
-                            op: BinOp::Ge,
-                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                            right: Box::new(min_call),
-                        },
-                        *span,
-                    );
-                    let le_max = Expr::new(
-                        ExprKind::Binary {
-                            op: BinOp::Le,
-                            left: Box::new(Expr::new(ExprKind::Ident(var_name.to_string()), *span)),
-                            right: Box::new(max_call),
-                        },
-                        *span,
-                    );
-                    env.assume_expr(&ge_min, None);
-                    env.assume_expr(&le_max, None);
-                    smt_premises.push((ge_min, BTreeMap::new()));
-                    smt_premises.push((le_max, BTreeMap::new()));
-                }
-                if var_name != "_" && !all_bounds.iter().any(|b| b == "Eq") {
+                self.assume_generic_param_trait_laws(
+                    var_name,
+                    name,
+                    &all_bounds,
+                    *span,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
+                if var_name != "_" && !self.trait_bounds_have_reflexive_eq_law(&all_bounds) {
                     env.non_reflexive_eq_vars.insert(var_name.to_string());
                 }
             } else if var_name != "_" && self.fn_state.cur_type_params.contains(name) {

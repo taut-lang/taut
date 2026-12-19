@@ -51,6 +51,9 @@ pub attr gate_only_raw()
 @builtin_attr("verify.unique_result")
 pub attr unique_result()
 
+@builtin_attr("verify.law")
+pub attr law()
+
 comptime fn _verify_has_key(keys List[Text], target Text) Bool {
     for k in keys {
         if k == target { return true }

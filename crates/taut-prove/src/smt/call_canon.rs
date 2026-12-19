@@ -607,6 +607,57 @@ impl SmtQuery {
                             id: Default::default(),
                         };
                     }
+                    // Generic trait-method UF canonicalization for `@verify.law` reuse:
+                    // 1) Static call `T.m(args...)`
+                    if let ExprKind::Ident(tp) = &c_target.kind
+                        && let Some((uf_sym, has_self)) =
+                            self.trait_method_uf_map.get(&(tp.clone(), field.clone()))
+                        && !*has_self
+                    {
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(uf_sym.clone()),
+                                    span: callee.span,
+                                    id: Default::default(),
+                                }),
+                                args: raw_args,
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                    }
+                    // 2) Receiver method call `x.m(args...)` where `x: T`
+                    if !self.trait_method_uf_map.is_empty()
+                        && let Some(recv_ty) = self.infer_expr_type_name(
+                            &c_target,
+                            subst,
+                            local_type_names,
+                            inherit_outer_vars,
+                        )
+                        && let Some((uf_sym, has_self)) =
+                            self.trait_method_uf_map.get(&(recv_ty, field.clone()))
+                        && *has_self
+                    {
+                        let mut uf_args = Vec::with_capacity(raw_args.len() + 1);
+                        uf_args.push(CallArg {
+                            name: None,
+                            value: c_target,
+                        });
+                        uf_args.extend(raw_args);
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(uf_sym.clone()),
+                                    span: callee.span,
+                                    id: Default::default(),
+                                }),
+                                args: uf_args,
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                    }
                     ExprKind::Call {
                         callee: Box::new(Expr {
                             kind: ExprKind::Field {
@@ -1097,6 +1148,118 @@ impl SmtQuery {
             }),
             span: blk.span,
         }
+    }
+
+    /// Registers an uninterpreted SMT function symbol for a generic type parameter's trait method
+    /// (`T.m(...)` or `x.m(...)` where `x: T`) so generic callers consume `@verify.law` axioms
+    /// uniformly without hardcoded trait-name whitelists.
+    pub fn register_trait_method_uf(
+        &mut self,
+        type_param: String,
+        method_name: String,
+        uf_sym: String,
+        has_self: bool,
+        param_sorts: Vec<SmtSort>,
+        ret_sort: SmtSort,
+    ) {
+        self.trait_method_uf_map
+            .entry((type_param, method_name))
+            .or_insert_with(|| {
+                self.trait_uf_decls
+                    .insert(uf_sym.clone(), (param_sorts, ret_sort));
+                (uf_sym, has_self)
+            });
+    }
+
+    pub(super) fn emit_trait_uf_and_bytes_eq_decls(
+        &self,
+        used_tokens: &BTreeSet<String>,
+        body: &mut String,
+    ) {
+        for (uf_sym, (psorts, rsort)) in &self.trait_uf_decls {
+            let sym = smt_ident(uf_sym);
+            if !used_tokens.contains(&sym) {
+                continue;
+            }
+            if psorts.is_empty() {
+                body.push_str(&format!("(declare-const {} {})\n", sym, rsort.as_str()));
+            } else {
+                let ps: Vec<&str> = psorts.iter().map(|s| s.as_str()).collect();
+                body.push_str(&format!(
+                    "(declare-fun {} ({}) {})\n",
+                    sym,
+                    ps.join(" "),
+                    rsort.as_str()
+                ));
+            }
+        }
+        if used_tokens.contains("bytes_eq_range") {
+            body.push_str("(declare-fun bytes_eq_range (Int Int Int Int Int) Bool)\n");
+            body.push_str("(assert (forall ((__be_a Int) (__be_o Int) (__be_n Int)) (bytes_eq_range __be_a __be_o __be_a __be_o __be_n)))\n");
+            body.push_str("(assert (forall ((__be_a Int) (__be_oa Int) (__be_b Int) (__be_ob Int) (__be_n Int)) (= (bytes_eq_range __be_a __be_oa __be_b __be_ob __be_n) (bytes_eq_range __be_b __be_ob __be_a __be_oa __be_n))))\n");
+        }
+    }
+
+    pub(super) fn is_builtin_smt_fn(fname: &str) -> bool {
+        matches!(
+            fname,
+            "len"
+                | "bytes_len"
+                | "is_finite"
+                | "__smt_bind_eq"
+                | "__smt_const_array"
+                | "__smt_store"
+                | "__smt_list_get"
+                | "__smt_const_set"
+                | "__smt_set_store"
+                | "__smt_set_contains"
+                | "__smt_map_get"
+                | "__smt_map_get_or"
+                | "__smt_bytes_read_u16_le"
+                | "__smt_bytes_read_u16_be"
+                | "__smt_bytes_read_u32_le"
+                | "__smt_bytes_read_u32_be"
+                | "__smt_bytes_read_u64_le"
+                | "__smt_bytes_read_u64_be"
+                | "__smt_bytes_write_u16_le"
+                | "__smt_bytes_write_u16_be"
+                | "__smt_bytes_write_u32_le"
+                | "__smt_bytes_write_u32_be"
+                | "__smt_bytes_write_u64_le"
+                | "__smt_bytes_write_u64_be"
+                | "__smt_bytes_push_u8"
+                | "__smt_bytes_push_u16_le"
+                | "__smt_bytes_push_u16_be"
+                | "__smt_bytes_push_u32_le"
+                | "__smt_bytes_push_u32_be"
+                | "__smt_bytes_push_u64_le"
+                | "__smt_bytes_push_u64_be"
+                | "__smt_bytes_set_guarded"
+                | "bytes_read_u16_le"
+                | "bytes_read_u16_be"
+                | "bytes_read_u32_le"
+                | "bytes_read_u32_be"
+                | "bytes_read_u64_le"
+                | "bytes_read_u64_be"
+                | "bytes_write_u16_le"
+                | "bytes_write_u16_be"
+                | "bytes_write_u32_le"
+                | "bytes_write_u32_be"
+                | "bytes_write_u64_le"
+                | "bytes_write_u64_be"
+                | "bytes_get"
+                | "bytes_set"
+                | "bytes_filled"
+                | "Some"
+                | "Ok"
+                | "Err"
+                | "set_contains"
+                | "set_insert"
+                | "set_remove"
+                | "map_get"
+                | "map_contains"
+                | "bytes_eq_range"
+        )
     }
 }
 

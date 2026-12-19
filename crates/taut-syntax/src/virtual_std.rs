@@ -362,10 +362,11 @@ fn load_virtual_mod_table(
         .map_err(|e| format!("virtual std module `{}` parse error: {}", mod_prefix, e))?;
     let mut tbl = BTreeMap::new();
     let mut all_tbl = BTreeMap::new();
+    let mut mod_ns_attrs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut kept_mod_items = Vec::with_capacity(mprog.items.len());
     for mut mi in mprog.items {
         if let Item::Import {
-            is_pub, kind, ..
+            is_pub, alias, kind, ..
         } = &mi
         {
             let target_segs = match kind {
@@ -457,6 +458,15 @@ fn load_virtual_mod_table(
                     extra_items,
                     next_fid,
                 )? {
+                    if let Some(ImportKind::Package(segs)) = kind {
+                        let ns = alias
+                            .clone()
+                            .unwrap_or_else(|| segs.last().cloned().unwrap_or_default());
+                        mod_ns_attrs.insert(ns, dep_tbl.clone());
+                        if alias.is_none() && segs.len() > 1 {
+                            mod_ns_attrs.insert(dep_dotted.clone(), dep_tbl.clone());
+                        }
+                    }
                     if *is_pub {
                         match kind {
                             Some(ImportKind::Package(_)) | Some(ImportKind::Glob(_)) => {
@@ -502,10 +512,9 @@ fn load_virtual_mod_table(
         }
         kept_mod_items.push(mi);
     }
-    let empty_ns = BTreeMap::new();
     let mut mod_diags = Vec::new();
     for mi in &mut kept_mod_items {
-        rewrite_item_attrs_map(mi, &empty_ns, &all_tbl, &mut mod_diags);
+        rewrite_item_attrs_map(mi, &mod_ns_attrs, &all_tbl, &mut mod_diags);
     }
     extra_items.extend(kept_mod_items);
     loaded_mods.insert(mod_prefix, tbl.clone());

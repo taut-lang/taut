@@ -1503,6 +1503,10 @@ pub(super) fn try_encode_d80_typeclass_call(
                 }
             } else if matches!(field.as_str(), "min_value" | "max_value") {
                 return Some(Ok(format!("__taut_{}__{}", field, tname)));
+            } else if field == "zero" {
+                return Some(Ok("0".into()));
+            } else if field == "one" {
+                return Some(Ok("1".into()));
             }
         }
         if matches!(field.as_str(), "is_finite" | "is_nan" | "is_infinite") {

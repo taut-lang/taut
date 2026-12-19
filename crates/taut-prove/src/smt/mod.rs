@@ -729,6 +729,11 @@ pub struct SmtQuery {
     /// Generic variables whose type parameter only implements `PartialEq` (without `Eq`),
     /// encoded via uninterpreted symmetric non-reflexive `__taut_partial_eq` (`D-80`).
     pub non_reflexive_eq_vars: BTreeSet<String>,
+    /// Uninterpreted trait-method function declarations for generic `@verify.law` proof reuse:
+    /// `uf_sym -> (param_sorts, ret_sort)`.
+    pub trait_uf_decls: BTreeMap<String, (Vec<SmtSort>, SmtSort)>,
+    /// `(type_param_name, method_name) -> (uf_sym, has_self)` for canonicalizing generic trait calls.
+    pub trait_method_uf_map: BTreeMap<(String, String), (String, bool)>,
     /// Target pointer width in bits (`32` or `64`) for `ISize`/`USize` `Bounded`/`Bitwise` (`D-80`).
     pub ptr_width_bits: u8,
     /// Explicit SMT element sorts for tracked array symbols (`__arr__*`), covering both direct
@@ -895,6 +900,8 @@ impl SmtQuery {
             elem_int_kinds: BTreeMap::new(),
             map_vars: BTreeSet::new(),
             non_reflexive_eq_vars: BTreeSet::new(),
+            trait_uf_decls: BTreeMap::new(),
+            trait_method_uf_map: BTreeMap::new(),
             ptr_width_bits: crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
             array_elem_sorts: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
@@ -918,7 +925,7 @@ impl SmtQuery {
     /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
     /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
     pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
-        if !self.non_reflexive_eq_vars.is_empty() {
+        if !self.non_reflexive_eq_vars.is_empty() || !self.trait_uf_decls.is_empty() {
             return None;
         }
         probe::try_probe_smt_counterexample(self)

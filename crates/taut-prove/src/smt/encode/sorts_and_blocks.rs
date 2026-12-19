@@ -2146,6 +2146,8 @@ pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
                         f.as_str(),
                         "__smt_set_contains" | "set_contains" | "map_contains"
                     ) && args.len() == 2)
+                    || f.starts_with("__taut_tmb__")
+                    || (f == "bytes_eq_range" && args.len() == 5)
             }
             ExprKind::Field { field, .. } => {
                 matches!(field.as_str(), "contains_key" | "has") && args.len() == 1
