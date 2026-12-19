@@ -885,6 +885,9 @@ pub(in crate::smt) fn infer_ghost_view_sort(
             }
         }
         ExprKind::Call { callee, args } => {
+            if is_list_view_call(callee, args.len()) {
+                return Some(SmtSort::IntSeq);
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "empty" && args.is_empty() {
                     return ghost_view_kind_of_type_expr(target);

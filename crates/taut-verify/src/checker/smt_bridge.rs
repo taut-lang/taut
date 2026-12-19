@@ -313,6 +313,16 @@ impl CheckerCtx {
                 if args.is_empty() && self.smt.smt_bitfields.contains_key(name)
         ) {
             crate::smt::SmtArrayElemSort::Int
+        } else if let TypeExpr::Named { ref name, ref args, .. } = self.resolve_repr_type(ty)
+            && args.is_empty()
+            && self.fn_state.cur_type_params.contains(name)
+            && self
+                .fn_state
+                .cur_type_param_bounds
+                .get(name)
+                .is_some_and(|bs| self.expand_supertraits(bs).iter().any(|b| b == "Eq"))
+        {
+            crate::smt::SmtArrayElemSort::Int
         } else {
             crate::smt::SmtArrayElemSort::Unsupported
         }

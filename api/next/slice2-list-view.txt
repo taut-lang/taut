@@ -1,0 +1,2 @@
+# Slice 2: Mathematical Sequence View (`list_view`) for Real CoW `List`
+pkg std.proof, fn list_view[T: Eq](xs List[T]) GhostSeq[T] pure ensures len(result) == len(xs) ensures forall k in 0..len(xs): result.get(k) == xs[k] #slice2-list-view

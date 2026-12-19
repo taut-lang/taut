@@ -265,6 +265,46 @@ fn encode_pattern_term(
     default_fp: Option<SmtSort>,
 ) -> Result<String, String> {
     match &expr.kind {
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Index { target: arr_t, index } = &target.kind {
+                let idx_s = encode_pattern_term(
+                    index,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    None,
+                )?;
+                let ak = if let Some(flat) = flatten_smt_field_path(arr_t, subst) {
+                    format!("__arr__{}__f_{}", flat, field)
+                } else if let ExprKind::Old(inner_arr) = &arr_t.kind
+                    && let Some(flat) = flatten_smt_field_path(inner_arr, subst)
+                {
+                    format!("__arr__old__{}__f_{}", flat, field)
+                } else {
+                    return Err("unsupported SoA index field target in pattern".into());
+                };
+                let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+                let esort = active_array_elem_sort(raw_arr).or_else(|| active_array_elem_sort(&ak));
+                if !matches!(
+                    esort,
+                    Some(SmtArrayElemSort::Int | SmtArrayElemSort::Bool | SmtArrayElemSort::Adt(_))
+                ) {
+                    return Err("unsupported SoA field array sort in pattern".into());
+                }
+                return Ok(format!("(select {} {})", smt_ident(raw_arr), idx_s));
+            }
+            encode_expr_with_float_env_and_aliases(
+                expr,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+            )
+        }
         // For array indexing `arr[i]`, emit bare `(select __arr__arr i)` rather than the
         // bounds-guarded `(ite (and ...) (select ...) 0)` wrapper (Z3 rejects `ite` in `:pattern`).
         ExprKind::Index { target, index } => {
@@ -277,31 +317,32 @@ fn encode_pattern_term(
                 type_aliases,
                 None,
             )?;
-            let arr_s = match &target.kind {
-                ExprKind::Ident(v) if v.starts_with("__arr__") => subst
-                    .get(v)
-                    .map(|r| smt_ident(r))
-                    .unwrap_or_else(|| smt_ident(v)),
+            let ak = match &target.kind {
+                ExprKind::Ident(v) if v.starts_with("__arr__") => v.clone(),
                 ExprKind::Ident(v) => {
                     let v_res = subst.get(v).map(|s| s.as_str()).unwrap_or(v.as_str());
-                    let ak = format!("__arr__{}", v_res.replace('.', "__"));
-                    subst
-                        .get(&ak)
-                        .map(|r| smt_ident(r))
-                        .unwrap_or_else(|| smt_ident(&ak))
+                    format!("__arr__{}", v_res.replace('.', "__"))
                 }
                 ExprKind::Field { .. } => {
                     let flat = flatten_smt_field_path(target, subst)
                         .ok_or_else(|| "complex array field target in pattern".to_string())?;
-                    let ak = format!("__arr__{}", flat);
-                    subst
-                        .get(&ak)
-                        .map(|r| smt_ident(r))
-                        .unwrap_or_else(|| smt_ident(&ak))
+                    format!("__arr__{}", flat)
+                }
+                ExprKind::Old(inner_t) => {
+                    let flat = flatten_smt_field_path(inner_t, subst)
+                        .ok_or_else(|| "complex old(...) array target in pattern".to_string())?;
+                    format!("__arr__old__{}", flat)
                 }
                 _ => return Err("unsupported index target in pattern".into()),
             };
-            Ok(format!("(select {} {})", arr_s, idx_s))
+            let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+            if matches!(
+                active_array_elem_sort(raw_arr).or_else(|| active_array_elem_sort(&ak)),
+                Some(SmtArrayElemSort::Unsupported)
+            ) {
+                return Err("unsupported non-SMT array element sort in pattern".into());
+            }
+            Ok(format!("(select {} {})", smt_ident(raw_arr), idx_s))
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Ident(fname) = &callee.kind {
@@ -548,11 +589,77 @@ fn collect_auto_trigger_candidates(
                 out,
             );
         }
+        ExprKind::Field { target, field: _ } => {
+            if let ExprKind::Index { target: arr_t, index } = &target.kind {
+                let raw_t = match &arr_t.kind {
+                    ExprKind::Old(inner) => inner.as_ref(),
+                    _ => arr_t.as_ref(),
+                };
+                let arr_loops = raw_smt_field_path(raw_t)
+                    .is_some_and(|p| looping_arrs.contains(&smt_ident(&p)));
+                if !arr_loops {
+                    let mut covered = BTreeSet::new();
+                    if collect_valid_pattern_arg_vars(raw_t, bound_set, shadowed, &mut covered)
+                        && collect_valid_pattern_arg_vars(index, bound_set, shadowed, &mut covered)
+                        && !covered.is_empty()
+                    {
+                        if let Ok(term) = encode_pattern_term(
+                            expr,
+                            subst,
+                            float_vars,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            default_fp,
+                        ) {
+                            if smt_pattern_term_is_clean(&term) {
+                                out.push(TriggerCandidate {
+                                    smt_term: term,
+                                    covered_vars: covered,
+                                    priority: 0,
+                                    depth: expr_depth(expr),
+                                });
+                            }
+                        }
+                    }
+                }
+                collect_auto_trigger_candidates(
+                    index,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    out,
+                );
+            } else {
+                collect_auto_trigger_candidates(
+                    target,
+                    bound_set,
+                    shadowed,
+                    looping_fns,
+                    looping_arrs,
+                    looping_ghosts,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                    out,
+                );
+            }
+        }
         ExprKind::Unary { expr: i, .. }
         | ExprKind::Cast { expr: i, .. }
         | ExprKind::TryCast { expr: i, .. }
         | ExprKind::Old(i)
-        | ExprKind::Field { target: i, .. }
         | ExprKind::TupleIndex { target: i, .. } => {
             collect_auto_trigger_candidates(
                 i,

@@ -298,6 +298,7 @@ fn build_inout_tactic_proof(
             "  all_goals (first | rfl | (repeat constructor) <;> rfl)".to_string(),
         );
     } else if uses_slice_set {
+        lines.push("  all_goals (try dsimp only [tautListView] at *)".to_string());
         lines.push(format!(
             "  all_goals (try simp only [tautSet_length, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast, {}] at *)",
             LEAN_BOOL_PROP_SIMP
@@ -309,7 +310,7 @@ fn build_inout_tactic_proof(
                 .to_string(),
         );
         lines.push(
-            "  all_goals (try simp (discharger := omega) only [tautIdx_tautSet_eq, tautIdx_tautSet_ne])"
+            "  all_goals (try simp (discharger := first | omega | (simp only [tautSet_length, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast]; omega)) only [tautIdx_tautSet_eq, tautIdx_tautSet_ne, tautIdx_append_self, tautIdx_append_eq, tautIdx_append_left, List.length_append, List.length_cons, List.length_nil, Int.ofNat_eq_natCast])"
                 .to_string(),
         );
         lines.push(
@@ -487,8 +488,9 @@ pub(super) fn try_emit_single_inout_projection(
         tmp_counter: 0,
     };
     let body_str = lower.lower_slice(&f.body.stmts, f.body.tail.as_deref(), None, &param_names)?;
-    let uses_slice_set =
-        matches!(state_kind, InoutStateKind::List { .. }) || body_str.contains("tautSet");
+    let uses_slice_set = matches!(state_kind, InoutStateKind::List { .. })
+        || body_str.contains("tautSet")
+        || body_str.contains("++ [");
     used_pure_callees.extend(lower.used_pure_callees.iter().cloned());
     let whole_state_assigned = lower.whole_state_assigned;
     let mutated_fields = lower.mutated_fields;

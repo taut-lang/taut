@@ -193,6 +193,10 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                         self.ok = false;
                         return;
                     }
+                    if field == "list_view" && args.len() == 1 {
+                        self.visit_expr(&args[0].value);
+                        return;
+                    }
                     if field == "empty" && args.is_empty() && static_type_target_name(target) == Some("GhostSeq") {
                         return;
                     }
@@ -255,8 +259,11 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                 }
                 if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
                     && let ExprKind::Ident(cname) = &inner.kind
-                    && matches!(cname.as_str(), "size_of" | "align_of" | "offset_of")
+                    && matches!(cname.as_str(), "size_of" | "align_of" | "offset_of" | "list_view")
                 {
+                    if cname == "list_view" && args.len() == 1 {
+                        self.visit_expr(&args[0].value);
+                    }
                     return;
                 }
                 if let ExprKind::Ident(cname) = &callee.kind {
@@ -267,7 +274,7 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                             | "bytes_write_u16_le" | "bytes_write_u32_le" | "bytes_write_u64_le"
                             | "implies" | "size_of" | "align_of" | "offset_of"
                             | "is_finite" | "float_is_finite" | "is_nan" | "float_is_nan"
-                            | "is_infinite" | "float_is_inf"
+                            | "is_infinite" | "float_is_inf" | "list_view"
                     ) && map_lean_ctor_name(trimmed).is_none()
                         && !known_globals.contains(cname)
                         && !known_globals.contains(trimmed)

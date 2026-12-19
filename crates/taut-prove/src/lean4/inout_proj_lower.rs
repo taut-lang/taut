@@ -140,13 +140,20 @@ impl<'a> InoutLowerCtx<'a> {
                 extract_inout_list_push(tail, self.state_raw_name, self.state_kind)
             {
                 self.check_val(push_val, &cur_locals)?;
-                self.mutated_fields.insert(list_fld.to_string());
-                let fl = sanitize_lean_ident(list_fld);
                 let pv = render_lean_expr_with_ctx(push_val, false, self.render_ctx);
-                lets.push(format!(
-                    "let {} := {{ {} with {} := ({}.{} ++ [{}]) }};",
-                    self.state_lean, self.state_lean, fl, self.state_lean, fl, pv
-                ));
+                if let Some(fld) = list_fld {
+                    self.mutated_fields.insert(fld.to_string());
+                    let fl = sanitize_lean_ident(fld);
+                    lets.push(format!(
+                        "let {} := {{ {} with {} := ({}.{} ++ [{}]) }};",
+                        self.state_lean, self.state_lean, fl, self.state_lean, fl, pv
+                    ));
+                } else {
+                    lets.push(format!(
+                        "let {} := ({} ++ [{}]);",
+                        self.state_lean, self.state_lean, pv
+                    ));
+                }
             } else if matches!(&tail.kind, ExprKind::Tuple(es) if es.is_empty()) {
                 // Unit `()` tail is a pure no-op.
             } else if matches!(
@@ -177,13 +184,17 @@ impl<'a> InoutLowerCtx<'a> {
             extract_inout_list_push(expr, self.state_raw_name, self.state_kind)
         {
             self.check_val(push_val, locals)?;
-            self.mutated_fields.insert(list_fld.to_string());
-            let fl = sanitize_lean_ident(list_fld);
             let pv = render_lean_expr_with_ctx(push_val, false, self.render_ctx);
-            return Ok(format!(
-                "{{ {} with {} := ({}.{} ++ [{}]) }}",
-                self.state_lean, fl, self.state_lean, fl, pv
-            ));
+            if let Some(fld) = list_fld {
+                self.mutated_fields.insert(fld.to_string());
+                let fl = sanitize_lean_ident(fld);
+                return Ok(format!(
+                    "{{ {} with {} := ({}.{} ++ [{}]) }}",
+                    self.state_lean, fl, self.state_lean, fl, pv
+                ));
+            } else {
+                return Ok(format!("({} ++ [{}])", self.state_lean, pv));
+            }
         }
         match &expr.kind {
             ExprKind::Tuple(es) if es.is_empty() => Ok(self.state_lean.clone()),
@@ -277,13 +288,20 @@ impl<'a> InoutLowerCtx<'a> {
                         extract_inout_list_push(expr, self.state_raw_name, self.state_kind)
                     {
                         self.check_val(push_val, cur_locals)?;
-                        self.mutated_fields.insert(list_fld.to_string());
-                        let fl = sanitize_lean_ident(list_fld);
                         let pv = render_lean_expr_with_ctx(push_val, false, self.render_ctx);
-                        lets.push(format!(
-                            "let {} := {{ {} with {} := ({}.{} ++ [{}]) }};",
-                            self.state_lean, self.state_lean, fl, self.state_lean, fl, pv
-                        ));
+                        if let Some(fld) = list_fld {
+                            self.mutated_fields.insert(fld.to_string());
+                            let fl = sanitize_lean_ident(fld);
+                            lets.push(format!(
+                                "let {} := {{ {} with {} := ({}.{} ++ [{}]) }};",
+                                self.state_lean, self.state_lean, fl, self.state_lean, fl, pv
+                            ));
+                        } else {
+                            lets.push(format!(
+                                "let {} := ({} ++ [{}]);",
+                                self.state_lean, self.state_lean, pv
+                            ));
+                        }
                     } else {
                         let sub = self.lower_state_only_expr(expr, cur_locals)?;
                         lets.push(format!("let {} := {};", self.state_lean, sub));
@@ -447,14 +465,21 @@ impl<'a> InoutLowerCtx<'a> {
                     extract_inout_list_push(expr, self.state_raw_name, self.state_kind)
                 {
                     self.check_val(push_val, locals)?;
-                    self.mutated_fields.insert(list_fld.to_string());
-                    let fl = sanitize_lean_ident(list_fld);
                     let pv = render_lean_expr_with_ctx(push_val, false, self.render_ctx);
                     let rest_s = self.lower_slice(rest, tail, cont, locals)?;
-                    return Ok(format!(
-                        "(let {} := {{ {} with {} := ({}.{} ++ [{}]) }}; {})",
-                        self.state_lean, self.state_lean, fl, self.state_lean, fl, pv, rest_s
-                    ));
+                    if let Some(fld) = list_fld {
+                        self.mutated_fields.insert(fld.to_string());
+                        let fl = sanitize_lean_ident(fld);
+                        return Ok(format!(
+                            "(let {} := {{ {} with {} := ({}.{} ++ [{}]) }}; {})",
+                            self.state_lean, self.state_lean, fl, self.state_lean, fl, pv, rest_s
+                        ));
+                    } else {
+                        return Ok(format!(
+                            "(let {} := ({} ++ [{}]); {})",
+                            self.state_lean, self.state_lean, pv, rest_s
+                        ));
+                    }
                 }
                 match &expr.kind {
                     ExprKind::Block(inner_b) => {
@@ -725,13 +750,17 @@ impl<'a> InoutLowerCtx<'a> {
                 extract_inout_list_push(tail, self.state_raw_name, self.state_kind)
         {
             self.check_val(push_val, locals)?;
-            self.mutated_fields.insert(list_fld.to_string());
-            let fl = sanitize_lean_ident(list_fld);
             let pv = render_lean_expr_with_ctx(push_val, false, self.render_ctx);
-            return Ok(format!(
-                "({{ {} with {} := ({}.{} ++ [{}]) }}, ())",
-                self.state_lean, fl, self.state_lean, fl, pv
-            ));
+            if let Some(fld) = list_fld {
+                self.mutated_fields.insert(fld.to_string());
+                let fl = sanitize_lean_ident(fld);
+                return Ok(format!(
+                    "({{ {} with {} := ({}.{} ++ [{}]) }}, ())",
+                    self.state_lean, fl, self.state_lean, fl, pv
+                ));
+            } else {
+                return Ok(format!("(({} ++ [{}]), ())", self.state_lean, pv));
+            }
         }
         match &tail.kind {
             ExprKind::Block(b) => self.lower_slice(&b.stmts, b.tail.as_deref(), None, locals),

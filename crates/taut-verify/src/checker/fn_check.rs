@@ -46,6 +46,8 @@ impl CheckerCtx {
         let prev_old_roots = std::mem::take(&mut self.fn_state.cur_old_roots);
         let prev_immutable_vars = std::mem::take(&mut self.fn_state.cur_immutable_vars);
         let prev_old_arr_vars = std::mem::take(&mut self.fn_state.cur_old_arr_vars);
+        let prev_uses_list_view = self.fn_state.cur_uses_list_view;
+        self.fn_state.cur_uses_list_view = fn_uses_list_view(f);
         let prev_resolved_calls = std::mem::take(&mut self.fn_state.cur_resolved_calls);
         let prev_outer_mutable_vars = std::mem::take(&mut self.fn_state.cur_outer_mutable_vars);
         let prev_closure_mutated_vars = std::mem::take(&mut self.fn_state.cur_closure_mutated_vars);
@@ -1718,6 +1720,7 @@ impl CheckerCtx {
         self.fn_state.cur_old_roots = prev_old_roots;
         self.fn_state.cur_immutable_vars = prev_immutable_vars;
         self.fn_state.cur_old_arr_vars = prev_old_arr_vars;
+        self.fn_state.cur_uses_list_view = prev_uses_list_view;
         self.fn_state.cur_resolved_calls = prev_resolved_calls;
         self.fn_state.cur_outer_mutable_vars = prev_outer_mutable_vars;
         self.fn_state.cur_closure_mutated_vars = prev_closure_mutated_vars;
@@ -1807,7 +1810,13 @@ impl CheckerCtx {
                         self.visit_expr(hi);
                         self.visit_expr(body);
                     }
-                    ExprKind::Call { callee, .. } => {
+                    ExprKind::Call { callee, args } => {
+                        if is_list_view_call_expr(callee, args.len())
+                            && (self.in_old || matches!(args[0].value.kind, ExprKind::Old(_)))
+                        {
+                            self.has_old = true;
+                            self.has_old_array = true;
+                        }
                         if self.in_old {
                             if let ExprKind::Ident(fname) = &callee.kind
                                 && matches!(
@@ -2062,6 +2071,7 @@ impl CheckerCtx {
                             BTreeMap::new(),
                         ));
                     }
+                    self.seed_list_view_old_snapshot(flat_path, ty, span, smt_premises);
                 }
             }
             // Note: do NOT `return` early here! `Span` / `MutSpan` / `Bytes` are defined as

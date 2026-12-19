@@ -876,24 +876,14 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         Err("complex array field target in SMT".into())
                     }
                 }
-                ExprKind::Old(inner_target) => {
-                    let rew_target = rewrite_old_inner_expr(inner_target, subst, type_aliases)?;
-                    if let Some(flat) = flatten_smt_field_path(&rew_target, subst) {
-                        let ak = format!("__arr__{}", flat);
-                        let lk = format!("__len__{}", flat);
-                        let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
-                        let esort = active_array_elem_sort(raw_arr)
-                            .or_else(|| active_array_elem_sort(&ak));
-                        let arr_s = smt_ident(raw_arr);
-                        let len_s = subst
-                            .get(&lk)
-                            .map(|r| smt_ident(r))
-                            .unwrap_or_else(|| smt_ident(&lk));
-                        encode_list_get_guarded_with_sort(&arr_s, &len_s, &idx_s, esort.as_ref())
-                    } else {
-                        Err("complex old(...) array target in SMT".into())
-                    }
-                }
+                ExprKind::Old(inner_target) => encode_old_index_target(
+                    inner_target,
+                    &idx_s,
+                    expr.span,
+                    expr.id,
+                    subst,
+                    type_aliases,
+                ),
                 _ => Err("complex array target in SMT".into()),
             }
         }
@@ -921,6 +911,17 @@ pub(in crate::smt) fn encode_expr_with_mode(
             default_fp,
         ),
         ExprKind::Call { callee, args } => {
+            if let Some(res) = try_encode_list_view_call(
+                callee,
+                args,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+            ) {
+                return res;
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {
                     return encode_expr_with_float_env_and_aliases(
@@ -1568,7 +1569,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                             }
                             ("set", 2, SmtSort::IntSeq) => {
                                 return Ok(format!(
-                                    "(seq.update {} {} (seq.unit {}))",
+                                    "(let ((__tn_s {}) (__tn_i {})) (ite (and (<= 0 __tn_i) (< __tn_i (seq.len __tn_s))) (seq.++ (seq.extract __tn_s 0 __tn_i) (seq.++ (seq.unit {}) (seq.extract __tn_s (+ __tn_i 1) (- (seq.len __tn_s) (+ __tn_i 1))))) __tn_s))",
                                     t_s, a_s[0], a_s[1]
                                 ));
                             }

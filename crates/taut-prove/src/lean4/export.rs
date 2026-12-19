@@ -1199,7 +1199,7 @@ pub fn export_program_to_lean4_with_context(
     full_lean.push_str("set_option linter.unusedSimpArgs false\n\n");
     full_lean.push_str(&format!("namespace {}\n\n", mod_ident));
     full_lean.push_str(LEAN4_CORE_PRELUDE);
-    if lean.contains("tautSet") {
+    if lean.contains("tautSet") || lean.contains("tautIdx_append_") || lean.contains("tautListView") {
         full_lean.push_str(LEAN4_SLICE_SET_PRELUDE);
     }
     if needs_bitwise_prelude {
@@ -2146,7 +2146,7 @@ pub(super) fn export_verify_lean_bridge_spec(
     full_lean.push_str("set_option linter.unusedSimpArgs false\n\n");
     full_lean.push_str(&format!("namespace {}\n\n", mod_ident));
     full_lean.push_str(LEAN4_CORE_PRELUDE);
-    if lean.contains("tautSet") {
+    if lean.contains("tautSet") || lean.contains("tautIdx_append_") || lean.contains("tautListView") {
         full_lean.push_str(LEAN4_SLICE_SET_PRELUDE);
     }
     if needs_bitwise_prelude {

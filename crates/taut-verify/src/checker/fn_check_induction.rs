@@ -1763,6 +1763,9 @@ impl CheckerCtx {
                     env.elem_ints.insert(var_name.to_string(), eabs);
                     Self::push_elem_bounds_quantifier(var_name, eabs, *span, smt_premises);
                 }
+                if var_name != "_" && self.fn_state.cur_uses_list_view {
+                    self.seed_list_view_bridge(var_name, ty, *span, smt_int_vars, smt_premises);
+                }
                 return;
             }
             if matches!(name.as_str(), "Span" | "MutSpan") && args.len() == 1 {

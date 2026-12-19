@@ -385,3 +385,151 @@ pub(in crate::smt) fn try_encode_array_builtin_call(
         encode_list_get_guarded_with_sort(&a_s, &l_s, &i_s, arr_esort.as_ref())
     })())
 }
+
+/// Returns `true` when `callee(args...)` invokes the mathematical `list_view` projection
+/// (`list_view(xs)`, `proof.list_view(xs)`, `std.proof.list_view(xs)`, or generic instantiation).
+pub(in crate::smt) fn is_list_view_call(callee: &Expr, argc: usize) -> bool {
+    if argc != 1 {
+        return false;
+    }
+    let head = match &callee.kind {
+        ExprKind::GenericInst { expr, .. } => expr.as_ref(),
+        _ => callee,
+    };
+    match &head.kind {
+        ExprKind::Ident(n) => n == "list_view",
+        ExprKind::Field { field, .. } => field == "list_view",
+        _ => false,
+    }
+}
+
+/// Encodes `old(xs)[idx]` in SMT without demanding a bare scalar `old__xs` declaration:
+/// wraps `old(xs[0])` through `rewrite_old_inner_expr` so `validate_rewritten_old_snapshots`
+/// validates `__arr__old__<flat>` and `__len__old__<flat>` cleanly.
+pub(in crate::smt) fn encode_old_index_target(
+    inner_target: &Expr,
+    idx_s: &str,
+    span: Span,
+    id: NodeId,
+    subst: &BTreeMap<String, String>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Result<String, String> {
+    let wrapped = Expr {
+        kind: ExprKind::Index {
+            target: Box::new(inner_target.clone()),
+            index: Box::new(Expr {
+                kind: ExprKind::Int(0),
+                span,
+                id: Default::default(),
+            }),
+        },
+        span,
+        id,
+    };
+    let rew = rewrite_old_inner_expr(&wrapped, subst, type_aliases)?;
+    let ExprKind::Index {
+        target: rew_target, ..
+    } = &rew.kind
+    else {
+        return Err("complex old(...) array target in SMT".into());
+    };
+    let Some(flat) = flatten_smt_field_path(rew_target, subst) else {
+        return Err("complex old(...) array target in SMT".into());
+    };
+    let ak = format!("__arr__{}", flat);
+    let lk = format!("__len__{}", flat);
+    let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+    let esort = active_array_elem_sort(raw_arr).or_else(|| active_array_elem_sort(&ak));
+    let arr_s = smt_ident(raw_arr);
+    let len_s = subst
+        .get(&lk)
+        .map(|r| smt_ident(r))
+        .unwrap_or_else(|| smt_ident(&lk));
+    encode_list_get_guarded_with_sort(&arr_s, &len_s, idx_s, esort.as_ref())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::smt) fn try_encode_list_view_call(
+    callee: &Expr,
+    args: &[CallArg],
+    subst: &BTreeMap<String, String>,
+    float_vars: &BTreeMap<String, SmtSort>,
+    float_fns: &BTreeMap<String, SmtSort>,
+    fn_param_sorts: &BTreeMap<String, Vec<SmtSort>>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> Option<Result<String, String>> {
+    if !is_list_view_call(callee, args.len()) {
+        return None;
+    }
+    let arg = &args[0].value;
+    if let ExprKind::Old(inner) = &arg.kind {
+        let wrapped = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(callee.clone()),
+                args: vec![CallArg {
+                    name: None,
+                    value: (**inner).clone(),
+                }],
+            },
+            span: arg.span,
+            id: arg.id,
+        };
+        return Some((|| {
+            let rew = rewrite_old_inner_expr(&wrapped, subst, type_aliases)?;
+            let ExprKind::Call { args: rargs, .. } = &rew.kind else {
+                return Err("complex old(...) list_view target in SMT".into());
+            };
+            let flat = flatten_smt_field_path(&rargs[0].value, subst)
+                .ok_or_else(|| "complex old(...) list_view target in SMT".to_string())?;
+            let vk = format!("__view__{}", flat);
+            let raw = subst.get(&vk).map(String::as_str).unwrap_or(vk.as_str());
+            Ok(smt_ident(raw))
+        })());
+    }
+    if let ExprKind::List(elems) = &arg.kind {
+        return Some((|| {
+            if elems.is_empty() {
+                return Ok("(as seq.empty (Seq Int))".to_string());
+            }
+            let mut acc = "(as seq.empty (Seq Int))".to_string();
+            for e in elems {
+                let es = encode_expr_with_float_env_and_aliases(
+                    e,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    None,
+                )?;
+                acc = format!("(seq.++ {} (seq.unit {}))", acc, es);
+            }
+            Ok(acc)
+        })());
+    }
+    if let Some(flat) = flatten_smt_field_path(arg, subst) {
+        let vk = format!("__view__{}", flat);
+        let raw = subst.get(&vk).map(String::as_str).unwrap_or(vk.as_str());
+        return Some(Ok(smt_ident(raw)));
+    }
+    Some(Err("unsupported list_view(...) argument in SMT".into()))
+}
+
+pub(in crate::smt) fn is_list_view_arg_declared(
+    arg: &Expr,
+    vars: &BTreeMap<String, SmtSort>,
+    subst: &BTreeMap<String, String>,
+) -> bool {
+    let check_vk = |vk: &str| {
+        let raw = subst.get(vk).map(String::as_str).unwrap_or(vk);
+        vars.contains_key(raw) || vars.contains_key(&smt_ident(raw)) || subst.contains_key(vk)
+    };
+    if let ExprKind::Old(inner) = &arg.kind {
+        return flatten_smt_field_path(inner, subst)
+            .is_some_and(|flat| check_vk(&format!("__view__old__{}", flat)));
+    }
+    if let ExprKind::List(_) = &arg.kind {
+        return true;
+    }
+    flatten_smt_field_path(arg, subst).is_some_and(|flat| check_vk(&format!("__view__{}", flat)))
+}

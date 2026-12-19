@@ -1035,6 +1035,28 @@ impl CheckerCtx {
                                         soa_prevs.push((ef_name, fak, prev_fak));
                                     }
                                     rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                                    let view_idx_update: Option<(String, String)> =
+                                        if self.fn_state.cur_uses_list_view
+                                            && ln == "List"
+                                            && self.container_smt_array_elem_sort(&list_ty)
+                                                == Some(crate::smt::SmtArrayElemSort::Int)
+                                        {
+                                            let vk = format!("__view__{}", lpath_flat);
+                                            let prev_vk = self.fresh_internal_name(&format!(
+                                                "__view__ssa_{}",
+                                                lpath_flat
+                                            ));
+                                            self.fn_state
+                                                .cur_ghost_view_sorts
+                                                .insert(vk.clone(), crate::smt::SmtSort::IntSeq);
+                                            self.fn_state
+                                                .cur_ghost_view_sorts
+                                                .insert(prev_vk.clone(), crate::smt::SmtSort::IntSeq);
+                                            rename_ident_in_premises(smt_premises, &vk, &prev_vk);
+                                            Some((vk, prev_vk))
+                                        } else {
+                                            None
+                                        };
                                     let store_val_ty = self.infer_expr_type(value, var_types);
                                     if matches!(op, AssignOp::DivSet) && self.is_int_ty(&store_val_ty) {
                                         let denom = env.eval_abs_int(value, None);
@@ -1094,6 +1116,57 @@ impl CheckerCtx {
                                         let idx_ok = rename_ident_in_expr_checked(&mut idx_ren, &ak, &prev_ak);
                                         let val_ok = rename_ident_in_expr_checked(&mut val_ren, &ak, &prev_ak);
                                         if idx_ok && val_ok {
+                                            if let Some((ref vk, ref prev_vk)) = view_idx_update {
+                                                let mut v_idx = (*idx_ren).clone();
+                                                let mut v_val = val_ren.clone();
+                                                rename_ident_in_expr(&mut v_idx, vk, prev_vk);
+                                                rename_ident_in_expr(&mut v_val, vk, prev_vk);
+                                                let set_seq = Self::make_ghost_seq_set_expr(
+                                                    Expr { kind: ExprKind::Ident(prev_vk.clone()), span: *span, id: Default::default() },
+                                                    v_idx.clone(),
+                                                    v_val,
+                                                    *span,
+                                                );
+                                                let next_view_expr = if idx_proved_in_bounds {
+                                                    set_seq
+                                                } else {
+                                                    let ib = Expr {
+                                                        kind: ExprKind::Binary {
+                                                            op: BinOp::And,
+                                                            left: Box::new(Expr {
+                                                                kind: ExprKind::Binary {
+                                                                    op: BinOp::Ge,
+                                                                    left: Box::new(v_idx.clone()),
+                                                                    right: Box::new(Expr { kind: ExprKind::Int(0), span: *span, id: Default::default() }),
+                                                                },
+                                                                span: *span,
+                                                                id: Default::default(),
+                                                            }),
+                                                            right: Box::new(Expr {
+                                                                kind: ExprKind::Binary {
+                                                                    op: BinOp::Lt,
+                                                                    left: Box::new(v_idx),
+                                                                    right: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span: *span, id: Default::default() }),
+                                                                },
+                                                                span: *span,
+                                                                id: Default::default(),
+                                                            }),
+                                                        },
+                                                        span: *span,
+                                                        id: Default::default(),
+                                                    };
+                                                    Expr {
+                                                        kind: ExprKind::If {
+                                                            cond: Box::new(ib),
+                                                            then_block: Block { stmts: Vec::new(), tail: Some(Box::new(set_seq)), span: *span },
+                                                            else_branch: Some(Box::new(Expr { kind: ExprKind::Ident(prev_vk.clone()), span: *span, id: Default::default() })),
+                                                        },
+                                                        span: *span,
+                                                        id: Default::default(),
+                                                    }
+                                                };
+                                                smt_premises.push((Self::make_bind_eq(vk.clone(), next_view_expr, *span), BTreeMap::new()));
+                                            }
                                             let store_expr = Expr {
                                                 kind: ExprKind::Call {
                                                     callee: Box::new(Expr { kind: ExprKind::Ident("__smt_store".into()), span: *span , id: Default::default() }),
