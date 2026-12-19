@@ -1348,7 +1348,7 @@ impl LowerCtx {
         if let TypeExpr::Named { name, .. } = &base {
             let is_prim = ScalarKind::from_name(name).is_some()
                 || self.bitfields.contains_key(name)
-                || matches!(name.as_str(), "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr");
+                || matches!(name.as_str(), "Bool" | "Text" | "Bytes" | "Any" | "Ptr" | "MutPtr" | "CStr");
             if !is_prim {
                 let full_args = vec![
                     CallArg { name: None, value: lhs.clone() },

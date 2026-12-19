@@ -600,33 +600,33 @@ fn test_unit_enum_eq_runtime() {
     let f_repr = extract_kir_fn(&kir.kir_text, "taut_fn_cmp_repr");
     assert!(
         f_repr.contains("icmp.eq.i1")
-            && !f_repr.contains("__i__ExprTag__Eq__eq")
+            && !f_repr.contains("__i__ExprTag__PartialEq__eq")
             && !f_repr.contains("switch"),
         "expected direct `icmp.eq.i1` with zero calls/switches for `@ffi.repr` unit enum `==`:\n{f_repr}"
     );
     let f_repr_ne = extract_kir_fn(&kir.kir_text, "taut_fn_cmp_repr_ne");
     assert!(
         f_repr_ne.contains("icmp.ne.i1")
-            && !f_repr_ne.contains("__i__ExprTag__Eq__eq")
+            && !f_repr_ne.contains("__i__ExprTag__PartialEq__eq")
             && !f_repr_ne.contains("switch"),
         "expected direct `icmp.ne.i1` with zero calls/switches for `@ffi.repr` unit enum `!=`:\n{f_repr_ne}"
     );
     let f_repr_exp = extract_kir_fn(&kir.kir_text, "taut_fn_cmp_repr_explicit");
     assert!(
-        f_repr_exp.contains("icmp.eq.i1") && !f_repr_exp.contains("__i__ExprTag__Eq__eq"),
+        f_repr_exp.contains("icmp.eq.i1") && !f_repr_exp.contains("__i__ExprTag__PartialEq__eq"),
         "expected inlined `icmp.eq.i1` for explicit `a.eq(b)`:\n{f_repr_exp}"
     );
     let f_plain = extract_kir_fn(&kir.kir_text, "taut_fn_cmp_plain");
     assert!(
         f_plain.contains("icmp.eq.i1")
-            && !f_plain.contains("__i__PlainTag__Eq__eq")
+            && !f_plain.contains("__i__PlainTag__PartialEq__eq")
             && !f_plain.contains("switch"),
         "expected direct tag-load `icmp.eq.i1` with zero calls/switches for plain unit enum `==`:\n{f_plain}"
     );
-    let f_eq_impl = extract_kir_fn(&kir.kir_text, "taut_fn___i__ExprTag__Eq__eq");
+    let f_eq_impl = extract_kir_fn(&kir.kir_text, "taut_fn___i__ExprTag__PartialEq__eq");
     assert!(
         f_eq_impl.contains("icmp.eq.i1") && !f_eq_impl.contains("switch"),
-        "expected derived `__i__ExprTag__Eq__eq` body to be 1-op `icmp.eq.i1` without switches:\n{f_eq_impl}"
+        "expected derived `__i__ExprTag__PartialEq__eq` body to be 1-op `icmp.eq.i1` without switches:\n{f_eq_impl}"
     );
     let f_tag_impl = extract_kir_fn(&kir.kir_text, "taut_fn___m__ExprTag__tag");
     assert!(
@@ -635,7 +635,7 @@ fn test_unit_enum_eq_runtime() {
     );
     let f_custom = extract_kir_fn(&kir.kir_text, "taut_fn_cmp_custom");
     assert!(
-        f_custom.contains("__i__CustomEqTag__Eq__eq"),
+        f_custom.contains("__i__CustomEqTag__PartialEq__eq"),
         "custom non-canonical `impl Eq` on unit enum MUST NOT be bypassed:\n{f_custom}"
     );
 

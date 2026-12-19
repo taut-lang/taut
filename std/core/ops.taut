@@ -354,7 +354,10 @@ impl Display for Text {
 }
 
 impl PartialEq for Bytes {
-    pub pure fn eq(self, other Bytes) Bool { self == other }
+    pub pure fn eq(self, other Bytes) Bool {
+        let n = bytes_len(self)
+        n == bytes_len(other) && bytes_eq_range(self, 0, other, 0, n)
+    }
 }
 
 impl Eq for Bytes {}

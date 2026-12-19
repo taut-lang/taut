@@ -1024,7 +1024,9 @@ impl LowerCtx {
                 .distinct_type_name(&lty)
                 .filter(|orig| self.has_trait_impl_method(orig, "eq"));
             if !is_prim || distinct_eq_owner.is_some() {
-                if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
+                if let TypeExpr::Named { name, args: rargs, .. } = &lbase
+                    && (name != "Bytes" || distinct_eq_owner.is_some())
+                {
                     let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
                     let mname_opt = if let Some(ref orig) = distinct_eq_owner {
                         self.resolve_trait_impl_method(orig, "eq", true, &[], &eq_rhs, var_types)
