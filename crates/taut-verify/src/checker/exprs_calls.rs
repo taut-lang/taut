@@ -1,4 +1,5 @@
 use super::*;
+use super::exprs_overflow_hir::scalar_int_bounds_and_bits;
 
 impl CheckerCtx {
     pub(super) fn canonicalize_call_args(
@@ -768,6 +769,39 @@ impl CheckerCtx {
     ) {
         let (resolved_slots, arity_ok) =
             self.canonicalize_call_args("function", fname, &fdecl.params, args, span);
+        if arity_ok
+            && !cur_fn.is_ghost
+            && !self.fn_state.in_ghost
+            && !fdecl.is_pub
+            && !fdecl.is_pub_pkg
+            && !fdecl.is_async
+            && !fdecl.is_ghost
+            && !fdecl.is_test
+            && fdecl.name != "main"
+            && fdecl.type_params.is_empty()
+            && !self.defs.fn_overloads.get(fname).is_some_and(|v| v.len() > 1)
+        {
+            let mut arg_bounds = Vec::with_capacity(fdecl.params.len());
+            for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
+                if p.is_inout || !self.is_repr_int_ty(&p.ty) {
+                    arg_bounds.push(None);
+                } else if let Some(ra) = opt_ra {
+                    let iv = env.eval_abs_int(&ra.arg.value, None).interval;
+                    let (ty_min, ty_max, _, _) =
+                        scalar_int_bounds_and_bits(self.scalar_kind_of_ty(&p.ty));
+                    let lo = iv.min.max(ty_min);
+                    let hi = iv.max.min(ty_max);
+                    arg_bounds.push(if lo <= hi { Some((lo, hi)) } else { None });
+                } else {
+                    arg_bounds.push(None);
+                }
+            }
+            let mut site_set = BTreeSet::new();
+            site_set.insert((span.file_id, span.start, span.end));
+            let mut single = BTreeMap::new();
+            single.insert(fname.to_string(), (site_set, arg_bounds));
+            merge_private_fn_call_bounds(&mut self.acc.private_fn_call_bounds, single);
+        }
         // Infer generic type parameter bindings (two-pass: non-lambda then lambda) & verify interface bounds!
         let mut inferred_tp: BTreeMap<String, TypeExpr> = BTreeMap::new();
         if !fdecl.type_params.is_empty() {

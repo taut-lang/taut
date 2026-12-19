@@ -600,3 +600,106 @@ pub pure fn caller(x Int) Int { apply_eff(x, inc_safe) }
         rep_br.diagnostics
     );
 }
+
+#[test]
+fn checkfree_private_helper_closed_world_narrowing_soundness_positive_and_negative() {
+    // Positive: private non-exported, non-address-taken helper `safe_slot` whose ONLY call site
+    // passes `n = len(xs) > 0` proves `n - 1` overflow-free into `mir.proved_no_overflow` and
+    // satisfies `@verify.checkfree`.
+    let priv_ok = r#"
+import std.verify
+
+fn safe_slot(i Int, n Int) Int {
+    if i < 0 { 0 } else if i >= n { n - 1 } else { i }
+}
+
+@verify.checkfree
+pub pure fn read_clamped(xs List[Int], i Int) Int
+    requires len(xs) > 0
+{
+    let idx = safe_slot(i, len(xs))
+    xs[idx]
+}
+"#;
+    let rep_ok = check_program(&parse(priv_ok).expect("parse priv_ok"));
+    assert!(
+        rep_ok.ok,
+        "private helper with all call sites bounded must pass @verify.checkfree, got: {:#?}",
+        rep_ok.diagnostics
+    );
+    assert!(
+        !rep_ok.mir.proved_no_overflow.is_empty(),
+        "narrowed private helper `n - 1` must be recorded in mir.proved_no_overflow so LLVM/Kova elide the trap"
+    );
+
+    // Negative 1: adding a second unconstrained call site widens joined `n` to `[i64::MIN, i64::MAX]` -> E0622!
+    let priv_unconstrained_second_caller = r#"
+import std.verify
+
+fn safe_slot(i Int, n Int) Int {
+    if i < 0 { 0 } else if i >= n { n - 1 } else { i }
+}
+
+pub pure fn other(raw_n Int) Int {
+    safe_slot(0, raw_n)
+}
+
+@verify.checkfree
+pub pure fn read_clamped(xs List[Int], i Int) Int
+    requires len(xs) > 0
+{
+    let idx = safe_slot(i, len(xs))
+    xs[idx]
+}
+"#;
+    let rep_n1 = check_program(&parse(priv_unconstrained_second_caller).expect("parse neg1"));
+    assert!(
+        !rep_n1.ok && has_code(&rep_n1, "E0622"),
+        "unconstrained second call site to private helper MUST fail closed with E0622, got: {:#?}",
+        rep_n1.diagnostics
+    );
+
+    // Negative 2: making `safe_slot` `pub` opens it to external unconstrained callers -> E0622!
+    let pub_helper = r#"
+import std.verify
+
+pub fn safe_slot(i Int, n Int) Int {
+    if i < 0 { 0 } else if i >= n { n - 1 } else { i }
+}
+
+@verify.checkfree
+pub pure fn read_clamped(xs List[Int], i Int) Int
+    requires len(xs) > 0
+{
+    let idx = safe_slot(i, len(xs))
+    xs[idx]
+}
+"#;
+    let rep_n2 = check_program(&parse(pub_helper).expect("parse neg2"));
+    assert!(
+        !rep_n2.ok && has_code(&rep_n2, "E0622"),
+        "`pub` helper without `requires` MUST NOT use closed-world narrowing and must fail with E0622, got: {:#?}",
+        rep_n2.diagnostics
+    );
+
+    // Negative 3: address-taken private helper passed as callback MUST NOT narrow even if direct calls are bounded -> E0622!
+    let addr_taken = r#"
+import std.verify
+
+pub fn apply_eff[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+fn inc_priv(v Int) Int { v + 1 }
+
+pub pure fn bounded_direct() Int { inc_priv(5) }
+
+@verify.checkfree
+pub pure fn caller(x Int) Int {
+    apply_eff(x, inc_priv)
+}
+"#;
+    let rep_n3 = check_program(&parse(addr_taken).expect("parse neg3"));
+    assert!(
+        !rep_n3.ok && has_code(&rep_n3, "E0622"),
+        "address-taken private helper passed as callback MUST fail closed with E0622, got: {:#?}",
+        rep_n3.diagnostics
+    );
+}

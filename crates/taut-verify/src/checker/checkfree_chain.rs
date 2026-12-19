@@ -6,6 +6,8 @@
 //! and recursive call groups via a conservative monotone fixpoint.
 
 use super::*;
+use super::exprs_overflow_hir::scalar_int_bounds_and_bits;
+use taut_prove::l0::Congruence;
 use taut_syntax::ast_visit::{AstVisitor, collect_pattern_bound_vars, walk_block, walk_expr, walk_stmt};
 
 type CallableIdx = usize;
@@ -1067,6 +1069,573 @@ fn eval_call_site(
     }
 }
 
+/// Whole-program audit of direct call sites vs non-call (address-taken) references to
+/// top-level private functions, used to gate closed-world call-site interval narrowing.
+struct ProgramFnRefAudit<'a> {
+    tracked: &'a BTreeSet<String>,
+    shadowed: BTreeSet<String>,
+    direct_call_spans: BTreeMap<String, BTreeSet<(u32, usize, usize)>>,
+    address_taken: BTreeSet<String>,
+}
+
+impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+
+    fn visit_block(&mut self, blk: &'ast Block) {
+        let saved = self.shadowed.clone();
+        walk_block(self, blk);
+        self.shadowed = saved;
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr(value);
+                if name != "_" {
+                    self.shadowed.insert(name.clone());
+                }
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr(value);
+                for n in names {
+                    if n != "_" {
+                        self.shadowed.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        self.shadowed.insert(b.clone());
+                    }
+                }
+            }
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                let saved = self.shadowed.clone();
+                match binding {
+                    ForBinding::Ident(n) if n != "_" => {
+                        self.shadowed.insert(n.clone());
+                    }
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            if n != "_" {
+                                self.shadowed.insert(n.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.visit_block(body);
+                self.shadowed = saved;
+            }
+            Stmt::Assert { cond, proof: None, .. } => self.visit_expr(cond),
+            Stmt::Assert { proof: Some(_), .. }
+            | Stmt::Ghost { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if !self.shadowed.contains(name) && self.tracked.contains(name) {
+                    self.address_taken.insert(name.clone());
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                let base_callee = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                    _ => callee.as_ref(),
+                };
+                if let ExprKind::Ident(fname) = &base_callee.kind
+                    && !self.shadowed.contains(fname)
+                    && self.tracked.contains(fname)
+                {
+                    self.direct_call_spans
+                        .entry(fname.clone())
+                        .or_default()
+                        .insert((expr.span.file_id, expr.span.start, expr.span.end));
+                } else {
+                    self.visit_expr(callee);
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let saved = self.shadowed.clone();
+                for p in params {
+                    if p.name != "_" {
+                        self.shadowed.insert(p.name.clone());
+                    }
+                }
+                self.visit_expr(body);
+                self.shadowed = saved;
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    let saved = self.shadowed.clone();
+                    let mut bound = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pattern_bound_vars(p, &mut bound);
+                    }
+                    self.shadowed.extend(bound);
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                    self.shadowed = saved;
+                }
+            }
+            ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
+fn collect_assigned_vars_in_block(blk: &Block, out: &mut BTreeSet<String>) {
+    struct AssignFinder<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for AssignFinder<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if let Stmt::Assign { target, .. } = stmt
+                && let Some(root) = expr_root_ident(target)
+            {
+                self.0.insert(root.to_string());
+            }
+            walk_stmt(self, stmt);
+        }
+    }
+    AssignFinder(out).visit_block(blk);
+}
+
+struct NarrowedL0Prover<'a> {
+    ctx: &'a CheckerCtx,
+    local_types: &'a BTreeMap<String, TypeExpr>,
+    in_wrapping: bool,
+    new_no_ovf: Vec<NodeId>,
+    new_nz_div: Vec<NodeId>,
+}
+
+impl NarrowedL0Prover<'_> {
+    fn scalar_bounds_for_expr(&self, expr: &Expr) -> (i128, i128, i128, bool) {
+        let ty = self
+            .ctx
+            .acc
+            .hir
+            .expr_type(expr.id)
+            .cloned()
+            .unwrap_or_else(|| self.ctx.infer_expr_type(expr, self.local_types));
+        scalar_int_bounds_and_bits(self.ctx.scalar_kind_of_ty(&ty))
+    }
+
+    fn eval_block(&mut self, blk: &Block, env: &mut L0Env) {
+        for stmt in &blk.stmts {
+            self.eval_stmt(stmt, env);
+        }
+        if let Some(t) = &blk.tail {
+            self.eval_expr(t, env);
+        }
+    }
+
+    fn eval_stmt(&mut self, stmt: &Stmt, env: &mut L0Env) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.eval_expr(value, env);
+                if name != "_" {
+                    let v = env.eval_abs_int(value, None);
+                    env.set_int(name.clone(), v);
+                }
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                self.eval_expr(value, env);
+                for n in names {
+                    if n != "_" {
+                        env.remove_var_and_fields(n);
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.eval_expr(value, env);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        env.remove_var_and_fields(b);
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.eval_expr(target, env);
+                self.eval_expr(value, env);
+                if let Some(root) = expr_root_ident(target) {
+                    env.remove_var_and_fields(root);
+                }
+            }
+            Stmt::Expr { expr, .. } => self.eval_expr(expr, env),
+            Stmt::Return { value: Some(v), .. } => self.eval_expr(v, env),
+            Stmt::While { cond, body, .. } => {
+                let mut mutated = BTreeSet::new();
+                collect_assigned_vars_in_block(body, &mut mutated);
+                for m in &mutated {
+                    env.remove_var_and_fields(m);
+                }
+                self.eval_expr(cond, env);
+                let mut loop_env = env.clone();
+                loop_env.assume_expr(cond, None);
+                self.eval_block(body, &mut loop_env);
+            }
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.eval_expr(iter, env);
+                if let Some(s) = step {
+                    self.eval_expr(s, env);
+                }
+                let mut mutated = BTreeSet::new();
+                collect_assigned_vars_in_block(body, &mut mutated);
+                for m in &mutated {
+                    env.remove_var_and_fields(m);
+                }
+                let mut loop_env = env.clone();
+                match binding {
+                    ForBinding::Ident(n) if n != "_" => loop_env.remove_var_and_fields(n),
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            if n != "_" {
+                                loop_env.remove_var_and_fields(n);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.eval_block(body, &mut loop_env);
+            }
+            Stmt::Assert { cond, proof: None, .. } => {
+                self.eval_expr(cond, env);
+                env.assume_expr(cond, None);
+            }
+            _ => {}
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, env: &mut L0Env) {
+        match &expr.kind {
+            ExprKind::If { cond, then_block, else_branch } => {
+                self.eval_expr(cond, env);
+                let mut then_env = env.clone();
+                then_env.assume_expr(cond, None);
+                self.eval_block(then_block, &mut then_env);
+                if let Some(eb) = else_branch {
+                    let mut else_env = env.clone();
+                    let neg_cond = Expr {
+                        kind: ExprKind::Unary {
+                            op: UnOp::Not,
+                            expr: Box::new((**cond).clone()),
+                        },
+                        span: cond.span,
+                        id: NodeId::DUMMY,
+                    };
+                    else_env.assume_expr(&neg_cond, None);
+                    self.eval_expr(eb, &mut else_env);
+                }
+            }
+            ExprKind::Block(b) => {
+                let mut sub = env.clone();
+                self.eval_block(b, &mut sub);
+            }
+            ExprKind::Unsafe(b) => {
+                let mut sub = env.clone();
+                self.eval_block(b, &mut sub);
+            }
+            ExprKind::Wrapping(b) => {
+                let prev = self.in_wrapping;
+                self.in_wrapping = true;
+                let mut sub = env.clone();
+                self.eval_block(b, &mut sub);
+                self.in_wrapping = prev;
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.eval_expr(left, env);
+                self.eval_expr(right, env);
+                if !is_non_int_arith(self.ctx, expr.id, left, Some(right), self.local_types) {
+                    let (ty_min, ty_max, bits, is_unsigned) = self.scalar_bounds_for_expr(expr);
+                    match op {
+                        BinOp::Add | BinOp::Sub | BinOp::Mul if !self.in_wrapping => {
+                            let iv = env.eval_abs_int(expr, None).interval;
+                            if iv.min >= ty_min && iv.max <= ty_max {
+                                self.new_no_ovf.push(expr.id);
+                            }
+                        }
+                        BinOp::Div | BinOp::Mod => {
+                            let l_iv = env.eval_abs_int(left, None).interval;
+                            let r_iv = env.eval_abs_int(right, None).interval;
+                            if r_iv.min > 0 || r_iv.max < 0 {
+                                self.new_nz_div.push(expr.id);
+                            }
+                            if is_unsigned || l_iv.min > ty_min || r_iv.min >= 0 || r_iv.max < -1 {
+                                self.new_no_ovf.push(expr.id);
+                            }
+                        }
+                        BinOp::Shl | BinOp::Shr => {
+                            let r_iv = env.eval_abs_int(right, None).interval;
+                            if r_iv.min >= 0 && r_iv.max < bits {
+                                self.new_no_ovf.push(expr.id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                self.eval_expr(inner, env);
+                if *op == UnOp::Neg
+                    && !self.in_wrapping
+                    && !is_non_int_arith(self.ctx, expr.id, inner, None, self.local_types)
+                {
+                    let (ty_min, _, _, is_unsigned) = self.scalar_bounds_for_expr(expr);
+                    let iv = env.eval_abs_int(inner, None).interval;
+                    let safe = if is_unsigned {
+                        iv.min == 0 && iv.max == 0
+                    } else {
+                        iv.min > ty_min
+                    };
+                    if safe {
+                        self.new_no_ovf.push(expr.id);
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                self.eval_expr(callee, env);
+                for a in args {
+                    self.eval_expr(&a.value, env);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.eval_expr(scrutinee, env);
+                for arm in arms {
+                    let mut arm_env = env.clone();
+                    let mut bound = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pattern_bound_vars(p, &mut bound);
+                    }
+                    for b in bound {
+                        arm_env.remove_var_and_fields(&b);
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.eval_expr(g, &mut arm_env);
+                        arm_env.assume_expr(g, None);
+                    }
+                    self.eval_expr(&arm.body, &mut arm_env);
+                }
+            }
+            ExprKind::Index { target, index } => {
+                self.eval_expr(target, env);
+                self.eval_expr(index, env);
+            }
+            ExprKind::Field { target, .. }
+            | ExprKind::TupleIndex { target, .. }
+            | ExprKind::Cast { expr: target, .. }
+            | ExprKind::TryCast { expr: target, .. }
+            | ExprKind::Try(target)
+            | ExprKind::Await(target) => self.eval_expr(target, env),
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    self.eval_expr(e, env);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.eval_expr(v, env);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Closed-world call-site interval narrowing for private, non-exported, non-address-taken,
+/// non-recursive helpers: when EVERY call site in the program satisfies tighter integer bounds
+/// (e.g. `safe_slot(i, len(xs))` with `len(xs) > 0`), re-proves helper arithmetic under the
+/// joined call-site intervals and records proved `NodeId`s in `ctx.acc.proved_no_overflow` /
+/// `proved_nonzero_divs` so both `@verify.checkfree` and LLVM/Cranelift/Kova elide the checks.
+fn prove_private_helper_ops_under_call_bounds(ctx: &mut CheckerCtx, program: &Program) {
+    if ctx.acc.private_fn_call_bounds.is_empty() {
+        return;
+    }
+    let mut fn_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            *fn_counts.entry(f.name.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut candidates: BTreeMap<String, &FnDecl> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item
+            && !f.is_pub
+            && !f.is_pub_pkg
+            && f.name != "main"
+            && !f.is_test
+            && !f.is_async
+            && !f.is_ghost
+            && f.type_params.is_empty()
+            && !f.params.iter().any(|p| p.is_inout)
+            && !f.attrs.iter().any(|a| {
+                matches!(
+                    a.name.as_str(),
+                    "ffi.export" | "codegen.used" | "gpu.kernel" | "test" | "verify.opaque"
+                )
+            })
+            && fn_counts.get(&f.name).copied() == Some(1)
+            && !ctx.defs.recursive_sccs.contains_key(&f.name)
+            && ctx.acc.private_fn_call_bounds.contains_key(&f.name)
+        {
+            candidates.insert(f.name.clone(), f);
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let tracked: BTreeSet<String> = candidates.keys().cloned().collect();
+    let mut audit = ProgramFnRefAudit {
+        tracked: &tracked,
+        shadowed: BTreeSet::new(),
+        direct_call_spans: BTreeMap::new(),
+        address_taken: BTreeSet::new(),
+    };
+    for item in &program.items {
+        match item {
+            Item::Fn(f) if !f.is_ghost => {
+                audit.shadowed = f
+                    .params
+                    .iter()
+                    .filter(|p| p.name != "_")
+                    .map(|p| p.name.clone())
+                    .collect();
+                audit.visit_block(&f.body);
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    if !m.is_ghost {
+                        audit.shadowed = m
+                            .params
+                            .iter()
+                            .filter(|p| p.name != "_")
+                            .map(|p| p.name.clone())
+                            .collect();
+                        audit.visit_block(&m.body);
+                    }
+                }
+            }
+            Item::Const(c) => {
+                audit.shadowed.clear();
+                audit.visit_expr(&c.value);
+            }
+            _ => {}
+        }
+    }
+
+    let mut all_new_no_ovf = Vec::new();
+    let mut all_new_nz_div = Vec::new();
+
+    for (fname, f) in candidates {
+        if audit.address_taken.contains(&fname) {
+            continue;
+        }
+        let Some(expected_spans) = audit.direct_call_spans.get(&fname) else {
+            continue;
+        };
+        if expected_spans.is_empty() {
+            continue;
+        }
+        let Some((recorded_spans, joined_bounds)) = ctx.acc.private_fn_call_bounds.get(&fname)
+        else {
+            continue;
+        };
+        if recorded_spans != expected_spans || joined_bounds.len() != f.params.len() {
+            continue;
+        }
+        // Only re-prove when at least one integer parameter has a strictly narrowed bound.
+        let mut any_narrowed = false;
+        let mut env = L0Env::default();
+        for (cname, (_, cint, _)) in ctx.defs.consts.iter() {
+            if let Some(v) = cint {
+                env.set_int(cname.clone(), AbsInt::exact(*v as i128));
+            }
+        }
+        let mut local_types = BTreeMap::new();
+        for (p, bopt) in f.params.iter().zip(joined_bounds.iter()) {
+            if p.name != "_" {
+                local_types.insert(p.name.clone(), p.ty.clone());
+            }
+            if p.name == "_" || !ctx.is_repr_int_ty(&p.ty) {
+                continue;
+            }
+            let (ty_min, ty_max, _, _) = scalar_int_bounds_and_bits(ctx.scalar_kind_of_ty(&p.ty));
+            if let Some((lo, hi)) = *bopt {
+                if lo > ty_min || hi < ty_max {
+                    any_narrowed = true;
+                }
+                env.set_int(
+                    p.name.clone(),
+                    AbsInt {
+                        interval: Interval { min: lo, max: hi },
+                        cong: Congruence::TOP,
+                        non_zero: lo > 0 || hi < 0,
+                    },
+                );
+            } else {
+                env.set_int(
+                    p.name.clone(),
+                    AbsInt {
+                        interval: Interval { min: ty_min, max: ty_max },
+                        cong: Congruence::TOP,
+                        non_zero: false,
+                    },
+                );
+            }
+        }
+        if !any_narrowed {
+            continue;
+        }
+        for req in &f.requires {
+            env.assume_expr(req, None);
+        }
+        let mut prover = NarrowedL0Prover {
+            ctx,
+            local_types: &local_types,
+            in_wrapping: false,
+            new_no_ovf: Vec::new(),
+            new_nz_div: Vec::new(),
+        };
+        prover.eval_block(&f.body, &mut env);
+        all_new_no_ovf.extend(prover.new_no_ovf);
+        all_new_nz_div.extend(prover.new_nz_div);
+    }
+
+    for id in all_new_no_ovf {
+        ctx.acc.proved_no_overflow.insert_poly(id);
+    }
+    for id in all_new_nz_div {
+        ctx.acc.proved_nonzero_divs.insert_poly(id);
+    }
+}
+
 /// Whole-program post-pass enforcing `@verify.checkfree` call-chain soundness (`E0622`).
 pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Program) {
     let has_any_checkfree = program.items.iter().any(|it| match it {
@@ -1080,6 +1649,8 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
     if !has_any_checkfree {
         return;
     }
+
+    prove_private_helper_ops_under_call_bounds(ctx, program);
 
     let index = CallableIndex::build(program);
     let n = index.callables.len();

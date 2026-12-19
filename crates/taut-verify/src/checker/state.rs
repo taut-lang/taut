@@ -512,6 +512,8 @@ pub(crate) struct ProofAccumState {
     pub(crate) proofs: Vec<ProofRecord>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) private_fn_call_bounds:
+        BTreeMap<String, (BTreeSet<(u32, usize, usize)>, Vec<Option<(i128, i128)>>)>,
     pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
     /// Verified `public_interface_digest` for every package (`std/` and user) skipped via
@@ -564,6 +566,7 @@ impl ProofAccumState {
             proofs: std::mem::take(&mut self.proofs),
             diagnostics: std::mem::take(&mut self.diagnostics),
             warnings: std::mem::take(&mut self.warnings),
+            private_fn_call_bounds: std::mem::take(&mut self.private_fn_call_bounds),
         }
     }
 
@@ -594,6 +597,7 @@ impl ProofAccumState {
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
         self.warnings.extend(d.warnings);
+        merge_private_fn_call_bounds(&mut self.private_fn_call_bounds, d.private_fn_call_bounds);
     }
 }
 
