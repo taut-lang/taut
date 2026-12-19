@@ -12,6 +12,14 @@
 
 use crate::checker::{CheckReport, ProofTier};
 use crate::formal_coverage::{FormalCoverageOptions, build_formal_coverage_report};
+pub use crate::receipt_coverage::{
+    AxiomPolicyStatus, CoverageVerdict, DEFAULT_APPROVED_AXIOMS, LayerCoverageEntry,
+    LeanFormalMetrics, ProofEndpoint, ReceiptGateOptions, SkippedObligationEntry,
+    build_kova_tv_coverage, build_lean4_export_coverage, build_lean4_export_failed_coverage,
+    collect_tv_fn_metadata, compute_layer_coverage_sha256, evaluate_axiom_policy,
+    evaluate_receipt_gates,
+};
+use crate::receipt_coverage::{build_frontend_smt_coverage, verify_layer_coverage_integrity};
 use crate::trust_report::compute_obligation_classes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -174,8 +182,41 @@ pub struct VerificationReceipt {
     /// correctness `verdict`; omitted when `None` to preserve byte-exact legacy SHA-256 hashes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimality: Option<taut_prove::optimality::OptimalityAuditSection>,
+    /// Canonical SHA-256 binding over `layer_coverage` (omitted when empty for legacy compatibility).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub layer_coverage_sha256: String,
+    /// Per-layer proof & endpoint coverage ledger (D-53 non-conflating, fail-closed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_coverage: Vec<LayerCoverageEntry>,
     /// SHA-256 seal over the canonical JSON of all fields above (with `receipt_sha256` empty).
     pub receipt_sha256: String,
+}
+
+impl VerificationReceipt {
+    /// Highest proof endpoint achieved by a `Covered` layer (uncovered/budget-exhausted layers never count).
+    pub fn achieved_endpoint(&self) -> Option<ProofEndpoint> {
+        self.layer_coverage
+            .iter()
+            .filter(|e| e.verdict == CoverageVerdict::Covered)
+            .map(|e| e.endpoint)
+            .max()
+    }
+
+    /// Appends a layer coverage entry, updates `layer_coverage_sha256`, and re-seals `receipt_sha256`.
+    pub fn append_layer_coverage(&mut self, entry: LayerCoverageEntry) {
+        self.layer_coverage.push(entry);
+        self.reseal();
+    }
+
+    /// Recomputes `layer_coverage_sha256` and `receipt_sha256`.
+    pub fn reseal(&mut self) {
+        self.layer_coverage_sha256 = if self.layer_coverage.is_empty() {
+            String::new()
+        } else {
+            compute_layer_coverage_sha256(&self.layer_coverage)
+        };
+        self.receipt_sha256 = compute_receipt_sha256(self);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +257,8 @@ pub struct ReceiptBuildOptions {
     pub paranoid_audit: Option<ParanoidAuditReceipt>,
     /// Optional Phase 4.1 read-only optimality audit section (never alters correctness `verdict`).
     pub optimality: Option<taut_prove::optimality::OptimalityAuditSection>,
+    /// Additional per-layer coverage entries (e.g. `lean4_export`, `kova_mir_kir_tv`, `lean4_replay`).
+    pub extra_layer_coverage: Vec<LayerCoverageEntry>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1108,6 +1151,17 @@ pub fn build_verification_receipt(
         _ => (0, 0),
     };
 
+    let mut layer_coverage = Vec::with_capacity(1 + opts.extra_layer_coverage.len());
+    layer_coverage.push(build_frontend_smt_coverage(
+        program,
+        report,
+        opts.include_std,
+        opts.mir_verify_enabled,
+        &spec_surface_sha256,
+    ));
+    layer_coverage.extend(opts.extra_layer_coverage.iter().cloned());
+    let layer_coverage_sha256 = compute_layer_coverage_sha256(&layer_coverage);
+
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
         format: RECEIPT_FORMAT.into(),
@@ -1140,6 +1194,8 @@ pub fn build_verification_receipt(
         spec_surface,
         assumptions,
         optimality: opts.optimality.clone(),
+        layer_coverage_sha256,
+        layer_coverage,
         receipt_sha256: String::new(),
     };
     receipt.receipt_sha256 = compute_receipt_sha256(&receipt);
@@ -1208,6 +1264,7 @@ pub fn verify_receipt_integrity(receipt: &VerificationReceipt) -> Result<(), Str
         taut_prove::optimality::validate_optimality_section(opt)
             .map_err(|e| format!("invalid optimality section: {}", e))?;
     }
+    verify_layer_coverage_integrity(receipt)?;
     Ok(())
 }
 

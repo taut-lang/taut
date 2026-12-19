@@ -48,6 +48,8 @@ fn cmd_check_with_artifact_tracker(
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut receipt_out: Option<PathBuf> = None;
+    let mut strict_coverage = false;
+    let mut require_endpoint: Option<taut_verify::ProofEndpoint> = None;
     let mut emit_meta: Option<PathBuf> = None;
     let mut prewarm_std_cache: Option<PathBuf> = None;
     let mut target_spec: Option<String> = None;
@@ -110,6 +112,33 @@ fn cmd_check_with_artifact_tracker(
             "--receipt-out" if i + 1 < args.len() => {
                 receipt_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--strict-coverage" => {
+                strict_coverage = true;
+                i += 1;
+            }
+            "--require-endpoint" if i + 1 < args.len() => {
+                let Some(ep) = taut_verify::ProofEndpoint::parse(&args[i + 1]) else {
+                    eprintln!(
+                        "error: invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        args[i + 1]
+                    );
+                    return ExitCode::from(2);
+                };
+                require_endpoint = Some(ep);
+                i += 2;
+            }
+            s if s.starts_with("--require-endpoint=") => {
+                let raw = &s["--require-endpoint=".len()..];
+                let Some(ep) = taut_verify::ProofEndpoint::parse(raw) else {
+                    eprintln!(
+                        "error: invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        raw
+                    );
+                    return ExitCode::from(2);
+                };
+                require_endpoint = Some(ep);
+                i += 1;
             }
             "--emit-meta" if i + 1 < args.len() => {
                 emit_meta = Some(PathBuf::from(&args[i + 1]));
@@ -263,7 +292,7 @@ fn cmd_check_with_artifact_tracker(
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" | "--trust-report-json" | "--spec-mutate-min-score" | "--opt-out" if j + 1 < args.len() => {
+                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--require-endpoint" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" | "--trust-report-json" | "--spec-mutate-min-score" | "--opt-out" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -382,6 +411,8 @@ fn cmd_check_with_artifact_tracker(
         && !audit_specs
         && !audit_optimality
         && !paranoid_mode
+        && !strict_coverage
+        && require_endpoint.is_none()
         && receipt_out.is_none();
     if emit_proofs.is_some() || paranoid_mode {
         taut_verify::begin_proof_recording();
@@ -544,18 +575,34 @@ fn cmd_check_with_artifact_tracker(
         }
         drop(temp_guard);
     }
-    if let Some(ldir) = export_lean4 {
+    let mut extra_layer_coverage: Vec<taut_verify::LayerCoverageEntry> = Vec::new();
+    if let Some(ref ldir) = export_lean4 {
         let mod_name = Path::new(file)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("TautModule");
-        match taut_verify::write_lean4_export_dir(&ldir, &prog, mod_name) {
-            Ok(man) => println!(
-                "Exported {} Lean 4 theorem obligation(s) -> `{}` (`lean4_manifest.json`)",
-                man.obligations.len(),
-                ldir.join(&man.spec_file).display()
-            ),
-            Err(e) => eprintln!("warning: failed to export Lean 4 spec: {}", e),
+        match taut_verify::write_lean4_export_dir(ldir, &prog, mod_name) {
+            Ok(man) => {
+                println!(
+                    "Exported {} Lean 4 theorem obligation(s) -> `{}` (`lean4_manifest.json`)",
+                    man.obligations.len(),
+                    ldir.join(&man.spec_file).display()
+                );
+                extra_layer_coverage.push(taut_verify::build_lean4_export_coverage(
+                    &prog,
+                    verbose_std,
+                    &man,
+                    ldir,
+                ));
+            }
+            Err(e) => {
+                eprintln!("warning: failed to export Lean 4 spec: {}", e);
+                extra_layer_coverage.push(taut_verify::build_lean4_export_failed_coverage(
+                    &prog,
+                    verbose_std,
+                    &e,
+                ));
+            }
         }
     }
     if let Some(rpath) = emit_repro_test {
@@ -610,7 +657,8 @@ fn cmd_check_with_artifact_tracker(
     } else {
         None
     };
-    if let Some(ref rec_path) = receipt_out {
+    let mut coverage_gate_failed = false;
+    if receipt_out.is_some() || strict_coverage || require_endpoint.is_some() {
         let mut taint_reasons = Vec::new();
         let paranoid_receipt = if let Some(ref pa) = paranoid_audit_opt {
             Some(pa.to_receipt())
@@ -635,19 +683,44 @@ fn cmd_check_with_artifact_tracker(
                 taint_reasons,
                 paranoid_audit: paranoid_receipt,
                 optimality: opt_audit_opt.as_ref().map(|o| o.section.clone()),
+                extra_layer_coverage,
                 ..Default::default()
             },
         );
-        if let Some(parent) = rec_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            let _ = fs::create_dir_all(parent);
+        if let Some(ref rec_path) = receipt_out {
+            if let Some(parent) = rec_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            let tmp_path = rec_path.with_extension("receipt.tmp");
+            let json = serde_json::to_string_pretty(&receipt).unwrap_or_default();
+            if let Err(e) =
+                fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, rec_path))
+            {
+                eprintln!(
+                    "error: failed to write verification receipt `{}`: {}",
+                    rec_path.display(),
+                    e
+                );
+                return ExitCode::from(1);
+            }
         }
-        let tmp_path = rec_path.with_extension("receipt.tmp");
-        let json = serde_json::to_string_pretty(&receipt).unwrap_or_default();
-        if let Err(e) = fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, rec_path)) {
-            eprintln!("error: failed to write verification receipt `{}`: {}", rec_path.display(), e);
-            return ExitCode::from(1);
+        if strict_coverage || require_endpoint.is_some() {
+            let violations = taut_verify::evaluate_receipt_gates(
+                &receipt,
+                &taut_verify::ReceiptGateOptions {
+                    require_covered: strict_coverage,
+                    require_endpoint,
+                    approved_axioms: None,
+                },
+            );
+            if !violations.is_empty() {
+                for v in &violations {
+                    eprintln!("error: {}", v);
+                }
+                coverage_gate_failed = true;
+            }
         }
     }
     if report.ok
@@ -933,7 +1006,12 @@ fn cmd_check_with_artifact_tracker(
         } else {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
-        return if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed && !paranoid_failed {
+        return if report.ok
+            && !formal_cov_gate_failed
+            && !formal_tool_gate_failed
+            && !paranoid_failed
+            && !coverage_gate_failed
+        {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -1212,7 +1290,12 @@ fn cmd_check_with_artifact_tracker(
         println!("  total                 : {:>8.2} ms", total_ms);
     }
 
-    if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed && !paranoid_failed {
+    if report.ok
+        && !formal_cov_gate_failed
+        && !formal_tool_gate_failed
+        && !paranoid_failed
+        && !coverage_gate_failed
+    {
         if use_disk_cache {
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
         }

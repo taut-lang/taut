@@ -24,6 +24,7 @@ pub mod pkg_meta;
 pub mod pkg_meta_plan;
 pub mod pure_rt;
 pub mod receipt;
+pub mod receipt_coverage;
 pub mod resolve;
 pub mod rss_profile;
 pub mod spec_audit;
@@ -131,11 +132,16 @@ pub use std_meta_bundle::{
     write_std_meta_bundle,
 };
 pub use receipt::{
-    AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown,
-    ParanoidAuditReceipt, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
-    ReceiptFunctionCoverage, ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry,
-    TCB_MODULES, VerificationReceipt, build_verification_receipt, canonical_fn_body_sha256,
-    collect_spec_cone_ids, compute_receipt_sha256, diff_receipts, verify_receipt_integrity,
+    AssumptionEntry, AxiomPolicyStatus, CoverageVerdict, DEFAULT_APPROVED_AXIOMS,
+    FunctionVerificationBreakdown, LayerCoverageEntry, LeanFormalMetrics,
+    ModuleVerificationBreakdown, ParanoidAuditReceipt, ProofEndpoint, RECEIPT_FORMAT,
+    RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptFunctionCoverage,
+    ReceiptGateOptions, ReceiptProofSummary, ReceiptVerdict, SkippedObligationEntry, SpecConeDelta,
+    SpecSurfaceEntry, TCB_MODULES, VerificationReceipt, build_kova_tv_coverage,
+    build_lean4_export_coverage, build_lean4_export_failed_coverage, build_verification_receipt,
+    canonical_fn_body_sha256, collect_spec_cone_ids, collect_tv_fn_metadata,
+    compute_layer_coverage_sha256, compute_receipt_sha256, diff_receipts, evaluate_axiom_policy,
+    evaluate_receipt_gates, verify_receipt_integrity,
 };
 pub use autoharness::{
     AUTOHARNESS_FORMAT, AutoharnessFnResult, AutoharnessOptions, AutoharnessReport,
