@@ -364,7 +364,12 @@ pub fn test_ordered_map_lru_store_bytes() Int {
 
     // OrderedMap[TotalFloat, Int] with NaN keys via IEEE-754 `Float.total_cmp` (D-80):
     // inserting NaN MUST NOT overwrite existing finite keys!
-    let nan_val = TotalFloat { val = 0.0 / 0.0 }
+    // Use explicit canonical +qNaN (`0x7ff8000000000000`) because x86_64 `0.0 / 0.0` produces -qNaN
+    // while ARM64 produces +qNaN, and exact IEEE-754 `totalOrder` places `-NaN < -Inf < ... < +Inf < +NaN`.
+    let nan_val = TotalFloat { val = Float.from_bits(9221120237041090560) }
+    let neg_nan_val = TotalFloat { val = Float.from_bits(0 - 2251799813685248) }
+    assert neg_nan_val.val.is_nan() && neg_nan_val.cmp(TotalFloat { val = -1.5 }) < 0
+    assert nan_val.val.is_nan() && nan_val.cmp(TotalFloat { val = 3.0 }) > 0
     let f1 = TotalFloat { val = 1.0 }
     let fm5 = TotalFloat { val = -5.0 }
     var omf = ordered_map.OrderedMap[TotalFloat, Int].new()
