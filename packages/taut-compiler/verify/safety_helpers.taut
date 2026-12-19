@@ -418,7 +418,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn expr_linear_type(self, arena syntax.AstArena, eid syntax.ExprId, ann_ty TypeId, types TypeTable) Text {
+    pure fn expr_linear_type(self, arena syntax.AstArena, eid syntax.ExprId, ann_ty SemTypeId, types TypeTable) Text {
         if types.is_linear_type(ann_ty) {
             return self.extract_linear_record_name(types.get(ann_ty), types)
         }
@@ -497,13 +497,13 @@ impl SafetyChecker {
         }
     }
 
-    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) TypeId {
+    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) SemTypeId {
         if !tid.is_some() {
-            return TypeId.from(0)
+            return SemTypeId.from(0)
         }
         let idx = tid.raw() - 1
         if idx < 0 || idx >= len(arena.types) {
-            return TypeId.from(0)
+            return SemTypeId.from(0)
         }
         let tn = arena.types[idx]
         if tn.name == "List" || tn.name == "Option" || tn.name == "Result" {

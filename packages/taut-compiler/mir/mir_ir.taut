@@ -556,14 +556,17 @@ pub record MirDistinctDef {
 }
 
 pub record MirFunc {
-    pub id        MirFuncId
-    pub name      Text
-    pub params    List[MirParam]
-    pub ret_ty    MirType
-    pub locals    List[MirLocal]
-    pub blocks    List[MirBlock]
-    pub next_val  Int
-    pub is_extern Bool
+    pub id           MirFuncId
+    pub name         Text
+    pub params       List[MirParam]
+    pub ret_ty       MirType
+    pub locals       List[MirLocal]
+    pub blocks       List[MirBlock]
+    pub next_val     Int
+    pub is_extern    Bool
+    pub is_readonly  Bool
+    pub is_readnone  Bool
+    pub frame_digest UInt64
 }
 
 impl MirFunc {
@@ -577,11 +580,20 @@ impl MirFunc {
             blocks = []
             next_val = 0
             is_extern = is_extern
+            is_readonly = false
+            is_readnone = false
+            frame_digest = 0u64
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
         }
         f
+    }
+
+    pub pure fn set_frame_meta(inout self, is_readonly Bool, is_readnone Bool, frame_digest UInt64) {
+        self.is_readonly = is_readonly
+        self.is_readnone = is_readnone
+        self.frame_digest = frame_digest
     }
 
     pub pure fn alloc_val(inout self) MirValId {
@@ -722,5 +734,36 @@ impl MirModule {
             i = mir_inc(i)
         }
         -1
+    }
+
+    /// Attaches canonical `D-82` Slice 4 frame metadata (`is_readonly`, `is_readnone`, `frame_digest`)
+    /// onto the matching MIR function (supporting both `foo` and `Type.method` -> `Type__method`).
+    pub pure fn apply_fn_frame_meta(
+        inout self,
+        fn_name Text,
+        is_readonly Bool,
+        is_readnone Bool,
+        frame_digest UInt64
+    ) Bool {
+        var idx = self.find_func(fn_name)
+        if idx < 0 {
+            let flen = fn_name.len()
+            let b = text.TextBuilder.new()
+            var i = 0
+            while i >= 0 && i < flen {
+                if fn_name.byte_at(i) == b'.' {
+                    b.push("__")
+                } else {
+                    b.push(fn_name.slice(i, mir_inc(i)))
+                }
+                i = mir_inc(i)
+            }
+            idx = self.find_func(b.finish())
+        }
+        if idx >= 0 && idx < len(self.funcs) {
+            self.funcs[idx].set_frame_meta(is_readonly, is_readnone, frame_digest)
+            return true
+        }
+        false
     }
 }

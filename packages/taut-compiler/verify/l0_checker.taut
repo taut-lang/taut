@@ -16,6 +16,7 @@ pub record L0Verifier {
     pub suppress_diags      Bool
     pub source              Text
     pub const_inits         List[ConstInitEntry]
+    pub frame_summaries     List[FnFrameSummary]
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
@@ -29,6 +30,7 @@ pub record L0Verifier {
     pub active_self_ty      Text
     pub active_var_names    List[Text]
     pub active_var_tys      List[Text]
+    pub active_var_elems    List[Text]
     pub active_in_test      Bool
     pub active_body         List[syntax.StmtId]
     pub active_ensures      List[syntax.ExprId]
@@ -60,6 +62,7 @@ impl L0Verifier {
             suppress_diags = false
             source = source
             const_inits = []
+            frame_summaries = []
             diagnostics = []
             proofs = []
             clause_outcomes = []
@@ -73,6 +76,7 @@ impl L0Verifier {
             active_self_ty = ""
             active_var_names = []
             active_var_tys = []
+            active_var_elems = []
             active_in_test = false
             active_body = []
             active_ensures = []
@@ -93,6 +97,63 @@ impl L0Verifier {
 
     pub pure fn with_target_ptr_width(inout self, bits Int) {
         self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
+    }
+
+    pub pure fn with_frames(inout self, frames List[FnFrameSummary]) {
+        self.frame_summaries = frames
+    }
+
+    pure fn apply_param_frame_to_arg(
+        self,
+        arena syntax.AstArena,
+        arg_eid syntax.ExprId,
+        pf ParamFrame,
+        inout env L0Env
+    ) {
+        if !pf.is_inout || !pf.has_writes() {
+            return
+        }
+        if pf.writes.is_all {
+            match expr_arr_key(arena, arg_eid) {
+                Some(key) => {
+                    if !pf.len_writes.is_all && pf.len_writes.is_empty() {
+                        env.invalidate_elements_preserve_len(key)
+                    } else if key == key_root_ident(key) {
+                        env.invalidate_whole_var(key)
+                    } else {
+                        env.invalidate_field_path(key)
+                    }
+                }
+                None => {
+                    let root = scope_expr_root_ident(arena, arg_eid, 0)
+                    if !root.is_empty() {
+                        env.invalidate_whole_var(root)
+                    }
+                }
+            }
+            return
+        }
+        match expr_arr_key(arena, arg_eid) {
+            Some(base_key) => {
+                var wi = 0
+                while wi < len(pf.writes.paths) {
+                    let rel = pf.writes.paths[wi]
+                    let full = base_key ++ "." ++ rel
+                    if pf.len_writes.touches_field(rel) {
+                        env.invalidate_field_path(full)
+                    } else {
+                        env.invalidate_elements_preserve_len(full)
+                    }
+                    wi = v_inc(wi)
+                }
+            }
+            None => {
+                let root = scope_expr_root_ident(arena, arg_eid, 0)
+                if !root.is_empty() {
+                    env.invalidate_whole_var(root)
+                }
+            }
+        }
     }
 
     pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
@@ -123,6 +184,9 @@ impl L0Verifier {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        if len(self.frame_summaries) == 0 {
+            self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
+        }
         var ci = 0
         while ci < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[ci]) {
@@ -175,6 +239,7 @@ impl L0Verifier {
         self.active_finite_vars = []
         self.active_var_names = []
         self.active_var_tys = []
+        self.active_var_elems = []
         var int_params List[Text] = []
         // 1. Seed parameter intervals from refined/scalar types & D-80 generic typeclass axioms
         var pi = 0
@@ -190,6 +255,10 @@ impl L0Verifier {
                 self.set_active_var_ty(p.name, pty.name)
             } else if !raw_ty_name.is_empty() {
                 self.set_active_var_ty(p.name, raw_ty_name)
+            }
+            let p_elem = self.ast_type_first_arg_name(arena, p.ty)
+            if !p_elem.is_empty() {
+                self.set_active_var_elem(p.name, p_elem)
             }
             var piv = self.initial_interval_for_ty(pty, types)
             if self.ptr_width_bits == 32 {
@@ -380,6 +449,21 @@ impl L0Verifier {
         ""
     }
 
+    pure fn ast_type_first_arg_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return ""
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(tn.args) >= 1 {
+            return self.ast_type_head_name(arena, tn.args[0])
+        }
+        ""
+    }
+
     pure fn collect_finite_from_requires(inout self, arena syntax.AstArena, eid syntax.ExprId, depth Int) {
         if depth > 8 || !eid.is_some() {
             return
@@ -492,7 +576,7 @@ impl L0Verifier {
         )
     }
 
-    pure fn resolve_param_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) TypeId {
+    pure fn resolve_param_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable) SemTypeId {
         if !tid.is_some() {
             return types.ty_unknown()
         }
@@ -597,13 +681,27 @@ impl L0Verifier {
                             // Check explicit refined type annotation on let/var
                             let ann_id = self.resolve_param_ty(arena, st.ty, types)
                             let ann_ty = types.get(ann_id)
+                            let ann_elem = self.ast_type_first_arg_name(arena, st.ty)
                             if !ann_ty.name.is_empty() && ann_ty.name != "Any" {
                                 self.set_active_var_ty(st.name, ann_ty.name)
                             } else if st.expr.is_some() {
-                                let inf_tn = self.infer_l0_ty_name(arena, st.expr, types, 0)
-                                if !inf_tn.is_empty() {
-                                    self.set_active_var_ty(st.name, inf_tn)
+                                let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                                let inf_ty = types.get(inf_tid)
+                                if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
+                                    self.set_active_var_ty(st.name, inf_ty.name)
                                 }
+                                if (inf_ty.kind.tag() == TyKind.TyList.tag()
+                                    || inf_ty.kind.tag() == TyKind.TyOption.tag()
+                                    || inf_ty.kind.tag() == TyKind.TyResult.tag())
+                                    && inf_ty.elem.raw() > 0 {
+                                    let el_name = types.get(inf_ty.elem).name
+                                    if !el_name.is_empty() && el_name != "Any" {
+                                        self.set_active_var_elem(st.name, el_name)
+                                    }
+                                }
+                            }
+                            if !ann_elem.is_empty() {
+                                self.set_active_var_elem(st.name, ann_elem)
                             }
                             let ann_b = self.refinement_bounds_for_ty(ann_ty, types)
                             if !ann_b.is_top() && !ann_b.empty {
@@ -1389,9 +1487,51 @@ impl L0Verifier {
                 }
                 return arg_iv
             }
-            // Propagate method return type refinement (e.g. `MirValId`, `TokIdx`, `UInt8`, etc.)
+            // Propagate method frame writes (preserving unmodified sibling fields) & return refinement
             let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
             if !owner_tn.is_empty() {
+                match FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text) {
+                    Some(fsum) => {
+                        if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
+                            self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], env)
+                            var mai = 0
+                            while mai < len(en.args) {
+                                let pidx = v_inc(mai)
+                                if pidx < len(fsum.params) {
+                                    self.apply_param_frame_to_arg(arena, en.args[mai], fsum.params[pidx], env)
+                                }
+                                mai = v_inc(mai)
+                            }
+                        } else {
+                            var mai = 0
+                            while mai < len(en.args) && mai < len(fsum.params) {
+                                self.apply_param_frame_to_arg(arena, en.args[mai], fsum.params[mai], env)
+                                mai = v_inc(mai)
+                            }
+                        }
+                    }
+                    None => {
+                        if types.find_record(owner_tn).is_some()
+                            && !frame_is_readonly_method(en.text)
+                            && !frame_is_mutating_container_method(en.text) {
+                            match expr_arr_key(arena, en.lhs) {
+                                Some(key) => {
+                                    if key == key_root_ident(key) {
+                                        env.invalidate_whole_var(key)
+                                    } else {
+                                        env.invalidate_field_path(key)
+                                    }
+                                }
+                                None => {
+                                    let root = scope_expr_root_ident(arena, en.lhs, 0)
+                                    if !root.is_empty() {
+                                        env.invalidate_whole_var(root)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 match types.find_method(owner_tn, en.text) {
                     Some(mi) => {
                         return self.initial_interval_for_ty(types.get(mi.ret_ty), types)
@@ -1445,18 +1585,28 @@ impl L0Verifier {
                                     }
                                     pi = v_inc(pi)
                                 }
-                                // Propagate `inout` argument mutations soundly back into caller `env` (`DEF-231`)
-                                var ioi = 0
-                                while ioi < len(en.args) && ioi < len(fs.param_inout) {
-                                    if fs.param_inout[ioi] {
-                                        let root = scope_expr_root_ident(arena, en.args[ioi], 0)
-                                        if !root.is_empty() {
-                                            env.mark_mutated(root)
-                                            env.clear_var_len_bounds(root)
-                                            env.set(root, Interval.top())
+                                // Propagate `inout` argument mutations via canonical `FnFrameSummary` (`D-82` Slice 4):
+                                // preserves unmodified fields' L0 bounds & `== old(...)`, fails closed on `All`/opaque.
+                                match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
+                                    Some(fsum) => {
+                                        var ioi = 0
+                                        while ioi < len(en.args) && ioi < len(fsum.params) {
+                                            self.apply_param_frame_to_arg(arena, en.args[ioi], fsum.params[ioi], env)
+                                            ioi = v_inc(ioi)
                                         }
                                     }
-                                    ioi = v_inc(ioi)
+                                    None => {
+                                        var ioi = 0
+                                        while ioi < len(en.args) && ioi < len(fs.param_inout) {
+                                            if fs.param_inout[ioi] {
+                                                let root = scope_expr_root_ident(arena, en.args[ioi], 0)
+                                                if !root.is_empty() {
+                                                    env.invalidate_whole_var(root)
+                                                }
+                                            }
+                                            ioi = v_inc(ioi)
+                                        }
+                                    }
                                 }
                                 // Propagate callee return type refinement + `ensures` bounds on `result`
                                 var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
@@ -1473,7 +1623,19 @@ impl L0Verifier {
                                 }
                                 return ret_iv
                             }
-                            None => {}
+                            None => {
+                                // Check `extern fn` or fail-closed summary even when not in `types.fns`
+                                match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
+                                    Some(fsum) => {
+                                        var ioi = 0
+                                        while ioi < len(en.args) && ioi < len(fsum.params) {
+                                            self.apply_param_frame_to_arg(arena, en.args[ioi], fsum.params[ioi], env)
+                                            ioi = v_inc(ioi)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
                         }
                     }
                 }

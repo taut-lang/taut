@@ -822,3 +822,462 @@ pub pure fn bad_dec(xs List[Int], k Int) Int {
     let r_neg = PureVerifier.check_source(bad_neg_loop, false)
     testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0410), "loop decrementing below 0 must widen to I64_MIN and fail closed with E0410")
 }
+
+@test
+pub fn test_d82_slice4_frame_inference_direct_nested_opaque_and_digest() {
+    let src = """
+pub record Inner {
+    pub pos Int
+    pub cap Int
+}
+
+pub record Outer {
+    pub id Int
+    pub inner Inner
+}
+
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+
+pub pure fn pure_add(a Int, b Int) Int {
+    a + b
+}
+
+pub pure fn read_id(acc Account) Int {
+    acc.id
+}
+
+pub fn set_balance(inout acc Account, v Int) {
+    acc.balance = v
+}
+
+pub fn update_balance(inout acc Account, amount Int) {
+    acc.balance += amount
+}
+
+pub fn advance(inout sub Inner, step Int) {
+    sub.pos += step
+}
+
+pub fn step_outer(inout s Outer, d Int) {
+    advance(inout s.inner, d)
+}
+
+@verify.opaque
+pub fn opaque_touch(inout acc Account) {
+    acc.balance += 1
+}
+
+pub fn reset_all(inout acc Account) {
+    acc = Account { id = 0, balance = 0, limit = 0 }
+}
+"""
+    let rep = PureVerifier.check_source(src, false)
+    testing.assert_true(rep.ok, "frame inference fixture must verify cleanly")
+
+    // 1. pure_add: is_readonly && is_readnone
+    let f_add = match rep.hir.find_frame("pure_add") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing pure_add frame")
+            return
+        }
+    }
+    testing.assert_true(f_add.is_readonly && f_add.is_readnone && f_add.digest != 0u64, "pure_add must be readonly + readnone with non-zero FNV-64 digest")
+
+    // 2. read_id: reads ["id"], writes [], is_readonly, !is_readnone
+    let f_rid = match rep.hir.find_frame("read_id") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing read_id frame")
+            return
+        }
+    }
+    testing.assert_true(f_rid.is_readonly && !f_rid.is_readnone, "read_id reads memory so readonly && !readnone")
+    testing.assert_true(len(f_rid.params) == 1 && f_rid.params[0].reads.format() == "[id]" && f_rid.params[0].writes.is_empty(), "read_id must read only [id] and write nothing")
+
+    // 3. set_balance: plain `=` reads [], writes ["balance"]
+    let f_set = match rep.hir.find_frame("set_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing set_balance frame")
+            return
+        }
+    }
+    testing.assert_true(!f_set.is_readonly && !f_set.is_readnone, "set_balance writes memory")
+    testing.assert_true(f_set.params[0].reads.is_empty() && f_set.params[0].writes.format() == "[balance]", "set_balance plain assign must read [] and write [balance]")
+
+    // 4. update_balance: `+=` reads ["balance"], writes ["balance"]
+    let f_upd = match rep.hir.find_frame("update_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing update_balance frame")
+            return
+        }
+    }
+    testing.assert_true(f_upd.params[0].reads.format() == "[balance]" && f_upd.params[0].writes.format() == "[balance]", "update_balance must read & write [balance]")
+    testing.assert_true(!f_upd.params[0].writes.touches_field("id") && !f_upd.params[0].writes.touches_field("limit"), "update_balance must NOT touch id or limit")
+
+    // 5. step_outer: nested path propagation `advance(inout s.inner, d)` -> ["inner.pos"]
+    let f_step = match rep.hir.find_frame("step_outer") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing step_outer frame")
+            return
+        }
+    }
+    testing.assert_true(f_step.params[0].reads.format() == "[inner.pos]" && f_step.params[0].writes.format() == "[inner.pos]", "step_outer must propagate inner.pos")
+    testing.assert_true(!f_step.params[0].writes.touches_field("id") && !f_step.params[0].writes.touches_field("inner.cap"), "step_outer must preserve s.id and s.inner.cap")
+    testing.assert_true(f_step.params[0].writes.touches_field("inner") && f_step.params[0].writes.touches_field("inner.pos"), "step_outer must conflict with inner and inner.pos")
+
+    // 6. opaque_touch & reset_all: fail-closed All
+    let f_opq = match rep.hir.find_frame("opaque_touch") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing opaque_touch frame")
+            return
+        }
+    }
+    testing.assert_true(f_opq.params[0].writes.is_all && f_opq.reads_global && f_opq.writes_global && !f_opq.is_readonly, "opaque_touch must fail closed to All + globals")
+
+    let f_rst = match rep.hir.find_frame("reset_all") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing reset_all frame")
+            return
+        }
+    }
+    testing.assert_true(f_rst.params[0].writes.is_all && !f_rst.is_readonly, "whole param reassignment must fail closed to All")
+
+    // 7. Refactor-invariant FNV-64 digest: same frame across body refactor -> IDENTICAL digest; new write -> DIFFERENT digest
+    let refactored = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn update_balance(inout acc Account, amount Int) {
+    let cur = acc.balance
+    let next = cur + amount
+    acc.balance = next
+}
+"""
+    let r_ref = PureVerifier.check_source(refactored, false)
+    let f_upd_ref = match r_ref.hir.find_frame("update_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing refactored update_balance frame")
+            return
+        }
+    }
+    testing.assert_true(f_upd.digest == f_upd_ref.digest, "pure body refactor within same frame must preserve FNV-64 digest")
+
+    let widened = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn update_balance(inout acc Account, amount Int) {
+    acc.balance += amount
+    acc.id += 1
+}
+"""
+    let r_wid = PureVerifier.check_source(widened, false)
+    let f_upd_wid = match r_wid.hir.find_frame("update_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing widened update_balance frame")
+            return
+        }
+    }
+    testing.assert_true(f_upd.digest != f_upd_wid.digest, "adding a write to acc.id must change FNV-64 frame digest")
+
+    // 8. JSON receipt includes canonical frames array and hex digest
+    let json_out = PureVerifier.format_json(rep)
+    testing.assert_true(json_out.contains("\"frames\":") && json_out.contains(f_upd.digest_hex()), "JSON receipt must surface frames and FNV-64 hex digest")
+}
+
+@test
+pub fn test_d82_slice4_l0_frame_preservation_and_negative_controls() {
+    // 1. Positive: free `inout` call preserves unmodified `acc.id >= 100` & `acc.limit == old(acc.limit)` with ZERO manual ensures on callee
+    let ok_free = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn update_balance(inout acc Account, amount Int) {
+    acc.balance += amount
+}
+pub fn deposit(inout acc Account, amount Int)
+    requires acc.id >= 100
+    ensures acc.id >= 100 && acc.limit == old(acc.limit)
+{
+    update_balance(acc, amount)
+}
+"""
+    let r_free = PureVerifier.check_source(ok_free, false)
+    testing.assert_true(r_free.ok && r_free.all_clauses_proved(), "update_balance must preserve acc.id >= 100 and acc.limit == old(acc.limit)")
+
+    // 2. Positive: nested field path `advance(inout s.inner, d)` preserves `s.id` AND `s.inner.cap`
+    let ok_nested = """
+pub record Inner {
+    pub pos Int
+    pub cap Int
+}
+pub record Outer {
+    pub id Int
+    pub inner Inner
+}
+pub fn advance(inout sub Inner, step Int) {
+    sub.pos += step
+}
+pub fn step_outer(inout s Outer, d Int)
+    requires s.id >= 50 && s.inner.cap >= 10
+    ensures s.id >= 50 && s.inner.cap >= 10 && s.id == old(s.id) && s.inner.cap == old(s.inner.cap)
+{
+    advance(inout s.inner, d)
+}
+"""
+    let r_nested = PureVerifier.check_source(ok_nested, false)
+    testing.assert_true(r_nested.ok && r_nested.all_clauses_proved(), "nested inout field call must preserve s.id and s.inner.cap")
+
+    // 3. Positive: `inout self` method call preserves unmodified fields
+    let ok_method = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+impl Account {
+    pub fn bump_bal(inout self, d Int) {
+        self.balance += d
+    }
+}
+pub fn apply_bump(inout acc Account, d Int)
+    requires acc.id >= 100
+    ensures acc.id >= 100 && acc.limit == old(acc.limit)
+{
+    acc.bump_bal(d)
+}
+"""
+    let r_meth = PureVerifier.check_source(ok_method, false)
+    testing.assert_true(r_meth.ok && r_meth.all_clauses_proved(), "inout self method call must preserve acc.id and acc.limit")
+
+    // 4. Negative control: callee mutates `acc.id` in a branch -> caller MUST NOT retain stale `acc.id >= 100`
+    let bad_branch = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn mutate_branch(inout acc Account, flag Bool) {
+    acc.balance += 1
+    if flag {
+        acc.id = 0
+    }
+}
+pub fn bad_caller(inout acc Account, flag Bool)
+    requires acc.id >= 100
+    ensures acc.id >= 100
+{
+    mutate_branch(acc, flag)
+}
+"""
+    let r_bad_br = PureVerifier.check_source(bad_branch, false)
+    testing.assert_true(!r_bad_br.ok, "branch mutation of acc.id must invalidate caller acc.id >= 100")
+
+    // 5. Negative control: transitive helper mutates `acc.id` -> caller MUST NOT retain `acc.id == old(acc.id)`
+    let bad_helper = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn evil_id(inout acc Account) {
+    acc.id = 0
+}
+pub fn wrap_update(inout acc Account) {
+    acc.balance += 1
+    evil_id(acc)
+}
+pub fn bad_caller_helper(inout acc Account)
+    requires acc.id >= 100
+    ensures acc.id == old(acc.id)
+{
+    wrap_update(acc)
+}
+"""
+    let r_bad_h = PureVerifier.check_source(bad_helper, false)
+    testing.assert_true(!r_bad_h.ok, "transitive helper mutating acc.id must invalidate acc.id == old(acc.id)")
+
+    // 6. Negative control: `@verify.opaque` callee fails closed -> caller MUST NOT retain `acc.id >= 100` or `acc.limit == old(acc.limit)`
+    let bad_opaque = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+@verify.opaque
+pub fn opaque_touch(inout acc Account) {
+    acc.balance += 1
+}
+pub fn bad_caller_opaque(inout acc Account)
+    requires acc.id >= 100
+    ensures acc.id >= 100 && acc.limit == old(acc.limit)
+{
+    opaque_touch(acc)
+}
+"""
+    let r_bad_opq = PureVerifier.check_source(bad_opaque, false)
+    testing.assert_true(!r_bad_opq.ok, "@verify.opaque callee must fail closed and reject stale acc.id / acc.limit")
+
+    // 7. Negative control: whole-record reassignment invalidates every field
+    let bad_whole = """
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn reset_all(inout acc Account) {
+    acc = Account { id = 0, balance = 0, limit = 0 }
+}
+pub fn bad_caller_reset(inout acc Account)
+    requires acc.id >= 100
+    ensures acc.id >= 100
+{
+    reset_all(acc)
+}
+"""
+    let r_bad_w = PureVerifier.check_source(bad_whole, false)
+    testing.assert_true(!r_bad_w.ok, "whole-record reassignment must fail closed and reject stale acc.id >= 100")
+}
+
+@test
+pub fn test_d82_slice4_concurrency_frames_disjoint_and_lean4_export() {
+    let src = """
+pub record Inner {
+    pub pos Int
+    pub cap Int
+}
+pub record Outer {
+    pub id Int
+    pub inner Inner
+}
+pub record Account {
+    pub id Int
+    pub balance Int
+    pub limit Int
+}
+pub fn update_balance(inout acc Account, amount Int) {
+    acc.balance += amount
+}
+pub pure fn read_id(acc Account) Int {
+    acc.id
+}
+pub pure fn read_balance(acc Account) Int {
+    acc.balance
+}
+pub fn advance(inout sub Inner, step Int) {
+    sub.pos += step
+}
+pub fn step_outer(inout s Outer, d Int) {
+    advance(inout s.inner, d)
+}
+pub pure fn read_inner_pos(s Outer) Int {
+    s.inner.pos
+}
+@verify.opaque
+pub fn opaque_touch(inout acc Account) {
+    acc.balance += 1
+}
+pub fn reset_all(inout acc Account) {
+    acc = Account { id = 0, balance = 0, limit = 0 }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "fixture parse failed")
+            return
+        }
+    }
+    let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+    let f_upd = match FrameAnalyzer.find_summary(frames, "update_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing update_balance")
+            return
+        }
+    }
+    let f_rid = match FrameAnalyzer.find_summary(frames, "read_id") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing read_id")
+            return
+        }
+    }
+    let f_rbal = match FrameAnalyzer.find_summary(frames, "read_balance") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing read_balance")
+            return
+        }
+    }
+    let f_step = match FrameAnalyzer.find_summary(frames, "step_outer") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing step_outer")
+            return
+        }
+    }
+    let f_rpos = match FrameAnalyzer.find_summary(frames, "read_inner_pos") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing read_inner_pos")
+            return
+        }
+    }
+    let f_opq = match FrameAnalyzer.find_summary(frames, "opaque_touch") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing opaque_touch")
+            return
+        }
+    }
+    let f_rst = match FrameAnalyzer.find_summary(frames, "reset_all") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing reset_all")
+            return
+        }
+    }
+
+    // Positive disjointness controls
+    testing.assert_true(FrameAnalyzer.frames_disjoint(f_upd, f_rid, ["acc", "10"], ["acc"]), "writing acc.balance is disjoint from reading acc.id")
+    testing.assert_true(FrameAnalyzer.frames_disjoint(f_rid, f_rid, ["acc"], ["acc"]), "concurrent reads on acc.id are disjoint")
+    testing.assert_true(FrameAnalyzer.frames_disjoint(f_upd, f_upd, ["acc1", "10"], ["acc2", "20"]), "distinct roots acc1 vs acc2 are disjoint")
+    testing.assert_true(FrameAnalyzer.frames_disjoint(f_step, f_step, ["s.left", "1"], ["s.right", "1"]), "disjoint subtrees s.left vs s.right are disjoint")
+
+    // Negative conflict controls
+    testing.assert_true(!FrameAnalyzer.frames_disjoint(f_upd, f_rbal, ["acc", "10"], ["acc"]), "write-read conflict on acc.balance must fail closed")
+    testing.assert_true(!FrameAnalyzer.frames_disjoint(f_upd, f_upd, ["acc", "10"], ["acc", "20"]), "write-write conflict on acc.balance must fail closed")
+    testing.assert_true(!FrameAnalyzer.frames_disjoint(f_opq, f_rid, ["acc"], ["acc"]), "opaque callee must fail closed against read_id")
+    testing.assert_true(!FrameAnalyzer.frames_disjoint(f_rst, f_rid, ["acc"], ["acc"]), "whole reset_all must conflict with read_id")
+    testing.assert_true(!FrameAnalyzer.frames_disjoint(f_step, f_rpos, ["s", "1"], ["s"]), "nested write s.inner.pos must conflict with read s.inner.pos")
+
+    // Lean 4 frame theorem emission check (0 `sorry`, exact preservation theorems & digests)
+    let lean_src = FrameAnalyzer.emit_lean_frame_theorems(parsed.arena, parsed.program, frames)
+    testing.assert_true(!lean_src.contains("sorry"), "emitted Lean 4 module must contain zero sorry")
+    testing.assert_true(lean_src.contains("structure Account where"), "Lean 4 output must define Account")
+    testing.assert_true(lean_src.contains("def update_balance_frame_digest : UInt64 := 0x"), "Lean 4 output must emit FNV-64 frame digest")
+    testing.assert_true(lean_src.contains("theorem update_balance_preserves_acc_id"), "Lean 4 output must emit acc.id preservation theorem")
+    testing.assert_true(lean_src.contains("theorem update_balance_preserves_acc_limit"), "Lean 4 output must emit acc.limit preservation theorem")
+    testing.assert_true(lean_src.contains("theorem step_outer_preserves_s_id"), "Lean 4 output must emit s.id preservation theorem")
+    testing.assert_true(lean_src.contains("theorem step_outer_preserves_s_inner_cap"), "Lean 4 output must emit nested s.inner.cap preservation theorem")
+    testing.assert_true(lean_src.contains("opaque_touch(acc): writes = All"), "Lean 4 output must mark opaque_touch fail-closed")
+}

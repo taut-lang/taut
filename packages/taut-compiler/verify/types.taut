@@ -54,6 +54,90 @@ pub pure fn v_dec(i Int) Int
     if i <= 0 { 0 } else { i - 1 }
 }
 
+/// Overflow-checked 64-bit signed addition (zero external dependency, self-hostable).
+pub pure fn v_checked_add(a Int, b Int) Option[Int] {
+    if b > 0 && a > VERIFY_I64_MAX - b {
+        return None
+    }
+    if b < 0 && a < VERIFY_I64_MIN - b {
+        return None
+    }
+    Some(wrapping { a + b })
+}
+
+/// Overflow-checked 64-bit signed subtraction (zero external dependency, self-hostable).
+pub pure fn v_checked_sub(a Int, b Int) Option[Int] {
+    if b < 0 && a > VERIFY_I64_MAX + b {
+        return None
+    }
+    if b > 0 && a < VERIFY_I64_MIN + b {
+        return None
+    }
+    Some(wrapping { a - b })
+}
+
+/// Overflow-checked 64-bit signed multiplication (zero external dependency, self-hostable).
+pub pure fn v_checked_mul(a Int, b Int) Option[Int] {
+    if a == 0 || b == 0 {
+        return Some(0)
+    }
+    if (a == VERIFY_I64_MIN && b == -1) || (b == VERIFY_I64_MIN && a == -1) {
+        return None
+    }
+    let prod = wrapping { a * b }
+    if safe_i64_div(prod, a) != b {
+        return None
+    }
+    Some(prod)
+}
+
+/// Evaluates a constant integer expression (including `-N`, `a + b`, `a - b`, `a * b`).
+pub pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+    if depth > 16 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_const_int_expr(arena, en.lhs, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN {
+                    return Some(wrapping { 0 - v })
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let lv = eval_const_int_expr(arena, en.lhs, v_inc(depth))
+        let rv = eval_const_int_expr(arena, en.rhs, v_inc(depth))
+        match lv {
+            Some(a) => match rv {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return v_checked_add(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return v_checked_sub(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                        return v_checked_mul(a, b)
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
 /// Parses a decimal integer literal string (with optional `_` separators and leading `-`).
 pub pure fn parse_int_lit(raw Text) Option[Int] {
     let n = raw.len()
@@ -120,7 +204,7 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type TypeId = Int where self >= 0
+pub type SemTypeId = Int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
 pub type SymId = Int where self >= 0
@@ -300,11 +384,11 @@ pub enum FnClauseKind {
 // ============================================================================
 
 pub record Ty {
-    pub id      TypeId
+    pub id      SemTypeId
     pub kind    TyKind
     pub name    Text
-    pub elem    TypeId
-    pub extra   TypeId
+    pub elem    SemTypeId
+    pub extra   SemTypeId
     pub has_ref Bool
     pub ref_lo  Int
     pub ref_hi  Int
@@ -376,7 +460,7 @@ impl Ty {
 
 pub record FieldInfo {
     pub name     Text
-    pub ty       TypeId
+    pub ty       SemTypeId
     pub vis      syntax.VisKind
     pub is_ghost Bool
     pub owner    Text
@@ -384,7 +468,7 @@ pub record FieldInfo {
 
 pub record RecordInfo {
     pub name         Text
-    pub ty_id        TypeId
+    pub ty_id        SemTypeId
     pub fields       List[FieldInfo]
     pub is_linear    Bool
     pub is_ghost     Bool
@@ -394,7 +478,7 @@ pub record RecordInfo {
 
 pub record EnumInfo {
     pub name             Text
-    pub ty_id            TypeId
+    pub ty_id            SemTypeId
     pub variants         List[Text]
     pub is_repr          Bool
     pub has_discr_bounds Bool
@@ -404,8 +488,8 @@ pub record EnumInfo {
 
 pub record DistinctInfo {
     pub name        Text
-    pub ty_id       TypeId
-    pub base_ty     TypeId
+    pub ty_id       SemTypeId
+    pub base_ty     SemTypeId
     pub is_distinct Bool
     pub has_bounds  Bool
     pub bound_lo    Int
@@ -420,8 +504,8 @@ pub record MethodInfo {
     pub is_inout_self Bool
     pub is_pure       Bool
     pub param_names   List[Text]
-    pub param_tys     List[TypeId]
-    pub ret_ty        TypeId
+    pub param_tys     List[SemTypeId]
+    pub ret_ty        SemTypeId
     pub decl_id       syntax.DeclId
 }
 
@@ -433,9 +517,9 @@ pub record FnSigInfo {
     pub gate_ok_tag  Text
     pub is_sink      Bool
     pub param_names  List[Text]
-    pub param_tys    List[TypeId]
+    pub param_tys    List[SemTypeId]
     pub param_inout  List[Bool]
-    pub ret_ty       TypeId
+    pub ret_ty       SemTypeId
     pub decl_id      syntax.DeclId
     pub clauses      List[syntax.ExprId]
 }
@@ -480,14 +564,14 @@ impl TypeTable {
         tbl
     }
 
-    pub pure fn intern_prim(inout self, kind TyKind, name Text) TypeId {
-        let id = TypeId.from(len(self.types))
+    pub pure fn intern_prim(inout self, kind TyKind, name Text) SemTypeId {
+        let id = SemTypeId.from(len(self.types))
         self.types.push(Ty {
                 id = id
                 kind = kind
                 name = name
-                elem = TypeId.from(0)
-                extra = TypeId.from(0)
+                elem = SemTypeId.from(0)
+                extra = SemTypeId.from(0)
                 has_ref = false
                 ref_lo = VERIFY_I64_MIN
                 ref_hi = VERIFY_I64_MAX
@@ -495,8 +579,8 @@ impl TypeTable {
         id
     }
 
-    pub pure fn intern_compound(inout self, kind TyKind, name Text, elem TypeId, extra TypeId) TypeId {
-        let id = TypeId.from(len(self.types))
+    pub pure fn intern_compound(inout self, kind TyKind, name Text, elem SemTypeId, extra SemTypeId) SemTypeId {
+        let id = SemTypeId.from(len(self.types))
         self.types.push(Ty {
                 id = id
                 kind = kind
@@ -510,26 +594,26 @@ impl TypeTable {
         id
     }
 
-    pub pure fn ty_unknown(self) TypeId { TypeId.from(0) }
-    pub pure fn ty_unit(self) TypeId { TypeId.from(1) }
-    pub pure fn ty_bool(self) TypeId { TypeId.from(2) }
-    pub pure fn ty_int(self) TypeId { TypeId.from(3) }
-    pub pure fn ty_float(self) TypeId { TypeId.from(12) }
-    pub pure fn ty_text(self) TypeId { TypeId.from(14) }
-    pub pure fn ty_bytes(self) TypeId { TypeId.from(15) }
-    pub pure fn ty_error(self) TypeId { TypeId.from(16) }
+    pub pure fn ty_unknown(self) SemTypeId { SemTypeId.from(0) }
+    pub pure fn ty_unit(self) SemTypeId { SemTypeId.from(1) }
+    pub pure fn ty_bool(self) SemTypeId { SemTypeId.from(2) }
+    pub pure fn ty_int(self) SemTypeId { SemTypeId.from(3) }
+    pub pure fn ty_float(self) SemTypeId { SemTypeId.from(12) }
+    pub pure fn ty_text(self) SemTypeId { SemTypeId.from(14) }
+    pub pure fn ty_bytes(self) SemTypeId { SemTypeId.from(15) }
+    pub pure fn ty_error(self) SemTypeId { SemTypeId.from(16) }
 
-    pub pure fn get(self, id TypeId) Ty {
+    pub pure fn get(self, id SemTypeId) Ty {
         let idx = id.raw()
         if idx >= 0 && idx < len(self.types) {
             return self.types[idx]
         }
         Ty {
-            id = TypeId.from(0)
+            id = SemTypeId.from(0)
             kind = TyKind.TyUnknown
             name = "Any"
-            elem = TypeId.from(0)
-            extra = TypeId.from(0)
+            elem = SemTypeId.from(0)
+            extra = SemTypeId.from(0)
             has_ref = false
             ref_lo = VERIFY_I64_MIN
             ref_hi = VERIFY_I64_MAX
@@ -606,7 +690,7 @@ impl TypeTable {
         false
     }
 
-    pub pure fn is_linear_type(self, id TypeId) Bool {
+    pub pure fn is_linear_type(self, id SemTypeId) Bool {
         let t = self.get(id)
         if t.kind.tag() == TyKind.TyRecord.tag() {
             match self.find_record(t.name) {
@@ -620,7 +704,7 @@ impl TypeTable {
         false
     }
 
-    pub pure fn is_ghost_type(self, id TypeId) Bool {
+    pub pure fn is_ghost_type(self, id SemTypeId) Bool {
         let t = self.get(id)
         if t.name == "GhostSeq" || t.name == "GhostMap" || t.name == "GhostSet" || t.name == "GhostMultiset" {
             return true
@@ -634,22 +718,22 @@ impl TypeTable {
         false
     }
 
-    pub pure fn lookup_named_type(self, name Text) TypeId {
-        if name == "Unit" { return TypeId.from(1) }
-        if name == "Bool" { return TypeId.from(2) }
-        if name == "Int" { return TypeId.from(3) }
-        if name == "Int8" { return TypeId.from(4) }
-        if name == "Int16" { return TypeId.from(5) }
-        if name == "Int32" { return TypeId.from(6) }
-        if name == "Int64" || name == "ISize" { return TypeId.from(7) }
-        if name == "UInt8" || name == "Byte" { return TypeId.from(8) }
-        if name == "UInt16" { return TypeId.from(9) }
-        if name == "UInt32" { return TypeId.from(10) }
-        if name == "UInt64" || name == "USize" { return TypeId.from(11) }
-        if name == "Float" || name == "Float64" { return TypeId.from(12) }
-        if name == "Float32" { return TypeId.from(13) }
-        if name == "Text" { return TypeId.from(14) }
-        if name == "Bytes" { return TypeId.from(15) }
+    pub pure fn lookup_named_type(self, name Text) SemTypeId {
+        if name == "Unit" { return SemTypeId.from(1) }
+        if name == "Bool" { return SemTypeId.from(2) }
+        if name == "Int" { return SemTypeId.from(3) }
+        if name == "Int8" { return SemTypeId.from(4) }
+        if name == "Int16" { return SemTypeId.from(5) }
+        if name == "Int32" { return SemTypeId.from(6) }
+        if name == "Int64" || name == "ISize" { return SemTypeId.from(7) }
+        if name == "UInt8" || name == "Byte" { return SemTypeId.from(8) }
+        if name == "UInt16" { return SemTypeId.from(9) }
+        if name == "UInt32" { return SemTypeId.from(10) }
+        if name == "UInt64" || name == "USize" { return SemTypeId.from(11) }
+        if name == "Float" || name == "Float64" { return SemTypeId.from(12) }
+        if name == "Float32" { return SemTypeId.from(13) }
+        if name == "Text" { return SemTypeId.from(14) }
+        if name == "Bytes" { return SemTypeId.from(15) }
         match self.find_record(name) {
             Some(r) => { return r.ty_id }
             None => {}
@@ -662,10 +746,10 @@ impl TypeTable {
             Some(d) => { return d.ty_id }
             None => {}
         }
-        TypeId.from(0)
+        SemTypeId.from(0)
     }
 
-    pub pure fn resolve_ast_type(inout self, arena syntax.AstArena, tid syntax.TypeId) TypeId {
+    pub pure fn resolve_ast_type(inout self, arena syntax.AstArena, tid syntax.TypeId) SemTypeId {
         if !tid.is_some() {
             return self.ty_unknown()
         }
@@ -702,13 +786,13 @@ impl TypeTable {
                     }
                     let has_b = tn.name == "NonNegative" || tn.name == "Positive"
                     let blo = if tn.name == "Positive" { 1 } else { 0 }
-                    let tid = TypeId.from(len(self.types))
+                    let tid = SemTypeId.from(len(self.types))
                     self.types.push(Ty {
                             id = tid
                             kind = base_kind
                             name = tn.name
                             elem = inner_id
-                            extra = TypeId.from(0)
+                            extra = SemTypeId.from(0)
                             has_ref = has_b
                             ref_lo = blo
                             ref_hi = VERIFY_I64_MAX
@@ -742,7 +826,7 @@ pub record SymEntry {
     pub scope    ScopeId
     pub kind     SymKind
     pub name     Text
-    pub ty       TypeId
+    pub ty       SemTypeId
     pub is_mut   Bool
     pub is_ghost Bool
 }
@@ -768,7 +852,7 @@ impl SymTable {
         scope ScopeId,
         kind SymKind,
         name Text,
-        ty TypeId,
+        ty SemTypeId,
         is_mut Bool,
         is_ghost Bool
     ) SymId {
@@ -852,24 +936,29 @@ pub record ClauseOutcome {
 
 pub record ExprTypeEntry {
     pub expr_id syntax.ExprId
-    pub ty_id   TypeId
+    pub ty_id   SemTypeId
 }
 
 pub record VerifiedHir {
     pub types      TypeTable
     pub expr_types List[ExprTypeEntry]
+    pub frames     List[FnFrameSummary]
 }
 
 impl VerifiedHir {
     pub pure fn new(types TypeTable) VerifiedHir {
-        VerifiedHir { types = types, expr_types = [] }
+        VerifiedHir { types = types, expr_types = [], frames = [] }
     }
 
-    pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid TypeId) {
+    pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary] {
+        FrameAnalyzer.find_summary(self.frames, fn_name)
+    }
+
+    pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid SemTypeId) {
         self.expr_types.push(ExprTypeEntry { expr_id = eid, ty_id = tid })
     }
 
-    pub pure fn expr_ty(self, eid syntax.ExprId) TypeId {
+    pub pure fn expr_ty(self, eid syntax.ExprId) SemTypeId {
         var i = len(self.expr_types)
         while i > 0 {
             let idx = v_dec(i)
@@ -878,7 +967,7 @@ impl VerifiedHir {
             }
             i = idx
         }
-        TypeId.from(0)
+        SemTypeId.from(0)
     }
 }
 

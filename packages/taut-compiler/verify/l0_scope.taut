@@ -97,7 +97,7 @@ pub pure fn stmt_list_diverges_all_paths(
     stmts List[syntax.StmtId],
     depth Int
 ) Bool {
-    if depth > 16 {
+    if depth > 64 {
         return false
     }
     var i = 0
@@ -125,7 +125,7 @@ pub pure fn stmt_list_diverges_all_paths(
 
 /// Conservative `must_diverge` predicate over an expression.
 pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if depth > 16 || !eid.is_some() {
+    if depth > 64 || !eid.is_some() {
         return false
     }
     let en = match arena_get_expr(arena, eid) {
@@ -208,7 +208,7 @@ pub pure fn collect_outer_writes_stmts(
     depth Int
 ) List[Text] {
     var out List[Text] = []
-    if depth > 16 {
+    if depth > 64 {
         return out
     }
     var cur_shadow = clone_text_list(shadowed)
@@ -277,7 +277,7 @@ pub pure fn collect_outer_writes_expr(
     depth Int
 ) List[Text] {
     var out List[Text] = []
-    if depth > 16 || !eid.is_some() {
+    if depth > 64 || !eid.is_some() {
         return out
     }
     let en = match arena_get_expr(arena, eid) {
@@ -396,7 +396,7 @@ impl L0Env {
         var i = 0
         while i < len(child.mutated_vars) {
             let mv = child.mutated_vars[i]
-            if !list_has_text(local_decls, mv) {
+            if !list_has_text(local_decls, key_root_ident(mv)) {
                 self.mark_mutated(mv)
             }
             i = v_inc(i)

@@ -89,9 +89,8 @@ impl CompilerPipeline {
         if stem.is_empty() { "taut_mod" } else { stem.replace_all("-", "_") }
     }
 
-    /// Checks a single source string through `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
-    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
-        let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
+    /// Converts a `VerifyReport` into a `CheckSummary`.
+    pub pure fn summary_from_report(rep taut_verify_pure.VerifyReport) CheckSummary {
         var msgs List[Text] = []
         var i = 0
         while i < len(rep.diagnostics) {
@@ -119,6 +118,11 @@ impl CompilerPipeline {
             messages = msgs
             json_body = taut_verify_pure.PureVerifier.format_json(rep)
         }
+    }
+
+    /// Checks a single source string through `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
+    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
+        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_source(src, strict_overflow))
     }
 
     /// Checks a file OR multi-file project directory using `loader` + `syntax` + `taut_verify_pure`.
@@ -364,6 +368,26 @@ impl CompilerPipeline {
         Ok(b.finish())
     }
 
+    /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4 `FnFrameSummary` metadata
+    /// (`is_readonly`, `is_readnone`, `frame_digest`) onto every matching `MirFunc`.
+    pub pure fn lower_source_with_frames(
+        mod_name Text,
+        src Text,
+        frames List[taut_verify_pure.FnFrameSummary]
+    ) Result[mir.MirModule, Text] {
+        var m = match mir.AstLowerer.lower_source(mod_name, src) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        var fi = 0
+        while fi < len(frames) {
+            let f = frames[fi]
+            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, f.digest)
+            fi = d_inc(fi)
+        }
+        Ok(m)
+    }
+
     /// Runs the Pure-Taut front-end + verifier gate + MIR + Perceus RC (`DEF-134`) + KBC v1 emitter.
     /// STRICTLY FAIL-CLOSED: refuses to emit `.kbc` when `!skip_verify` and verification fails!
     pub pure fn compile_source_to_kbc(
@@ -374,8 +398,11 @@ impl CompilerPipeline {
     ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
+        var frames List[taut_verify_pure.FnFrameSummary] = []
         if !skip_verify {
-            summary = CompilerPipeline.check_source(src, strict_overflow)
+            let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
+            frames = rep.hir.frames
+            summary = CompilerPipeline.summary_from_report(rep)
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok,
                 summary.clauses_refuted.raw(),
@@ -394,11 +421,8 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower AST -> SSA MIR
-        var m = match mir.AstLowerer.lower_source(mod_name, src) {
-            Ok(mm) => mm
-            Err(e) => { return Err("MIR lowering failed: " ++ e) }
-        }
+        // Lower AST -> SSA MIR and attach canonical `FnFrameSummary` metadata (`D-82` Slice 4)
+        var m = CompilerPipeline.lower_source_with_frames(mod_name, src, frames)?
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}

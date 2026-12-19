@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 impl Resolver {
-    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) TypeId {
+    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
@@ -292,7 +292,7 @@ impl Resolver {
         res
     }
 
-    pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+    pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
         if en.text == "offset_of" {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => {
@@ -304,7 +304,7 @@ impl Resolver {
                 None => {}
             }
         }
-        var arg_tys List[TypeId] = []
+        var arg_tys List[SemTypeId] = []
         var ai = 0
         while ai < len(en.args) {
             arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
@@ -474,8 +474,8 @@ impl Resolver {
         self.types.ty_unknown()
     }
 
-    pure fn check_fn_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
-        var arg_tys List[TypeId] = []
+    pure fn check_fn_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
+        var arg_tys List[SemTypeId] = []
         var ai = 0
         while ai < len(en.args) {
             arg_tys.push(self.check_expr(arena, owner, en.args[ai], v_inc(depth)))
@@ -525,7 +525,7 @@ impl Resolver {
                                 )
                             } else {
                                 var pi = 0
-                                while pi < len(arg_tys) {
+                                while pi < len(arg_tys) && pi < len(fsig.param_tys) && pi < len(fsig.param_names) {
                                     if !self.types_compatible(fsig.param_tys[pi], arg_tys[pi]) {
                                         self.add_diag(
                                             DiagCode.E0205,
@@ -564,7 +564,7 @@ impl Resolver {
         None
     }
 
-    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
         let scrut_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         let scrut_t = self.types.get(scrut_id)
         var has_wild = false
@@ -758,7 +758,7 @@ impl Resolver {
         arena syntax.AstArena,
         sc ScopeId,
         pid syntax.PatId,
-        expected_ty TypeId,
+        expected_ty SemTypeId,
         depth Int
     ) {
         if depth > 24 || !pid.is_some() {

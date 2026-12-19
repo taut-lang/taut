@@ -541,7 +541,7 @@ impl SafetyChecker {
                 var ok_b = true
                 var ok_tag = ""
                 var ok_int = 0
-                if has_ok {
+                if len(attr.args) > 0 {
                     match arena_get_expr(arena, attr.args[0]) {
                         Some(ae) => {
                             if ae.kind.tag() == syntax.ExprKind.ExBool.tag() {

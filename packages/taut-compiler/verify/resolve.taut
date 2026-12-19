@@ -39,19 +39,55 @@ impl Resolver {
         }
     }
 
+    pure fn trim_ws(s Text) Text {
+        let n = s.len()
+        var lo = 0
+        var hi = n
+        while lo >= 0 && lo < hi && lo < n {
+            let b = s.byte_at(lo)
+            if b.match(b' ' | b'\t' | b'\n' | b'\r') {
+                lo = v_inc(lo)
+            } else {
+                break
+            }
+        }
+        while hi > lo && hi <= n {
+            let prev = v_dec(hi)
+            if prev < 0 || prev >= n { break }
+            let b = s.byte_at(prev)
+            if b.match(b' ' | b'\t' | b'\n' | b'\r') {
+                hi = prev
+            } else {
+                break
+            }
+        }
+        if lo == 0 && hi == n {
+            s
+        } else if lo >= 0 && hi >= lo && hi <= n {
+            s.slice(lo, hi)
+        } else {
+            ""
+        }
+    }
+
     pure fn extract_import_alias(raw Text, explicit Text) Text {
-        let ex = explicit.trim()
+        let ex = Resolver.trim_ws(explicit)
         if !ex.is_empty() {
             return ex
         }
-        var cleaned = raw.trim()
-        match cleaned.find(".{") {
-            Some(pos) => {
-                if pos > 0 && pos <= cleaned.len() {
-                    cleaned = cleaned[0..pos]
+        var cleaned = Resolver.trim_ws(raw)
+        let clen = cleaned.len()
+        var bi = 0
+        while bi >= 0 && bi < clen {
+            let nxt = v_inc(bi)
+            if nxt >= clen { break }
+            if cleaned.byte_at(bi) == b'.' && cleaned.byte_at(nxt) == b'{' {
+                if bi > 0 {
+                    cleaned = cleaned.slice(0, bi)
                 }
+                break
             }
-            None => {}
+            bi = nxt
         }
         if cleaned.ends_with(".*") && cleaned.len() >= 2 {
             cleaned = cleaned[0..cleaned.len() - 2]
@@ -186,14 +222,14 @@ impl Resolver {
                                 bhi = iv.hi
                             }
                         }
-                        let tid = TypeId.from(len(self.types.types))
+                        let tid = SemTypeId.from(len(self.types.types))
                         let base_t = self.types.get(base_id)
                         self.types.types.push(Ty {
                                 id = tid
                                 kind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
                                 name = d.name
                                 elem = base_id
-                                extra = TypeId.from(0)
+                                extra = SemTypeId.from(0)
                                 has_ref = has_b
                                 ref_lo = blo
                                 ref_hi = bhi
@@ -312,7 +348,7 @@ impl Resolver {
         self.hir
     }
 
-    pure fn is_non_pod_ty_d80(self, tid TypeId, depth Int) Bool {
+    pure fn is_non_pod_ty_d80(self, tid SemTypeId, depth Int) Bool {
         if depth > 8 {
             return true
         }
@@ -394,7 +430,7 @@ impl Resolver {
 
     pure fn register_fn_sig(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
         var pnames List[Text] = []
-        var ptys List[TypeId] = []
+        var ptys List[SemTypeId] = []
         var pinouts List[Bool] = []
         var i = 0
         while i < len(d.params) {
@@ -503,7 +539,7 @@ impl Resolver {
 
     pure fn register_impl_method(inout self, arena syntax.AstArena, owner Text, md syntax.DeclNode, did syntax.DeclId) {
         var pnames List[Text] = []
-        var ptys List[TypeId] = []
+        var ptys List[SemTypeId] = []
         var has_self = false
         var is_inout_self = false
         var i = 0
@@ -660,7 +696,7 @@ impl Resolver {
         self.syms.truncate_to(mark)
     }
 
-    pure fn types_compatible(self, expected TypeId, actual TypeId) Bool {
+    pure fn types_compatible(self, expected SemTypeId, actual SemTypeId) Bool {
         let et = self.types.get(expected)
         let at = self.types.get(actual)
         if et.kind.tag() == TyKind.TyUnknown.tag() || at.kind.tag() == TyKind.TyUnknown.tag() {
@@ -698,9 +734,9 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         stmts List[syntax.StmtId],
-        ret_ty TypeId,
+        ret_ty SemTypeId,
         depth Int
-    ) TypeId {
+    ) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }

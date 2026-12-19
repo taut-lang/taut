@@ -2,9 +2,9 @@
 // Pure-Taut L0 Abstract Interpretation Domain (64-bit signed closed intervals)
 // and 12 Lean-4-pinned sound lattice & overflow kernels.
 
-import taut_kernel as tk
 import std.text
 import std.verify
+import taut_compiler.syntax
 
 // ============================================================================
 // 1. Pinned Pure Interval Lattice Kernels (Exported to Lean 4)
@@ -241,10 +241,10 @@ impl Interval {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
-        let p1 = tk.I64Math.checked_mul(self.lo, other.lo)
-        let p2 = tk.I64Math.checked_mul(self.lo, other.hi)
-        let p3 = tk.I64Math.checked_mul(self.hi, other.lo)
-        let p4 = tk.I64Math.checked_mul(self.hi, other.hi)
+        let p1 = v_checked_mul(self.lo, other.lo)
+        let p2 = v_checked_mul(self.lo, other.hi)
+        let p3 = v_checked_mul(self.hi, other.lo)
+        let p4 = v_checked_mul(self.hi, other.hi)
         match p1 {
             None => { return IvOpResult { iv = Interval.top(), overflow_ok = false } }
             Some(v1) => match p2 {
@@ -343,8 +343,8 @@ impl Interval {
         if self.lo >= 0 && s_hi <= 30 && s_lo <= 30 && self.hi <= 1073741823 {
             let mult = 1 << s_hi
             let mlo = 1 << s_lo
-            let rlo = tk.I64Math.checked_mul(self.lo, mlo)
-            let rhi = tk.I64Math.checked_mul(self.hi, mult)
+            let rlo = v_checked_mul(self.lo, mlo)
+            let rhi = v_checked_mul(self.hi, mult)
             match rlo {
                 Some(lo) => match rhi {
                     Some(hi) => { return IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true } }
@@ -413,4 +413,63 @@ impl Interval {
         }
         "[" ++ text.from_int(self.lo) ++ ", " ++ text.from_int(self.hi) ++ "]"
     }
+}
+
+pure fn refine_self_interval_pred(arena syntax.AstArena, eid syntax.ExprId, iv Interval, depth Int) Interval {
+    if depth > 16 || !eid.is_some() || iv.empty {
+        return iv
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return iv }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return iv
+    }
+    let op = en.bin_op.tag()
+    if op == syntax.BinOpKind.BinAnd.tag() {
+        let mid = refine_self_interval_pred(arena, en.lhs, iv, v_inc(depth))
+        return refine_self_interval_pred(arena, en.rhs, mid, v_inc(depth))
+    }
+    let lhs_is_self = match arena_get_expr(arena, en.lhs) {
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "self"
+        None => false
+    }
+    if lhs_is_self {
+        match eval_const_int_expr(arena, en.rhs, 0) {
+            Some(c) => {
+                if op == syntax.BinOpKind.BinLt.tag() { return iv.refine_lt(c) }
+                if op == syntax.BinOpKind.BinLe.tag() { return iv.refine_le(c) }
+                if op == syntax.BinOpKind.BinGt.tag() { return iv.refine_gt(c) }
+                if op == syntax.BinOpKind.BinGe.tag() { return iv.refine_ge(c) }
+                if op == syntax.BinOpKind.BinEq.tag() { return iv.intersect(Interval.point(c)) }
+                if op == syntax.BinOpKind.BinNe.tag() { return iv.refine_ne(c) }
+            }
+            None => {}
+        }
+        return iv
+    }
+    let rhs_is_self = match arena_get_expr(arena, en.rhs) {
+        Some(rn) => rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "self"
+        None => false
+    }
+    if rhs_is_self {
+        match eval_const_int_expr(arena, en.lhs, 0) {
+            Some(c) => {
+                if op == syntax.BinOpKind.BinLt.tag() { return iv.refine_gt(c) }
+                if op == syntax.BinOpKind.BinLe.tag() { return iv.refine_ge(c) }
+                if op == syntax.BinOpKind.BinGt.tag() { return iv.refine_lt(c) }
+                if op == syntax.BinOpKind.BinGe.tag() { return iv.refine_le(c) }
+                if op == syntax.BinOpKind.BinEq.tag() { return iv.intersect(Interval.point(c)) }
+                if op == syntax.BinOpKind.BinNe.tag() { return iv.refine_ne(c) }
+            }
+            None => {}
+        }
+    }
+    iv
+}
+
+/// Extracts `[lo, hi]` bounds on `self` from a `where` refinement predicate (zero external deps).
+pub pure fn extract_self_refinement_bounds(arena syntax.AstArena, pred_id syntax.ExprId) Interval {
+    refine_self_interval_pred(arena, pred_id, Interval.top(), 0)
 }
