@@ -527,3 +527,228 @@ pub pure fn check_64bit_bounds() Bool
         "64-bit ISize/USize assertions MUST fail under 32-bit wasm32 target"
     );
 }
+
+#[test]
+fn d80_target_pointer_width_32_and_64_usize_isize_bitwise_nominal_and_negative_controls() {
+    let parse_with_target = |src: &str, target: &str| {
+        let cfg = taut_syntax::TargetCfg::from_target_str(target);
+        taut_syntax::set_active_target_cfg(Some(cfg.clone()));
+        let mut prog = parse(src).expect("parse program");
+        prog.target_cfg = cfg;
+        taut_syntax::set_active_target_cfg(None);
+        prog
+    };
+
+    let ok_src = r#"
+pub const PAGE_SHIFT USize = 12usize
+pub const PAGE_MASK USize = 4095usize
+pub const PPN_MAX USize = 0x000FFFFFusize
+
+pub type PhysAddr = USize
+pub type Ppn = USize where self <= PPN_MAX
+pub type AddrOffset = ISize
+
+impl PhysAddr {
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & PAGE_MASK) == 0usize)
+    {
+        (self.raw() & PAGE_MASK) == 0usize
+    }
+
+    pub pure fn to_ppn(self) Ppn
+        ensures result.raw() == ((self.raw() >> PAGE_SHIFT) & PPN_MAX)
+    {
+        Ppn.from((self.raw() >> PAGE_SHIFT) & PPN_MAX)
+    }
+
+    pub pure fn with_low_flags(self, flags USize) PhysAddr
+        requires flags <= 7usize
+        ensures (result.raw() & 7usize) == ((self.raw() & 7usize) | flags)
+    {
+        PhysAddr.from(self.raw() | flags)
+    }
+}
+
+impl Ppn {
+    pub pure fn to_phys(self) PhysAddr
+        ensures (result.raw() & PAGE_MASK) == 0usize
+        ensures (result.raw() >> PAGE_SHIFT) == (self.raw() & PPN_MAX)
+    {
+        PhysAddr.from((self.raw() & PPN_MAX) << PAGE_SHIFT)
+    }
+}
+
+pub pure fn isize_bit_mask(off AddrOffset) ISize
+    requires off.raw() >= 0isize
+    ensures result >= 0isize && result <= 15isize
+{
+    off.raw() & 15isize
+}
+
+pub pure fn isize_shr_nonneg(off AddrOffset) ISize
+    requires off.raw() >= 0isize
+    ensures result >= 0isize
+{
+    off.raw() >> 4isize
+}
+
+pub pure fn usize_bitor_aligned_flag(addr PhysAddr) USize
+    requires addr.is_page_aligned()
+    ensures (result & PAGE_MASK) == 1usize
+{
+    addr.raw() | 1usize
+}
+"#;
+
+    for target in [
+        "riscv32-unknown-none-elf",
+        "thumbv7em-none-eabi",
+        "wasm32",
+        "riscv64-freestanding",
+        "linux-x86_64",
+    ] {
+        let prog = parse_with_target(ok_src, target);
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok,
+            "target `{target}` must prove 32/64-bit USize/ISize bitwise & nominal alignment contracts, got: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    // Negative control 1: misaligned postcondition MUST be rejected on BOTH 32-bit and 64-bit
+    let bad_align = r#"
+pub const PAGE_MASK USize = 4095usize
+pub type PhysAddr = USize
+
+impl PhysAddr {
+    pub pure fn bad_is_page_aligned(self) Bool
+        requires (self.raw() & 7usize) == 0usize
+        ensures (self.raw() & PAGE_MASK) == 0usize
+    {
+        (self.raw() & 7usize) == 0usize
+    }
+}
+"#;
+    for target in ["riscv32-unknown-none-elf", "wasm32", "riscv64-freestanding"] {
+        let rep = check_program(&parse_with_target(bad_align, target));
+        assert!(
+            !rep.ok,
+            "target `{target}` MUST reject 8-byte alignment claiming 4096-byte page alignment"
+        );
+    }
+
+    // Negative control 2: wrong bitmask result MUST be rejected on BOTH 32-bit and 64-bit
+    let bad_mask = r#"
+pub const PAGE_MASK USize = 4095usize
+pub type PhysAddr = USize
+
+pub pure fn bad_mask_claim(a PhysAddr) USize
+    ensures result == 0usize
+{
+    a.raw() & PAGE_MASK
+}
+"#;
+    for target in ["riscv32-unknown-none-elf", "riscv64-freestanding"] {
+        let rep = check_program(&parse_with_target(bad_mask, target));
+        assert!(
+            !rep.ok,
+            "target `{target}` MUST reject false zero-mask claim on arbitrary PhysAddr"
+        );
+    }
+
+    // Negative control 3: lossless `UInt64.as(USize)` MUST be rejected (`E0413`) on 32-bit targets
+    // while accepted on 64-bit targets.
+    let narrowing_src = r#"
+pub pure fn u64_to_usize(x UInt64) USize {
+    x.as(USize)
+}
+"#;
+    let rep_narrow_32 = check_program(&parse_with_target(narrowing_src, "riscv32-unknown-none-elf"));
+    assert!(
+        !rep_narrow_32.ok && has_code(&rep_narrow_32, "E0413"),
+        "32-bit target MUST reject unproved narrowing `UInt64.as(USize)` with E0413, got: {:?}",
+        rep_narrow_32.diagnostics
+    );
+    let rep_narrow_64 = check_program(&parse_with_target(narrowing_src, "riscv64-freestanding"));
+    assert!(
+        rep_narrow_64.ok,
+        "64-bit target MUST accept lossless `UInt64.as(USize)`, got: {:?}",
+        rep_narrow_64.diagnostics
+    );
+}
+
+#[test]
+fn d80_target_pointer_width_32bit_usize_bitwise_lean4_export_replay() {
+    let cfg = taut_syntax::TargetCfg::from_target_str("riscv32-unknown-none-elf");
+    taut_syntax::set_active_target_cfg(Some(cfg.clone()));
+    let src = r#"
+pub const PAGE_MASK USize = 4095usize
+
+pub type PhysAddr = USize
+
+impl PhysAddr {
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & PAGE_MASK) == 0usize)
+    {
+        (self.raw() & PAGE_MASK) == 0usize
+    }
+}
+"#;
+    let mut prog = parse(src).expect("parse 32-bit lean4 program");
+    prog.target_cfg = cfg;
+    taut_syntax::set_active_target_cfg(None);
+
+    let rep = check_program(&prog);
+    assert!(
+        rep.ok,
+        "32-bit PhysAddr bitwise program must verify cleanly before Lean 4 export, got: {:?}",
+        rep.diagnostics
+    );
+
+    let exported = taut_verify::export_program_to_lean4(&prog, "Usize32BitwiseSpec");
+    let has_sorry_code = exported
+        .lean_source
+        .lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+    assert!(
+        !has_sorry_code,
+        "32-bit USize bitwise Lean 4 export must contain 0 `sorry` tokens in code, got:\n{}",
+        exported.lean_source
+    );
+
+    // Replay with official Lean 4 when installed in PATH or ~/.elan/toolchains/leanprover--lean4---v4.36.0/bin.
+    let lean_bin = std::env::var_os("HOME")
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".elan/toolchains/leanprover--lean4---v4.36.0/bin/lean")
+        })
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::process::Command::new("which")
+                .arg("lean")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        });
+    if let Some(lean) = lean_bin {
+        let out_path = std::env::temp_dir().join(format!(
+            "taut_usize32_bitwise_lean4_{}.lean",
+            std::process::id()
+        ));
+        std::fs::write(&out_path, &exported.lean_source).expect("write lean file");
+        let output = std::process::Command::new(&lean)
+            .arg(&out_path)
+            .output()
+            .expect("invoke lean");
+        let _ = std::fs::remove_file(&out_path);
+        assert!(
+            output.status.success(),
+            "Lean 4 replay failed for 32-bit USize bitwise export:\nstdout:\n{}\nstderr:\n{}\nsource:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+            exported.lean_source
+        );
+    }
+}

@@ -293,7 +293,7 @@ impl CheckerCtx {
         }
         let repr_base = self.resolve_repr_type(&ta.base);
         let repr_scalar = match &repr_base {
-            TypeExpr::Named { name, .. } => ScalarKind::from_name(name),
+            TypeExpr::Named { name, .. } => self.target_scalar_kind(name),
             _ => None,
         };
         self.check_distinct_niche_attr(ta, repr_scalar);

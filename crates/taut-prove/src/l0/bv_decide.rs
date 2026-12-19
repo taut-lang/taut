@@ -458,6 +458,7 @@ impl L0Env {
         var: &str,
         val: i128,
         var_kind: ScalarKind,
+        ptr_width_bits: u8,
     ) -> Option<(i128, Option<ScalarKind>)> {
         match &expr.kind {
             ExprKind::Int(n) => Some((i128::from(*n), None)),
@@ -474,11 +475,18 @@ impl L0Env {
                 ty,
                 mode,
             } => {
-                let (v, _) = Self::eval_concrete_bv_expr(inner, self_var, var, val, var_kind)?;
+                let (v, _) = Self::eval_concrete_bv_expr(
+                    inner,
+                    self_var,
+                    var,
+                    val,
+                    var_kind,
+                    ptr_width_bits,
+                )?;
                 let TypeExpr::Named { name, .. } = ty else {
                     return None;
                 };
-                let sk = ScalarKind::from_name(name)?;
+                let sk = ScalarKind::from_name_for_ptr_width(name, ptr_width_bits)?;
                 Self::bv_scalar_bits_signed(sk)?;
                 match mode {
                     CastMode::Wrapping => Some((Self::bv_truncate_to_kind(v, sk)?, Some(sk))),
@@ -492,8 +500,22 @@ impl L0Env {
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let (l, lk) = Self::eval_concrete_bv_expr(left, self_var, var, val, var_kind)?;
-                let (r, rk) = Self::eval_concrete_bv_expr(right, self_var, var, val, var_kind)?;
+                let (l, lk) = Self::eval_concrete_bv_expr(
+                    left,
+                    self_var,
+                    var,
+                    val,
+                    var_kind,
+                    ptr_width_bits,
+                )?;
+                let (r, rk) = Self::eval_concrete_bv_expr(
+                    right,
+                    self_var,
+                    var,
+                    val,
+                    var_kind,
+                    ptr_width_bits,
+                )?;
                 let sk = match (lk, rk) {
                     (Some(a), Some(b)) if a == b => a,
                     (Some(_), Some(_)) => return None,
@@ -609,7 +631,14 @@ impl L0Env {
                 }
             }
             ExprKind::Block(b) if b.stmts.is_empty() => {
-                Self::eval_concrete_bv_expr(b.tail.as_deref()?, self_var, var, val, var_kind)
+                Self::eval_concrete_bv_expr(
+                    b.tail.as_deref()?,
+                    self_var,
+                    var,
+                    val,
+                    var_kind,
+                    ptr_width_bits,
+                )
             }
             _ => None,
         }
@@ -667,8 +696,22 @@ impl L0Env {
         let mut all_true = true;
         let mut all_false = true;
         for x in iv.min..=iv.max {
-            let (lv, lk) = Self::eval_concrete_bv_expr(left, self_var, &var, x, var_kind)?;
-            let (rv, rk) = Self::eval_concrete_bv_expr(right, self_var, &var, x, var_kind)?;
+            let (lv, lk) = Self::eval_concrete_bv_expr(
+                left,
+                self_var,
+                &var,
+                x,
+                var_kind,
+                self.ptr_width_bits,
+            )?;
+            let (rv, rk) = Self::eval_concrete_bv_expr(
+                right,
+                self_var,
+                &var,
+                x,
+                var_kind,
+                self.ptr_width_bits,
+            )?;
             if let (Some(a), Some(b)) = (lk, rk)
                 && a != b
             {

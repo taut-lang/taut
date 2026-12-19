@@ -189,7 +189,12 @@ impl<'a> TrapScanCtx<'a> {
         if let TypeExpr::Named { name, args, .. } = base
             && args.is_empty()
         {
-            return ScalarKind::from_name(&name);
+            let ptr_width_bits = if self.program.target_cfg.pointer_width == 32 {
+                32
+            } else {
+                64
+            };
+            return ScalarKind::from_name_for_ptr_width(&name, ptr_width_bits);
         }
         None
     }

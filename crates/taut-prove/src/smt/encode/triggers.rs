@@ -1029,7 +1029,7 @@ fn resolve_quantifier_binder_domain(
         if !name.contains('.')
             && let Some(ir) = crate::IntRangeDomain::from_scalar_name(
                 name,
-                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                active_smt_ptr_width_bits(),
             )
         {
             return Ok(ResolvedQuantifierDomain {

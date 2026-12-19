@@ -42,6 +42,19 @@ impl ScalarKind {
         }
     }
 
+    /// Target-pointer-width-aware variant of [`Self::from_name`]: maps `ISize` -> `I32` and
+    /// `USize`/`CSize` -> `U32` when `ptr_width_bits == 32` (and `I64`/`U64` on 64-bit targets).
+    pub fn from_name_for_ptr_width(name: &str, ptr_width_bits: u8) -> Option<Self> {
+        if ptr_width_bits == 32 {
+            match name {
+                "ISize" => return Some(Self::I32),
+                "USize" | "CSize" => return Some(Self::U32),
+                _ => {}
+            }
+        }
+        Self::from_name(name)
+    }
+
     pub fn is_int(self) -> bool {
         !self.is_float()
     }

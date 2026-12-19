@@ -1926,7 +1926,7 @@ pub(in crate::smt) fn with_active_ptr_width_bits<R>(ptr_width_bits: u8, f: impl 
     })
 }
 
-pub(super) fn active_smt_ptr_width_bits() -> u8 {
+pub(in crate::smt) fn active_smt_ptr_width_bits() -> u8 {
     ACTIVE_SMT_PTR_WIDTH_BITS.with(|cell| cell.get())
 }
 

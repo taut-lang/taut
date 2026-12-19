@@ -847,6 +847,7 @@ impl SmtSort {
 pub(super) fn collect_fn_param_int_kinds(
     f: &FnDecl,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
+    ptr_width_bits: u8,
 ) -> BTreeMap<String, taut_syntax::ScalarKind> {
     let mut out = BTreeMap::new();
     for p in &f.params {
@@ -858,7 +859,8 @@ pub(super) fn collect_fn_param_int_kinds(
                     continue;
                 }
                 if args.is_empty()
-                    && let Some(sk) = taut_syntax::ScalarKind::from_name(name)
+                    && let Some(sk) =
+                        taut_syntax::ScalarKind::from_name_for_ptr_width(name, ptr_width_bits)
                     && sk.is_int()
                 {
                     out.insert(p.name.clone(), sk);

@@ -287,7 +287,7 @@ impl SmtQuery {
         if !name.contains('.')
             && let Some(ir) = crate::IntRangeDomain::from_scalar_name(
                 name,
-                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                self.ptr_width_bits,
             )
         {
             if sort != SmtSort::Int {
@@ -388,8 +388,13 @@ impl SmtQuery {
         let mut scope_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         scope_vars.insert("result".into());
 
+        with_active_ptr_width_bits(self.ptr_width_bits, || {
         let mut fn_int_kinds = (*self.const_int_kinds).clone();
-        fn_int_kinds.extend(collect_fn_param_int_kinds(f, &self.type_aliases));
+        fn_int_kinds.extend(collect_fn_param_int_kinds(
+            f,
+            &self.type_aliases,
+            self.ptr_width_bits,
+        ));
         let mut fn_elem_kinds: BTreeMap<String, taut_syntax::ScalarKind> = f
             .params
             .iter()
@@ -595,6 +600,7 @@ impl SmtQuery {
             });
         });
         axioms
+        })
     }
 
     fn expr_uses_only_scope_vars(

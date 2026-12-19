@@ -38,6 +38,9 @@ pub(in crate::smt) fn encode_fp_to_int_rtz(encoded_fp: &str, ty_name: &str) -> S
         "UInt8" => format!("(bv2nat ((_ fp.to_ubv 8) RTZ {}))", encoded_fp),
         "UInt16" => format!("(bv2nat ((_ fp.to_ubv 16) RTZ {}))", encoded_fp),
         "UInt32" => format!("(bv2nat ((_ fp.to_ubv 32) RTZ {}))", encoded_fp),
+        "USize" if active_smt_ptr_width_bits() == 32 => {
+            format!("(bv2nat ((_ fp.to_ubv 32) RTZ {}))", encoded_fp)
+        }
         "UInt64" | "USize" => format!("(bv2nat ((_ fp.to_ubv 64) RTZ {}))", encoded_fp),
         "Int8" => format!(
             "(let ((__tn_bv ((_ fp.to_sbv 8) RTZ {}))) (ite (bvslt __tn_bv #x00) (- (bv2nat __tn_bv) 256) (bv2nat __tn_bv)))",
@@ -48,6 +51,10 @@ pub(in crate::smt) fn encode_fp_to_int_rtz(encoded_fp: &str, ty_name: &str) -> S
             encoded_fp
         ),
         "Int32" => format!(
+            "(let ((__tn_bv ((_ fp.to_sbv 32) RTZ {}))) (ite (bvslt __tn_bv #x00000000) (- (bv2nat __tn_bv) 4294967296) (bv2nat __tn_bv)))",
+            encoded_fp
+        ),
+        "ISize" if active_smt_ptr_width_bits() == 32 => format!(
             "(let ((__tn_bv ((_ fp.to_sbv 32) RTZ {}))) (ite (bvslt __tn_bv #x00000000) (- (bv2nat __tn_bv) 4294967296) (bv2nat __tn_bv)))",
             encoded_fp
         ),
@@ -274,6 +281,12 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         _ => {
                             if expr_encodes_as_bool_term_with_subst(inner, subst) {
                                 format!("(ite {} 1 0)", s)
+                            } else if resolved_name == "USize"
+                                && active_smt_ptr_width_bits() == 32
+                                && let ExprKind::Int(n) = inner.kind
+                                && n < 0
+                            {
+                                (n as u32).to_string()
                             } else if matches!(resolved_name.as_str(), "UInt64" | "USize")
                                 && let ExprKind::Int(n) = inner.kind
                                 && n < 0
@@ -303,8 +316,25 @@ pub(in crate::smt) fn encode_expr_with_mode(
                                 "(- (mod (+ {} 9223372036854775808) 18446744073709551616) 9223372036854775808)",
                                 int_s
                             )),
-                            "USize" | "ISize" => {
-                                Err("target-width wrapping cast unsupported in QF_LIA".into())
+                            "USize" => {
+                                if active_smt_ptr_width_bits() == 32 {
+                                    Ok(format!("(mod {} 4294967296)", int_s))
+                                } else {
+                                    Ok(format!("(mod {} 18446744073709551616)", int_s))
+                                }
+                            }
+                            "ISize" => {
+                                if active_smt_ptr_width_bits() == 32 {
+                                    Ok(format!(
+                                        "(- (mod (+ {} 2147483648) 4294967296) 2147483648)",
+                                        int_s
+                                    ))
+                                } else {
+                                    Ok(format!(
+                                        "(- (mod (+ {} 9223372036854775808) 18446744073709551616) 9223372036854775808)",
+                                        int_s
+                                    ))
+                                }
                             }
                             _ => Err(format!(
                                 "unsupported wrapping cast to `{}` in SMT (Fail-Closed)",
@@ -2087,7 +2117,10 @@ pub(in crate::smt) fn resolve_smt_scalar_kind(
     if let TypeExpr::Named { name, args, .. } = &base_ty
         && args.is_empty()
     {
-        return taut_syntax::ScalarKind::from_name(name);
+        return taut_syntax::ScalarKind::from_name_for_ptr_width(
+            name,
+            active_smt_ptr_width_bits(),
+        );
     }
     None
 }

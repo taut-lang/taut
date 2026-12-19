@@ -133,12 +133,16 @@ fn find_expr_at_span<'a>(blk: &'a Block, start: usize, end: usize) -> Option<&'a
     finder.found
 }
 
-fn scalar_kind_for_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>) -> Option<ScalarKind> {
+fn scalar_kind_for_type(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeAliasDecl>,
+    ptr_width_bits: u8,
+) -> Option<ScalarKind> {
     let mut cur = ty;
     for _ in 0..8 {
         if let TypeExpr::Named { name, args, .. } = cur {
             if args.is_empty() {
-                if let Some(sk) = ScalarKind::from_name(name) {
+                if let Some(sk) = ScalarKind::from_name_for_ptr_width(name, ptr_width_bits) {
                     return Some(sk);
                 }
                 if let Some(a) = aliases.get(name) {
@@ -192,13 +196,20 @@ fn synthesize_trap_counterexample(
             pure_fns.insert(pf.name.clone(), pf.clone());
         }
     }
-    let mut q = SmtQuery::new(pure_fns).with_type_aliases(aliases.clone());
+    let ptr_width_bits: u8 = if prog.target_cfg.pointer_width == 32 {
+        32
+    } else {
+        64
+    };
+    let mut q = SmtQuery::new(pure_fns)
+        .with_type_aliases(aliases.clone())
+        .with_ptr_width_bits(ptr_width_bits);
     q.speculative = false; // Enables our 2-step counterexample shrinking!
     q.rlimit = 150_000;
     let mut int_vars = BTreeSet::new();
 
     for p in &f.params {
-        if let Some(sk) = scalar_kind_for_type(&p.ty, aliases)
+        if let Some(sk) = scalar_kind_for_type(&p.ty, aliases, ptr_width_bits)
             && sk.is_int()
         {
             q.declare_int(p.name.clone());
@@ -245,7 +256,7 @@ fn synthesize_trap_counterexample(
                 int_vars.insert(lk);
             } else if let Some(rec) = records.get(name) {
                 for fl in &rec.fields {
-                    if let Some(sk) = scalar_kind_for_type(&fl.ty, aliases)
+                    if let Some(sk) = scalar_kind_for_type(&fl.ty, aliases, ptr_width_bits)
                         && sk.is_int()
                     {
                         let fk = format!("{}.{}", p.name, fl.name);
@@ -330,7 +341,7 @@ fn synthesize_trap_counterexample(
             },
         ) => Some(make_bin(BinOp::Ne, (**right).clone(), make_int_lit(0, sp), sp)),
         (TrapKind::NarrowingCast, ExprKind::Cast { expr: inner, ty, .. }) => {
-            scalar_kind_for_type(ty, aliases)
+            scalar_kind_for_type(ty, aliases, ptr_width_bits)
                 .and_then(|sk| Some((sk.min_i128()?, sk.max_i128()?)))
                 .and_then(|(lo, hi)| {
                     let lo64 = i64::try_from(lo).ok()?;

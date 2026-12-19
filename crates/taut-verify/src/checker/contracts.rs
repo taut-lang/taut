@@ -513,7 +513,7 @@ impl CheckerCtx {
             }
             if let Some(rt) = &f.ret_ty
                 && let TypeExpr::Named { name: rname, .. } = self.resolve_repr_type(rt)
-                && let Some(sk) = ScalarKind::from_name(&rname)
+                && let Some(sk) = self.target_scalar_kind(&rname)
                 && sk.is_int()
             {
                 check_env.int_kinds.insert(ret_sym.clone(), sk);
@@ -734,7 +734,7 @@ impl CheckerCtx {
                 } else if self.is_repr_int_ty(&fld.ty) {
                     q.declare_int(rf_smt.clone());
                     if let TypeExpr::Named { name: tname, .. } = self.resolve_repr_type(&fld.ty)
-                        && let Some(sk) = ScalarKind::from_name(&tname).filter(|sk| sk.is_int())
+                        && let Some(sk) = self.target_scalar_kind(&tname).filter(|sk| sk.is_int())
                     {
                         q.set_int_var_kind(rf_smt, sk);
                     }
@@ -786,7 +786,8 @@ impl CheckerCtx {
                 if let Some(sk) = self
                     .scalar_kind_of_ty(rt)
                     .or_else(|| match self.resolve_repr_type(rt) {
-                        TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name)
+                        TypeExpr::Named { ref name, .. } => self
+                            .target_scalar_kind(name)
                             .or_else(|| self.smt.smt_bitfields.get(name).map(|bfl| bfl.backing)),
                         _ => None,
                     })

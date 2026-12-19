@@ -1399,7 +1399,7 @@ impl CheckerCtx {
             .filter_map(|(k, (cdecl, iv, _))| {
                 (*iv)?;
                 if let TypeExpr::Named { name, .. } = layout.resolve_alias(&cdecl.ty) {
-                    ScalarKind::from_name(&name)
+                    ScalarKind::from_name_for_ptr_width(&name, ptr_width_bits)
                         .filter(|sk| sk.is_int())
                         .map(|sk| (k.clone(), sk))
                 } else {
