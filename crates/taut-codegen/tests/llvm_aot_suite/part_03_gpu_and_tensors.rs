@@ -345,8 +345,8 @@ pub pure fn compute() Int {
             "dead_arm_bitand_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
     let b Int = 1
     let y = match p { Some(z) => z & z  _ => b }
@@ -362,8 +362,8 @@ pub pure fn compute() Int { pick(None) }
             "dead_arm_shl_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
     let b Int = 1
     let y = match p { Some(z) => z << 0  _ => b }
@@ -379,8 +379,8 @@ pub pure fn compute() Int { pick(None) }
             "dead_arm_bitnot_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
     let b Int = 1
     let y = match p { Some(z) => ~z  _ => b }
@@ -482,8 +482,8 @@ fn evolve_round15_jit_aot_verifier_parity_for_nested_any_dead_none_and_user_fn_n
             "nested_match_preserves_any_from_result_err",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
     let b Int = 1
     let q = if false { Ok(1) } else { t }
@@ -604,8 +604,8 @@ fn evolve_round16_jit_aot_verifier_parity_for_tuple_any_if_true_any_user_some_ok
             "tuple_payload_preserves_any_in_nested_match",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, (Int64, Int)], p Option[Int]) Int {
     let b (Int, Int) = (1, 2)
     let q = if false { Ok(1) } else { t }
@@ -630,8 +630,8 @@ pub pure fn compute() Int {
             "if_true_any_falls_back_to_else_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
     let b Int64 = 3.as(Int64)
     let c Int = 1
@@ -660,8 +660,8 @@ pub pure fn compute() Int {
             "user_fn_some_inferred_as_declared_option_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Some(x Int) Option[Int64] { None }
 pub pure fn compute() Int {
     let b Int64 = 1.as(Int64)
@@ -680,8 +680,8 @@ pub pure fn compute() Int {
             "user_fn_ok_inferred_as_declared_result_int64_int",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Ok(x Int) Result[Int64, Int] { Err(0) }
 pub pure fn compute() Int {
     let b Int64 = 1.as(Int64)
@@ -700,8 +700,8 @@ pub pure fn compute() Int {
             "user_fn_err_inferred_as_declared_result_int_int64",
             r#"
 trait Eq { fn eq(self, other Self) Bool }
-impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
-impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
+impl PartialEq for Int { pure fn eq(self, other Int) Bool { false } }
+impl PartialEq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Err(x Int) Result[Int, Int64] { Ok(0) }
 pub pure fn compute() Int {
     let b Int64 = 1.as(Int64)

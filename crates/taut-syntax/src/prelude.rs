@@ -10,9 +10,38 @@
 //! only when a `record` or `enum` actually requests an unexpanded prelude derive.
 
 use crate::ast::*;
+use crate::node_id::NodeId;
 use crate::span::Span;
+use crate::{AstMutVisitor, walk_expr_mut, walk_item_mut, walk_stmt_mut};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+
+struct ClearNodeIds;
+
+impl AstMutVisitor for ClearNodeIds {
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        if let Stmt::Assign { id, .. } = stmt {
+            *id = NodeId::DUMMY;
+        }
+        walk_stmt_mut(self, stmt);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        expr.id = NodeId::DUMMY;
+        walk_expr_mut(self, expr);
+    }
+}
+
+fn clear_program_node_ids(prog: &mut Program) {
+    let mut cleaner = ClearNodeIds;
+    for item in &mut prog.items {
+        walk_item_mut(&mut cleaner, item);
+    }
+    for item in &mut prog.comptime_items {
+        walk_item_mut(&mut cleaner, item);
+    }
+    prog.node_provenance.clear();
+}
 
 /// Embedded canonical source of `std/prelude/prelude.taut`.
 pub const STD_PRELUDE_SRC: &str = include_str!("../../../std/prelude/prelude.taut");
@@ -21,11 +50,15 @@ pub const STD_PRELUDE_SRC: &str = include_str!("../../../std/prelude/prelude.tau
 pub const STD_CORE_OPS_SRC: &str = include_str!("../../../std/core/ops.taut");
 
 /// Process-global parsed AST of `std/prelude/prelude.taut` (parsed once, ~0.1 ms total).
+/// All cached `NodeId`s are cleared to `NodeId::DUMMY` so cloned prelude AST nodes can never
+/// collide with a user program's `VerifiedHir` / `ProofSet` `NodeId` space.
 pub fn std_prelude_program() -> &'static Program {
     static PRELUDE: OnceLock<Program> = OnceLock::new();
     PRELUDE.get_or_init(|| {
-        crate::parser::parse_with_file_id(STD_PRELUDE_SRC, 0)
-            .expect("embedded std/prelude/prelude.taut must parse cleanly")
+        let mut prog = crate::parser::parse_with_file_id(STD_PRELUDE_SRC, 0)
+            .expect("embedded std/prelude/prelude.taut must parse cleanly");
+        clear_program_node_ids(&mut prog);
+        prog
     })
 }
 
@@ -76,7 +109,8 @@ fn expand_ops_primitive_impls_for_ptr_width(ptr_width_bits: u8) -> Vec<ImplDecl>
         Ok(prog)
     });
     crate::set_active_target_cfg(prev_cfg);
-    let prog = expand_res.expect("embedded std/core/ops.taut must parse and expand cleanly");
+    let mut prog = expand_res.expect("embedded std/core/ops.taut must parse and expand cleanly");
+    clear_program_node_ids(&mut prog);
     let mut out = Vec::new();
     for item in prog.items {
         if let Item::Impl(imp) = item
