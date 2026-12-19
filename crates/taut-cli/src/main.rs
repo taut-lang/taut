@@ -217,7 +217,9 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --emit-artifacts <dir>      Write `comptime_emit_artifact` outputs safely to `<dir>`\n  \
                --export-lean4 <dir>        Export Lean 4 theorem obligations\n  \
                --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
-               --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
+               --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash, assumptions & layer coverage)\n  \
+               --strict-coverage           Fail closed (exit 1) if any requested verification/export layer is UNCOVERED or BUDGET_EXHAUSTED\n  \
+               --require-endpoint <ep>     Fail closed if highest covered proof endpoint < `<ep>` (`hir|mir|kir|object|linked_image|process`)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
                --strict-wired              Fail closed on unwired `@verify.lean` functions with 0 runtime call sites (D-67)\n  \
                --formal-coverage           Compute orthogonal formal verification coverage (D-53 strict per-layer)\n  \
@@ -246,7 +248,10 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --profile-compile           Show compiler phase timing breakdown (load/verify/MIR/LLVM/clang)\n  \
                --checked-overflow          Trap on unproved signed integer overflow (default)\n  \
                --unchecked-overflow        Disable checked-overflow traps\n  \
-               --validate-lowering         Run MIR -> LLVM IR QF_BV translation validation before clang\n  \
+               --validate-lowering         Run MIR -> LLVM/Kova KIR QF_BV translation validation\n  \
+               --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (including lowering TV layer coverage)\n  \
+               --strict-coverage           Fail closed (exit 1) if any verification/TV layer is UNCOVERED or BUDGET_EXHAUSTED\n  \
+               --require-endpoint <ep>     Fail closed if highest covered proof endpoint < `<ep>` (`hir|mir|kir|object|linked_image|process`)\n  \
                --emit-llvm <file.ll>       Save emitted LLVM IR\n  \
                --emit-kir <file.kir>       Save emitted Kova KIR v0.1 IR\n  \
                --emit-artifacts <dir>      Write `comptime_emit_artifact` outputs safely to `<dir>`\n  \
@@ -375,10 +380,13 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
             "taut receipt — Inspect & diff SHA-256-sealed Verification Receipts (Bounded Two-Surface Review)\n\n\
              USAGE:\n  \
                taut receipt inspect <receipt.json> [--verify] [--json]\n  \
-               taut receipt verify <receipt.json> [--json]\n  \
+               taut receipt verify <receipt.json> [--require-covered] [--require-endpoint <ep>] [--approved-axioms <a,b,c>] [--json]\n  \
                taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]\n\n\
              OPTIONS:\n  \
                --verify                            Verify SHA-256 seal & internal consistency fail-closed\n  \
+               --require-covered                   Fail closed (exit 1) if any layer is UNCOVERED, BUDGET_EXHAUSTED, or FAILED\n  \
+               --require-endpoint <ep>             Fail closed if highest covered endpoint < `<ep>` (`hir|mir|kir|object|linked_image|process`)\n  \
+               --approved-axioms <a,b,c>           Override allowed transitive Lean axioms (default: `propext,Classical.choice,Quot.sound`)\n  \
                --fail-on-spec-or-assumption-change Exit 1 if any spec cone or assumption changed\n  \
                --json                              Emit structured JSON output\n  \
                -h, --help                          Print this help message",

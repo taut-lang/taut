@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use taut_verify::{ReceiptVerdict, VerificationReceipt, diff_receipts, verify_receipt_integrity};
+use taut_verify::{
+    AxiomPolicyStatus, ProofEndpoint, ReceiptGateOptions, ReceiptVerdict, VerificationReceipt,
+    diff_receipts, evaluate_receipt_gates, verify_receipt_integrity,
+};
 
 fn load_and_verify_receipt(path: &str) -> Result<VerificationReceipt, String> {
     let raw = fs::read_to_string(Path::new(path))
@@ -16,7 +19,7 @@ fn load_and_verify_receipt(path: &str) -> Result<VerificationReceipt, String> {
 pub(crate) fn cmd_receipt(args: &[String]) -> ExitCode {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!(
-            "usage:\n  taut receipt inspect <receipt.json> [--verify] [--json]\n  taut receipt verify <receipt.json> [--json]\n  taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]"
+            "usage:\n  taut receipt inspect <receipt.json> [--verify] [--json]\n  taut receipt verify <receipt.json> [--require-covered] [--require-endpoint <hir|mir|kir|object|linked_image|process>] [--approved-axioms <a,b,c>] [--json]\n  taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]"
         );
         return ExitCode::from(2);
     };
@@ -34,13 +37,110 @@ pub(crate) fn cmd_receipt(args: &[String]) -> ExitCode {
     }
 }
 
+fn print_layer_coverage_lines(receipt: &VerificationReceipt) {
+    if receipt.layer_coverage.is_empty() {
+        return;
+    }
+    println!(
+        "  layer_coverage: {} layer(s), highest_covered_endpoint={}",
+        receipt.layer_coverage.len(),
+        receipt
+            .achieved_endpoint()
+            .map_or("none", ProofEndpoint::as_str),
+    );
+    for lc in &receipt.layer_coverage {
+        println!(
+            "    - [{}] verdict={:?} endpoint={} expected={} generated={} verified={} budget_exhausted={} skipped={}",
+            lc.layer,
+            lc.verdict,
+            lc.endpoint.as_str(),
+            lc.expected_obligations,
+            lc.generated_obligations,
+            lc.verified_obligations,
+            lc.budget_exhausted,
+            lc.skipped.len(),
+        );
+        for sk in &lc.skipped {
+            println!("        skip: {} ({}) -> {}", sk.fn_name, sk.property, sk.reason);
+        }
+        if !lc.transitive_axioms.is_empty() || lc.axiom_policy_status != AxiomPolicyStatus::Unchecked {
+            println!(
+                "        axioms ({:?}): [{}]",
+                lc.axiom_policy_status,
+                lc.transitive_axioms.join(", ")
+            );
+        }
+        if let Some(ref lm) = lc.lean_metrics {
+            println!(
+                "        lean_metrics: tactic_proved={} open_goals={} replayed_roots={}/{} policy={:?}",
+                lm.source_tactic_auto_proved,
+                lm.source_tactic_open_goals,
+                lm.proof_term_replayed_roots,
+                lm.proof_term_total_roots,
+                lm.axiom_policy_compliance,
+            );
+        }
+    }
+}
+
+fn parse_csv_axioms(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn cmd_receipt_verify(args: &[String]) -> ExitCode {
-    let as_json = args.iter().any(|a| a == "--json");
+    let mut as_json = false;
+    let mut gate = ReceiptGateOptions::default();
     let mut path: Option<&str> = None;
-    for a in args {
-        match a.as_str() {
-            "--json" => {}
-            s if !s.starts_with('-') && path.is_none() => path = Some(s),
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            "--require-covered" => {
+                gate.require_covered = true;
+                i += 1;
+            }
+            "--require-endpoint" if i + 1 < args.len() => {
+                let Some(ep) = ProofEndpoint::parse(&args[i + 1]) else {
+                    eprintln!(
+                        "invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        args[i + 1]
+                    );
+                    return ExitCode::from(2);
+                };
+                gate.require_endpoint = Some(ep);
+                i += 2;
+            }
+            s if s.starts_with("--require-endpoint=") => {
+                let raw = &s["--require-endpoint=".len()..];
+                let Some(ep) = ProofEndpoint::parse(raw) else {
+                    eprintln!(
+                        "invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        raw
+                    );
+                    return ExitCode::from(2);
+                };
+                gate.require_endpoint = Some(ep);
+                i += 1;
+            }
+            "--approved-axioms" if i + 1 < args.len() => {
+                gate.approved_axioms = Some(parse_csv_axioms(&args[i + 1]));
+                i += 2;
+            }
+            s if s.starts_with("--approved-axioms=") => {
+                gate.approved_axioms = Some(parse_csv_axioms(&s["--approved-axioms=".len()..]));
+                i += 1;
+            }
+            s if !s.starts_with('-') && path.is_none() => {
+                path = Some(s);
+                i += 1;
+            }
             other => {
                 eprintln!("unknown option `{}` for `taut receipt verify`", other);
                 return ExitCode::from(2);
@@ -48,7 +148,9 @@ fn cmd_receipt_verify(args: &[String]) -> ExitCode {
         }
     }
     let Some(p) = path else {
-        eprintln!("usage: taut receipt verify <receipt.json> [--json]");
+        eprintln!(
+            "usage: taut receipt verify <receipt.json> [--require-covered] [--require-endpoint <hir|mir|kir|object|linked_image|process>] [--approved-axioms <a,b,c>] [--json]"
+        );
         return ExitCode::from(2);
     };
     let receipt = match load_and_verify_receipt(p) {
@@ -58,6 +160,7 @@ fn cmd_receipt_verify(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let violations = evaluate_receipt_gates(&receipt, &gate);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
     } else {
@@ -68,6 +171,7 @@ fn cmd_receipt_verify(args: &[String]) -> ExitCode {
             receipt.format,
             &receipt.receipt_sha256[..16.min(receipt.receipt_sha256.len())]
         );
+        print_layer_coverage_lines(&receipt);
         if let Some(ref opt) = receipt.optimality {
             println!(
                 "  optimality (v{}, read_only={}): optimal_within={}, proven_improvement={}, bounded_gap={}, locally_irreducible={}, unknown={}",
@@ -81,7 +185,13 @@ fn cmd_receipt_verify(args: &[String]) -> ExitCode {
             );
         }
     }
-    if receipt.verdict == ReceiptVerdict::Failed || receipt.verdict == ReceiptVerdict::Tainted {
+    for v in &violations {
+        eprintln!("FAIL  {}", v);
+    }
+    if receipt.verdict == ReceiptVerdict::Failed
+        || receipt.verdict == ReceiptVerdict::Tainted
+        || !violations.is_empty()
+    {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -186,6 +296,7 @@ fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
         if !receipt.taint_reasons.is_empty() {
             println!("  taint_reasons: {}", receipt.taint_reasons.join(", "));
         }
+        print_layer_coverage_lines(&receipt);
         if let Some(ref opt) = receipt.optimality {
             println!(
                 "  optimality (v{}, read_only={}): optimal_within={}, proven_improvement={}, bounded_gap={}, locally_irreducible={}, unknown={} ({} obligation(s))",

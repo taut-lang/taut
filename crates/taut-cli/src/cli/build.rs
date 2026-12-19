@@ -608,6 +608,48 @@ fn run_polyglot_export(
     Ok(())
 }
 
+fn finalize_build_receipt(
+    receipt: &taut_verify::VerificationReceipt,
+    receipt_out: Option<&Path>,
+    strict_coverage: bool,
+    require_endpoint: Option<taut_verify::ProofEndpoint>,
+) -> ExitCode {
+    if let Some(rec_path) = receipt_out {
+        if let Some(parent) = rec_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp_path = rec_path.with_extension("receipt.tmp");
+        let json = serde_json::to_string_pretty(receipt).unwrap_or_default();
+        if let Err(e) = fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, rec_path)) {
+            eprintln!(
+                "error: failed to write verification receipt `{}`: {}",
+                rec_path.display(),
+                e
+            );
+            return ExitCode::from(1);
+        }
+    }
+    if strict_coverage || require_endpoint.is_some() {
+        let violations = taut_verify::evaluate_receipt_gates(
+            receipt,
+            &taut_verify::ReceiptGateOptions {
+                require_covered: strict_coverage,
+                require_endpoint,
+                approved_axioms: None,
+            },
+        );
+        if !violations.is_empty() {
+            for v in &violations {
+                eprintln!("error: {}", v);
+            }
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut file_arg: Option<String> = None;
     let mut out_bin = "target/taut_out".to_string();
@@ -647,6 +689,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut no_cache_flag = false;
     let mut save_temps_flag = false;
     let mut target_spec: Option<String> = None;
+    let mut receipt_out: Option<PathBuf> = None;
+    let mut strict_coverage = false;
+    let mut require_endpoint: Option<taut_verify::ProofEndpoint> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -734,6 +779,37 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             }
             "--validate-lowering" => {
                 opts.validate_lowering = true;
+                i += 1;
+            }
+            "--receipt-out" if i + 1 < args.len() => {
+                receipt_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--strict-coverage" => {
+                strict_coverage = true;
+                i += 1;
+            }
+            "--require-endpoint" if i + 1 < args.len() => {
+                let Some(ep) = taut_verify::ProofEndpoint::parse(&args[i + 1]) else {
+                    eprintln!(
+                        "error: invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        args[i + 1]
+                    );
+                    return ExitCode::from(2);
+                };
+                require_endpoint = Some(ep);
+                i += 2;
+            }
+            s if s.starts_with("--require-endpoint=") => {
+                let raw = &s["--require-endpoint=".len()..];
+                let Some(ep) = taut_verify::ProofEndpoint::parse(raw) else {
+                    eprintln!(
+                        "error: invalid `--require-endpoint` `{}` (expected hir|mir|kir|object|linked_image|process)",
+                        raw
+                    );
+                    return ExitCode::from(2);
+                };
+                require_endpoint = Some(ep);
                 i += 1;
             }
             "--emit-abi-json" if i + 1 < args.len() => {
@@ -1273,6 +1349,22 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         let _ = fs::write(p, taut_mir::format_mir(ssa_mir_ref));
         println!("Emitted Taut SSA/CFG MIR -> `{}`", p.display());
     }
+    let mut build_receipt_ctx = if receipt_out.is_some() || strict_coverage || require_endpoint.is_some() {
+        let base_receipt = taut_verify::build_verification_receipt(
+            &prog,
+            &report,
+            &taut_verify::ReceiptBuildOptions {
+                target: file.clone(),
+                compiler_version: env!("CARGO_PKG_VERSION").to_string(),
+                disk_cache_hit: verify_cache_hit,
+                ..Default::default()
+            },
+        );
+        let (tv_user_fns, tv_non_scalar_fns) = taut_verify::collect_tv_fn_metadata(&prog, false);
+        Some((base_receipt, tv_user_fns, tv_non_scalar_fns))
+    } else {
+        None
+    };
     if try_kova_first {
         let strict_kova = backend_spec == "kova";
         let proofs_len = report.proofs.len();
@@ -1311,7 +1403,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             meta: None,
             pkg_map: None,
         };
-        let emit_kova_success = |art: taut_kova::KovaBuildArtifact, kmir_ms: f64| -> ExitCode {
+        let emit_kova_success = |art: taut_kova::KovaBuildArtifact,
+                                 kmir_ms: f64,
+                                 receipt_ctx: Option<(
+                                     taut_verify::VerificationReceipt,
+                                     Vec<String>,
+                                     Vec<String>,
+                                 )>|
+         -> ExitCode {
             if let Some(kp) = &emit_kir {
                 println!(
                     "Emitted Kova KIR v0.1 ({} bytes) -> `{}`",
@@ -1371,8 +1470,35 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 }
                 println!("  total                 : {:>8.2} ms", total_ms);
             }
+            let exit_code = if let Some((mut receipt, tv_user_fns, tv_non_scalar_fns)) = receipt_ctx
+            {
+                if validate_lowering {
+                    let tv_entry = taut_verify::build_kova_tv_coverage(
+                        art.tv_recognized,
+                        art.tv_proved,
+                        art.tv_skipped,
+                        art.tv_skip_breakdown.not_emitted,
+                        art.tv_skip_breakdown.non_scalar_sig,
+                        art.tv_skip_breakdown.unsupported_ir,
+                        &tv_user_fns,
+                        &tv_non_scalar_fns,
+                        &mod_stem,
+                        Path::new(&art.output_path),
+                    );
+                    receipt.obligation_classes.translation_validation = art.tv_proved;
+                    receipt.append_layer_coverage(tv_entry);
+                }
+                finalize_build_receipt(
+                    &receipt,
+                    receipt_out.as_deref(),
+                    strict_coverage,
+                    require_endpoint,
+                )
+            } else {
+                ExitCode::SUCCESS
+            };
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
-            ExitCode::SUCCESS
+            exit_code
         };
 
         // Whole-program pre-MIR Kova `fastbin_cache` lookup BEFORE SSA MIR lowering / KIR emit!
@@ -1391,7 +1517,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         if let Some(entry) = &pre_fastbin_entry
             && let Some(hit_art) = taut_kova::try_hit_pre_mir_fastbin(entry, Path::new(&out_bin))
         {
-            return emit_kova_success(hit_art, 0.0);
+            return emit_kova_success(hit_art, 0.0, build_receipt_ctx.take());
         }
 
         if strict_kova {
@@ -1427,7 +1553,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     if let Some(entry) = &pre_fastbin_entry {
                         taut_kova::store_pre_mir_fastbin(entry, Path::new(&out_bin), &art);
                     }
-                    emit_kova_success(art, kmir_ms)
+                    emit_kova_success(art, kmir_ms, build_receipt_ctx.take())
                 }
                 Err(e) => {
                     eprintln!("Kova build failed: {}", e);
@@ -1456,7 +1582,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 if let Some(entry) = &pre_fastbin_entry {
                     taut_kova::store_pre_mir_fastbin(entry, Path::new(&out_bin), &art);
                 }
-                return emit_kova_success(art, kmir_ms);
+                return emit_kova_success(art, kmir_ms, build_receipt_ctx.take());
             }
             Err(e) => {
                 if !taut_llvm::llvm_aot::has_clang() {
@@ -1769,9 +1895,42 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 );
                 println!("  total                 : {:>8.2} ms", total_ms);
             }
+            let exit_code = if let Some((mut receipt, tv_user_fns, tv_non_scalar_fns)) =
+                build_receipt_ctx.take()
+            {
+                if validate_lowering {
+                    let mut tv_entry = taut_verify::build_kova_tv_coverage(
+                        tv_user_fns.len(),
+                        tv_user_fns.len().saturating_sub(tv_non_scalar_fns.len()),
+                        tv_non_scalar_fns.len(),
+                        0,
+                        tv_non_scalar_fns.len(),
+                        0,
+                        &tv_user_fns,
+                        &tv_non_scalar_fns,
+                        &mod_stem,
+                        Path::new(&art.output_path),
+                    );
+                    tv_entry.layer = "llvm_mir_ir_tv".into();
+                    tv_entry.endpoint = taut_verify::ProofEndpoint::Mir;
+                    for sk in &mut tv_entry.skipped {
+                        sk.property = "mir_llvm_ir_equiv".into();
+                    }
+                    tv_entry.verdict = tv_entry.expected_verdict();
+                    receipt.append_layer_coverage(tv_entry);
+                }
+                finalize_build_receipt(
+                    &receipt,
+                    receipt_out.as_deref(),
+                    strict_coverage,
+                    require_endpoint,
+                )
+            } else {
+                ExitCode::SUCCESS
+            };
             // Detached zero-latency post-build async GC (throttled by cooldown stamp).
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
-            ExitCode::SUCCESS
+            exit_code
         }
         Err(e) => {
             eprintln!("LLVM AOT build failed: {}", e);
