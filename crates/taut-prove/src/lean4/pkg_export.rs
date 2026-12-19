@@ -438,6 +438,8 @@ pub(super) fn collect_package_export_fns(
     raw.extend(super::prelude::collect_trait_law_export_fns(
         program,
         is_imported_std_fid,
+        &std_defined_types,
+        &user_defined_types,
     ));
 
     // 1b. Emit derived `@ffi.repr` unit-enum helpers (`<Enum>_tag`, `<Enum>_from_tag`,

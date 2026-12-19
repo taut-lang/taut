@@ -265,7 +265,22 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                         {
                             return;
                         } else if args.len() == 1 && matches!(field.as_str(), "eq" | "cmp") {
-                            // Generic typeclass dispatch (`TautEq.eq` / `TautOrd.cmp`).
+                            // Generic typeclass dispatch (`TautEq.eq` / `TautOrd.cmp`) is only valid
+                            // for generic type parameters, NOT concrete records/enums/bitfields that
+                            // lack a lifted `<Type>_eq` / `<Type>_cmp` def.
+                            let is_concrete_nominal = target_ty.as_deref().is_some_and(|ty| {
+                                let short = ty.rsplit('.').next().unwrap_or(ty);
+                                self.dctx.layout.is_some_and(|l| {
+                                    l.records.contains_key(ty)
+                                        || l.records.contains_key(short)
+                                        || l.bitfields.contains_key(ty)
+                                        || l.bitfields.contains_key(short)
+                                }) || self.dctx.repr_tag_fns.contains_key(short)
+                            });
+                            if is_concrete_nominal {
+                                self.ok = false;
+                                return;
+                            }
                         } else {
                             self.ok = false;
                             return;

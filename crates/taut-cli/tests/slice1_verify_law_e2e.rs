@@ -346,7 +346,10 @@ pub pure fn observer[T Beacon](b T) Bool
         lean_txt.contains("def Lamp.inv") && lean_txt.contains("h_inv_a : Lamp.inv a"),
         "expected field-level `Lamp.inv` hypothesis in TautSpec.lean:\n{lean_txt}"
     );
-    assert!(!lean_txt.contains("sorry"), "zero sorry allowed:\n{lean_txt}");
+    let has_sorry_code = lean_txt
+        .lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+    assert!(!has_sorry_code, "zero sorry allowed in code:\n{lean_txt}");
 
     if let Some(lean) = find_lean4_bin() {
         let lean_parent = lean.parent().expect("lean parent");
@@ -424,6 +427,110 @@ pub fn main() { discard print(observer(Lamp { watt = 0 })) }
         !ov_out.status.success() && ov_combined.contains("E0504") && ov_combined.contains("E0505"),
         "override.taut MUST fail with E0504 and E0505, got:\n{ov_combined}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slice1_derive_eq_std_and_user_records_plus_helper_field_where_lean4_replay() {
+    let dir = temp_dir("derive_eq_and_field_where");
+    let src_path = dir.join("handles_and_dates.taut");
+    let lean_dir = dir.join("lean_out");
+    let src = r#"
+import std.collections.{Handle}
+
+@derive(Eq)
+pub record UserHandle {
+    pub index Int
+    pub gen Int
+}
+
+pub pure fn max_day(m Int) Int
+    requires 1 <= m && m <= 12
+    ensures 28 <= result && result <= 31
+{
+    if m == 2 { 28 } else { 31 }
+}
+
+pub record MiniDate {
+    pub month Int where 1 <= self && self <= 12
+    pub day Int where 1 <= self && self <= max_day(month)
+}
+
+pub pure fn check_refl[T Eq](x T) Bool
+    ensures result == true
+{
+    x.eq(x)
+}
+
+pub pure fn touch_std_handle(h Handle) Int
+    ensures result == h.index
+{
+    h.index
+}
+
+pub fn make_valid_date() MiniDate {
+    MiniDate { month = 2, day = 28 }
+}
+
+pub fn use_both(h UserHandle) Bool {
+    check_refl(h)
+}
+"#;
+    fs::write(&src_path, src).expect("write handles_and_dates.taut");
+
+    let exp = Command::new(taut_bin())
+        .args([
+            "check",
+            "--export-lean4",
+            lean_dir.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --export-lean4 handles_and_dates.taut");
+    assert!(
+        exp.status.success(),
+        "handles_and_dates.taut check+export failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let lean_file = lean_dir.join("TautSpec.lean");
+    let lean_txt = fs::read_to_string(&lean_file).expect("read TautSpec.lean");
+    assert!(
+        !lean_txt.contains("def Handle_Eq_law_"),
+        "must not emit synthetic std Handle Eq law obligations without Handle_eq:\n{lean_txt}"
+    );
+    assert!(
+        lean_txt.contains("def UserHandle_Eq_law_refl")
+            && lean_txt.contains("def UserHandle_Eq_law_sym")
+            && lean_txt.contains("def MiniDate.inv"),
+        "expected UserHandle Eq laws and deferred MiniDate.inv:\n{lean_txt}"
+    );
+    assert!(
+        lean_txt.find("def max_day") < lean_txt.find("def MiniDate.inv"),
+        "MiniDate.inv must be emitted AFTER referenced helper `max_day`:\n{lean_txt}"
+    );
+    let has_sorry_code = lean_txt
+        .lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains("sorry"));
+    assert!(!has_sorry_code, "zero sorry allowed in code:\n{lean_txt}");
+
+    if let Some(lean) = find_lean4_bin() {
+        let lean_parent = lean.parent().expect("lean parent");
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let new_path = format!("{}:{}", lean_parent.display(), cur_path);
+        let audit = Command::new(taut_bin())
+            .env("PATH", &new_path)
+            .args(["verify-proofs", lean_dir.to_str().unwrap(), "--solver", "lean4"])
+            .output()
+            .expect("verify-proofs handles_and_dates.taut");
+        assert!(
+            audit.status.success(),
+            "Lean 4.36.0 audit of handles_and_dates.taut failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&audit.stdout),
+            String::from_utf8_lossy(&audit.stderr)
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1231,7 +1231,7 @@ pub(super) fn try_synth_d80_proof(
             script.push_str(&format!("  try simp only [{}] at *\n", inv));
         }
         script.push_str("  try simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]\n");
-        script.push_str("  all_goals repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [beq_iff_eq, decide_eq_true_eq]; exact ⟨Eq.symm, Eq.symm⟩) | exact ⟨by omega, by omega⟩)\n");
+        script.push_str("  all_goals repeat (first | rfl | omega | constructor | split | simp_all | (apply Bool.eq_iff_iff.mpr; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]; constructor <;> intro h <;> simp_all) | exact ⟨by omega, by omega⟩)\n");
         script.push_str("  all_goals (try simp_all <;> try omega)");
         return Some(script);
     }
@@ -1521,6 +1521,8 @@ fn rewrite_law_block_for_lean(
 pub(super) fn collect_trait_law_export_fns(
     program: &Program,
     is_imported_std_fid: &impl Fn(u32) -> bool,
+    std_defined_types: &std::collections::BTreeSet<String>,
+    user_defined_types: &std::collections::BTreeSet<String>,
 ) -> Vec<FnDecl> {
     let mut interfaces: std::collections::BTreeMap<String, InterfaceDecl> =
         std::collections::BTreeMap::new();
@@ -1573,6 +1575,41 @@ pub(super) fn collect_trait_law_export_fns(
             .next()
             .unwrap_or("Self")
             .to_string();
+        // Match `pkg_export::collect_package_export_fns`: skip synthetic `@derive` impls for
+        // `std/`-defined types (whose `PartialEq.eq` etc. were not lifted as user defs).
+        let expanded_from_std = imp.methods.iter().any(|m| {
+            let tail_std = m
+                .body
+                .tail
+                .as_ref()
+                .and_then(|e| program.node_provenance.get(&e.id))
+                .and_then(|p| p.expansion_call_span)
+                .is_some_and(|s| is_imported_std_fid(s.file_id));
+            let stmt_std = m.body.stmts.iter().any(|st| {
+                let e_opt = match st {
+                    Stmt::Let { value, .. }
+                    | Stmt::LetTuple { value, .. }
+                    | Stmt::LetRecord { value, .. }
+                    | Stmt::Assign { value, .. }
+                    | Stmt::Expr { expr: value, .. } => Some(value),
+                    Stmt::Return { value, .. } => value.as_ref(),
+                    _ => None,
+                };
+                e_opt
+                    .and_then(|e| program.node_provenance.get(&e.id))
+                    .and_then(|p| p.expansion_call_span)
+                    .is_some_and(|s| is_imported_std_fid(s.file_id))
+            });
+            tail_std || stmt_std
+        });
+        let is_synthetic_std_derive = expanded_from_std
+            || (imp.span.file_id == 0
+                && std_defined_types.contains(&target_base)
+                && !user_defined_types.contains(&target_base)
+                && (imp.span.start == 0 || imp.methods.is_empty()));
+        if is_synthetic_std_derive {
+            continue;
+        }
         let target_san = super::sanitize_lean_ident_raw(&target_base);
         let iface_san = super::sanitize_lean_ident_raw(&iface_base);
         for im in &idecl.methods {
@@ -1642,4 +1679,120 @@ pub(super) fn collect_trait_law_export_fns(
         }
     }
     out
+}
+
+/// Flushes every deferred `Record.inv` whose helper `def` dependencies have all been emitted.
+pub(super) fn flush_ready_record_invs(
+    deferred: &mut Vec<(String, std::collections::BTreeSet<String>, String)>,
+    emitted_fn_keys: &std::collections::BTreeSet<String>,
+    emitted_record_invs: &mut std::collections::BTreeSet<String>,
+    lean: &mut String,
+) {
+    if deferred.is_empty() {
+        return;
+    }
+    let mut remaining = Vec::with_capacity(deferred.len());
+    for (rshort, deps, inv_def) in std::mem::take(deferred) {
+        if deps.iter().all(|d| emitted_fn_keys.contains(d)) {
+            lean.push_str(&inv_def);
+            lean.push('\n');
+            emitted_record_invs.insert(rshort);
+        } else {
+            remaining.push((rshort, deps, inv_def));
+        }
+    }
+    *deferred = remaining;
+}
+
+/// Renders a record's `def <Record>.inv (self : <Record>) : Prop := ...` definition from both
+/// field-level `where` predicates and record-level `where` clauses, returning `Some((deps, def_str))`
+/// when all referenced helper functions are resolvable in `dctx`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_record_inv_def(
+    rec: &RecordDecl,
+    short: &str,
+    rname: &str,
+    tps: &str,
+    rec_field_names: &std::collections::BTreeSet<String>,
+    overloaded_names: &std::collections::BTreeSet<String>,
+    distinct_types: &std::collections::BTreeSet<String>,
+    layout: &taut_syntax::layout::LayoutEngine,
+    record_field_types: &std::collections::BTreeMap<(String, String), String>,
+    fn_ret_types: &std::collections::BTreeMap<String, String>,
+    repr_tag_fns: &std::collections::BTreeMap<String, String>,
+    repr_from_tag_fns: &std::collections::BTreeMap<String, String>,
+    lifted_method_fns: &std::collections::BTreeMap<(String, String), String>,
+    enum_variant_sets: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    known_const_names: &std::collections::BTreeSet<String>,
+    known_globals: &std::collections::BTreeSet<String>,
+) -> Option<(std::collections::BTreeSet<String>, String)> {
+    let mut rec_locals = std::collections::BTreeMap::new();
+    rec_locals.insert("self".to_string(), short.to_string());
+    let rec_ctx = LeanRenderCtx {
+        overloaded: overloaded_names,
+        distinct_types,
+        layout: Some(layout),
+        local_types: &rec_locals,
+        record_field_types,
+        fn_ret_types,
+        repr_tag_fns,
+        repr_from_tag_fns,
+        lifted_method_fns,
+        enum_variant_sets,
+        ret_enum_hint: None,
+        known_consts: known_const_names,
+    };
+    let rec_dctx = super::CallDepCtx {
+        known_globals,
+        overloaded: overloaded_names,
+        layout: Some(layout),
+        local_types: &rec_locals,
+        record_field_types,
+        repr_tag_fns,
+        repr_from_tag_fns,
+        lifted_method_fns,
+    };
+    let mut rec_dep_locals: std::collections::BTreeSet<String> = rec_field_names.clone();
+    rec_dep_locals.insert("self".to_string());
+    let mut inv_deps: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut inv_preds: Vec<String> = Vec::new();
+    for fld in &rec.fields {
+        if let Some(fpred) = &fld.predicate {
+            let with_self = subst_ident_in_expr(fpred, "self", &fld.name);
+            let prefixed = super::prefix_record_fields_in_expr(&with_self, rec_field_names);
+            if !super::collect_expr_call_deps(&prefixed, &rec_dctx, &rec_dep_locals, &mut inv_deps)
+            {
+                return None;
+            }
+            inv_preds.push(super::render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+        }
+    }
+    for inv in &rec.where_clauses {
+        let prefixed = super::prefix_record_fields_in_expr(inv, rec_field_names);
+        if !super::collect_expr_call_deps(&prefixed, &rec_dctx, &rec_dep_locals, &mut inv_deps) {
+            return None;
+        }
+        inv_preds.push(super::render_lean_expr_with_ctx(&prefixed, true, &rec_ctx));
+    }
+    let ty_app = if rec.type_params.is_empty() {
+        rname.to_string()
+    } else {
+        format!(
+            "({} {})",
+            rname,
+            rec.type_params
+                .iter()
+                .map(|tp| sanitize_lean_ident(tp))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    let inv_def = format!(
+        "def {}.inv{} (self : {}) : Prop :=\n  {}\n",
+        rname,
+        tps,
+        ty_app,
+        inv_preds.join(" ∧ ")
+    );
+    Some((inv_deps, inv_def))
 }
