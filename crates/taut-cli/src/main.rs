@@ -205,6 +205,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --spec-mutate-min-score <N> Fail closed if `--spec-mutate` kill score is below `<N>%`\n  \
                --audit-specs               Run Phase 3B.1 spec sufficiency auditor (unsat requires, unrealizable ensures, unique_result, redundant clauses, unreachable branches)\n  \
                --require-unique-or-spec    With `--audit-specs`, run Z3 uniqueness pre-gate on every pure non-test fn with `ensures` lacking `@verify.unique_result`\n  \
+               --probe-degenerate          With `--audit-specs`, opt-in degenerate-implementation probe (`id`, `swap`, `const`, `proj`, `empty_seq`) with distinguishing witness\n  \
                --audit-optimality          Run read-only Phase 4.1 5-state optimality audit (clamped L <= OPT <= U <= C0, spec pre-gate, zero codegen rewrites)\n  \
                --opt-out <file>            Write read-only optimality audit JSON section to `<file>` (implies `--audit-optimality`)\n  \
                --strict                    With `--audit-specs`, fail closed (exit 1) if any spec-sufficiency issue or `unknown` is reported\n  \

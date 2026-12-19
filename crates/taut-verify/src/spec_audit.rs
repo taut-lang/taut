@@ -17,6 +17,8 @@ use crate::checker::{
 use crate::db::canonical_std_rel_path;
 use crate::l0::L0Env;
 use crate::smt::SmtOutcome;
+use crate::spec_audit_degenerate::{probe_degenerate_impls};
+pub use crate::spec_audit_degenerate::{DegenerateDistinguishingWitness, DegenerateImplFinding};
 use crate::spec_audit_smt::{
     ContractEnvSetup, RealizabilityVerdict, SmtStateSnapshot, UniqueResultVerdict,
     build_standalone_contract_env, check_postcondition_realizability, check_unique_result_in_ctx,
@@ -44,6 +46,11 @@ pub struct SpecAuditOptions {
     /// `ensures` clauses lacking `@verify.unique_result` and reports non-unique specs under
     /// `under_specified_results` with concrete counterexamples (`x, result_a != result_b`).
     pub require_unique_or_spec: bool,
+    /// Opt-in Phase 4.3 Degenerate-Implementation Probing (`--audit-specs --probe-degenerate`):
+    /// checks whether curated degenerate implementations (`id`, `swap`, `const`, `proj`, `empty_seq`)
+    /// universally satisfy `∀x, P(x) → Q(x, m(x))` on non-vacuous preconditions, surfacing optional
+    /// distinguishing inputs against the actual body.
+    pub probe_degenerate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +60,7 @@ pub enum SpecAuditKind {
     UnrealizablePostcondition,
     NonUniqueResult,
     UnderSpecifiedResult,
+    DegenerateAllowed,
     RedundantClause,
     UnreachableBranch,
     Unknown,
@@ -65,6 +73,7 @@ impl SpecAuditKind {
             Self::UnrealizablePostcondition => "unrealizable_postcondition",
             Self::NonUniqueResult => "non_unique_result",
             Self::UnderSpecifiedResult => "under_specified_result",
+            Self::DegenerateAllowed => "degenerate_allowed",
             Self::RedundantClause => "redundant_clause",
             Self::UnreachableBranch => "unreachable_branch",
             Self::Unknown => "unknown",
@@ -96,6 +105,8 @@ pub struct SpecAuditSummary {
     pub non_unique_results: usize,
     #[serde(default)]
     pub under_specified_results: usize,
+    #[serde(default)]
+    pub degenerate_allowed: usize,
     pub redundant_clauses: usize,
     pub unreachable_branches: usize,
     pub unknown: usize,
@@ -111,6 +122,10 @@ pub struct SpecAuditReport {
     /// by Z3 during this audit (either via `@verify.unique_result` or `--require-unique-or-spec`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proved_unique_fns: Vec<String>,
+    /// Opt-in `--probe-degenerate` findings: curated degenerate implementations provably allowed
+    /// by a function's contract on non-vacuous preconditions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degenerate_allowed: Vec<DegenerateImplFinding>,
     pub findings: Vec<SpecAuditFinding>,
 }
 
@@ -120,6 +135,7 @@ impl SpecAuditReport {
             + self.summary.unrealizable_postconditions
             + self.summary.non_unique_results
             + self.summary.under_specified_results
+            + self.summary.degenerate_allowed
             + self.summary.redundant_clauses
             + self.summary.unreachable_branches
             + self.summary.unknown
@@ -134,6 +150,7 @@ impl SpecAuditReport {
         out.push_str(&format!("  unrealizable_postconditions  : {}\n", self.summary.unrealizable_postconditions));
         out.push_str(&format!("  non_unique_results           : {}\n", self.summary.non_unique_results));
         out.push_str(&format!("  under_specified_results      : {}\n", self.summary.under_specified_results));
+        out.push_str(&format!("  degenerate_allowed           : {}\n", self.summary.degenerate_allowed));
         out.push_str(&format!("  redundant_clauses            : {}\n", self.summary.redundant_clauses));
         out.push_str(&format!("  unreachable_branches         : {}\n", self.summary.unreachable_branches));
         out.push_str(&format!("  unknown                      : {}\n", self.summary.unknown));
@@ -480,6 +497,7 @@ fn audit_single_fn(
     opts: &SpecAuditOptions,
     summary: &mut SpecAuditSummary,
     proved_unique_fns: &mut BTreeSet<String>,
+    degenerate_allowed: &mut Vec<DegenerateImplFinding>,
     findings: &mut Vec<SpecAuditFinding>,
 ) {
     let has_contracts = !f.requires.is_empty()
@@ -702,6 +720,71 @@ fn audit_single_fn(
         }
     }
 
+    // Check 6 (Opt-in Phase 4.3 `--probe-degenerate`):
+    // Probe whether curated degenerate implementations (`id`, `swap`, `const`, `proj`, `empty_seq`)
+    // universally satisfy `∀x, P(x) → R(m(x)) ∧ Q(x, m(x))` on non-vacuous preconditions.
+    if opts.probe_degenerate && !post_unrealizable && !f.ensures.is_empty() {
+        let span = f.ensures.first().map(|e| e.span).unwrap_or(f.span);
+        let probe = probe_degenerate_impls(program, ctx, f, &setup, report);
+        for d in probe.allowed {
+            summary.degenerate_allowed += 1;
+            let (detail, counterexample) = if let Some(ref w) = d.distinguishing_witness {
+                let inputs_str: Vec<String> =
+                    w.inputs.iter().map(|(k, v)| format!("{} = {}", k, v)).collect();
+                let mut ce = w.inputs.clone();
+                ce.insert("impl_output".into(), w.impl_output.clone());
+                ce.insert("degenerate_output".into(), w.degenerate_output.clone());
+                (
+                    Some(format!(
+                        "distinguishing input: {}; impl = {} vs {} = {}",
+                        inputs_str.join(", "),
+                        w.impl_output,
+                        d.candidate,
+                        w.degenerate_output
+                    )),
+                    ce,
+                )
+            } else {
+                (
+                    Some(format!(
+                        "no SMT distinguishing input vs implementation body found; review whether `{}` is intentionally permitted",
+                        d.candidate
+                    )),
+                    BTreeMap::new(),
+                )
+            };
+            findings.push(SpecAuditFinding {
+                kind: SpecAuditKind::DegenerateAllowed,
+                code: "W0467".into(),
+                fn_name: d.fn_name.clone(),
+                file: d.file.clone(),
+                line: d.line,
+                col: d.col,
+                message: d.message.clone(),
+                detail,
+                counterexample,
+            });
+            degenerate_allowed.push(d);
+        }
+        for reason in probe.unknown_reasons {
+            summary.unknown += 1;
+            findings.push(SpecAuditFinding {
+                kind: SpecAuditKind::Unknown,
+                code: "W0467".into(),
+                fn_name: f.name.clone(),
+                file: format_source_file(program, span.file_id),
+                line: span.line,
+                col: span.col,
+                message: format!(
+                    "degenerate-implementation probe (`--probe-degenerate`) on `{}` is undetermined (Fail-Closed)",
+                    f.name
+                ),
+                detail: Some(reason),
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
     ctx.fn_state.cur_fn_name = prev_fn_name;
     ctx.fn_state.cur_fn_span = prev_fn_span;
     ctx.fn_state.cur_file_id = prev_file_id;
@@ -726,6 +809,7 @@ pub fn run_spec_audit(
     let non_witness_fns = compute_non_witness_fns(program, &ctx, report);
     let mut summary = SpecAuditSummary::default();
     let mut proved_unique_fns = BTreeSet::new();
+    let mut degenerate_allowed = Vec::new();
     let mut findings = Vec::new();
 
     for item in &program.items {
@@ -742,6 +826,7 @@ pub fn run_spec_audit(
                         opts,
                         &mut summary,
                         &mut proved_unique_fns,
+                        &mut degenerate_allowed,
                         &mut findings,
                     );
                 }
@@ -762,6 +847,7 @@ pub fn run_spec_audit(
                             opts,
                             &mut summary,
                             &mut proved_unique_fns,
+                            &mut degenerate_allowed,
                             &mut findings,
                         );
                     }
@@ -781,6 +867,7 @@ pub fn run_spec_audit(
                             opts,
                             &mut summary,
                             &mut proved_unique_fns,
+                            &mut degenerate_allowed,
                             &mut findings,
                         );
                     }
@@ -796,6 +883,7 @@ pub fn run_spec_audit(
         target: opts.target.clone(),
         summary,
         proved_unique_fns: proved_unique_fns.into_iter().collect(),
+        degenerate_allowed,
         findings,
     }
 }

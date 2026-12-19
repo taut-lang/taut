@@ -27,6 +27,7 @@ pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
 pub mod spec_audit;
+pub(crate) mod spec_audit_degenerate;
 pub(crate) mod spec_audit_smt;
 pub(crate) mod spec_audit_witness;
 pub mod std_meta_bundle;
@@ -141,8 +142,9 @@ pub use autoharness::{
     AutoharnessTrapFinding, run_autoharness,
 };
 pub use spec_audit::{
-    SPEC_AUDIT_FORMAT, SPEC_AUDIT_SCHEMA_VERSION, SpecAuditFinding, SpecAuditKind,
-    SpecAuditOptions, SpecAuditReport, SpecAuditSummary, has_unique_result_attr, run_spec_audit,
+    DegenerateDistinguishingWitness, DegenerateImplFinding, SPEC_AUDIT_FORMAT,
+    SPEC_AUDIT_SCHEMA_VERSION, SpecAuditFinding, SpecAuditKind, SpecAuditOptions, SpecAuditReport,
+    SpecAuditSummary, has_unique_result_attr, run_spec_audit,
 };
 pub use trap_report::{
     ResidualTrapReport, ResidualTrapSite, TrapKind, TrapReportSummary, collect_residual_traps,
