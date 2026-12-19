@@ -2181,3 +2181,45 @@ fn validator_rejects_rc_inc_paired_with_unique_local_list_push() {
     let err = run(bad_kir).expect_err("pairing rc_inc with unique_local_lists push MUST fail closed");
     assert!(err.contains("unique_local_lists"), "unexpected err: {err}");
 }
+
+#[test]
+fn validate_c_repr_extern_boundaries_word_aligned_vs_packed_subword() {
+    let make_caller = |rec: &str, ext: &str| {
+        test_mir_fn("caller", vec![], vec![BasicBlock {
+            id: BlockId(0), label: "entry".into(), params: vec![],
+            insts: vec![
+                MirInst::ConstInt { dst: MirVal(1), val: 0 },
+                MirInst::ConstInt { dst: MirVal(2), val: 1 },
+                MirInst::AllocRecord {
+                    dst: MirVal(3), record: rec.into(),
+                    fields: vec![("a".into(), MirVal(1)), ("b".into(), MirVal(2))],
+                    stack_promoted: false, reuse_from: None,
+                },
+                MirInst::Call { dst: MirVal(4), callee: "ptr_of".into(), args: vec![MirVal(3)], ty: MirType::Any },
+                MirInst::Call { dst: MirVal(5), callee: ext.into(), args: vec![MirVal(4)], ty: MirType::Int },
+            ],
+            term: MirTerminator::Return(Some(MirVal(5))),
+        }])
+    };
+    let f_ts = make_caller("PalTimespec16", "nanosleep");
+    let mut meta_ts = KovaProgramMeta::default();
+    meta_ts.c_repr_records.insert("PalTimespec16".into());
+    meta_ts.record_fields.insert("PalTimespec16".into(), vec![("sec".into(), "Int".into()), ("nsec".into(), "Int".into())]);
+    meta_ts.extern_fns.insert("nanosleep".into(), (vec!["Ptr[PalTimespec16]".into()], Some("CInt".into())));
+    validate_c_repr_extern_boundaries(&[&f_ts], &meta_ts, false)
+        .expect("64-bit word-aligned `@ffi.repr(C)` Ptr boundary MUST pass on Kova");
+    assert!(validate_c_repr_extern_boundaries(&[&f_ts], &meta_ts, true).is_err(), "wasm32 MUST fail closed");
+    let mut meta_byval = meta_ts.clone();
+    meta_byval.extern_fns.insert("nanosleep".into(), (vec!["PalTimespec16".into()], Some("CInt".into())));
+    assert!(validate_c_repr_extern_boundaries(&[&f_ts], &meta_byval, false).is_err(), "by-value MUST fail closed");
+    let mut meta_packed = meta_ts.clone();
+    meta_packed.packed_or_aligned_c_records.insert("PalTimespec16".into());
+    assert!(validate_c_repr_extern_boundaries(&[&f_ts], &meta_packed, false).is_err(), "@ffi.packed/@ffi.align MUST fail closed");
+
+    let f_sub = make_caller("SubwordStruct", "c_consume_subword");
+    let mut meta_sub = KovaProgramMeta::default();
+    meta_sub.c_repr_records.insert("SubwordStruct".into());
+    meta_sub.record_fields.insert("SubwordStruct".into(), vec![("a".into(), "UInt8".into()), ("b".into(), "Int32".into())]);
+    meta_sub.extern_fns.insert("c_consume_subword".into(), (vec!["Ptr[SubwordStruct]".into()], Some("CInt".into())));
+    assert!(validate_c_repr_extern_boundaries(&[&f_sub], &meta_sub, false).is_err(), "sub-word `@ffi.repr(C)` MUST fail closed");
+}

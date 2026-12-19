@@ -649,6 +649,139 @@ fn analyze_single_fn(
     } else {
         BTreeSet::new()
     };
+    // DEF-208: A single function-frame stack `agg_slot` (`ptr[-8] == -2`) CANNOT safely hold an
+    // aggregate with droppable children (`AllocRecord` / `AllocEnum` / `AllocTuple`) inside a CFG
+    // loop when stored into a local slot or used across blocks: on iteration k+1, re-executing the
+    // constructor overwrites the same stack address BEFORE `StoreLocal`'s overwrite drop runs
+    // (leaking iteration k's children) and `StoreLocal` then sees `old == new == %mK` and drops
+    // iteration k+1's freshly written children! Heap-allocate those loop aggregates instead so
+    // each iteration gets a distinct Perceus RC (`hdr = 1`) allocation.
+    // Compute this before `stack_only_flat_vals` so heap-allocated loop enums are never
+    // misclassified as zero-heap stack-only values.
+    let disallowed_loop_agg_slots: BTreeSet<MirVal> = if uses_taut_rt {
+        let mut cfg_succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+        for bb in &f.blocks {
+            let ss = match &bb.term {
+                MirTerminator::Jump { target, .. } => vec![*target],
+                MirTerminator::Branch {
+                    then_bb, else_bb, ..
+                } => {
+                    if then_bb == else_bb {
+                        vec![*then_bb]
+                    } else {
+                        vec![*then_bb, *else_bb]
+                    }
+                }
+                _ => Vec::new(),
+            };
+            cfg_succs.insert(bb.id, ss);
+        }
+        let mut loop_blocks: BTreeSet<BlockId> = BTreeSet::new();
+        for bb in &f.blocks {
+            let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+            let mut stack: Vec<BlockId> = cfg_succs.get(&bb.id).cloned().unwrap_or_default();
+            while let Some(cur) = stack.pop() {
+                if cur == bb.id {
+                    loop_blocks.insert(bb.id);
+                    break;
+                }
+                if seen.insert(cur)
+                    && let Some(ns) = cfg_succs.get(&cur)
+                {
+                    stack.extend(ns.iter().copied());
+                }
+            }
+        }
+        if loop_blocks.is_empty() {
+            BTreeSet::new()
+        } else {
+            let mut local_stored_vals: BTreeSet<MirVal> = BTreeSet::new();
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let MirInst::StoreLocal { val, .. } = inst {
+                        local_stored_vals.insert(*val);
+                    }
+                }
+            }
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for bb in &f.blocks {
+                    for inst in &bb.insts {
+                        if let MirInst::FieldStore { dst, target, .. } = inst
+                            && local_stored_vals.contains(dst)
+                            && local_stored_vals.insert(*target)
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            let mut val_def_bb: BTreeMap<MirVal, BlockId> = BTreeMap::new();
+            let mut droppable_loop_allocs: BTreeSet<MirVal> = BTreeSet::new();
+            for bb in &f.blocks {
+                if !loop_blocks.contains(&bb.id) {
+                    continue;
+                }
+                for inst in &bb.insts {
+                    match inst {
+                        MirInst::AllocRecord { dst, record, .. } => {
+                            let tn = val_ty_names
+                                .get(dst)
+                                .map(String::as_str)
+                                .or(Some(record.as_str()));
+                            if record_drop_graph.descriptor_for(tn).is_some() {
+                                val_def_bb.insert(*dst, bb.id);
+                                droppable_loop_allocs.insert(*dst);
+                            }
+                        }
+                        MirInst::AllocEnum { dst, fields, .. } if !fields.is_empty() => {
+                            let tn = val_ty_names.get(dst).map(String::as_str);
+                            if record_drop_graph.enum_drop_key_for(tn).is_some() {
+                                val_def_bb.insert(*dst, bb.id);
+                                droppable_loop_allocs.insert(*dst);
+                            }
+                        }
+                        MirInst::AllocTuple { dst, .. } => {
+                            let tn = val_ty_names.get(dst).map(String::as_str);
+                            if record_drop_graph.descriptor_for(tn).is_some() {
+                                val_def_bb.insert(*dst, bb.id);
+                                droppable_loop_allocs.insert(*dst);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut used_outside_def_bb: BTreeSet<MirVal> = BTreeSet::new();
+            if !droppable_loop_allocs.is_empty() {
+                for bb in &f.blocks {
+                    for inst in &bb.insts {
+                        visit_inst_uses(inst, |v| {
+                            if let Some(&dbb) = val_def_bb.get(&v)
+                                && dbb != bb.id
+                            {
+                                used_outside_def_bb.insert(v);
+                            }
+                        });
+                    }
+                    visit_term_uses(&bb.term, |v| {
+                        if let Some(&dbb) = val_def_bb.get(&v)
+                            && dbb != bb.id
+                        {
+                            used_outside_def_bb.insert(v);
+                        }
+                    });
+                }
+            }
+            droppable_loop_allocs
+                .into_iter()
+                .filter(|v| local_stored_vals.contains(v) || used_outside_def_bb.contains(v))
+                .collect()
+        }
+    } else {
+        BTreeSet::new()
+    };
     let mut stack_only_flat_vals: BTreeSet<MirVal> = if uses_taut_rt {
         f.blocks
             .iter()
@@ -672,12 +805,20 @@ fn analyze_single_fn(
                     ..
                 } if (!escaped_vals.contains(dst)
                     || (*stack_promoted && !closure_cell_caps.contains(dst)))
+                    && !disallowed_loop_agg_slots.contains(dst)
                     && record_drop_graph.is_flat_shell_record(Some(record.as_str())) =>
                 {
                     Some(*dst)
                 }
+                // Only fieldless `.rodata` unit enums without custom `Drop` are unconditionally
+                // stack/static-only; payload-bearing `AllocEnum`s are verified in
+                // `extend_stack_only_flat_vals_with_pod_sret` once all payload origins are known.
                 MirInst::AllocEnum { dst, fields, .. }
-                    if fields.is_empty() || !escaped_vals.contains(dst) =>
+                    if fields.is_empty()
+                        && !super::moving_enum::ty_has_custom_drop(
+                            val_ty_names.get(dst).map(String::as_str),
+                            opts.meta.as_ref(),
+                        ) =>
                 {
                     Some(*dst)
                 }
@@ -693,6 +834,12 @@ fn analyze_single_fn(
             sigs,
             &val_tys,
             &val_ty_names,
+            &escaped_vals,
+            &disallowed_loop_agg_slots,
+            &dead_return_enum_allocs,
+            record_drop_graph,
+            flat_pod_enabled,
+            opts.meta.as_ref(),
             &mut stack_only_flat_vals,
         );
     }
@@ -922,137 +1069,6 @@ fn analyze_single_fn(
     let mut agg_slots: BTreeMap<MirVal, String> = BTreeMap::new();
     let mut flat_load_slots: BTreeMap<MirVal, (String, usize)> = BTreeMap::new();
     let mut agg_slot_ir = String::new();
-    // DEF-208: A single function-frame stack `agg_slot` (`ptr[-8] == -2`) CANNOT safely hold an
-    // aggregate with droppable children (`AllocRecord` / `AllocEnum` / `AllocTuple`) inside a CFG
-    // loop when stored into a local slot or used across blocks: on iteration k+1, re-executing the
-    // constructor overwrites the same stack address BEFORE `StoreLocal`'s overwrite drop runs
-    // (leaking iteration k's children) and `StoreLocal` then sees `old == new == %mK` and drops
-    // iteration k+1's freshly written children! Heap-allocate those loop aggregates instead so
-    // each iteration gets a distinct Perceus RC (`hdr = 1`) allocation.
-    let disallowed_loop_agg_slots: BTreeSet<MirVal> = if uses_taut_rt {
-        let mut cfg_succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
-        for bb in &f.blocks {
-            let ss = match &bb.term {
-                MirTerminator::Jump { target, .. } => vec![*target],
-                MirTerminator::Branch {
-                    then_bb, else_bb, ..
-                } => {
-                    if then_bb == else_bb {
-                        vec![*then_bb]
-                    } else {
-                        vec![*then_bb, *else_bb]
-                    }
-                }
-                _ => Vec::new(),
-            };
-            cfg_succs.insert(bb.id, ss);
-        }
-        let mut loop_blocks: BTreeSet<BlockId> = BTreeSet::new();
-        for bb in &f.blocks {
-            let mut seen: BTreeSet<BlockId> = BTreeSet::new();
-            let mut stack: Vec<BlockId> = cfg_succs.get(&bb.id).cloned().unwrap_or_default();
-            while let Some(cur) = stack.pop() {
-                if cur == bb.id {
-                    loop_blocks.insert(bb.id);
-                    break;
-                }
-                if seen.insert(cur)
-                    && let Some(ns) = cfg_succs.get(&cur)
-                {
-                    stack.extend(ns.iter().copied());
-                }
-            }
-        }
-        if loop_blocks.is_empty() {
-            BTreeSet::new()
-        } else {
-            let mut local_stored_vals: BTreeSet<MirVal> = BTreeSet::new();
-            for bb in &f.blocks {
-                for inst in &bb.insts {
-                    if let MirInst::StoreLocal { val, .. } = inst {
-                        local_stored_vals.insert(*val);
-                    }
-                }
-            }
-            let mut changed = true;
-            while changed {
-                changed = false;
-                for bb in &f.blocks {
-                    for inst in &bb.insts {
-                        if let MirInst::FieldStore { dst, target, .. } = inst
-                            && local_stored_vals.contains(dst)
-                            && local_stored_vals.insert(*target)
-                        {
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            let mut val_def_bb: BTreeMap<MirVal, BlockId> = BTreeMap::new();
-            let mut droppable_loop_allocs: BTreeSet<MirVal> = BTreeSet::new();
-            for bb in &f.blocks {
-                if !loop_blocks.contains(&bb.id) {
-                    continue;
-                }
-                for inst in &bb.insts {
-                    match inst {
-                        MirInst::AllocRecord { dst, record, .. } => {
-                            let tn = val_ty_names
-                                .get(dst)
-                                .map(String::as_str)
-                                .or(Some(record.as_str()));
-                            if record_drop_graph.descriptor_for(tn).is_some() {
-                                val_def_bb.insert(*dst, bb.id);
-                                droppable_loop_allocs.insert(*dst);
-                            }
-                        }
-                        MirInst::AllocEnum { dst, fields, .. } if !fields.is_empty() => {
-                            let tn = val_ty_names.get(dst).map(String::as_str);
-                            if record_drop_graph.enum_drop_key_for(tn).is_some() {
-                                val_def_bb.insert(*dst, bb.id);
-                                droppable_loop_allocs.insert(*dst);
-                            }
-                        }
-                        MirInst::AllocTuple { dst, .. } => {
-                            let tn = val_ty_names.get(dst).map(String::as_str);
-                            if record_drop_graph.descriptor_for(tn).is_some() {
-                                val_def_bb.insert(*dst, bb.id);
-                                droppable_loop_allocs.insert(*dst);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let mut used_outside_def_bb: BTreeSet<MirVal> = BTreeSet::new();
-            if !droppable_loop_allocs.is_empty() {
-                for bb in &f.blocks {
-                    for inst in &bb.insts {
-                        visit_inst_uses(inst, |v| {
-                            if let Some(&dbb) = val_def_bb.get(&v)
-                                && dbb != bb.id
-                            {
-                                used_outside_def_bb.insert(v);
-                            }
-                        });
-                    }
-                    visit_term_uses(&bb.term, |v| {
-                        if let Some(&dbb) = val_def_bb.get(&v)
-                            && dbb != bb.id
-                        {
-                            used_outside_def_bb.insert(v);
-                        }
-                    });
-                }
-            }
-            droppable_loop_allocs
-                .into_iter()
-                .filter(|v| local_stored_vals.contains(v) || used_outside_def_bb.contains(v))
-                .collect()
-        }
-    } else {
-        BTreeSet::new()
-    };
     for &bb in &emitted_blocks {
         for inst in &bb.insts {
             if !uses_taut_rt {

@@ -103,9 +103,10 @@ pub(crate) fn prepare_kova_module<'a>(
             }
         }
         // Fail closed when `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs cross reachable
-        // `extern "C"` boundaries by value (or via pointers whose layout Taut accesses directly),
+        // `extern "C"` boundaries by value (or via pointers whose layout Taut accesses directly
+        // unless the struct is a 64-bit naturally 8-byte word-aligned `@ffi.repr(C)` record),
         // while allowing strictly opaque `Ptr[Opaque]` / `MutPtr[Opaque]` handle boundaries.
-        validate_c_repr_extern_boundaries(&funcs, meta)?;
+        validate_c_repr_extern_boundaries(&funcs, meta, opts.target_is_wasm32)?;
     }
 
     let has_reachable_custom_drop = {

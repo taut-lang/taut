@@ -1041,6 +1041,8 @@ pub(crate) fn compute_escaped_vals(
 
     let mut enum_payload_escaped_vals: BTreeSet<MirVal> = BTreeSet::new();
     let mut enum_payload_escaped_locals: BTreeSet<String> = BTreeSet::new();
+    let mut enum_payload_call_passed_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut enum_payload_call_passed_locals: BTreeSet<String> = BTreeSet::new();
     let mut changed = true;
     while changed {
         changed = false;
@@ -1059,6 +1061,11 @@ pub(crate) fn compute_escaped_vals(
                         {
                             changed = true;
                         }
+                        if enum_payload_call_passed_vals.contains(dst)
+                            && enum_payload_call_passed_locals.insert(name.clone())
+                        {
+                            changed = true;
+                        }
                     }
                     MirInst::StoreLocal { name, val } => {
                         if escaped_locals.contains(name) && escaped_vals.insert(*val) {
@@ -1069,6 +1076,11 @@ pub(crate) fn compute_escaped_vals(
                         }
                         if enum_payload_escaped_locals.contains(name)
                             && enum_payload_escaped_vals.insert(*val)
+                        {
+                            changed = true;
+                        }
+                        if enum_payload_call_passed_locals.contains(name)
+                            && enum_payload_call_passed_vals.insert(*val)
                         {
                             changed = true;
                         }
@@ -1087,6 +1099,11 @@ pub(crate) fn compute_escaped_vals(
                         {
                             changed = true;
                         }
+                        if call_passed_vals.contains(dst)
+                            && enum_payload_call_passed_vals.insert(*target)
+                        {
+                            changed = true;
+                        }
                     }
                     MirInst::AllocEnum { dst, fields, .. } => {
                         if escaped_vals.contains(dst) || enum_payload_escaped_vals.contains(dst) {
@@ -1095,7 +1112,9 @@ pub(crate) fn compute_escaped_vals(
                                     changed = true;
                                 }
                             }
-                        } else if call_passed_vals.contains(dst) {
+                        } else if call_passed_vals.contains(dst)
+                            || enum_payload_call_passed_vals.contains(dst)
+                        {
                             for fv in fields {
                                 if call_passed_vals.insert(*fv) {
                                     changed = true;

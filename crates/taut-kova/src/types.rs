@@ -1958,16 +1958,100 @@ pub(crate) fn collect_const_str_only_meta_vals(f: &MirFunction) -> BTreeSet<MirV
     meta_used
 }
 
+/// True iff `fty` is a naturally 8-byte word-aligned 64-bit C scalar or raw pointer type whose
+/// C-ABI field offset/size/alignment on 64-bit targets (`x86_64`, `aarch64`, `riscv64`) is
+/// identical to Kova's 8-byte word-slot record layout.
+///
+/// Intentionally excludes sub-word scalars (`Int8`/`Int16`/`Int32`/`UInt8`/`UInt16`/`UInt32`/
+/// `CInt`/`CUInt`/`CShort`/`CChar`/`Bool`/`Byte`/`Char`/`Float32`/`CFloat`), LLP64-variable
+/// `CLong`/`CULong` (4 bytes on Windows x64), nested structs, enums, and managed/RC types.
+fn is_naturally_word_aligned_64bit_c_field(fty: &str) -> bool {
+    let t = fty.trim();
+    if t.is_empty() || t.starts_with('(') {
+        return false;
+    }
+    let head = strip_type_generics(t);
+    let short = head.rsplit('.').next().unwrap_or(head.as_str());
+    matches!(
+        short,
+        "Int"
+            | "Int64"
+            | "UInt64"
+            | "ISize"
+            | "USize"
+            | "CSize"
+            | "CSSize"
+            | "Float"
+            | "Float64"
+            | "CDouble"
+            | "Ptr"
+            | "MutPtr"
+            | "ConstPtr"
+            | "RawPtr"
+            | "MutRawPtr"
+            | "CStr"
+            | "CVoidPtr"
+    )
+}
+
+/// True iff `@ffi.repr(C)` record `rec_name` has 100% identical byte layout to Kova's 8-byte
+/// word-slot record representation on 64-bit targets:
+/// - Target is 64-bit (`!target_is_wasm32`)
+/// - NOT annotated with `@ffi.packed` or `@ffi.align`
+/// - Has a known, non-empty field list where EVERY field is a naturally 8-byte word-aligned
+///   64-bit scalar or raw pointer (`is_naturally_word_aligned_64bit_c_field`).
+fn c_repr_record_matches_kova_word_layout(
+    rec_name: &str,
+    meta: &KovaProgramMeta,
+    target_is_wasm32: bool,
+) -> bool {
+    if target_is_wasm32 {
+        return false;
+    }
+    let short = rec_name.rsplit('.').next().unwrap_or(rec_name);
+    if meta.packed_or_aligned_c_records.contains(rec_name)
+        || meta.packed_or_aligned_c_records.contains(short)
+    {
+        return false;
+    }
+    let fields = if let Some(fs) = meta.record_fields.get(rec_name) {
+        Some(fs)
+    } else {
+        let mut matched: Option<&Vec<(String, String)>> = None;
+        for (k, fs) in &meta.record_fields {
+            if k.rsplit('.').next() == Some(short) {
+                if matched.is_some() {
+                    return false; // ambiguous short name -> fail closed
+                }
+                matched = Some(fs);
+            }
+        }
+        matched
+    };
+    let Some(fields) = fields else {
+        return false;
+    };
+    !fields.is_empty()
+        && fields
+            .iter()
+            .all(|(_, fty)| is_naturally_word_aligned_64bit_c_field(fty))
+}
+
 /// Fail-closed check for `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs crossing reachable
 /// `extern "C"` boundaries:
 /// - By-value `@ffi.repr(C)` structs ALWAYS fail closed (require LLVM's C ABI struct passing).
-/// - Pointer boundaries `Ptr[R]` / `MutPtr[R]` are allowed when `R` is strictly opaque in Taut
-///   (zero `AllocRecord`/`FieldLoad`/`FieldStore`/`ptr_of`/`mut_ptr_of` on `R`, matching
-///   `taut-bindgen import-c` opaque handle patterns), and fail closed whenever Taut constructs
-///   or accesses `R`'s layout (since Kova lays out Taut records in 8-byte word slots).
+/// - Pointer boundaries `Ptr[R]` / `MutPtr[R]` are allowed when:
+///   (a) `R` is strictly opaque in Taut (zero `AllocRecord`/`FieldLoad`/`FieldStore`/`ptr_of`/
+///       `mut_ptr_of` on `R`, matching `taut-bindgen import-c` opaque handle patterns), OR
+///   (b) `R` is a plain `@ffi.repr(C)` record (NOT `@ffi.packed`/`@ffi.align`) on a 64-bit target
+///       whose fields are ALL naturally 8-byte word-aligned 64-bit scalars/raw pointers (100%
+///       identical byte layout to Kova's 8-byte word slots, e.g. `PalTimespec16 { sec Int, nsec Int }`).
+/// - Fails closed whenever Taut accesses a `@ffi.packed`/`@ffi.align` struct, any struct with
+///   sub-word/non-8-byte/nested fields, or any materialized `@ffi.repr(C)` struct on 32-bit Wasm32.
 pub(crate) fn validate_c_repr_extern_boundaries(
     funcs: &[&MirFunction],
     meta: &KovaProgramMeta,
+    target_is_wasm32: bool,
 ) -> Result<(), String> {
     if meta.c_repr_records.is_empty() || meta.extern_fns.is_empty() {
         return Ok(());
@@ -2081,7 +2165,9 @@ pub(crate) fn validate_c_repr_extern_boundaries(
                         ename, rec_name
                     ));
                 }
-                if materialized_c_recs.contains(&rec_name) {
+                if materialized_c_recs.contains(&rec_name)
+                    && !c_repr_record_matches_kova_word_layout(&rec_name, meta, target_is_wasm32)
+                {
                     return Err(format!(
                         "Kova backend: `extern \"C\" fn {}` crosses a byte-packed `@ffi.repr(C)/@ffi.packed/@ffi.align` struct pointer boundary (`{}`) with Taut-side struct layout access (requires LLVM backend)",
                         ename, ty_name.trim()
