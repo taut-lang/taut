@@ -704,14 +704,14 @@ impl TypeTable {
                     let blo = if tn.name == "Positive" { 1 } else { 0 }
                     let tid = TypeId.from(len(self.types))
                     self.types.push(Ty {
-                        id = tid
-                        kind = base_kind
-                        name = tn.name
-                        elem = inner_id
-                        extra = TypeId.from(0)
-                        has_ref = has_b
-                        ref_lo = blo
-                        ref_hi = VERIFY_I64_MAX
+                            id = tid
+                            kind = base_kind
+                            name = tn.name
+                            elem = inner_id
+                            extra = TypeId.from(0)
+                            has_ref = has_b
+                            ref_lo = blo
+                            ref_hi = VERIFY_I64_MAX
                     })
                     return tid
                 }
