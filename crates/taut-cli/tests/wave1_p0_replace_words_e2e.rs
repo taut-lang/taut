@@ -265,6 +265,12 @@ fn wave1_p0_replace_words_lean4_export_and_adversarial_controls() {
 
 #[test]
 fn wave1_p0_replace_words_kova_validate_lowering_proves_1_of_1() {
+    if !taut_kova::is_kova_available() {
+        eprintln!(
+            "skipping external `taut build --backend kova` CLI check (kova binary not installed; in-process MIR->KIR TV is covered by `taut-kova` unit tests)"
+        );
+        return;
+    }
     let tmp = temp_dir("kova_tv");
     let src_path = tmp.join("replace_words.taut");
     let obj_path = tmp.join("store.o");
