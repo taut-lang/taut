@@ -81,6 +81,8 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 
 ## 3. Standard Library & Language API Style Norm (OOP vs Procedural)
 
+> **Canonical Style Guide & Agent Review Gate**: Read [`docs/style-guide.md`](docs/style-guide.md) for the complete normative Taut language & ecosystem style standard (`D-01`–`D-80`, `S001`–`S048`, FFI/pointer safety hierarchy, nominal typing, `@ffi.repr` enums, `@linear` typestates, `D-80` generic refinements, and the mandatory 8-item incremental Agent Style Review Gate in [`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol)).
+
 Follow one crisp rule across `std/`, `packages/`, `apps/`, and `examples/` so users never face dual procedural + OOP APIs for the same capability:
 
 ### Canonical Style Rule
@@ -113,11 +115,11 @@ All new systems, runtime, compiler, FFI, and domain code in `std/`, `packages/`,
 3. **Use `@linear pub record` typestates (`D-62`, `E0821`) & package-private fields (`D-63`, `E0235`)** for must-consume resources, capability tokens, and irreversible protocol/transaction state transitions (marking only genuine DTO fields `pub`, keeping internal handles/tokens package-private).
 4. **Use `T.type.size` / `T.type.align` / `T.type.name` / `T.type.offset_of(field)` (`D-76`) and `.rodata` `c"..."`/`b"..."` literals (`D-55`)** for FFI/kernel/runtime struct layouts and static C strings instead of hand-computed magic byte offsets, heap-allocated temporary `Text` buffers, or deprecated procedural `size_of`/`align_of`/`offset_of`/`type_name` (`W0455`).
 
-### Ecosystem Style Governance (`S001`–`S041`, `D-77`)
-All `.taut` source code across `taut` and downstream ecosystem repositories MUST conform to the canonical `S001`–`S041` idiomatic style rules enforced by Pure-Taut [`taut-kit/tools/lint_style`](../taut-kit/tools/lint_style/main.taut):
-- **Hard-Retired Legacy Syntax (`E0452`–`E0454`)**: `@distinct` (`E0452` -> use `type Name = Base` or `alias Name = Base`), prefix `await expr` (`E0453` -> use `expr.await`), and infix `x as T` / `x as? T` (`E0454` -> use `x.as(T)` / `x.as!(T)` / `x.as?(T)` / `x.wrapping_as(T)`).
+### Ecosystem Style Governance (`S001`–`S048`, `D-77`, `D-80`)
+All `.taut` source code across `taut` and downstream ecosystem repositories MUST conform to [`docs/style-guide.md`](docs/style-guide.md) and the canonical `S001`–`S048` idiomatic style rules enforced incrementally (`--changed-since origin/main`) by Pure-Taut [`taut-kit/tools/lint_style`](../taut-kit/tools/lint_style/main.taut):
+- **Hard-Retired Legacy Syntax (`E0452`–`E0454`, `E0456`–`E0458`)**: `@distinct` (`E0452` -> use `type Name = Base` or `alias Name = Base`), prefix `await expr` (`E0453` -> use `expr.await`), infix `x as T` / `x as? T` (`E0454` -> use `x.as(T)` / `x.as!(T)` / `x.as?(T)` / `x.wrapping_as(T)`), and retired `@verify.{pin,strict_match,induct}` (`E0456`–`E0458`).
 - **Transitional Deprecation (`W0455`)**: procedural `size_of`/`align_of`/`offset_of`/`type_name` -> migrate to `T.type.{size, align, name, offset_of(field)}` (suppressible via `@allow(legacy_type_info)`).
-- **Unified Style Rules (`lint_style [--fix]`)**: `S001` (suffixed numeric literals over `<lit>.as(T)`), `S003` (`.wrapping_as(T)` over single-expr `wrapping { x.as(T) }`), `S004` (no legacy syntax/procedural type info), `S010` (`??` coalesce), `S011` (`x.match(A | B | C)`), `S012` (`?` try-propagate), `S020` (no OOP procedural mirrors, Error), `S040` (compiler-delegated `W0451`), `S041` (no retired `--strict-overflow`, `mutate x { ... }`, or `@verify.induct`, Error).
+- **Unified Style Rules (`lint_style [--fix] [--changed-since origin/main]`)**: `S001` (suffixed numeric literals over `<lit>.as(T)`), `S003` (`.wrapping_as(T)` over single-expr `wrapping { x.as(T) }`), `S004` (no legacy syntax/procedural type info), `S010` (`??` coalesce), `S011` (`x.match(A | B | C)`), `S012` (`?` try-propagate), `S020` (no OOP procedural mirrors, Error), `S040` (compiler-delegated `W0451`), `S041` (no retired `--strict-overflow`, `mutate x { ... }`, or `@verify.induct`, Error), and `S042`–`S048` (typed FFI pointers/`CStr`/`CVoid`, `USize`/`ISize`, no `0`/`-1` sentinels, no new pre-OOP procedural records `S046`, `@ffi.repr` unit enums, and `D-80` parameterized `NonNegative[T]`/`Finite[T]`).
 
 ---
 
@@ -126,22 +128,28 @@ All `.taut` source code across `taut` and downstream ecosystem repositories MUST
 Run these checks locally before pushing:
 
 ```bash
-# 1. Static hygiene gate (H1–H20: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm, stdlib OOP API, decisions, modularity, TCB, hot-paths)
+# 1. Static hygiene gate (H1–H21: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm/.ll, stdlib OOP API, decisions, modularity, TCB, hot-paths, ghost attrs)
 python3 scripts/audit_hygiene.py
 
-# 2. If std/ or docs/references changed, keep site indexes in sync
+# 2. Incremental formatting & style lint gate on touched `.taut` files (zero new S001–S048 violations)
+taut fmt --check <changed_taut_paths>
+lint_style --changed-since origin/main
+
+# 3. If std/ or docs/references changed, keep site indexes in sync
 python3 scripts/sync_site.py --check   # or run without --check to update
 
-# 3. Fast compile & JIT-less check
+# 4. Fast compile & JIT-less check
 cargo check --workspace --tests
 cargo check --release -p taut-cli --no-default-features
 
-# 4. Run targeted unit, parity, formal, and stdlib/package tests covering touched areas
+# 5. Run targeted unit, parity, formal, and stdlib/package tests covering touched areas
 cargo test -p taut-syntax -p taut-mir -p taut-prove -p taut-lower
 cargo test -p taut-verify --lib --test verifier_suite
 cargo test -p taut-llvm --lib
 cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_parity --test layer2_business_domain_e2e --test llvm_aot_suite
 cargo test -p taut-cli --bins --test execution_backends_parity
 ```
+
+**Mandatory Agent Style Review Gate ([`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol))**: Before pushing or merging any PR that adds or modifies `.taut` code, the authoring or reviewing agent MUST run the **8-item Pass/Fail Agent Style Review Checklist** on `git diff origin/main -- '*.taut'` (typed FFI pointers/`CStr`/`CVoid`, no `0`/`-1` sentinels, nominal `type` + `@ffi.repr` enums, strict OOP/RAII/`@linear` with zero `S020`/`S046`, `USize`/`ISize` + `D-80` refinements + `c"..."` + `T.type.*`, idiomatic expressions with zero deprecated syntax, formal-first contracts, and module layering / `H10` firewall / clean tree). Any `FAIL` blocks push/merge until fixed.
 
 When benchmarking execution/dev-loop latency, use `python3 scripts/bench_dev_loop.py` on a freshly built release binary (`cargo build --release -p taut-cli`).
