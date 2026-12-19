@@ -367,6 +367,27 @@ impl CheckerCtx {
                         if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                             self.record_farkas_audit(ob.clone(), rule);
                         }
+                    } else if lo >= 0 && hi <= u64::MAX as i128 {
+                        // Exact i128 unsigned 64-bit bitvector bounds witness (`UInt64`/`USize` where `hi > i64::MAX`).
+                        let rule = taut_prove::proof_kernel::KernelRule::BvBoundsUnsat {
+                            bits: 64,
+                            signed: false,
+                            op: taut_prove::proof_kernel::KernelBvOp::Add,
+                            a_lo: abs.interval.min,
+                            a_hi: abs.interval.max,
+                            b_lo: 0,
+                            b_hi: 0,
+                            out_lo: lo,
+                            out_hi: hi,
+                            require_no_wrap: true,
+                            forbid_lo: None,
+                            forbid_hi: None,
+                            a_mask: None,
+                            b_mask: None,
+                        };
+                        if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                            self.record_farkas_audit(ob.clone(), rule);
+                        }
                     }
                     self.push_proof(
                         ObligationKind::Safety,
