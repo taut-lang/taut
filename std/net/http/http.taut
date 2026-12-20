@@ -491,24 +491,27 @@ pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)] {
     parse_http_response_bytes_ex(raw, true, false)
 }
 
-pure fn http_trim_ows(s Text) Text {
+pure fn http_trim_ows_slice(s Text, start Int, end Int) Text {
     let n = len(s)
-    var a = 0
-    while a < n && byte_at(s, a).match(b' ' | b'\t') {
+    var a = if start < 0 { 0 } else if start > n { n } else { start }
+    var b = if end < a { a } else if end > n { n } else { end }
+    while a < b && byte_at(s, a).match(b' ' | b'\t') {
         a += 1
     }
-    var b = n
     while b > a && byte_at(s, b - 1).match(b' ' | b'\t') {
         b -= 1
     }
     s[a..b]
 }
 
-/// Unfolds an HTTP/1.1 response header field value per RFC 9112 §5.2 in strict O(N) time:
-/// - Fast path (no continuation lines): zero `TextBuilder` allocation, just `http_trim_ows`.
-/// - Folded path (1+ leading SP/HTAB continuation lines): replaces EACH `obs-fold`
-///   (`CRLF 1*( SP / HTAB )`) with a single `SP` (`" "`) via one `TextBuilder`, then
-///   trims leading/trailing OWS once on the final unfolded value.
+pure fn http_trim_ows(s Text) Text {
+    http_trim_ows_slice(s, 0, len(s))
+}
+
+/// Unfolds a folded HTTP/1.1 response header field value per RFC 9112 §5.2 in strict O(N) time:
+/// replaces EACH `obs-fold` (`CRLF 1*( SP / HTAB )`) with a single `SP` (`" "`) via one
+/// `TextBuilder`, then trims leading/trailing OWS once on the final unfolded value.
+/// Callers handle the non-folded fast path inline with `http_trim_ows_slice` (1 alloc, 0 tuples).
 pure fn http_unfold_header_value(
     hdr_text Text,
     val_start Int,
@@ -516,9 +519,6 @@ pure fn http_unfold_header_value(
     hend Int
 ) (Text, Int) {
     var next_pos = lend + 2
-    if next_pos >= hend || !byte_at(hdr_text, next_pos).match(b' ' | b'\t') {
-        return (http_trim_ows(hdr_text[val_start..lend]), next_pos)
-    }
     var tb = builder.TextBuilder.new()
     if val_start < lend {
         tb.push_slice(hdr_text, val_start, lend)
@@ -588,8 +588,14 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
         var next_pos = lend + 2
         if colon > pos && colon < lend && !byte_at(hdr_text, pos).match(b' ' | b'\t') {
             let hname = hdr_text[pos..colon]
-            let (hval, unfolded_next) = http_unfold_header_value(hdr_text, colon + 1, lend, hend)
-            next_pos = unfolded_next
+            var hval = ""
+            if next_pos < hend && byte_at(hdr_text, next_pos).match(b' ' | b'\t') {
+                let (unfolded, unfolded_next) = http_unfold_header_value(hdr_text, colon + 1, lend, hend)
+                hval = unfolded
+                next_pos = unfolded_next
+            } else {
+                hval = http_trim_ows_slice(hdr_text, colon + 1, lend)
+            }
             if ascii_eq_ignore_case(hname, "content-length") {
                 cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
@@ -777,8 +783,14 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
         var next_pos = lend + 2
         if colon > pos && colon < lend && !byte_at(raw, pos).match(b' ' | b'\t') {
             let hname = raw[pos..colon]
-            let (hval, unfolded_next) = http_unfold_header_value(raw, colon + 1, lend, hend)
-            next_pos = unfolded_next
+            var hval = ""
+            if next_pos < hend && byte_at(raw, next_pos).match(b' ' | b'\t') {
+                let (unfolded, unfolded_next) = http_unfold_header_value(raw, colon + 1, lend, hend)
+                hval = unfolded
+                next_pos = unfolded_next
+            } else {
+                hval = http_trim_ows_slice(raw, colon + 1, lend)
+            }
             if ascii_eq_ignore_case(hname, "content-length") {
                 cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
