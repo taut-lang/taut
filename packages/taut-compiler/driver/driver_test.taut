@@ -430,7 +430,7 @@ pure fn driver_fnv1a_bytes(bs Bytes) Int {
 }
 
 @test
-fn test_gate_c1_43_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stage2_kbc() {
+fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stage2_kbc() {
     let kova = CompilerPipeline.find_kova_bin()
     if kova != "kova" && !fs.is_file(kova) {
         return
@@ -452,10 +452,11 @@ fn test_gate_c1_43_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
     let s1_fnv = driver_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
-    // 2. Self-compile ALL 43 pure production compiler+verifier+loader+driver modules (`11 syntax` +
-    //    `12 mir` + `15 verify` incl. full `L0Verifier` & `EffectAnalyzer` + `3 loader` + `2 driver`)
-    //    with FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact
-    //    DDC (`S2A == S2B` `.kbc` & `.o`), AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
+    // 2. Self-compile ALL 53 pure production compiler+verifier+loader+driver modules (`11 syntax` +
+    //    `12 mir` + `25 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
+    //    `EffectAnalyzer` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
+    //    (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact DDC (`S2A == S2B` `.kbc` & `.o`),
+    //    AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
     match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
@@ -466,7 +467,7 @@ fn test_gate_c1_43_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
             assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK modules=43 fns="
+            let expected_banner = "SELFHOST_COMPILER_OK modules=53 fns="
                 ++ text.from_int(2 + mir.KBC_RT_HELPER_COUNT)
                 ++ " rc_plans=2 kbc_bytes="
                 ++ text.from_int(s1_kbc_len)

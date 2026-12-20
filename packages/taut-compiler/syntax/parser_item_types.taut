@@ -408,16 +408,33 @@ impl Parser {
             Ok(tp) => tp
             Err(e) => { return Err(e) }
         }
+        var supertraits List[Text] = []
         if self.eat(TokKind.Colon) {
             self.skip_newlines()
             match self.parse_type_expr() {
-                Ok(_) => {}
+                Ok(stid) => {
+                    let st_idx = stid.raw() - 1
+                    if st_idx >= 0 && st_idx < len(self.arena.types) {
+                        let stn = self.arena.types[st_idx]
+                        if !stn.name.is_empty() {
+                            supertraits.push(stn.name)
+                        }
+                    }
+                }
                 Err(e) => { return Err(e) }
             }
             while self.eat(TokKind.Plus) {
                 self.skip_newlines()
                 match self.parse_type_expr() {
-                    Ok(_) => {}
+                    Ok(stid) => {
+                        let st_idx = stid.raw() - 1
+                        if st_idx >= 0 && st_idx < len(self.arena.types) {
+                            let stn = self.arena.types[st_idx]
+                            if !stn.name.is_empty() {
+                                supertraits.push(stn.name)
+                            }
+                        }
+                    }
                     Err(e) => { return Err(e) }
                 }
             }
@@ -484,6 +501,7 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkTrait, vis, attrs, name_tok.text, start_sp.merge(close.span))
         node.type_params = tparams
+        node.supertraits = supertraits
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
     }

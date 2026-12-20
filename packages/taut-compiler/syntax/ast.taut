@@ -299,6 +299,25 @@ pub enum BinOpKind {
     BinMatMul = 20
 }
 
+/// Centralized total classification methods on `BinOpKind` (zero `_ =>` wildcards).
+impl BinOpKind {
+    pub pure fn may_trap_checked_arith(self) Bool {
+        match self {
+            BinAdd | BinSub | BinMul | BinDiv | BinRem | BinShl | BinShr => true
+            BinNone | BinOr | BinAnd | BinBitOr | BinBitXor | BinBitAnd | BinEq | BinNe | BinLt | BinLe | BinGt
+                | BinGe | BinConcat | BinMatMul => false
+        }
+    }
+
+    pub pure fn is_comparison(self) Bool {
+        match self {
+            BinEq | BinNe | BinLt | BinLe | BinGt | BinGe => true
+            BinNone | BinOr | BinAnd | BinBitOr | BinBitXor | BinBitAnd | BinShl | BinShr | BinAdd | BinSub
+                | BinConcat | BinMul | BinDiv | BinRem | BinMatMul => false
+        }
+    }
+}
+
 @ffi.repr(UInt8)
 @derive(EnumName)
 pub enum UnOpKind {
@@ -406,6 +425,31 @@ pub enum ExprKind {
     ExContinue = 41
 }
 
+/// Centralized total classification methods on `ExprKind` (zero `_ =>` wildcards).
+impl ExprKind {
+    pub pure fn is_pure_literal(self) Bool {
+        match self {
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr => true
+            ExFStr | ExIdent | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall
+                | ExMethodCall | ExField | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf
+                | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+                | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak
+                | ExContinue => false
+        }
+    }
+
+    pub pure fn is_heap_alloc_expr(self) Bool {
+        match self {
+            ExList | ExArrayRepeat | ExFStr => true
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExIdent | ExBinary | ExUnary | ExImplies
+                | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField | ExTupleIdx | ExIndex | ExSlice
+                | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExRecordLit | ExLambda
+                | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall
+                | ExExists | ExBreak | ExContinue => false
+        }
+    }
+}
+
 @ffi.repr(UInt8)
 @derive(EnumName)
 pub enum StmtKind {
@@ -425,6 +469,25 @@ pub enum StmtKind {
     StProof = 13
     StPhase = 14
     StDecl = 15
+}
+
+/// Centralized total classification methods on `StmtKind` (zero `_ =>` wildcards).
+impl StmtKind {
+    pub pure fn is_erased_spec(self) Bool {
+        match self {
+            StGhost | StProof => true
+            StLet | StVar | StAssign | StExpr | StReturn | StWhile | StFor | StBreak | StContinue | StAssert
+                | StDefer | StDiscard | StPhase | StDecl => false
+        }
+    }
+
+    pub pure fn is_control_transfer(self) Bool {
+        match self {
+            StReturn | StBreak | StContinue => true
+            StLet | StVar | StAssign | StExpr | StWhile | StFor | StAssert | StDefer | StDiscard | StGhost | StProof
+                | StPhase | StDecl => false
+        }
+    }
 }
 
 @ffi.repr(UInt8)
@@ -602,14 +665,15 @@ pub record MatchArmNode {
 }
 
 pub record TypeNode {
-    pub id       NodeId
-    pub kind     TypeKind
-    pub name     Text
-    pub args     List[TypeId]
-    pub ret_ty   TypeId
-    pub arr_len  ExprId
-    pub effects  List[Text]
-    pub span     Span
+    pub id          NodeId
+    pub kind        TypeKind
+    pub name        Text
+    pub args        List[TypeId]
+    pub param_inout List[Bool]
+    pub ret_ty      TypeId
+    pub arr_len     ExprId
+    pub effects     List[Text]
+    pub span        Span
 }
 
 pub record PatNode {
@@ -675,6 +739,7 @@ pub record DeclNode {
     pub type_params   List[Text]
     pub effect_params List[Text]
     pub effects       List[Text]
+    pub supertraits   List[Text]
     pub params        List[ParamNode]
     pub ret_ty      TypeId
     pub fields      List[FieldNode]
@@ -820,6 +885,7 @@ impl TypeNode {
             kind = kind
             name = name
             args = []
+            param_inout = []
             ret_ty = TypeId.none()
             arr_len = ExprId.none()
             effects = []
@@ -862,6 +928,7 @@ impl DeclNode {
             type_params = []
             effect_params = []
             effects = []
+            supertraits = []
             params = []
             ret_ty = TypeId.none()
             fields = []

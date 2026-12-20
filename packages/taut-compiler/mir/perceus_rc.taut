@@ -56,12 +56,10 @@ pub enum CowMutMode {
 /// Pure soundness predicate matching Lean `MvsCowRefinement`:
 /// in-place mutation is sound ONLY when statically unique (`alias_count == 1`) or CoW-guarded.
 pub pure fn perceus_cow_mutation_safe(alias_count Int, has_cow_guard Bool, mode CowMutMode) Bool {
-    if mode.tag() == CowMutMode.CowUniqueInPlace.tag() {
-        alias_count == 1
-    } else if mode.tag() == CowMutMode.CowGuarded.tag() {
-        has_cow_guard
-    } else {
-        false
+    match mode {
+        CowMutMode.CowUniqueInPlace => alias_count == 1
+        CowMutMode.CowGuarded => has_cow_guard
+        CowMutMode.CowUnguardedShared => false
     }
 }
 
@@ -148,8 +146,7 @@ impl PerceusPlanner {
     }
 
     pure fn is_borrow_projection(op MirOpKind) Bool {
-        op.tag() == MirOpKind.OpFieldGet.tag() || op.tag() == MirOpKind.OpEnumPayload.tag()
-            || op.tag() == MirOpKind.OpCopy.tag() || op.tag() == MirOpKind.OpListGet.tag()
+        op.is_borrow_projection()
     }
 
     pure fn record_use(inout last_use List[Int], v MirValId, pos Int) {
@@ -208,16 +205,7 @@ impl PerceusPlanner {
                         if ins.ty.is_managed() {
                             is_managed_val[dv] = true
                         }
-                        if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
-                            || ins.op.tag() == MirOpKind.OpEnumNew.tag()
-                            || ins.op.tag() == MirOpKind.OpListNew.tag()
-                            || ins.op.tag() == MirOpKind.OpListFilled.tag()
-                            || ins.op.tag() == MirOpKind.OpBytesNew.tag()
-                            || ins.op.tag() == MirOpKind.OpTextConcat.tag()
-                            || ins.op.tag() == MirOpKind.OpTextFromInt.tag()
-                            || ins.op.tag() == MirOpKind.OpTextSlice.tag()
-                            || ins.op.tag() == MirOpKind.OpTbFinish.tag()
-                            || (ins.op.tag() == MirOpKind.OpCall.tag() && ins.ty.is_managed()) {
+                        if ins.op.is_owned_alloc(ins.ty) {
                             is_owned_temp[dv] = true
                             alias_count[dv] = 1
                             direct_last[dv] = cursor
@@ -249,11 +237,8 @@ impl PerceusPlanner {
                     PerceusPlanner.record_use(direct_last, ins.args[ai], cursor)
                     ai = mir_inc(ai)
                 }
-                // Track CoW mutation sites (`OpFieldSet`, `OpListSet`, `OpListPush`) on `ins.a0`
-                if (ins.op.tag() == MirOpKind.OpFieldSet.tag()
-                    || ins.op.tag() == MirOpKind.OpListSet.tag()
-                    || ins.op.tag() == MirOpKind.OpListPush.tag())
-                    && ins.a0.is_some() {
+                // Track CoW mutation sites (`OpFieldSet`, `OpListSet`, `OpListPush`, `OpListPop`, `OpBytesPush`, `OpBytesSet`, `OpTbPushStr`) on `ins.a0`
+                if ins.op.is_cow_mutating() && ins.a0.is_some() {
                     let tv = ins.a0.raw()
                     let ac = if tv >= 0 && tv < cap && alias_count[tv] > 0 { alias_count[tv] } else { 2 }
                     let is_unique = ac == 1
@@ -505,8 +490,10 @@ impl PerceusPlanner {
                     let z = f.alloc_val()
                     var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
                     zi.imm_int = 0
-                    f.blocks[bi].insts.push(zi)
-                    f.blocks[bi].term = MirTerm.jump(ep_bb, [z])
+                    if bi < len(f.blocks) {
+                        f.blocks[bi].insts.push(zi)
+                        f.blocks[bi].term = MirTerm.jump(ep_bb, [z])
+                    }
                 } else {
                     f.blocks[bi].term = MirTerm.jump(ep_bb, [])
                 }

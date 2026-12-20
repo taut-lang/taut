@@ -281,7 +281,7 @@ pure fn kbc_type_of_mir(ty MirType) Int {
         MirTypeKind.MtInt32 => K_TY_I32
         MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
             | MirTypeKind.MtList | MirTypeKind.MtBytes => K_TY_PTR
-        _ => K_TY_I64
+        MirTypeKind.MtInt | MirTypeKind.MtFloat => K_TY_I64
     }
 }
 

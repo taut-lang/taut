@@ -127,7 +127,7 @@ impl AstLowerer {
                 }
                 if want_val { Ok(v) } else { Ok(MirValId.none()) }
             }
-            _ => Ok(MirValId.none())
+            syntax.StmtKind.StDefer | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => Ok(MirValId.none())
         }
     }
 
@@ -303,7 +303,7 @@ impl AstLowerer {
             syntax.AssignOpKind.AssignBitXor => MirOpKind.OpBitXor
             syntax.AssignOpKind.AssignShl => MirOpKind.OpShl
             syntax.AssignOpKind.AssignShr => MirOpKind.OpShr
-            _ => MirOpKind.OpAdd
+            syntax.AssignOpKind.AssignEq => MirOpKind.OpAdd
         }
         let dst = self.fresh_val(MirType.int64())
         var ins = MirInst.make(dst, mop, MirType.int64())

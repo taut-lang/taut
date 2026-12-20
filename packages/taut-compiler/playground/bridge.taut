@@ -179,24 +179,23 @@ impl PlaygroundEngine {
 
     pure fn diag_verdict(code taut_verify_pure.DiagCode) Text {
         match code {
-            E0414 => "refuted"
-            E0411 => "undetermined"
-            E0410 => "refuted"
-            E0412 => "undetermined"
-            E0413 => "undetermined"
+            E0414 | E0410 => "refuted"
+            E0411 | E0412 | E0413 => "undetermined"
             E0821 => "safety-violation"
             E0763 => "gate-bypass"
             E0823 => "anti-theatre-violation"
             E0703 => "ghost-leak"
             E0001 => "parse-error"
-            _ => "error"
+            E0501 => "aliasing-violation"
+            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0622 | E0701 => "error"
         }
     }
 
     pure fn is_deferred_smt_diag(code taut_verify_pure.DiagCode, msg Text) Bool {
         match code {
             E0411 => true
-            _ => msg.contains("unavailable in browser WASM")
+            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0410 | E0412 | E0413 | E0414 | E0622 | E0701
+                | E0703 | E0763 | E0821 | E0823 | E0001 | E0501 => msg.contains("unavailable in browser WASM")
         }
     }
 

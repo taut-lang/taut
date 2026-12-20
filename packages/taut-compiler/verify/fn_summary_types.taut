@@ -1,0 +1,1405 @@
+// packages/taut-compiler/verify/fn_summary_types.taut
+// Data types, safe slice helpers, and exhaustive call-graph / escape / recursion analysis
+// for D-82 Slice 4b private-helper summary synthesis (`fn_summary.taut`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Verified bounds-safe suffix slice helper (`0 <= start <= s.len()` proved in L0-fast).
+pub pure fn text_tail_from(s Text, start Int) Text {
+    let n = s.len()
+    if start >= 0 && start <= n {
+        s.slice(start, n)
+    } else {
+        ""
+    }
+}
+
+// ============================================================================
+// 1. Data Structures (`@ffi.repr` Tag + Summary Records)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum PrecondKind {
+    PreParamRange = 0
+    PreFieldRange = 1
+    PreNoOverflow = 2
+    PreDivNonZero = 3
+    PreExplicit   = 4
+}
+
+pub record HelperPrecond {
+    pub kind      PrecondKind
+    pub param_idx Int
+    pub op        syntax.BinOpKind
+    pub lhs       LinExpr
+    pub rhs       LinExpr
+    pub req_lo    Int
+    pub req_hi    Int
+    pub expr_id   syntax.ExprId
+    pub label     Text
+}
+
+/// Exact affine transition `param[param_idx].field_path' == rhs` (or scalar `param[param_idx]' == rhs`
+/// when `field_path == ""`), expressed in canonical formal entry keys (`"param:<k>"`, `"pfield:<k>:<path>"`).
+pub record FieldTransition {
+    pub param_idx  Int
+    pub param_name Text
+    pub field_path Text
+    pub rhs        LinExpr
+}
+
+pub record PrivateFnSummary {
+    pub fn_name            Text
+    pub qualified_name     Text
+    pub owner_ty           Text
+    pub is_eligible        Bool
+    pub ineligible_reason  Text
+    pub is_recursive       Bool
+    pub is_opaque          Bool
+    pub call_count         Int
+    pub escapes_as_value   Bool
+    pub has_narrow_arith   Bool
+    pub param_names        List[Text]
+    pub param_inout        List[Bool]
+    pub param_type_names   List[Text]
+    pub preconds           List[HelperPrecond]
+    pub transitions        List[FieldTransition]
+    pub has_ret_transition Bool
+    pub ret_transition     LinExpr
+}
+
+impl PrivateFnSummary {
+    pub pure fn ineligible(
+        fn_name Text,
+        qualified_name Text,
+        owner_ty Text,
+        reason Text,
+        is_recursive Bool,
+        is_opaque Bool,
+        call_count Int,
+        escapes_as_value Bool
+    ) PrivateFnSummary {
+        PrivateFnSummary {
+            fn_name = fn_name
+            qualified_name = qualified_name
+            owner_ty = owner_ty
+            is_eligible = false
+            ineligible_reason = reason
+            is_recursive = is_recursive
+            is_opaque = is_opaque
+            call_count = call_count
+            escapes_as_value = escapes_as_value
+            has_narrow_arith = false
+            param_names = []
+            param_inout = []
+            param_type_names = []
+            preconds = []
+            transitions = []
+            has_ret_transition = false
+            ret_transition = LinExpr.constant(0)
+        }
+    }
+
+    /// True iff this private helper's caller-dependent checked-overflow / field-refinement
+    /// preconditions may be discharged at its verified call sites (never when uncalled or escaping).
+    pub pure fn defers_preconds_to_callers(self) Bool {
+        self.is_eligible && self.call_count > 0 && !self.escapes_as_value
+    }
+
+    pub pure fn find_transition(self, param_idx Int, field_path Text) Option[FieldTransition] {
+        var i = 0
+        while i < len(self.transitions) {
+            let t = self.transitions[i]
+            if t.param_idx == param_idx && t.field_path == field_path {
+                return Some(t)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+record FnCandEntry {
+    fn_name        Text
+    qualified_name Text
+    owner_ty       Text
+    decl           syntax.DeclNode
+}
+
+record SymSlot {
+    key Text
+    lin LinExpr
+}
+
+record SymState {
+    locals      List[SymSlot]
+    local_heads List[Text]
+    params      List[SymSlot]
+    pfields     List[SymSlot]
+    written     List[FieldTransition]
+}
+
+impl SymState {
+    pure fn new() SymState {
+        SymState { locals = [], local_heads = [], params = [], pfields = [], written = [] }
+    }
+
+    pure fn lookup_local_head(self, name Text) Text {
+        var i = len(self.locals)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.locals[idx].key == name && idx < len(self.local_heads) {
+                return self.local_heads[idx]
+            }
+            i = idx
+        }
+        ""
+    }
+
+    pure fn upsert_local(inout self, key Text, lin LinExpr, ty_head Text) {
+        var i = 0
+        while i < len(self.locals) {
+            if self.locals[i].key == key {
+                self.locals[i] = SymSlot { key = key, lin = lin }
+                if i < len(self.local_heads) {
+                    self.local_heads[i] = ty_head
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.locals.push(SymSlot { key = key, lin = lin })
+        self.local_heads.push(ty_head)
+    }
+
+    pure fn lookup_slot(slots List[SymSlot], key Text) Option[LinExpr] {
+        var i = len(slots)
+        while i > 0 {
+            let idx = v_dec(i)
+            if slots[idx].key == key {
+                return Some(slots[idx].lin)
+            }
+            i = idx
+        }
+        None
+    }
+
+    pure fn upsert_slot(inout slots List[SymSlot], key Text, lin LinExpr) {
+        var i = 0
+        while i < len(slots) {
+            if slots[i].key == key {
+                slots[i] = SymSlot { key = key, lin = lin }
+                return
+            }
+            i = v_inc(i)
+        }
+        slots.push(SymSlot { key = key, lin = lin })
+    }
+
+    pure fn set_transition(
+        inout self,
+        param_idx Int,
+        param_name Text,
+        field_path Text,
+        lin LinExpr
+    ) {
+        if field_path.is_empty() {
+            let pkey = "param:" ++ text.from_int(param_idx)
+            SymState.upsert_slot(self.params, pkey, lin)
+        } else {
+            let pfkey = "pfield:" ++ text.from_int(param_idx) ++ ":" ++ field_path
+            SymState.upsert_slot(self.pfields, pfkey, lin)
+        }
+        var i = 0
+        while i < len(self.written) {
+            if self.written[i].param_idx == param_idx && self.written[i].field_path == field_path {
+                self.written[i] = FieldTransition {
+                    param_idx = param_idx
+                    param_name = param_name
+                    field_path = field_path
+                    rhs = lin
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.written.push(FieldTransition {
+                param_idx = param_idx
+                param_name = param_name
+                field_path = field_path
+                rhs = lin
+        })
+    }
+}
+
+// ============================================================================
+// 2. Call-Graph, Escape & Recursion Analysis (Exhaustive over AST Enums)
+// ============================================================================
+
+record FnCallEdge {
+    caller Text
+    callee Text
+}
+
+record UsageCounts {
+    names   List[Text]
+    calls   List[Int]
+    escapes List[Bool]
+}
+
+impl UsageCounts {
+    pure fn new(cands List[FnCandEntry]) UsageCounts {
+        var nms List[Text] = []
+        var cs List[Int] = []
+        var es List[Bool] = []
+        var i = 0
+        while i < len(cands) {
+            nms.push(cands[i].qualified_name)
+            cs.push(0)
+            es.push(false)
+            i = v_inc(i)
+        }
+        UsageCounts { names = nms, calls = cs, escapes = es }
+    }
+
+    pure fn find_idx(self, name Text) Int {
+        var i = 0
+        while i < len(self.names) {
+            if self.names[i] == name {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+
+    pure fn inc_call(inout self, name Text) {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.calls) {
+            self.calls[idx] = v_inc(self.calls[idx])
+        }
+    }
+
+    pure fn mark_escape(inout self, name Text) {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.escapes) {
+            self.escapes[idx] = true
+        }
+    }
+
+    pure fn get_calls(self, name Text) Int {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.calls) { self.calls[idx] } else { 0 }
+    }
+
+    pure fn get_escapes(self, name Text) Bool {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.escapes) { self.escapes[idx] } else { false }
+    }
+}
+
+pure fn scan_stmts_calls_and_escapes(
+    arena syntax.AstArena,
+    caller Text,
+    stmts List[syntax.StmtId],
+    inout edges List[FnCallEdge],
+    inout usage UsageCounts,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH {
+        return
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                match st.kind {
+                    StLet | StVar | StExpr | StReturn | StDiscard | StAssert => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                        if len(st.else_body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.else_body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StAssign => {
+                        if st.lhs.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.lhs, false, edges, usage, v_inc(depth))
+                        }
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StWhile | StFor => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StDefer | StPhase => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StBreak | StContinue | StGhost | StProof | StDecl => {}
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn scan_expr_calls_and_escapes(
+    arena syntax.AstArena,
+    caller Text,
+    eid syntax.ExprId,
+    is_direct_callee Bool,
+    inout edges List[FnCallEdge],
+    inout usage UsageCounts,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    match en.kind {
+        ExIdent => {
+            if !is_direct_callee {
+                usage.mark_escape(en.text)
+            }
+        }
+        ExCall => {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        usage.inc_call(cn.text)
+                        if !caller.is_empty() {
+                            edges.push(FnCallEdge { caller = caller, callee = cn.text })
+                        }
+                    } else {
+                        scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+                    }
+                }
+                None => {}
+            }
+            var ai = 0
+            while ai < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[ai], false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExMethodCall => {
+            scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            var ai = 0
+            while ai < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[ai], false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExIf => {
+            if en.cond.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.cond, false, edges, usage, v_inc(depth))
+            }
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+        }
+        ExMatch => {
+            if en.lhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            }
+            var ai = 0
+            while ai < len(en.arms) {
+                if en.arms[ai].guard.is_some() {
+                    scan_expr_calls_and_escapes(arena, caller, en.arms[ai].guard, false, edges, usage, v_inc(depth))
+                }
+                scan_expr_calls_and_escapes(arena, caller, en.arms[ai].body, false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExBlock | ExUnsafe | ExWrapping | ExComptime => {
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+        }
+        ExLambda => {
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+        }
+        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => {}
+        ExFStr | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExField | ExTupleIdx
+            | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
+            | ExRecordLit | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists => {
+            if en.lhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            }
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+            if en.cond.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.cond, false, edges, usage, v_inc(depth))
+            }
+            var i = 0
+            while i < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[i], false, edges, usage, v_inc(depth))
+                i = v_inc(i)
+            }
+        }
+    }
+}
+
+pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited List[Text], depth Int) Bool {
+    if depth > 32 {
+        return true
+    }
+    var i = 0
+    while i < len(edges) {
+        if edges[i].caller == start {
+            let nxt = edges[i].callee
+            if nxt == target {
+                return true
+            }
+            if !list_has_text(visited, nxt) {
+                var next_vis List[Text] = []
+                var vi = 0
+                while vi < len(visited) {
+                    next_vis.push(visited[vi])
+                    vi = v_inc(vi)
+                }
+                next_vis.push(nxt)
+                if fn_can_reach(edges, nxt, target, next_vis, v_inc(depth)) {
+                    return true
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pub record ParsedPFieldKey {
+    pub param_idx  Int
+    pub field_path Text
+}
+
+/// Parses `"pfield:<idx>:<field_path>"` into `(idx, field_path)`.
+pub pure fn parse_pfield_key(key Text) Option[ParsedPFieldKey] {
+    let n = key.len()
+    if n <= 8 || !key.starts_with("pfield:") {
+        return None
+    }
+    var colon = -1
+    var i = 7
+    while i < n {
+        if key.byte_at(i) == b':' {
+            colon = i
+            break
+        }
+        i = v_inc(i)
+    }
+    if colon <= 7 || v_inc(colon) >= n {
+        return None
+    }
+    let idx_str = key.slice(7, colon)
+    let fpath = text_tail_from(key, v_inc(colon))
+    match parse_int_lit(idx_str) {
+        Some(idx) => if idx >= 0 { Some(ParsedPFieldKey { param_idx = idx, field_path = fpath }) } else { None }
+        None => None
+    }
+}
+
+/// Resolves positional and named call arguments into canonical formal parameter order `0..len(param_names)-1`.
+/// Fails closed (`None`) on arity mismatch, unknown arg name, duplicate binding, or positional after named.
+pub pure fn resolve_call_args_by_param_order(
+    args List[syntax.ExprId],
+    arg_names List[Text],
+    param_names List[Text]
+) Option[List[syntax.ExprId]] {
+    let np = len(param_names)
+    if len(args) != np {
+        return None
+    }
+    var out List[syntax.ExprId] = []
+    var k = 0
+    while k < np {
+        out.push(syntax.ExprId.none())
+        k = v_inc(k)
+    }
+    var seen_named = false
+    var ai = 0
+    while ai < len(args) {
+        let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+        var pidx = ai
+        if !aname.is_empty() {
+            seen_named = true
+            pidx = -1
+            var j = 0
+            while j < np {
+                if param_names[j] == aname {
+                    pidx = j
+                    break
+                }
+                j = v_inc(j)
+            }
+            if pidx < 0 {
+                return None
+            }
+        } else if seen_named {
+            return None
+        }
+        if pidx < 0 || pidx >= len(out) || out[pidx].is_some() {
+            return None
+        }
+        out[pidx] = args[ai]
+        ai = v_inc(ai)
+    }
+    var ci = 0
+    while ci < len(out) {
+        if !out[ci].is_some() {
+            return None
+        }
+        ci = v_inc(ci)
+    }
+    Some(out)
+}
+
+/// Conservative MVS place-overlap test (`s` vs `s`, `s` vs `s.x`, `xs[i]` vs `xs[j]`).
+pub pure fn place_paths_overlap(a Text, b Text) Bool {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if a == b || a.starts_with(b ++ ".") || b.starts_with(a ++ ".") {
+        return true
+    }
+    if a.contains("[") || b.contains("[") {
+        let ra = key_root_ident(a)
+        let rb = key_root_ident(b)
+        if !ra.is_empty() && ra == rb {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` iff ANY user method named `raw` exists in the program.
+pub pure fn program_has_user_raw_method(frames List[FnFrameSummary], types TypeTable) Bool {
+    var mi = 0
+    while mi < len(types.methods) {
+        if types.methods[mi].name == "raw" {
+            return true
+        }
+        mi = v_inc(mi)
+    }
+    var fi = 0
+    while fi < len(frames) {
+        if frames[fi].fn_name.ends_with(".raw") || frames[fi].fn_name == "raw" {
+            return true
+        }
+        fi = v_inc(fi)
+    }
+    false
+}
+
+/// Extracts the integer primitive type head from a suffixed integer literal (`127i8` -> `"Int8"`).
+pub pure fn int_literal_suffix_type_head(raw Text) Text {
+    if raw.ends_with("isize") { return "ISize" }
+    if raw.ends_with("usize") { return "USize" }
+    if raw.ends_with("i64") { return "Int64" }
+    if raw.ends_with("u64") { return "UInt64" }
+    if raw.ends_with("i32") { return "Int32" }
+    if raw.ends_with("u32") { return "UInt32" }
+    if raw.ends_with("i16") { return "Int16" }
+    if raw.ends_with("u16") { return "UInt16" }
+    if raw.ends_with("i8") { return "Int8" }
+    if raw.ends_with("u8") { return "UInt8" }
+    ""
+}
+
+/// Unwraps type aliases (`pub alias Tiny = Int8`, `pub alias PosTiny = Positive[Int8]`)
+/// and nominal wrappers to the underlying primitive/record name.
+pub pure fn unwrap_underlying_int_head_name(
+    arena syntax.AstArena,
+    types TypeTable,
+    head Text,
+    depth Int
+) Text {
+    if depth > 8 || head.is_empty() {
+        return head
+    }
+    if is_narrow_int_type_head(head) || head.match("Int" | "Int64" | "ISize") {
+        return head
+    }
+    var i = 0
+    while i < len(arena.decls) {
+        let d = arena.decls[i]
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == head && d.ret_ty.is_some() {
+            return unwrap_underlying_int_head_tid(arena, types, d.ret_ty, v_inc(depth))
+        }
+        i = v_inc(i)
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let bn = types.get(di.base_ty).name
+            if !bn.is_empty() && bn != head {
+                return unwrap_underlying_int_head_name(arena, types, bn, v_inc(depth))
+            }
+        }
+        None => {}
+    }
+    head
+}
+
+/// Unwraps generic refinement wrappers (`Positive[Int8]`, `NonNegative[UInt8]`) and type aliases (`Tiny`)
+/// from an AST `TypeId` down to the underlying scalar/record head name.
+pub pure fn unwrap_underlying_int_head_tid(
+    arena syntax.AstArena,
+    types TypeTable,
+    tid syntax.TypeId,
+    depth Int
+) Text {
+    if depth > 8 || !tid.is_some() {
+        return ""
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return ""
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+        return ""
+    }
+    if tn.name.match("Positive" | "NonNegative" | "NonZero" | "Finite" | "UnitInterval")
+        && len(tn.args) >= 1 {
+        return unwrap_underlying_int_head_tid(arena, types, tn.args[0], v_inc(depth))
+    }
+    unwrap_underlying_int_head_name(arena, types, tn.name, v_inc(depth))
+}
+
+/// Validates and maps call arguments (positional + named) onto formal parameter indices `0..len(pnames)`.
+/// Returns `Ok(perm)` where `perm[formal_idx - arg_offset]` is the call-site arg index (or `-1` if omitted),
+/// or `Err(reason)` on positional-after-named, unknown argument name, duplicate binding, or excess args.
+pub pure fn order_call_arg_indices(
+    args List[syntax.ExprId],
+    arg_names List[Text],
+    pnames List[Text],
+    arg_offset Int
+) Result[List[Int], Text] {
+    let off = if arg_offset < 0 { 0 } else { arg_offset }
+    let avail = if len(pnames) >= off { len(pnames) - off } else { 0 }
+    var perm List[Int] = []
+    var k = 0
+    while k < avail {
+        perm.push(-1)
+        k = v_inc(k)
+    }
+    var seen_named = false
+    var ai = 0
+    while ai < len(args) {
+        let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+        var rel_idx = ai
+        if !aname.is_empty() {
+            seen_named = true
+            var found = -1
+            var pi = off
+            while pi < len(pnames) {
+                if pnames[pi] == aname {
+                    found = pi - off
+                    break
+                }
+                pi = v_inc(pi)
+            }
+            if found < 0 {
+                return Err("unknown named argument `" ++ aname ++ "`")
+            }
+            rel_idx = found
+        } else if seen_named {
+            return Err("positional argument after named argument is forbidden")
+        }
+        if rel_idx < 0 || rel_idx >= len(perm) {
+            if seen_named {
+                return Err("named argument index out of range")
+            }
+            perm.push(ai)
+        } else {
+            if perm[rel_idx] >= 0 {
+                let full_p = wrapping { off + rel_idx }
+                let dup_nm = if full_p >= 0 && full_p < len(pnames) { pnames[full_p] } else { "?" }
+                return Err("duplicate argument for parameter `" ++ dup_nm ++ "`")
+            }
+            perm[rel_idx] = ai
+        }
+        ai = v_inc(ai)
+    }
+    Ok(perm)
+}
+
+/// Returns `true` iff any argument in `arg_names` is non-empty (named call syntax).
+pub pure fn call_has_named_args(arg_names List[Text]) Bool {
+    var i = 0
+    while i < len(arg_names) {
+        if !arg_names[i].is_empty() {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Returns `true` iff a positional argument appears after a named argument.
+pub pure fn has_pos_after_named(arg_names List[Text]) Bool {
+    var seen_named = false
+    var i = 0
+    while i < len(arg_names) {
+        if !arg_names[i].is_empty() {
+            seen_named = true
+        } else if seen_named {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Collects all `record ... where` obligations for `rec_name` and nested record fields beneath `prefix`.
+pub pure fn collect_record_where_obligations(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    prefix Text,
+    inout out_recs List[Text],
+    inout out_prefixes List[Text],
+    inout out_exprs List[syntax.ExprId],
+    depth Int
+) {
+    if depth > 6 || rec_name.is_empty() || prefix.is_empty() {
+        return
+    }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
+            var ci = 0
+            while ci < len(d.clauses) {
+                out_recs.push(rec_name)
+                out_prefixes.push(prefix)
+                out_exprs.push(d.clauses[ci])
+                ci = v_inc(ci)
+            }
+            var fi = 0
+            while fi < len(d.fields) {
+                let f = d.fields[fi]
+                if !f.is_ghost {
+                    let fhead = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
+                    if !fhead.is_empty() && fhead != rec_name && types.find_record(fhead).is_some() {
+                        collect_record_where_obligations(
+                            arena,
+                            types,
+                            fhead,
+                            prefix ++ "." ++ f.name,
+                            out_recs,
+                            out_prefixes,
+                            out_exprs,
+                            v_inc(depth)
+                        )
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            return
+        }
+        di = v_inc(di)
+    }
+}
+
+/// Returns `true` iff `head` is a narrow or unsigned integer primitive narrower/different from signed `Int`.
+pub pure fn is_narrow_int_type_head(head Text) Bool {
+    head.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize")
+}
+
+/// Exact arithmetic overflow bounds for an integer type head.
+pub pure fn int_width_bounds_for_head(head Text) Interval {
+    if head == "Int8" { return Interval.range(-128, 127) }
+    if head == "UInt8" || head == "Byte" { return Interval.range(0, 255) }
+    if head == "Int16" { return Interval.range(-32768, 32767) }
+    if head == "UInt16" { return Interval.range(0, 65535) }
+    if head == "Int32" { return Interval.range(-2147483648, 2147483647) }
+    if head == "UInt32" { return Interval.range(0, 4294967295) }
+    if head == "UInt64" || head == "USize" { return Interval.non_neg() }
+    Interval.top()
+}
+
+/// Returns `true` iff `head` is a scalar integer type (never a record/enum/container).
+pub pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
+    if head.match(
+        "Int" | "Int64" | "ISize" | "Int8" | "Int16" | "Int32"
+        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        | "Positive" | "NonNegative" | "NonZero"
+    ) {
+        return true
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let bt = types.get(di.base_ty)
+            bt.kind.is_int_scalar()
+        }
+        None => false
+    }
+}
+
+/// Returns `true` iff `tn` is a nominal `type Name = Base` wrapper (`is_distinct == true`,
+/// NEVER a transparent `alias Name = Base`) with NO user-defined `raw` method override.
+pub pure fn is_unoverridden_nominal_raw(tn Text, types TypeTable, frames List[FnFrameSummary]) Bool {
+    if tn.is_empty() {
+        return false
+    }
+    match types.find_distinct(tn) {
+        Some(di) => {
+            if !di.is_distinct {
+                return false
+            }
+        }
+        None => { return false }
+    }
+    if types.find_method(tn, "raw").is_some() {
+        return false
+    }
+    FrameAnalyzer.find_summary(frames, tn ++ ".raw").is_none()
+}
+
+/// Returns `true` iff record `rec_name` (or any nested record field) has any narrow-integer field
+/// after unwrapping `DkTypeAlias` (`alias Tiny = Int8`) and generic refinements (`Positive[Int8]`).
+pub pure fn record_has_narrow_int_field(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    depth Int
+) Bool {
+    if depth > 6 || rec_name.is_empty() {
+        return false
+    }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
+            var fi = 0
+            while fi < len(d.fields) {
+                let f = d.fields[fi]
+                if !f.is_ghost {
+                    let u = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
+                    if is_narrow_int_type_head(u) {
+                        return true
+                    }
+                    if !u.is_empty() && u != rec_name && types.find_record(u).is_some() {
+                        if record_has_narrow_int_field(arena, types, u, v_inc(depth)) {
+                            return true
+                        }
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            return false
+        }
+        di = v_inc(di)
+    }
+    false
+}
+
+/// Splits a dotted path `"a.b.c"` into `["a", "b", "c"]`.
+pub pure fn split_dotted_field_path(path Text) List[Text] {
+    var segs List[Text] = []
+    let n = path.len()
+    var start = 0
+    var i = 0
+    while i < n {
+        if path.byte_at(i) == b'.' {
+            if start >= 0 && i > start && i <= n {
+                segs.push(path.slice(start, i))
+            }
+            start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    if start < n {
+        segs.push(text_tail_from(path, start))
+    }
+    segs
+}
+
+/// Resolves the direct field type head of `rec_name.field_name` (checking both `TypeTable` and AST decls).
+pub pure fn record_direct_field_type_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    field_name Text
+) Text {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var dfi = 0
+            while dfi < len(d.fields) {
+                if d.fields[dfi].name == field_name {
+                    let h = frame_ast_type_head(arena, d.fields[dfi].ty)
+                    if !h.is_empty() {
+                        return h
+                    }
+                }
+                dfi = v_inc(dfi)
+            }
+        }
+        di = v_inc(di)
+    }
+    match types.find_record(rec_name) {
+        Some(ri) => {
+            var fi = 0
+            while fi < len(ri.fields) {
+                if ri.fields[fi].name == field_name {
+                    return types.get(ri.fields[fi].ty).name
+                }
+                fi = v_inc(fi)
+            }
+        }
+        None => {}
+    }
+    ""
+}
+
+/// Resolves the direct AST `TypeId` of `rec_name.field_name` (or `TypeId.none()` if absent).
+pub pure fn record_direct_field_type_id(
+    arena syntax.AstArena,
+    rec_name Text,
+    field_name Text
+) syntax.TypeId {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var dfi = 0
+            while dfi < len(d.fields) {
+                if d.fields[dfi].name == field_name {
+                    return d.fields[dfi].ty
+                }
+                dfi = v_inc(dfi)
+            }
+        }
+        di = v_inc(di)
+    }
+    syntax.TypeId.none()
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's AST `TypeId`.
+pub pure fn resolve_field_path_type_id(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) syntax.TypeId {
+    let segs = split_dotted_field_path(rel_path)
+    if len(segs) == 0 || root_rec.is_empty() {
+        return syntax.TypeId.none()
+    }
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) {
+        let ftid = record_direct_field_type_id(arena, cur_rec, segs[si])
+        if v_inc(si) == len(segs) {
+            return ftid
+        }
+        let fhead = if ftid.is_some() {
+            unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+        } else {
+            record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        }
+        if fhead.is_empty() {
+            return syntax.TypeId.none()
+        }
+        cur_rec = fhead
+        si = v_inc(si)
+    }
+    syntax.TypeId.none()
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's unwrapped underlying type head
+/// (unwrapping aliases like `Tiny -> Int8` and generic refinements like `Positive[Int8] -> Int8`).
+pub pure fn resolve_field_path_underlying_int_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) Text {
+    let ftid = resolve_field_path_type_id(arena, types, root_rec, rel_path)
+    if ftid.is_some() {
+        let u = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+        if !u.is_empty() {
+            return u
+        }
+    }
+    let raw_h = resolve_field_path_type_head(arena, types, root_rec, rel_path)
+    unwrap_underlying_int_head_name(arena, types, raw_h, 0)
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's type head.
+pub pure fn resolve_field_path_type_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) Text {
+    let segs = split_dotted_field_path(rel_path)
+    if len(segs) == 0 || root_rec.is_empty() {
+        return ""
+    }
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) {
+        let fhead = record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        if fhead.is_empty() {
+            return ""
+        }
+        if v_inc(si) == len(segs) {
+            return fhead
+        }
+        cur_rec = fhead
+        si = v_inc(si)
+    }
+    ""
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning every record type name along the chain (`["R", "T"]`).
+pub pure fn resolve_field_path_owner_records(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) List[Text] {
+    var recs List[Text] = []
+    if root_rec.is_empty() {
+        return recs
+    }
+    recs.push(root_rec)
+    let segs = split_dotted_field_path(rel_path)
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) && v_inc(si) < len(segs) {
+        let next_ty = record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        if next_ty.is_empty() || types.find_record(next_ty).is_none() {
+            break
+        }
+        if !list_has_text(recs, next_ty) {
+            recs.push(next_ty)
+        }
+        cur_rec = next_ty
+        si = v_inc(si)
+    }
+    recs
+}
+
+pure fn param_index_by_name(pnames List[Text], name Text) Int {
+    var i = 0
+    while i < len(pnames) {
+        if pnames[i] == name {
+            return i
+        }
+        i = v_inc(i)
+    }
+    -1
+}
+
+pure fn summary_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() {
+        return ""
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return ""
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+        return tn.name
+    }
+    ""
+}
+
+pure fn refinement_interval_for_type_head(head Text, types TypeTable) Interval {
+    if head == "Positive" {
+        return Interval.range(1, VERIFY_I64_MAX)
+    }
+    if head == "NonNegative" {
+        return Interval.non_neg()
+    }
+    if head == "UInt8" || head == "Byte" {
+        return Interval.range(0, 255)
+    }
+    if head == "UInt16" {
+        return Interval.range(0, 65535)
+    }
+    if head == "UInt32" {
+        return Interval.range(0, 4294967295)
+    }
+    if head == "UInt64" || head == "USize" {
+        return Interval.non_neg()
+    }
+    if head == "Int8" {
+        return Interval.range(-128, 127)
+    }
+    if head == "Int16" {
+        return Interval.range(-32768, 32767)
+    }
+    if head == "Int32" {
+        return Interval.range(-2147483648, 2147483647)
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            if di.has_bounds {
+                return Interval.range(di.bound_lo, di.bound_hi)
+            }
+        }
+        None => {}
+    }
+    Interval.top()
+}
+
+pure fn record_field_decl_bounds(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    field_path Text
+) Interval {
+    let segs = split_dotted_field_path(field_path)
+    if len(segs) == 0 || rec_name.is_empty() {
+        return Interval.top()
+    }
+    var cur_rec = rec_name
+    var si = 0
+    while si < len(segs) {
+        let fname = segs[si]
+        let is_leaf = v_inc(si) == len(segs)
+        if is_leaf {
+            var res_iv = Interval.top()
+            let ftid = record_direct_field_type_id(arena, cur_rec, fname)
+            if ftid.is_some() {
+                let u_head = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+                let u_iv = refinement_interval_for_type_head(u_head, types)
+                if !u_iv.is_top() {
+                    res_iv = res_iv.intersect(u_iv)
+                }
+            }
+            let head = record_direct_field_type_head(arena, types, cur_rec, fname)
+            let hiv = refinement_interval_for_type_head(head, types)
+            if !hiv.is_top() {
+                res_iv = res_iv.intersect(hiv)
+            }
+            let u_name = unwrap_underlying_int_head_name(arena, types, head, 0)
+            let univ = refinement_interval_for_type_head(u_name, types)
+            if !univ.is_top() {
+                res_iv = res_iv.intersect(univ)
+            }
+            match types.find_record(cur_rec) {
+                Some(ri) => {
+                    var fi = 0
+                    while fi < len(ri.fields) {
+                        if ri.fields[fi].name == fname {
+                            let ft = types.get(ri.fields[fi].ty)
+                            if ft.has_ref {
+                                res_iv = res_iv.intersect(Interval.range(ft.ref_lo, ft.ref_hi))
+                            }
+                            let iv = refinement_interval_for_type_head(ft.name, types)
+                            if !iv.is_top() {
+                                res_iv = res_iv.intersect(iv)
+                            }
+                        }
+                        fi = v_inc(fi)
+                    }
+                }
+                None => {}
+            }
+            return res_iv
+        }
+        let next_rec = record_direct_field_type_head(arena, types, cur_rec, fname)
+        if next_rec.is_empty() {
+            return Interval.top()
+        }
+        cur_rec = next_rec
+        si = v_inc(si)
+    }
+    Interval.top()
+}
+
+pure fn infer_summary_expr_type_head(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state SymState,
+    pnames List[Text],
+    ptnames List[Text],
+    types TypeTable,
+    depth Int
+) Text {
+    if depth > 16 || !eid.is_some() {
+        return ""
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return "" }
+    }
+    match en.kind {
+        ExInt => int_literal_suffix_type_head(en.text)
+        ExIdent => {
+            let lh = state.lookup_local_head(en.text)
+            if !lh.is_empty() {
+                return lh
+            }
+            let pidx = param_index_by_name(pnames, en.text)
+            if pidx >= 0 && pidx < len(ptnames) {
+                return ptnames[pidx]
+            }
+            ""
+        }
+        ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if SymState.lookup_slot(state.locals, fp.root).is_some() {
+                    return ""
+                }
+                let pidx = param_index_by_name(pnames, fp.root)
+                if pidx >= 0 && pidx < len(ptnames) {
+                    let rel = text_tail_from(fp.key, v_inc(fp.root.len()))
+                    if !rel.is_empty() {
+                        return resolve_field_path_type_head(arena, types, ptnames[pidx], rel)
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+        ExUnary => infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
+        ExBinary => {
+            let lh = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
+            let lu = unwrap_underlying_int_head_name(arena, types, lh, 0)
+            if is_narrow_int_type_head(lu) {
+                return lu
+            }
+            let rh = infer_summary_expr_type_head(arena, en.rhs, state, pnames, ptnames, types, v_inc(depth))
+            let ru = unwrap_underlying_int_head_name(arena, types, rh, 0)
+            if is_narrow_int_type_head(ru) {
+                return ru
+            }
+            if !lh.is_empty() { lh } else { rh }
+        }
+        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
+            | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+            | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists
+            | ExBreak | ExContinue => ""
+    }
+}
+
+/// Infers the unwrapped narrow/underlying integer head of an expression inside private-helper synthesis
+/// (unwrapping `alias Tiny = Int8`, `Positive[Int8]`, and suffixed literals `127i8`).
+pub pure fn infer_summary_expr_narrow_head(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state SymState,
+    pnames List[Text],
+    ptnames List[Text],
+    pt_under List[Text],
+    types TypeTable,
+    depth Int
+) Text {
+    if depth > 16 || !eid.is_some() {
+        return ""
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return "" }
+    }
+    match en.kind {
+        ExInt => int_literal_suffix_type_head(en.text)
+        ExIdent => {
+            let lh = state.lookup_local_head(en.text)
+            if !lh.is_empty() {
+                return unwrap_underlying_int_head_name(arena, types, lh, 0)
+            }
+            let pidx = param_index_by_name(pnames, en.text)
+            if pidx >= 0 && pidx < len(pt_under) && !pt_under[pidx].is_empty() {
+                return pt_under[pidx]
+            }
+            if pidx >= 0 && pidx < len(ptnames) {
+                return unwrap_underlying_int_head_name(arena, types, ptnames[pidx], 0)
+            }
+            ""
+        }
+        ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if SymState.lookup_slot(state.locals, fp.root).is_some() {
+                    return ""
+                }
+                let pidx = param_index_by_name(pnames, fp.root)
+                if pidx >= 0 && pidx < len(ptnames) {
+                    let rel = text_tail_from(fp.key, v_inc(fp.root.len()))
+                    if !rel.is_empty() {
+                        return resolve_field_path_underlying_int_head(arena, types, ptnames[pidx], rel)
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+        ExUnary => infer_summary_expr_narrow_head(arena, en.lhs, state, pnames, ptnames, pt_under, types, v_inc(depth))
+        ExBinary => {
+            let lh = infer_summary_expr_narrow_head(
+                arena,
+                en.lhs,
+                state,
+                pnames,
+                ptnames,
+                pt_under,
+                types,
+                v_inc(depth)
+            )
+            if is_narrow_int_type_head(lh) {
+                return lh
+            }
+            let rh = infer_summary_expr_narrow_head(
+                arena,
+                en.rhs,
+                state,
+                pnames,
+                ptnames,
+                pt_under,
+                types,
+                v_inc(depth)
+            )
+            if is_narrow_int_type_head(rh) {
+                return rh
+            }
+            if !lh.is_empty() { lh } else { rh }
+        }
+        ExCast => unwrap_underlying_int_head_tid(arena, types, en.ty, 0)
+        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
+            | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+            | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists
+            | ExBreak | ExContinue => ""
+    }
+}

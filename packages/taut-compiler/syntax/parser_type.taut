@@ -28,11 +28,15 @@ impl Parser {
             self.paren_depth = step_inc(self.paren_depth)
             self.skip_newlines()
             var param_tys List[TypeId] = []
+            var param_inout List[Bool] = []
             while !self.at(TokKind.RParen) && !self.at_eof() {
-                // Allow optional `inout` modifier in fn type parameters
-                discard self.eat(TokKind.KwInout)
+                // Record optional `inout` modifier in fn type parameters
+                let is_io = self.eat(TokKind.KwInout)
                 match self.parse_type_expr() {
-                    Ok(tid) => { param_tys.push(tid) }
+                    Ok(tid) => {
+                        param_tys.push(tid)
+                        param_inout.push(is_io)
+                    }
                     Err(e) => {
                         self.paren_depth = step_dec(self.paren_depth)
                         return Err(e)
@@ -73,6 +77,7 @@ impl Parser {
             let nid = self.arena.alloc_node_id()
             var node = TypeNode.make(nid, TypeKind.TyFn, "fn", tok.span.merge(end_sp))
             node.args = param_tys
+            node.param_inout = param_inout
             node.ret_ty = ret_ty
             node.effects = effects
             return Ok(self.arena.alloc_type(node))

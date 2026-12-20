@@ -272,7 +272,8 @@ impl AstLowerer {
                 }
                 (eq, bname, has_p)
             }
-            _ => (self.emit_const_bool(true), "", false)
+            syntax.PatKind.PatTuple | syntax.PatKind.PatRecord | syntax.PatKind.PatBind
+                | syntax.PatKind.PatUnquote => (self.emit_const_bool(true), "", false)
         }
     }
 

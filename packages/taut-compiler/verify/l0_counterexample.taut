@@ -1,0 +1,677 @@
+// packages/taut-compiler/verify/l0_counterexample.taut
+// Sound zero-Z3 multi-parameter concrete counterexample evaluator (`E0414`)
+// and sound straight-line unconstrained free-variable equality refutation helpers.
+
+import std.text
+import taut_compiler.syntax
+
+pub record ConcBinding {
+    pub name Text
+    pub val  Int
+}
+
+pure fn conc_lookup(vals List[ConcBinding], name Text) Option[Int] {
+    var i = len(vals)
+    while i > 0 {
+        let idx = v_dec(i)
+        if vals[idx].name == name {
+            return Some(vals[idx].val)
+        }
+        i = idx
+    }
+    None
+}
+
+pure fn eval_conc_int(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    vals List[ConcBinding],
+    depth Int
+) Option[Int] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return conc_lookup(vals, en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+        return eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        return match eval_conc_int(arena, en.lhs, vals, v_inc(depth)) {
+            Some(v) => v_checked_sub(0, v)
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+        let rb = eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return v_checked_add(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return v_checked_sub(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return v_checked_mul(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+        match eval_conc_bool(arena, en.cond, vals, v_inc(depth)) {
+            Some(c) => {
+                if c {
+                    return eval_conc_stmts(arena, en.stmts, vals, v_inc(depth))
+                }
+                return eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        return eval_conc_stmts(arena, en.stmts, vals, v_inc(depth))
+    }
+    None
+}
+
+pub record ConcStepRes {
+    pub ok      Bool
+    pub has_ret Bool
+    pub ret_val Int
+    pub has_val Bool
+    pub val     Int
+}
+
+pure fn conc_update(inout cur List[ConcBinding], name Text, val Int) Bool {
+    var i = len(cur)
+    while i > 0 {
+        let idx = v_dec(i)
+        if cur[idx].name == name {
+            cur[idx] = ConcBinding { name = name, val = val }
+            return true
+        }
+        i = idx
+    }
+    false
+}
+
+pure fn conc_truncate(inout cur List[ConcBinding], target_len Int) {
+    var kept List[ConcBinding] = []
+    var i = 0
+    while i < target_len && i < len(cur) {
+        kept.push(cur[i])
+        i = v_inc(i)
+    }
+    cur = kept
+}
+
+pure fn eval_conc_stmts_mut(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    inout cur List[ConcBinding],
+    depth Int
+) ConcStepRes {
+    if depth > 24 {
+        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+    }
+    let scope_len = len(cur)
+    var last_has = false
+    var last_val = 0
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => {
+                conc_truncate(cur, scope_len)
+                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+        }
+        let is_last = v_inc(i) == len(stmts)
+        if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+            if st.name.is_empty() || len(st.else_body) > 0 {
+                conc_truncate(cur, scope_len)
+                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+            match eval_conc_int(arena, st.expr, cur, v_inc(depth)) {
+                Some(v) => { cur.push(ConcBinding { name = st.name, val = v }) }
+                None => {
+                    conc_truncate(cur, scope_len)
+                    return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                }
+            }
+            last_has = false
+        } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
+            let target_name = match arena_get_expr(arena, st.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                None => ""
+            }
+            if target_name.is_empty() {
+                conc_truncate(cur, scope_len)
+                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+            let rhs_v = match eval_conc_int(arena, st.expr, cur, v_inc(depth)) {
+                Some(v) => v
+                None => {
+                    conc_truncate(cur, scope_len)
+                    return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                }
+            }
+            var new_v = rhs_v
+            if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                let cur_v = match conc_lookup(cur, target_name) {
+                    Some(v) => v
+                    None => {
+                        conc_truncate(cur, scope_len)
+                        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                    }
+                }
+                let next_opt = if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                    v_checked_add(cur_v, rhs_v)
+                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                    v_checked_sub(cur_v, rhs_v)
+                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
+                    v_checked_mul(cur_v, rhs_v)
+                } else {
+                    None
+                }
+                match next_opt {
+                    Some(nv) => { new_v = nv }
+                    None => {
+                        conc_truncate(cur, scope_len)
+                        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                    }
+                }
+            }
+            if !conc_update(cur, target_name, new_v) {
+                conc_truncate(cur, scope_len)
+                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+            last_has = false
+        } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+            let rv = eval_conc_int(arena, st.expr, cur, v_inc(depth))
+            conc_truncate(cur, scope_len)
+            return match rv {
+                Some(v) => ConcStepRes { ok = true, has_ret = true, ret_val = v, has_val = true, val = v }
+                None => ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+        } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+            match arena_get_expr(arena, st.expr) {
+                Some(exn) => {
+                    if exn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        match eval_conc_bool(arena, exn.cond, cur, v_inc(depth)) {
+                            Some(taken) => {
+                                if taken {
+                                    let br = eval_conc_stmts_mut(arena, exn.stmts, cur, v_inc(depth))
+                                    if !br.ok {
+                                        conc_truncate(cur, scope_len)
+                                        return br
+                                    }
+                                    if br.has_ret {
+                                        conc_truncate(cur, scope_len)
+                                        return br
+                                    }
+                                    last_has = br.has_val
+                                    last_val = br.val
+                                } else if exn.rhs.is_some() {
+                                    let er = eval_conc_expr_mut(arena, exn.rhs, cur, v_inc(depth))
+                                    if !er.ok {
+                                        conc_truncate(cur, scope_len)
+                                        return er
+                                    }
+                                    if er.has_ret {
+                                        conc_truncate(cur, scope_len)
+                                        return er
+                                    }
+                                    last_has = er.has_val
+                                    last_val = er.val
+                                } else {
+                                    last_has = false
+                                }
+                            }
+                            None => {
+                                conc_truncate(cur, scope_len)
+                                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                            }
+                        }
+                    } else if exn.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        let br = eval_conc_stmts_mut(arena, exn.stmts, cur, v_inc(depth))
+                        if !br.ok {
+                            conc_truncate(cur, scope_len)
+                            return br
+                        }
+                        if br.has_ret {
+                            conc_truncate(cur, scope_len)
+                            return br
+                        }
+                        last_has = br.has_val
+                        last_val = br.val
+                    } else if is_last {
+                        match eval_conc_int(arena, st.expr, cur, v_inc(depth)) {
+                            Some(v) => {
+                                last_has = true
+                                last_val = v
+                            }
+                            None => {
+                                conc_truncate(cur, scope_len)
+                                return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                            }
+                        }
+                    } else {
+                        conc_truncate(cur, scope_len)
+                        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                    }
+                }
+                None => {
+                    conc_truncate(cur, scope_len)
+                    return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                }
+            }
+        } else {
+            conc_truncate(cur, scope_len)
+            return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+        }
+        i = v_inc(i)
+    }
+    conc_truncate(cur, scope_len)
+    ConcStepRes { ok = true, has_ret = false, ret_val = 0, has_val = last_has, val = last_val }
+}
+
+pure fn eval_conc_expr_mut(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    inout cur List[ConcBinding],
+    depth Int
+) ConcStepRes {
+    if depth > 24 {
+        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                return eval_conc_stmts_mut(arena, en.stmts, cur, v_inc(depth))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                match eval_conc_bool(arena, en.cond, cur, v_inc(depth)) {
+                    Some(taken) => {
+                        if taken {
+                            return eval_conc_stmts_mut(arena, en.stmts, cur, v_inc(depth))
+                        }
+                        if en.rhs.is_some() {
+                            return eval_conc_expr_mut(arena, en.rhs, cur, v_inc(depth))
+                        }
+                        return ConcStepRes { ok = true, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                    }
+                    None => {
+                        return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+                    }
+                }
+            }
+            match eval_conc_int(arena, eid, cur, v_inc(depth)) {
+                Some(v) => ConcStepRes { ok = true, has_ret = false, ret_val = 0, has_val = true, val = v }
+                None => ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+            }
+        }
+        None => ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
+    }
+}
+
+pure fn eval_conc_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    init_vals List[ConcBinding],
+    depth Int
+) Option[Int] {
+    if depth > 24 || len(stmts) == 0 {
+        return None
+    }
+    var cur List[ConcBinding] = []
+    var ci = 0
+    while ci < len(init_vals) {
+        cur.push(init_vals[ci])
+        ci = v_inc(ci)
+    }
+    let r = eval_conc_stmts_mut(arena, stmts, cur, depth)
+    if !r.ok {
+        return None
+    }
+    if r.has_ret {
+        return Some(r.ret_val)
+    }
+    if r.has_val {
+        return Some(r.val)
+    }
+    None
+}
+
+pure fn eval_conc_bool(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    vals List[ConcBinding],
+    depth Int
+) Option[Bool] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        return Some(en.text == "true")
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        return match eval_conc_bool(arena, en.lhs, vals, v_inc(depth)) {
+            Some(b) => Some(!b)
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let op = en.bin_op.tag()
+        if op == syntax.BinOpKind.BinAnd.tag() {
+            let a = eval_conc_bool(arena, en.lhs, vals, v_inc(depth))
+            let b = eval_conc_bool(arena, en.rhs, vals, v_inc(depth))
+            return match a {
+                Some(va) => match b {
+                    Some(vb) => Some(va && vb)
+                    None => if !va { Some(false) } else { None }
+                }
+                None => None
+            }
+        }
+        if op == syntax.BinOpKind.BinOr.tag() {
+            let a = eval_conc_bool(arena, en.lhs, vals, v_inc(depth))
+            let b = eval_conc_bool(arena, en.rhs, vals, v_inc(depth))
+            return match a {
+                Some(va) => match b {
+                    Some(vb) => Some(va || vb)
+                    None => if va { Some(true) } else { None }
+                }
+                None => None
+            }
+        }
+        let la = eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+        let rb = eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if op == syntax.BinOpKind.BinEq.tag() { return Some(a == b) }
+                    if op == syntax.BinOpKind.BinNe.tag() { return Some(a != b) }
+                    if op == syntax.BinOpKind.BinLt.tag() { return Some(a < b) }
+                    if op == syntax.BinOpKind.BinLe.tag() { return Some(a <= b) }
+                    if op == syntax.BinOpKind.BinGt.tag() { return Some(a > b) }
+                    if op == syntax.BinOpKind.BinGe.tag() { return Some(a >= b) }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+pure fn build_param_candidates(iv Interval) List[Int] {
+    var raw List[Int] = [0, 1, -1, 2, 10, 100, 110, iv.lo, iv.hi]
+    if iv.lo < VERIFY_I64_MAX { raw.push(wrapping { iv.lo + 1 }) }
+    if iv.hi > VERIFY_I64_MIN { raw.push(wrapping { iv.hi - 1 }) }
+    var out List[Int] = []
+    var i = 0
+    while i < len(raw) {
+        let v = raw[i]
+        if iv.contains(v) {
+            var dup = false
+            var j = 0
+            while j < len(out) {
+                if out[j] == v { dup = true }
+                j = v_inc(j)
+            }
+            if !dup && len(out) < 8 {
+                out.push(v)
+            }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn check_all_requires_conc(
+    arena syntax.AstArena,
+    req_clauses List[syntax.ExprId],
+    vals List[ConcBinding]
+) Bool {
+    var i = 0
+    while i < len(req_clauses) {
+        match eval_conc_bool(arena, req_clauses[i], vals, 0) {
+            Some(true) => {}
+            Some(false) | None => { return false }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Sound concrete counterexample search for 1- or 2-parameter integer functions.
+/// ONLY reports a witness when EVERY `requires` clause evaluates concretely to `true`,
+/// the body evaluates cleanly to `res`, and the `ensures` clause evaluates concretely to `false`!
+pub pure fn probe_contract_counterexample(
+    arena syntax.AstArena,
+    body List[syntax.StmtId],
+    ens_eid syntax.ExprId,
+    req_clauses List[syntax.ExprId],
+    params List[Text],
+    entry_env L0Env
+) Option[Text] {
+    if len(params) == 0 || len(params) > 2 || len(body) == 0 {
+        return None
+    }
+    let p0 = params[0]
+    let c0 = build_param_candidates(entry_env.get(p0))
+    if len(params) == 1 {
+        var i = 0
+        while i < len(c0) {
+            let v0 = c0[i]
+            let base = [ConcBinding { name = p0, val = v0 }]
+            if check_all_requires_conc(arena, req_clauses, base) {
+                match eval_conc_stmts(arena, body, base, 0) {
+                    Some(res) => {
+                        let with_res = [
+                            ConcBinding { name = p0, val = v0 },
+                            ConcBinding { name = "result", val = res }
+                        ]
+                        match eval_conc_bool(arena, ens_eid, with_res, 0) {
+                            Some(false) => {
+                                return Some(
+                                    p0 ++ " = " ++ text.from_int(v0) ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
+                                )
+                            }
+                            Some(true) | None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        return None
+    }
+    if len(params) < 2 {
+        return None
+    }
+    let p1 = params[1]
+    let c1 = build_param_candidates(entry_env.get(p1))
+    var i = 0
+    while i < len(c0) {
+        let v0 = c0[i]
+        var j = 0
+        while j < len(c1) {
+            let v1 = c1[j]
+            let base = [
+                ConcBinding { name = p0, val = v0 },
+                ConcBinding { name = p1, val = v1 }
+            ]
+            if check_all_requires_conc(arena, req_clauses, base) {
+                match eval_conc_stmts(arena, body, base, 0) {
+                    Some(res) => {
+                        let with_res = [
+                            ConcBinding { name = p0, val = v0 },
+                            ConcBinding { name = p1, val = v1 },
+                            ConcBinding { name = "result", val = res }
+                        ]
+                        match eval_conc_bool(arena, ens_eid, with_res, 0) {
+                            Some(false) => {
+                                return Some(
+                                    p0 ++ " = " ++ text.from_int(v0) ++ ", " ++ p1 ++ " = " ++ text.from_int(v1)
+                                    ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
+                                )
+                            }
+                            Some(true) | None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+/// True iff `stmts` contains any control-flow branch/loop/assert guard that could narrow path feasibility.
+pub pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.kind.match(
+                    syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StAssert
+                    | syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                ) {
+                    return true
+                }
+                if len(st.else_body) > 0 {
+                    return true
+                }
+                if len(st.body) > 0 && stmt_list_has_control_guard(arena, st.body, v_inc(depth)) {
+                    return true
+                }
+                if st.expr.is_some() && expr_has_control_guard(arena, st.expr, v_inc(depth)) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn expr_has_control_guard(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.match(syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTry) {
+                return true
+            }
+            if en.lhs.is_some() && expr_has_control_guard(arena, en.lhs, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && expr_has_control_guard(arena, en.rhs, v_inc(depth)) {
+                return true
+            }
+            var i = 0
+            while i < len(en.args) {
+                if expr_has_control_guard(arena, en.args[i], v_inc(depth)) {
+                    return true
+                }
+                i = v_inc(i)
+            }
+            if len(en.stmts) > 0 && stmt_list_has_control_guard(arena, en.stmts, v_inc(depth)) {
+                return true
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Strips optional `"old(" ... ")"` wrapper from a `LinTerm` symbol name (`"old(s.sku)"` -> `"s.sku"`).
+pub pure fn strip_old_wrapper(sym Text) Text {
+    let n = sym.len()
+    if n > 5 && sym.starts_with("old(") && sym.byte_at(n - 1) == b')' {
+        return sym.slice(4, n - 1)
+    }
+    sym
+}
+
+/// True iff `eid` mentions either the exact field/var `target_key` (e.g. `"s.sku"`) or its whole root
+/// identifier outside a distinct sibling field projection (`s.available` does NOT mention `"s.sku"`).
+pub pure fn expr_mentions_place_or_root(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    target_key Text,
+    depth Int
+) Bool {
+    if depth > 24 || !eid.is_some() {
+        return false
+    }
+    let root = key_root_ident(target_key)
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if fp.key == target_key
+                    || fp.key.starts_with(target_key ++ ".")
+                    || target_key.starts_with(fp.key ++ ".") {
+                    return true
+                }
+                return false
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return en.text == target_key || en.text == root
+    }
+    if en.lhs.is_some() && expr_mentions_place_or_root(arena, en.lhs, target_key, v_inc(depth)) {
+        return true
+    }
+    if en.rhs.is_some() && expr_mentions_place_or_root(arena, en.rhs, target_key, v_inc(depth)) {
+        return true
+    }
+    if en.cond.is_some() && expr_mentions_place_or_root(arena, en.cond, target_key, v_inc(depth)) {
+        return true
+    }
+    var i = 0
+    while i < len(en.args) {
+        if expr_mentions_place_or_root(arena, en.args[i], target_key, v_inc(depth)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}

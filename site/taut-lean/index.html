@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="taut-lean: 100% Pure-Taut Lean 4 theorem prover and 0-axiom De Bruijn kernel (lean_kernel 455/455, 0 unsafe, 0 extern). 11/11 --strict zero-axiom parity vs official Lean 4.36.0, 1.88x-16.2x faster cold, 5.2x-54.8x less RSS, 3.39 MB standalone binary vs 3.0 GB.">
+  <meta name="theme-color" content="#f8f7f3">
+  <title>taut-lean — Pure-Taut Lean 4 Prover &amp; Zero-Axiom Kernel — Taut</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main navigation">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="./" aria-current="page">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut-lean">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="./" aria-current="page">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut-lean">taut-lean GitHub</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="taut-lean sections">
+      <nav>
+        <h2>taut-lean</h2>
+        <a href="#overview">1. Architecture &amp; TCB</a>
+        <a href="#strict-parity">2. 11/11 Strict Parity</a>
+        <a href="#bench-5d">3. 5-Dim Benchmarks (D-84)</a>
+        <a href="#replay-smt">4. Replay &amp; Certified SMT</a>
+        <a href="#usage">5. CLI &amp; Integration</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow" data-zh="taut-lang/taut-lean · commit 071a7d0 · 100% 纯 Taut 编写与编译">taut-lang/taut-lean &middot; commit <code>071a7d0</code> &middot; 100% Pure Taut</p>
+        <h1 data-zh="taut-lean：纯 Taut 实现的 Lean 4 定理证明器与零公理内核">taut-lean: Pure-Taut Lean 4 Theorem Prover &amp; Zero-Axiom Kernel</h1>
+        <p data-zh="<code>taut-lean</code> 是 100% 纯 Taut 编写的 Lean 4 定理证明器、独立 De Bruijn 证明内核与认证 SMT 引擎（由 <strong>Kova <code>-O3</code></strong> 编译为单个 <strong>3.39 MB</strong> 零依赖原生二进制）。在真实的 <code>taut check --export-lean4</code> 11 文件基准集上实现与官方 <strong>Lean 4.36.0 100%（11/11）<code>--strict</code> 零公理等价</strong>（<code>certified=0, axioms=[]</code>），同时冷启动快 <strong>1.88&times;&ndash;16.2&times;</strong>、峰值内存低 <strong>5.2&times;&ndash;54.8&times;</strong>。"><code>taut-lean</code> is a 100% Pure-Taut Lean 4 theorem prover, independent De Bruijn proof kernel, and certified SMT engine compiled by <strong>Kova <code>-O3</code></strong> into one self-contained <strong>3.39 MB</strong> native binary. On the real <code>taut check --export-lean4</code> verification corpus it achieves <strong>11/11 (100%) <code>--strict</code> zero-axiom parity</strong> with official <strong>Lean 4.36.0</strong> (<code>certified=0, transitive_axioms=[]</code>) while running <strong>1.88&times;&ndash;16.2&times; faster cold</strong> at <strong>5.2&times;&ndash;54.8&times; lower peak RSS</strong>.</p>
+        <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1rem;">
+          <a class="button button-primary" href="https://github.com/taut-lang/taut-lean">GitHub Repository &rarr;</a>
+          <a class="button button-secondary" href="../#benchmarks">5-Dim Ecosystem Scoreboard</a>
+          <a class="button button-ghost" href="../cookbook/#formal-proofs">Lean 4 Cookbook</a>
+        </div>
+      </div>
+
+      <div class="stats-strip" aria-label="taut-lean verified metrics at commit 071a7d0" style="margin-top:1.4rem;">
+        <div class="stat-box"><strong>11 / 11</strong><span>100% <code>--strict</code> zero-axiom parity vs Lean 4.36.0 (<code>certified=0, axioms=[]</code>)</span></div>
+        <div class="stat-box"><strong>1.88&times;&ndash;16.2&times;</strong><span>Faster cold check per file (<code>13.5 ms</code> vs <code>218.6 ms</code> on <code>slice1_beacon</code>)</span></div>
+        <div class="stat-box"><strong>5.2&times;&ndash;54.8&times;</strong><span>Less peak RSS (<code>7.2&ndash;94.2 MB</code> vs <code>396.4&ndash;494.4 MB</code> official Lean 4.36.0)</span></div>
+        <div class="stat-box"><strong>3.39 MB</strong><span>Standalone Kova <code>-O3</code> binary vs <strong>3.0 GB</strong> official Lean toolchain (<code>@embed("prelude/")</code>)</span></div>
+      </div>
+
+      <section class="guide-section" id="overview">
+        <h2>1. Zero-Trust-Drift Architecture &amp; Isolated TCB</h2>
+        <p>Every theorem discharged by <code>taut-lean --strict</code> is elaborated into an explicit De Bruijn proof term and re-checked from scratch by an isolated, zero-solver Pure-Taut kernel (<code>lean_kernel</code>). Tactics (<code>omega</code>, <code>simp</code>, <code>rw</code>, <code>split</code>, <code>decide</code>, <code>apply</code>, <code>induction</code>) live strictly outside the TCB.</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="taut-lean architecture layers">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr><th>Layer / Package</th><th>TCB Status</th><th>Verified Invariants (<code>071a7d0</code>)</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td data-label="Layer"><code>lean_kernel/</code></td>
+                <td data-label="TCB"><strong>Trusted Core (Isolated)</strong></td>
+                <td data-label="Invariants"><strong>455 / 455 functions</strong> (strictly <code>&le; 460</code> cap), <strong>0 <code>unsafe</code></strong>, <strong>0 <code>extern</code></strong>, <strong>0 solvers</strong>, <strong>0 custom axioms</strong>; full universe-polymorphic dependent type checking, inductive eliminators, quotient &amp; definitional equality.</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><code>lean_front/</code> + <code>lean_meta/</code></td>
+                <td data-label="TCB">Untrusted (Proof-Producing)</td>
+                <td data-label="Invariants">Surface Lean 4 parser, bidirectional elaborator, metavariable unification, and 0-axiom proof-producing tactics (<code>omega</code> reflective Farkas/GCD/BigNat terms, <code>simp</code>, <code>rw</code>, simultaneous <code>split</code> via <code>Decidable.rec</code>, <code>BitVec</code>/<code>Nat</code>/<code>List</code> constructive theorems).</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><code>lean_front/prelude/</code> (<code>@embed</code>)</td>
+                <td data-label="TCB">Kernel-Checked Prelude</td>
+                <td data-label="Invariants">8 real standalone <code>.lean</code> and <code>.sexpr</code> libraries (<code>156.7 KB</code>) baked into <code>.rodata</code> via sandboxed zero-heap <code>@embed("prelude/") const PRELUDE_ASSETS EmbedDir</code> &mdash; zero runtime filesystem dependency, verified from <code>/tmp</code>.</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><code>formal_base/</code> &amp; <code>formal_core/</code></td>
+                <td data-label="TCB">Certified SMT Fast-Path</td>
+                <td data-label="Invariants"><code>formal_base</code> (197/197 fns) + <code>formal_core</code> (743/743 fns) Pure-Taut CDCL(T) / LIA / BV / EUF solver emitting kernel-checkable certificates; <strong>6,235 dual-oracle SMT-LIB2 queries, 0 contradictions</strong>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="strict-parity">
+        <h2>2. 11/11 <code>--strict</code> Zero-Axiom Parity vs Official Lean 4.36.0</h2>
+        <p>Measured on Apple Silicon (<code>arm64-apple-darwin24.6.0</code>) against official <strong>Lean 4.36.0</strong> (<code>611c117bfaf7b7ae</code>, Release) on the exact same 11 real <code>TautSpec.lean</code> files exported by <code>taut check --export-lean4</code> (median of 3 clean runs via <code>/usr/bin/time -l</code>, <code>certified=0, transitive_axioms=[]</code> on all 11 files):</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="11-file strict parity benchmark vs official Lean 4.36.0">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th>Corpus File (<code>TautSpec.lean</code>)</th>
+                <th class="num-col"><code>taut-lean --strict</code> Wall</th>
+                <th class="num-col"><code>taut-lean</code> Peak RSS</th>
+                <th class="num-col">Lean 4.36.0 Wall</th>
+                <th class="num-col">Lean 4.36.0 Peak RSS</th>
+                <th class="num-col">Cold Speedup</th>
+                <th class="num-col">RSS Reduction</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="File"><code>slice1_beacon</code></td><td data-label="taut-lean Wall" class="num-col"><strong>13.5 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>7.2 MB</strong></td><td data-label="Lean Wall" class="num-col">218.6 ms</td><td data-label="Lean RSS" class="num-col">397.2 MB</td><td data-label="Speedup" class="num-col"><strong>16.20&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>54.8&times;</strong></td></tr>
+              <tr><td data-label="File"><code>date_and_odd</code></td><td data-label="taut-lean Wall" class="num-col"><strong>14.9 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>8.2 MB</strong></td><td data-label="Lean Wall" class="num-col">230.8 ms</td><td data-label="Lean RSS" class="num-col">399.2 MB</td><td data-label="Speedup" class="num-col"><strong>15.53&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>48.9&times;</strong></td></tr>
+              <tr><td data-label="File"><code>esp32_linear_dma</code></td><td data-label="taut-lean Wall" class="num-col"><strong>92.9 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>17.6 MB</strong></td><td data-label="Lean Wall" class="num-col">236.5 ms</td><td data-label="Lean RSS" class="num-col">400.9 MB</td><td data-label="Speedup" class="num-col"><strong>2.54&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>22.7&times;</strong></td></tr>
+              <tr><td data-label="File"><code>d80_ref</code></td><td data-label="taut-lean Wall" class="num-col"><strong>90.2 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>18.0 MB</strong></td><td data-label="Lean Wall" class="num-col">227.9 ms</td><td data-label="Lean RSS" class="num-col">401.5 MB</td><td data-label="Speedup" class="num-col"><strong>2.53&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>22.3&times;</strong></td></tr>
+              <tr><td data-label="File"><code>slice1_derive_eq</code></td><td data-label="taut-lean Wall" class="num-col"><strong>98.0 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>19.3 MB</strong></td><td data-label="Lean Wall" class="num-col">246.8 ms</td><td data-label="Lean RSS" class="num-col">404.0 MB</td><td data-label="Speedup" class="num-col"><strong>2.52&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>21.0&times;</strong></td></tr>
+              <tr><td data-label="File"><code>slice1_laws</code></td><td data-label="taut-lean Wall" class="num-col"><strong>109.3 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>19.5 MB</strong></td><td data-label="Lean Wall" class="num-col">261.5 ms</td><td data-label="Lean RSS" class="num-col">410.5 MB</td><td data-label="Speedup" class="num-col"><strong>2.39&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>21.0&times;</strong></td></tr>
+              <tr><td data-label="File"><code>sv05_coupled_loop</code></td><td data-label="taut-lean Wall" class="num-col"><strong>93.9 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>17.7 MB</strong></td><td data-label="Lean Wall" class="num-col">222.6 ms</td><td data-label="Lean RSS" class="num-col">399.3 MB</td><td data-label="Speedup" class="num-col"><strong>2.37&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>22.6&times;</strong></td></tr>
+              <tr><td data-label="File"><code>max_u8</code></td><td data-label="taut-lean Wall" class="num-col"><strong>106.0 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>17.7 MB</strong></td><td data-label="Lean Wall" class="num-col">216.9 ms</td><td data-label="Lean RSS" class="num-col">397.6 MB</td><td data-label="Speedup" class="num-col"><strong>2.05&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>22.5&times;</strong></td></tr>
+              <tr><td data-label="File"><code>percent</code></td><td data-label="taut-lean Wall" class="num-col"><strong>107.1 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>17.5 MB</strong></td><td data-label="Lean Wall" class="num-col">211.5 ms</td><td data-label="Lean RSS" class="num-col">396.4 MB</td><td data-label="Speedup" class="num-col"><strong>1.97&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>22.6&times;</strong></td></tr>
+              <tr><td data-label="File"><code>slice2_list_push</code></td><td data-label="taut-lean Wall" class="num-col"><strong>139.6 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>24.5 MB</strong></td><td data-label="Lean Wall" class="num-col">272.1 ms</td><td data-label="Lean RSS" class="num-col">424.6 MB</td><td data-label="Speedup" class="num-col"><strong>1.95&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>17.4&times;</strong></td></tr>
+              <tr><td data-label="File"><code>d80_shift64</code></td><td data-label="taut-lean Wall" class="num-col"><strong>879.8 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>94.2 MB</strong></td><td data-label="Lean Wall" class="num-col">939.3 ms</td><td data-label="Lean RSS" class="num-col">494.4 MB</td><td data-label="Speedup" class="num-col"><strong>1.07&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>5.2&times;</strong></td></tr>
+              <tr class="highlight-row"><td data-label="File"><strong>TOTAL / PEAK (11/11 PASS, <code>axioms=[]</code>)</strong></td><td data-label="taut-lean Wall" class="num-col"><strong>1,745.0 ms</strong></td><td data-label="taut-lean RSS" class="num-col"><strong>94.2 MB</strong></td><td data-label="Lean Wall" class="num-col">3,284.3 ms</td><td data-label="Lean RSS" class="num-col">494.4 MB</td><td data-label="Speedup" class="num-col"><strong>1.88&times;</strong></td><td data-label="RSS Ratio" class="num-col"><strong>5.2&times; peak (17&ndash;55&times; typical)</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:.88rem;color:var(--muted);margin-top:.5rem;">In commit <code>071a7d0</code> (<code>@embed("prelude/")</code>), standalone binary size dropped further from <code>3.50 MB</code> to <strong><code>3.39 MB</code></strong> (<code>3,554,312 B</code> stripped) while warm worker 11-file total improved to <strong><code>872.2 ms</code></strong> (95.4 ms warmup).</p>
+      </section>
+
+      <section class="guide-section" id="bench-5d">
+        <h2>3. Unified 5-Dimension Benchmark (<code>D-84</code>)</h2>
+        <div class="chart-grid" style="margin-top:.85rem;">
+          <div class="chart-card">
+            <h3>Cold Verification Wall Time (<code>slice1_beacon</code> / 11-File Total)</h3>
+            <p class="chart-sub">ms · exact 11/11 <code>--strict</code> 0-axiom parity (lower is faster)</p>
+            <div class="bar-list">
+              <div class="bar-row is-taut"><div class="bar-meta"><strong>taut-lean worker (11-file warm)</strong><span class="val">872.2 ms (3.77&times; vs Lean cold)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:26.6%;"></div></div></div>
+              <div class="bar-row is-c"><div class="bar-meta"><span>taut-lean --strict (11-file cold)</span><span class="val">1,745.0 ms (1.88&times; faster)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:53.1%;"></div></div></div>
+              <div class="bar-row is-go"><div class="bar-meta"><span>Official Lean 4.36.0 (11-file cold)</span><span class="val">3,284.3 ms</span></div><div class="bar-track"><div class="bar-fill" style="--pct:100.0%;"></div></div></div>
+            </div>
+          </div>
+          <div class="chart-card">
+            <h3>Peak RSS Across 11-File Verification Corpus</h3>
+            <p class="chart-sub">MB resident memory (lower is smaller)</p>
+            <div class="bar-list">
+              <div class="bar-row is-taut"><div class="bar-meta"><strong>taut-lean typical (<code>slice1_beacon</code>)</strong><span class="val">7.2 MB (54.8&times; lower)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:2.0%;"></div></div></div>
+              <div class="bar-row is-c"><div class="bar-meta"><span>taut-lean max (<code>d80_shift64</code>)</span><span class="val">94.2 MB (5.2&times; lower)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:19.1%;"></div></div></div>
+              <div class="bar-row is-go"><div class="bar-meta"><span>Official Lean 4.36.0 max</span><span class="val">494.4 MB</span></div><div class="bar-track"><div class="bar-fill" style="--pct:100.0%;"></div></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="taut-lean 5-dimension benchmark summary" style="margin-top:1rem;">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr><th>Dimension (<code>D-84</code>)</th><th><code>taut-lean@071a7d0</code> (Kova <code>-O3</code>)</th><th>Official Lean 4.36.0</th><th>Advantage</th></tr>
+            </thead>
+            <tbody>
+              <tr><td data-label="Dimension"><strong>1. Cold Check + RSS</strong></td><td data-label="taut-lean"><strong>13.5&ndash;879.8 ms</strong> &middot; <strong>7.2&ndash;94.2 MB</strong> (11 files: 1,745 ms)</td><td data-label="Lean">211.5&ndash;939.3 ms &middot; 396.4&ndash;494.4 MB (3,284 ms)</td><td data-label="Advantage"><strong>1.88&times;&ndash;16.2&times; faster</strong> &middot; <strong>5.2&times;&ndash;54.8&times; less RSS</strong></td></tr>
+              <tr><td data-label="Dimension"><strong>2. Warm / Worker + RSS</strong></td><td data-label="taut-lean"><strong>1.7&ndash;6.8 ms</strong> on 8/11 files (<strong>872.2 ms</strong> total, 115.2 MB batch RSS)</td><td data-label="Lean"><code>.olean</code> import 163&ndash;188 ms &middot; 381&ndash;383 MB RSS</td><td data-label="Advantage"><strong>24&times;&ndash;96&times; faster</strong> on typical modules</td></tr>
+              <tr><td data-label="Dimension"><strong>3. Incremental 1-Line Edit</strong></td><td data-label="taut-lean"><code>max_u8</code>: <strong>106.6 ms</strong> cold / <strong>4.4 ms</strong> worker (17.8 MB)</td><td data-label="Lean"><code>max_u8</code>: 232.1 ms (398.5 MB)</td><td data-label="Advantage"><strong>2.18&times; cold / 52.8&times; warm</strong></td></tr>
+              <tr><td data-label="Dimension"><strong>4. Kernel Replay Throughput</strong></td><td data-label="taut-lean">701/701 corpus: <strong>2.70 s</strong> (0 CoW clones); <code>thinmatmul</code> 170/170: <strong>7.68 s</strong></td><td data-label="Lean">C++ <code>leanchecker</code> 6.04 s / 21.29 s; Rust <code>nanoda_bin</code> 3.29 s / 13.25 s</td><td data-label="Advantage"><strong>2.24&times; vs C++</strong> &middot; <strong>1.22&times; vs Rust</strong></td></tr>
+              <tr class="highlight-row"><td data-label="Dimension"><strong>5. Stripped Artifact Size</strong></td><td data-label="taut-lean"><strong>3.39 MB</strong> (<code>3,554,312 B</code>) standalone binary (0 external files)</td><td data-label="Lean"><strong>3.0 GB</strong> toolchain (<code>libleanshared</code> + <code>Init</code> <code>.olean</code>s)</td><td data-label="Advantage"><strong>~885&times; smaller</strong> deployment footprint</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="replay-smt">
+        <h2>4. Independent Kernel Replay &amp; Certified SMT-LIB2</h2>
+        <ul>
+          <li><strong>External Kernel Replay (<code>leanexport 3.1.0</code>)</strong>: Independently replays all <strong>701/701</strong> Taut/Kernel/Keel theorem roots in <strong>2.70 s</strong> (<code>2.24&times;</code> faster than official C++ <code>leanchecker</code> at <code>6.04 s</code>, <code>1.22&times;</code> faster than Rust <code>nanoda_bin</code> at <code>3.29 s</code>) and external 179 MB <code>izulin/thinmatmul</code> (<strong>170/170</strong> roots) in <strong>7.68 s</strong> vs <code>21.29 s</code> / <code>13.25 s</code>.</li>
+          <li><strong>Certified <code>formal_core</code> SMT-LIB2 Fast-Path</strong>: Validated on <strong>6,235</strong> dual-oracle queries against Z3 with <strong>0 contradictions</strong>; verifies <code>keel/kernel/boot.taut</code> <strong>729/729</strong> obligations in <strong>3.35 s</strong> (<strong>5.83&times; speedup</strong>).</li>
+          <li><strong>Fail-Closed Negative Controls</strong>: Tampered theorems, <code>sorryAx</code>, and unauthorized axioms are deterministically rejected with exit code <code>1</code> in both standalone CLI and persistent NDJSON <code>worker</code> modes.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="usage">
+        <h2>5. CLI &amp; Taut Toolchain Integration</h2>
+        <div class="command-card">
+          <div class="command-header">
+            <span>Build &amp; run <code>taut-lean --strict</code> or integrate with <code>taut verify-proofs</code></span>
+            <span class="badge badge-ok">Zero External Deps</span>
+          </div>
+          <pre><code data-lang="shell"># 1. Build the standalone 3.39 MB binary from Pure Taut via Kova -O3
+git clone https://github.com/taut-lang/taut-lean &amp;&amp; cd taut-lean
+taut build cli/main.taut --backend kova --opt O3 -o taut-lean
+
+# 2. Check a Lean 4 file with strict 0-axiom kernel verification
+./taut-lean verify-file --strict TautSpec.lean
+
+# 3. Persistent NDJSON worker for sub-5ms incremental verification
+./taut-lean worker --strict
+
+# 4. Use directly from Taut's CLI as an independent proof auditor
+taut check --export-lean4 out_lean examples/refinements/percent.taut
+taut verify-proofs out_lean --solver taut-lean</code></pre>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="./">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

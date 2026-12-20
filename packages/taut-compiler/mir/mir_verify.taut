@@ -123,8 +123,7 @@ impl MirModule {
                         }
                         ai = mir_inc(ai)
                     }
-                    if ins.op.tag() == MirOpKind.OpLocalLoad.tag() || ins.op.tag() == MirOpKind.OpLocalStore.tag()
-                        || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                    if ins.op.uses_local_slot() {
                         if ins.local_id.raw() >= len(f.locals) {
                             return Err("SSA error in `" ++ f.name ++ "`: local index out of range")
                         }
@@ -268,15 +267,13 @@ impl MirModule {
                         b.push(" = ")
                     }
                     b.push(ins.op.name())
-                    if ins.op.tag() == MirOpKind.OpConstInt.tag() || ins.op.tag() == MirOpKind.OpConstBool.tag() {
+                    if ins.op.is_const_imm() {
                         b.push(" ")
                         b.push_int(ins.imm_int)
                     } else if ins.op.tag() == MirOpKind.OpCall.tag() {
                         b.push(" @")
                         b.push(ins.imm_str)
-                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag()
-                        || ins.op.tag() == MirOpKind.OpLocalStore.tag()
-                        || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                    } else if ins.op.uses_local_slot() {
                         b.push(" local#")
                         b.push_int(ins.local_id.raw())
                     }
@@ -331,7 +328,7 @@ impl MirModule {
                             b.push_int(blk.term.ret_val.raw())
                         }
                     }
-                    _ => {
+                    MirTermKind.TermUnreachable | MirTermKind.TermUnset => {
                         b.push("unreachable")
                     }
                 }

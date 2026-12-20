@@ -250,7 +250,9 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(".await")
             }
-            _ => {
+            ExSlice | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit
+                | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote
+                | ExForall | ExExists | ExBreak | ExContinue => {
                 b.push(e.kind.name())
             }
         }
@@ -419,7 +421,7 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
                 b.push("\n")
             }
-            _ => {
+            DkExtern | DkMacro | DkAttr | DkComptime | DkMacroCall => {
                 b.push(d.kind.name())
                 b.push(" ")
                 b.push(d.name)

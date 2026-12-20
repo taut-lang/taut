@@ -1010,8 +1010,8 @@ pub record Account {
     pub balance Int
     pub limit Int
 }
-pub fn update_balance(inout acc Account, amount Int) {
-    acc.balance += amount
+fn update_balance(inout acc Account, amount Int) {
+    acc.balance = amount
 }
 pub fn deposit(inout acc Account, amount Int)
     requires acc.id >= 100
@@ -1033,8 +1033,8 @@ pub record Outer {
     pub id Int
     pub inner Inner
 }
-pub fn advance(inout sub Inner, step Int) {
-    sub.pos += step
+fn advance(inout sub Inner, step Int) {
+    sub.pos = step
 }
 pub fn step_outer(inout s Outer, d Int)
     requires s.id >= 50 && s.inner.cap >= 10
@@ -1054,7 +1054,7 @@ pub record Account {
     pub limit Int
 }
 impl Account {
-    pub fn bump_bal(inout self, d Int) {
+    fn bump_bal(inout self, d Int) {
         self.balance += d
     }
 }
@@ -1567,7 +1567,7 @@ pub fn test_codex_formal_review_8_soundness_and_lean4_export_regressions() {
     let named_bad = "pub record Pair { pub x Int, pub y Int }\npub fn set(inout first Pair, inout second Pair) { first.x = 0 }\npub fn probe(inout p Pair, inout q Pair)\n    requires p.x >= 7\n    ensures p.x >= 7\n{ set(second = q, first = p) }\n"
     testing.assert_true(!PureVerifier.check_source(named_bad, false).ok, "Codex #5 (named_bad): named arg reordering must apply first.x write to p")
 
-    let named_ok = "pub record Pair { pub x Int, pub y Int }\npub fn set(inout first Pair, inout second Pair) { first.x = 0 }\npub fn probe(inout p Pair, inout q Pair)\n    requires q.x >= 7\n    ensures q.x >= 7\n{ set(second = q, first = p) }\n"
+    let named_ok = "pub record Pair { pub x Int, pub y Int }\nfn set(inout first Pair, inout second Pair) { first.x = 0 }\npub fn probe(inout p Pair, inout q Pair)\n    requires q.x >= 7\n    ensures q.x >= 7\n{ set(second = q, first = p) }\n"
     testing.assert_true(PureVerifier.check_source(named_ok, false).ok, "Codex #5 positive (named_ok): named arg reordering leaves second=q untouched")
 
     // #6: User-defined `inout` `.len()` method MUST NOT be shadowed by builtin pure container `.len()`
@@ -2116,4 +2116,568 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(r_idx_read_ok.ok && r_idx_read_ok.clauses_proved == 1, "Codex-425 R13g: index_read_ok must pass")
+}
+
+@test
+fn test_d82_slice4b_private_helper_summary_stock_and_negatives() {
+    // 1. Canonical ergonomics benchmark (`stock.taut`): ZERO contracts on private `take`,
+    //    2/2 `ensures` proved in BOTH default and checked-overflow modes!
+    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ok = PureVerifier.check_source(stock_src, false)
+    testing.assert_true(r_ok.ok && r_ok.clauses_proved == 2 && r_ok.clauses_refuted == 0 && r_ok.clauses_unsupported == 0, "D-82 Slice 4b: canonical stock.taut must prove 2/2 ensures with 0 helper contracts")
+    let r_ok_strict = PureVerifier.check_source(stock_src, true)
+    testing.assert_true(r_ok_strict.ok && r_ok_strict.clauses_proved == 2, "D-82 Slice 4b: canonical stock.taut must also prove 2/2 under checked-overflow")
+
+    // 2. Refined field (`NonNegative[Int]`) & record `where` invariant positive + missing-requires negative control
+    let refined_ok = "pub record Stock {\n    sku Int\n    available NonNegative[Int]\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ref_ok = PureVerifier.check_source(refined_ok, false)
+    testing.assert_true(r_ref_ok.ok && r_ref_ok.clauses_proved == 2, "D-82 Slice 4b: refined Stock with requires must pass 2/2")
+
+    let refined_missing_req = "pub record Stock {\n    sku Int\n    available NonNegative[Int]\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ref_bad = PureVerifier.check_source(refined_missing_req, false)
+    testing.assert_true(!r_ref_bad.ok && r_ref_bad.has_code(DiagCode.E0411), "D-82 Slice 4b NEG: caller missing requires on refined Stock.available must be REJECTED (E0411)")
+
+    let where_missing_req = "pub record Stock {\n    sku Int\n    available Int\n} where self.available >= 0\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_where_bad = PureVerifier.check_source(where_missing_req, false)
+    testing.assert_true(!r_where_bad.ok && r_where_bad.has_code(DiagCode.E0411), "D-82 Slice 4b NEG: caller missing requires on record `where` invariant must be REJECTED (E0411)")
+
+    let strict_missing_req = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ovf_bad = PureVerifier.check_source(strict_missing_req, true)
+    testing.assert_true(!r_ovf_bad.ok && r_ovf_bad.has_code(DiagCode.E0412), "D-82 Slice 4b NEG: caller missing requires under checked-overflow must be REJECTED (E0412)")
+
+    // 3. NEG: Wrong-sign mutation (`s.available = s.available + qty`) MUST be REFUTED (`E0414`)!
+    let wrong_sign = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available + qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_sign = PureVerifier.check_source(wrong_sign, false)
+    testing.assert_true(!r_sign.ok && r_sign.has_code(DiagCode.E0414) && r_sign.clauses_refuted >= 1, "D-82 Slice 4b NEG: wrong-sign mutation must be REFUTED (E0414)")
+
+    // 4. NEG: Accidental `s.sku = 0` mutation inside `take` MUST be REFUTED (`E0414`)!
+    let bad_sku = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n    s.sku = 0\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_sku = PureVerifier.check_source(bad_sku, false)
+    testing.assert_true(!r_sku.ok && r_sku.has_code(DiagCode.E0414) && r_sku.clauses_refuted >= 1, "D-82 Slice 4b NEG: accidental s.sku = 0 must be REFUTED (E0414)")
+
+    // 5. NEG: Recursive private helper MUST NEVER synthesize body transition (fail-closed)
+    let rec_helper = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n    take(s, qty)\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_rec = PureVerifier.check_source(rec_helper, false)
+    testing.assert_true(!r_rec.ok && r_rec.clauses_unsupported >= 1, "D-82 Slice 4b NEG: recursive private helper must fail closed")
+
+    // 6. NEG: `@verify.opaque` private helper MUST NEVER unfold body transition or frame (fail-closed)
+    let opaque_helper = "pub record Stock {\n    sku Int\n    available Int\n}\n@verify.opaque\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_op = PureVerifier.check_source(opaque_helper, false)
+    testing.assert_true(!r_op.ok && r_op.clauses_proved == 0 && r_op.clauses_unsupported == 2, "D-82 Slice 4b NEG: @verify.opaque private helper must fail closed on both ensures")
+
+    // 7. NEG: `pub fn take` MUST NEVER leak private body transition OR body frame across public API boundary
+    let pub_helper = "pub record Stock {\n    sku Int\n    available Int\n}\npub fn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_pub = PureVerifier.check_source(pub_helper, false)
+    testing.assert_true(!r_pub.ok && r_pub.clauses_proved == 0 && r_pub.clauses_unsupported == 2, "D-82 Slice 4b NEG: pub helper must fail closed on BOTH transition and frame (0/0/2)")
+
+    // 8. Positive: Multi-hop private helper composition (`take_inner` -> `take` -> `reserve`)
+    let multi_hop = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take_inner(inout s Stock, n Positive[Int]) {\n    s.available = s.available - n\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    take_inner(s, qty)\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_mh = PureVerifier.check_source(multi_hop, true)
+    testing.assert_true(r_mh.ok && r_mh.clauses_proved == 2, "D-82 Slice 4b: multi-hop private helper composition must prove 2/2")
+}
+
+@test
+fn test_d82_slice4c_compositional_lean4_export() {
+    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    match syntax.Parser.parse_source(stock_src) {
+        Ok(parsed) => {
+            var res = Resolver.new()
+            let hir = res.resolve_program(parsed.arena, parsed.program)
+            let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+            let sums = FnSummaryAnalyzer.compute_program_summaries(
+                parsed.arena,
+                parsed.program,
+                hir.types,
+                frames,
+                stock_src
+            )
+            let lean = LeanExporter.emit_compositional_lean(
+                parsed.arena,
+                parsed.program,
+                frames,
+                sums,
+                stock_src
+            )
+            testing.assert_true(lean.contains("structure Stock where"), "Slice 4c Lean: emits Stock structure")
+            testing.assert_true(lean.contains("def take_exec"), "Slice 4c Lean: emits take_exec")
+            testing.assert_true(lean.contains("theorem take_spec"), "Slice 4c Lean: emits take_spec")
+            testing.assert_true(lean.contains("def reserve_exec"), "Slice 4c Lean: emits reserve_exec")
+            testing.assert_true(lean.contains("theorem reserve_ensures_1"), "Slice 4c Lean: emits reserve_ensures_1")
+            testing.assert_true(lean.contains("theorem reserve_ensures_2"), "Slice 4c Lean: emits reserve_ensures_2")
+            testing.assert_true(lean.contains("theorem reserve_contract"), "Slice 4c Lean: emits reserve_contract")
+            testing.assert_true(lean.contains("have h_call := take_spec s qty h_qty"), "Slice 4c Lean: reserve proves via take_spec")
+            testing.assert_true(!lean.contains("sorry"), "Slice 4c Lean: 0 sorry")
+            testing.assert_true(!lean.contains("admit"), "Slice 4c Lean: 0 admit")
+            testing.assert_true(!lean.contains("axiom "), "Slice 4c Lean: 0 custom axioms")
+        }
+        Err(_) => { testing.assert_true(false, "stock.taut must parse") }
+    }
+
+    // Regression (Gate C1 live catch): ExMethodCall on an Option-unwrapped/untyped receiver
+    // MUST still invalidate `inout` arguments via matching `*.<method>` frame summaries!
+    let method_inout_neg = "pub record Acc { pub v Int }\nimpl Acc {\n    pub pure fn bump_arg(self, inout x Int) {\n        x = x + 1\n    }\n}\npub pure fn get_acc() Option[Acc] { Some(Acc { v = 1 }) }\npub pure fn bad_stale_after_method() Int\n    ensures result == 0\n{\n    var n = 0\n    match get_acc() {\n        Some(a) => { a.bump_arg(n) }\n        None => {}\n    }\n    n\n}\n"
+    let r_neg_method = PureVerifier.check_source(method_inout_neg, false)
+    testing.assert_true(!r_neg_method.ok, "ExMethodCall on Option-unwrapped receiver must invalidate inout arg `n` (never falsely prove `n == 0`)")
+
+    let method_inout_list_ok = "pub record Collector { pub tag Int }\nimpl Collector {\n    pub pure fn push_tag(self, inout xs List[Int]) {\n        xs.push(self.tag)\n    }\n}\npub pure fn get_col() Option[Collector] { Some(Collector { tag = 7 }) }\npub pure fn read_collected() Int {\n    var out List[Int] = []\n    match get_col() {\n        Some(c) => { c.push_tag(out) }\n        None => {}\n    }\n    var sum = 0\n    var i = 0\n    while i < len(out) {\n        sum = sum + out[i]\n        i = i + 1\n    }\n    sum\n}\n"
+    let r_ok_method = PureVerifier.check_source(method_inout_list_ok, false)
+    testing.assert_true(r_ok_method.ok, "ExMethodCall on Option-unwrapped receiver must clear stale len(out)==0 so post-loop indexing verifies cleanly")
+}
+
+@test
+fn test_codex_r1_11_soundness_regressions() {
+    // 1. Whole-record reassignment of inout param (`copyafter`, `writecopy`) MUST fail closed
+    let copyafter = "pub record R { x Int }\nfn h(inout s R, a R) {\n    s.x = 0\n    s = a\n}\npub fn f(inout s R, a R)\n    ensures s.x == 0\n{\n    h(s, a)\n}\n"
+    let r_ca = PureVerifier.check_source(copyafter, false)
+    testing.assert_true(!r_ca.ok, "Codex R1 #1: copyafter whole-record reassignment must fail closed")
+
+    let writecopy = "pub record R { x Int }\nfn h(inout s R, a R) {\n    s = a\n    s.x = s.x\n}\npub fn f(inout s R, a R)\n    ensures s.x == old(s.x)\n{\n    h(s, a)\n}\n"
+    let r_wc = PureVerifier.check_source(writecopy, false)
+    testing.assert_true(!r_wc.ok, "Codex R1 #1: writecopy whole-record reassignment must fail closed")
+
+    // 2. Variable / parameter / function shadowing (`shad`, `shadfield`, `shadfn2`, `shadowfn`)
+    let shad = "pub record R { x Int }\nfn h(inout s R, a R, b R) {\n    let a = b\n    s.x = a.x\n}\npub fn f(inout s R, a R, b R)\n    ensures s.x == old(a.x)\n{\n    h(s, a, b)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(shad, false).ok, "Codex R1 #2: helper local shadowing param `a` must fail closed")
+
+    let shadfn2 = "pub record R { x Int }\nfn g(inout s R) { s.x = 1 }\nfn h(inout s R) { s.x = 0 }\npub fn f(inout s R)\n    ensures s.x == 0\n{\n    let h = g\n    h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(shadfn2, false).ok, "Codex R1 #2: caller local `let h = g` must not resolve to top-level `fn h`")
+
+    let shadowfn = "pub record R { x Int }\nfn h(inout s R) { s.x = 0 }\npub fn f(inout s R, h fn(inout R))\n    ensures s.x == 0\n{\n    h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(shadowfn, false).ok, "Codex R1 #2: caller param `h` must not resolve to top-level `fn h`")
+
+    // 3. Named arguments & parameter order (`argorder`)
+    let argorder = "pub record R { x Int }\nfn h(inout s R, a Int, b Int) {\n    s.x = a\n}\npub fn f(inout s R, a Int, b Int)\n    ensures s.x == b\n{\n    h(s, b = b, a = a)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(argorder, false).ok, "Codex R1 #3: argorder named args must reject false `s.x == b`")
+
+    // 4. Unsound `.raw()` identity on `Int` with user `impl Int { fn raw }` (`raw`, `raw2`)
+    let raw_case = "pub record R { x Int }\nimpl Int { pub fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) {\n    s.x = a.raw()\n}\npub fn f(inout s R, a Int)\n    ensures s.x == a\n{\n    h(s, a)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(raw_case, false).ok, "Codex R1 #4: overridden Int.raw() must never be treated as identity")
+
+    // 5. MVS `inout` exclusivity (`E0501`) on aliased calls (`alias`, `alias2`)
+    let alias_case = "pub record R { x Int }\nfn h(inout s R, inout t R) {\n    s.x = 0\n    t.x = 1\n}\npub fn f(inout s R)\n    ensures s.x == 1\n{\n    h(s, s)\n}\n"
+    let r_al = PureVerifier.check_source(alias_case, false)
+    testing.assert_true(!r_al.ok && r_al.has_code(DiagCode.E0501), "Codex R1 #5: h(s, s) must emit E0501 MVS aliasing violation")
+
+    // 6. `record ... where` equality (`whereeq`) & nested field refinement (`nestedinv`)
+    let whereeq = "pub record R { x Int } where self.x == 1\nfn h(inout s R) {\n    s.x = 0\n}\npub fn f(inout s R)\n    ensures s.x == 0\n{\n    h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(whereeq, false).ok, "Codex R1 #6: where self.x == 1 violation must be rejected")
+
+    let nestedinv = "pub record T { x Positive[Int] }\npub record R { r T }\nfn h(inout s R) {\n    s.r.x = 0\n}\npub fn f(inout s R)\n    ensures s.r.x == 0\n{\n    h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(nestedinv, false).ok, "Codex R1 #6: nested Positive[Int] field violation must be rejected")
+
+    // 7. Narrow Int8 overflow (`overflow8`) & checked compound/return/unk overflow (`compound`, `earlyov`, `unkov`)
+    let overflow8 = "pub record R { x Int8 }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    ensures s.x == old(s.x)\n{\n    h(s)\n}\n"
+    let r_ov8 = PureVerifier.check_source(overflow8, false)
+    testing.assert_true(!r_ov8.ok && r_ov8.has_code(DiagCode.E0412), "Codex R1 #7: Int8 intermediate overflow must be rejected with E0412")
+
+    let compound_ov = "pub record R { x Int }\nfn h(inout s R) {\n    s.x += 1\n}\npub fn f(inout s R)\n    ensures s.x == old(s.x) + 1\n{\n    h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(compound_ov, false).ok, "Codex R1 #7: compound += overflow without requires must be rejected")
+
+    let earlyov = "pub record R { x Int }\nfn h(inout s R) {\n    s.x = s.x + 1\n}\npub fn f(inout s R)\n    ensures s.x == old(s.x) + 1\n{\n    return h(s)\n}\n"
+    testing.assert_true(!PureVerifier.check_source(earlyov, false).ok, "Codex R1 #7: return h(s) overflow without requires must be rejected")
+
+    // 8. `ExMethodCall` `.from` / trait / generic `inout` invalidation (`methodfrom`, `optfrom`, `methodtrait`)
+    let methodfrom = "pub record A { x Int }\nimpl A { pub fn from(self, inout x Int) { x = 1 } }\npub fn f(a A) Int\n    ensures result == 0\n{\n    var n = 0\n    a.from(n)\n    n\n}\n"
+    testing.assert_true(!PureVerifier.check_source(methodfrom, false).ok, "Codex R1 #8: value receiver a.from(n) must invalidate inout arg n")
+
+    let optfrom = "pub record Acc { pub v Int }\nimpl Acc { pub pure fn from(self, inout x Int) { x = 1 } }\npub pure fn get_acc() Option[Acc] { Some(Acc { v = 1 }) }\npub pure fn f() Int\n    ensures result == 0\n{\n    var n = 0\n    match get_acc() {\n        Some(a) => { a.from(n) }\n        None => {}\n    }\n    n\n}\n"
+    testing.assert_true(!PureVerifier.check_source(optfrom, false).ok, "Codex R1 #8: Option-unwrapped a.from(n) must invalidate inout arg n")
+
+    let methodtrait = "pub trait T { fn bump(self, inout x Int) }\npub fn f[A T](a A) Int\n    ensures result == 0\n{\n    var n = 0\n    a.bump(n)\n    n\n}\n"
+    testing.assert_true(!PureVerifier.check_source(methodtrait, false).ok, "Codex R1 #8: trait-bounded a.bump(n) must invalidate inout arg n")
+
+    // 9. `pub fn` body frame leak (`pubframe`)
+    let pubframe = "pub record R { x Int, y Int }\npub fn h(inout s R) {\n    s.x = 0\n}\npub fn f(inout s R)\n    ensures s.y == old(s.y)\n{\n    h(s)\n}\n"
+    let r_pf = PureVerifier.check_source(pubframe, false)
+    testing.assert_true(!r_pf.ok && r_pf.clauses_proved == 0, "Codex R1 #9: pub fn must never leak body frame to caller")
+
+    // 10. Compositional Lean 4 export MUST fail closed on dropped/unsupported/unsound cases
+    let bad_lean_srcs = [
+        "pub record R { x Int }\nfn h(inout s R) { s.x = 0 }\npub fn f(inout s R)\n    ensures s.x == 0\n    ensures false\n{\n    h(s)\n}\n",
+        "pub record R { x Int }\nfn h(inout s R) { s.x = 0 }\npub fn f(inout s R)\n    ensures s.x == 0\n    ensures s.x % 2 == 1\n{\n    h(s)\n}\n",
+        argorder,
+        shad,
+        whereeq,
+        overflow8,
+    ]
+    var bi = 0
+    while bi < len(bad_lean_srcs) {
+        let bsrc = bad_lean_srcs[bi]
+        match syntax.Parser.parse_source(bsrc) {
+            Ok(bp) => {
+                var bres = Resolver.new()
+                let bhir = bres.resolve_program(bp.arena, bp.program)
+                let bframes = FrameAnalyzer.compute_program_frames(bp.arena, bp.program)
+                let bsums = FnSummaryAnalyzer.compute_program_summaries(bp.arena, bp.program, bhir.types, bframes, bsrc)
+                let lres = LeanExporter.emit_compositional_lean_checked(bp.arena, bp.program, bframes, bsums, bsrc)
+                testing.assert_true(lres.is_err(), "Codex R1 #10: compositional Lean export must fail closed on unsound/dropped case")
+            }
+            Err(_) => { testing.assert_true(false, "negative Lean fixture must parse") }
+        }
+        bi = v_inc(bi)
+    }
+}
+
+@test
+pub fn test_codex_r2_6_soundness_regressions() {
+    // 1. Named arguments in general L0 contract/refinement checking (`namedbad`, `namedref`, `namedret`, `namedret2`, `posafter`)
+    let namedbad = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R) { h(s = s, 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedbad, false).ok, "Codex R2 #1: positional-after-named must fail closed")
+
+    let namedref = "pub fn h(a Positive[Int], b Int) {}\npub fn f() { h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedref, false).ok, "Codex R2 #1: named arg reordering must enforce a: Positive[Int] on a=0")
+
+    let namedret = "fn h(a Int, b Int) Int\n    ensures result == a\n{ a }\npub fn f() Int\n    ensures result == 1\n{ h(b = 1, a = 2) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedret, false).ok, "Codex R2 #1: named arg reordering must bind a=2 for callee ensures result == a")
+
+    let namedret2 = "fn h(a Int, b Int) Int\n    ensures result == a\n{ a }\npub fn f() Int\n    ensures result == 1\n{\n    let x = h(b = 1, a = 2)\n    x\n}\n"
+    testing.assert_true(!PureVerifier.check_source(namedret2, false).ok, "Codex R2 #1: let x = h(b=1, a=2) must bind a=2")
+
+    // 2. Narrow integer aliases, generic refinements, suffixed literals, and caller narrow arithmetic
+    let narrowalias = "pub alias Tiny = Int8\npub record R { x Tiny }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowalias, false).ok, "Codex R2 #2: alias Tiny = Int8 overflow must fail closed")
+
+    let narrowgen = "pub record R { x Positive[Int8] }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowgen, false).ok, "Codex R2 #2: Positive[Int8] overflow must fail closed")
+
+    let narrowpostiny = "pub alias PosTiny = Positive[Int8]\npub record R { x PosTiny }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowpostiny, false).ok, "Codex R2 #2: alias PosTiny = Positive[Int8] overflow must fail closed")
+
+    let narrowsuff = "pub record R { x Int }\nfn h(inout s R) {\n    let y = 127i8\n    let z = y + 1\n    s.x = 0\n}\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowsuff, false).ok, "Codex R2 #2: suffixed literal 127i8 + 1 overflow must fail closed")
+
+    let narrowarg = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int8)\n    requires a == 127\n    ensures s.x == a + 1\n{ h(s, a + 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowarg, false).ok, "Codex R2 #2: caller Int8 a + 1 overflow at a == 127 must fail closed")
+
+    // 3. User `.raw()` override outside private helpers (`rawarg`, `rawplain`, `rawpost`, `rawres`, `rawcond`)
+    let rawarg = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    ensures s.x == a\n{ h(s, a.raw()) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawarg, false).ok, "Codex R2 #3: rawarg must not assume Int.raw() == self")
+
+    let rawplain = "impl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a Int) Int\n    ensures result == a.raw()\n{ a }\n"
+    testing.assert_true(!PureVerifier.check_source(rawplain, false).ok, "Codex R2 #3: rawplain must not assume Int.raw() == self")
+
+    let rawpost = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    ensures s.x == a.raw()\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawpost, false).ok, "Codex R2 #3: rawpost must not assume Int.raw() == self")
+
+    let rawres = "impl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a Int) Int\n    ensures result == a\n{ a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawres, false).ok, "Codex R2 #3: rawres must not assume Int.raw() == self")
+
+    let rawcond = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    requires a.raw() == 3\n    ensures s.x == 3\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawcond, false).ok, "Codex R2 #3: rawcond must not refine a from overridden a.raw() == 3")
+
+    // 4. Nested record field reassignment (`nestcopy`, `nestread`) & transitive `pub fn` hop (`pubhop`, `pubhop2`)
+    let nestcopy = "pub record T { x Int }\npub record R { r T, x Int }\nfn h(inout s R, a T) {\n    s.r.x = 0\n    s.r = a\n}\npub fn f(inout s R, a T)\n    ensures s.r.x == 0\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(nestcopy, false).ok, "Codex R2 #4: nestcopy whole nested record reassignment must fail closed")
+
+    let nestread = "pub record T { x Int }\npub record R { r T, x Int }\nfn h(inout s R, a T) {\n    s.r = a\n    s.x = s.r.x\n}\npub fn f(inout s R, a T)\n    ensures s.x == old(s.r.x)\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(nestread, false).ok, "Codex R2 #4: nestread whole nested record reassignment must fail closed")
+
+    let pubhop = "pub record R { x Int, y Int }\npub fn g(inout s R) { s.x = 1 }\nfn h(inout s R) { g(s) }\npub fn f(inout s R)\n    ensures s.y == old(s.y)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(pubhop, false).ok, "Codex R2 #4: transitive pub fn hop must not leak g body frame through h")
+
+    let pubhop2 = "pub record R { x Int }\npub fn g(inout s R) {}\nfn h(inout s R) { g(s) }\npub fn f(inout s R)\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(pubhop2, false).ok, "Codex R2 #4: empty pub fn hop must not leak body frame through h")
+
+    // 5. Indirect/trait `inout` exclusivity & `record ... where` on helper bodies & projected `inout` args
+    let indirectalias = "pub record R { x Int }\npub fn f(inout s R, h fn(inout R, inout R)) { h(s, s) }\n"
+    let r_ia = PureVerifier.check_source(indirectalias, false)
+    testing.assert_true(!r_ia.ok && r_ia.has_code(DiagCode.E0501), "Codex R2 #5: indirect fn(inout R, inout R) aliasing must emit E0501")
+
+    let traitalias = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub fn f[A T](a A, inout s R) { a.bump(s, s) }\n"
+    let r_ta = PureVerifier.check_source(traitalias, false)
+    testing.assert_true(!r_ta.ok && r_ta.has_code(DiagCode.E0501), "Codex R2 #5: trait method inout aliasing must emit E0501")
+
+    let wherehelper = "pub record R { x Int } where self.x == 1\nfn h(inout s R) { s.x = 0 }\n"
+    testing.assert_true(!PureVerifier.check_source(wherehelper, false).ok, "Codex R2 #5: uncalled private helper violating record where must fail closed")
+
+    let whereinelig = "pub record R { x Int, y Int } where self.x == 1\nfn h(inout s R) { if true { s.x = 0 } }\npub fn f(inout s R)\n    ensures s.y == old(s.y)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereinelig, false).ok, "Codex R2 #5: ineligible private helper violating record where must fail closed")
+
+    let whereproj = "pub record R { x Int, y Int } where self.x == 1\nfn h(inout x Int) { x = 0 }\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s.x) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereproj, false).ok, "Codex R2 #5: projected inout h(s.x) violating record where must fail closed")
+
+    let whereproj2 = "pub record T { x Int }\npub record R { r T } where self.r.x == 1\nfn h(inout t T) { t.x = 0 }\npub fn f(inout s R)\n    ensures s.r.x == 0\n{ h(s.r) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereproj2, false).ok, "Codex R2 #5: projected inout h(s.r) violating nested record where must fail closed")
+
+    // 6. Compositional Lean 4 proof scripts for `enstrue`, `exparg2`, `exprarg` use `<;>` combinator (zero `No goals to be solved`)
+    let lean_ok_srcs = [
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0\n    ensures true\n{ h(s, 0) }\n",
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 3\n{ h(s, 1 + 2) }\n",
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int, b Int)\n    requires a >= 0 && b >= 0\n    ensures s.x == a - b\n{ h(s, a - b) }\n",
+    ]
+    var li = 0
+    while li < len(lean_ok_srcs) {
+        let lsrc = lean_ok_srcs[li]
+        match syntax.Parser.parse_source(lsrc) {
+            Ok(lp) => {
+                var lres = Resolver.new()
+                let lhir = lres.resolve_program(lp.arena, lp.program)
+                let lframes = FrameAnalyzer.compute_program_frames(lp.arena, lp.program)
+                let lsums = FnSummaryAnalyzer.compute_program_summaries(lp.arena, lp.program, lhir.types, lframes, lsrc)
+                match LeanExporter.emit_compositional_lean_checked(lp.arena, lp.program, lframes, lsums, lsrc) {
+                    Ok(code) => {
+                        testing.assert_true(code.contains("theorem f_contract"), "Codex R2 #6: valid Lean export must emit f_contract")
+                        testing.assert_true(!code.contains("sorry"), "Codex R2 #6: valid Lean export must have 0 sorry")
+                    }
+                    Err(e) => { testing.assert_true(false, "Codex R2 #6: valid Lean export unexpectedly failed: " ++ e) }
+                }
+            }
+            Err(_) => { testing.assert_true(false, "valid Lean fixture must parse") }
+        }
+        li = v_inc(li)
+    }
+}
+
+@test
+pub fn test_codex_r3_5_soundness_regressions() {
+    // 1. `ensmulti` Lean 4 parenthesization: multiple clauses with `||` MUST wrap each conjunct in parens
+    let ensmulti = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0 || s.x == 1\n    ensures s.x == 0\n{ h(s, 0) }\n"
+    match syntax.Parser.parse_source(ensmulti) {
+        Ok(ep) => {
+            var eres = Resolver.new()
+            let ehir = eres.resolve_program(ep.arena, ep.program)
+            let eframes = FrameAnalyzer.compute_program_frames(ep.arena, ep.program)
+            let esums = FnSummaryAnalyzer.compute_program_summaries(ep.arena, ep.program, ehir.types, eframes, ensmulti)
+            match LeanExporter.emit_compositional_lean_checked(ep.arena, ep.program, eframes, esums, ensmulti) {
+                Ok(code) => {
+                    testing.assert_true(code.contains("(s_post.x = 0 ∨ s_post.x = 1) ∧ (s_post.x = 0)"), "Codex R3 #1: ensmulti must parenthesize conjuncts in f_contract")
+                }
+                Err(e) => { testing.assert_true(false, "Codex R3 #1: ensmulti Lean export failed: " ++ e) }
+            }
+        }
+        Err(_) => { testing.assert_true(false, "ensmulti fixture must parse") }
+    }
+
+    // 2. `.raw()` shadowing & transparent `alias` (`rawshadow`, `rawshadow3`, `rawalias`)
+    let rawshadow = "pub type N = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a N) Int\n    ensures result == 1\n{ let a = 1; a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawshadow, false).ok, "Codex R3 #2: let a = 1 shadowing a: N must drop nominal raw identity")
+
+    let rawshadow3 = "pub type N = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a N) Int\n    ensures result == 1\n{ let a Int = 1; if a.raw() == 1 { 1 } else { 2 } }\n"
+    testing.assert_true(!PureVerifier.check_source(rawshadow3, false).ok, "Codex R3 #2: let a Int = 1 shadowing a: N in branch condition must fail closed")
+
+    let rawalias = "alias MyInt = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a MyInt) Int ensures result == a { a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawalias, false).ok, "Codex R3 #2: transparent alias MyInt = Int must not be treated as nominal raw")
+
+    // 3. Callee `requires`, method refinements/requires, and trait positional-after-named
+    let requiresbad = "pub fn h(a Int, b Int) Int\n    requires a > 0\n    ensures result > 0\n{ a }\npub fn f() Int\n    ensures result > 0\n{ h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(requiresbad, false).ok, "Codex R3 #3: callee requires a > 0 violated by named a = 0 must fail closed")
+
+    let requiresgood = "pub fn h(a Int, b Int) Int\n    requires a > 0\n    ensures result > 0\n{ a }\npub fn f() Int\n    ensures result > 0\n{ h(b = 0, a = 1) }\n"
+    testing.assert_true(PureVerifier.check_source(requiresgood, false).ok, "Codex R3 #3 positive: callee requires a > 0 discharged by named a = 1 must PASS")
+
+    let requiresnopost = "pub fn h(a Int, b Int) requires a > 0 {}\npub fn f() { h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(requiresnopost, false).ok, "Codex R3 #3: callee requires without ensures must still fail closed")
+
+    let methodref = "pub record R { x Int }\nimpl R { pub fn h(self, a Positive[Int], b Int) {} }\npub fn f(s R) { s.h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(methodref, false).ok, "Codex R3 #3: method param refinement a: Positive[Int] violated by a = 0 must fail closed")
+
+    let methodreq = "pub record R { x Int }\nimpl R { pub fn h(self, a Int, b Int) requires a > 0 {} }\npub fn f(s R) { s.h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(methodreq, false).ok, "Codex R3 #3: method requires a > 0 violated by a = 0 must fail closed")
+
+    let traitpos = "pub trait T { fn h(self, a Int, b Int) }\npub fn f[A T](s A) { s.h(a = 1, 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(traitpos, false).ok, "Codex R3 #3: trait positional-after-named must fail closed")
+
+    // 4. Narrow signed division MIN/-1, narrow *=, narrow call return, and record narrow field Lean refusal
+    let narrow_div = "pub fn f(a Int8) Int8\n    requires a == -128\n{ a / -1 }\n"
+    let r_nd = PureVerifier.check_source(narrow_div, false)
+    testing.assert_true(!r_nd.ok && r_nd.has_code(DiagCode.E0412), "Codex R3 #4: Int8 -128 / -1 must emit E0412")
+
+    let narrow_mul = "pub fn f(inout a Int8) requires a == 127 { a *= 2 }\n"
+    let r_nm = PureVerifier.check_source(narrow_mul, false)
+    testing.assert_true(!r_nm.ok && r_nm.has_code(DiagCode.E0412), "Codex R3 #4: Int8 127 *= 2 must emit E0412")
+
+    let narrow_call = "pub fn h() Int8 ensures result == 127 { 127i8 }\npub fn f() Int8 { h() + 1 }\n"
+    let r_nc = PureVerifier.check_source(narrow_call, false)
+    testing.assert_true(!r_nc.ok && r_nc.has_code(DiagCode.E0412), "Codex R3 #4: Int8 call return h() + 1 overflow must emit E0412")
+
+    let narrow_aliasonly = "pub alias Tiny = Int8\npub record R { x Tiny }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s, 0) }\n"
+    match syntax.Parser.parse_source(narrow_aliasonly) {
+        Ok(np) => {
+            var nres = Resolver.new()
+            let nhir = nres.resolve_program(np.arena, np.program)
+            let nframes = FrameAnalyzer.compute_program_frames(np.arena, np.program)
+            let nsums = FnSummaryAnalyzer.compute_program_summaries(
+                np.arena,
+                np.program,
+                nhir.types,
+                nframes,
+                narrow_aliasonly
+            )
+            let nl = LeanExporter.emit_compositional_lean_checked(
+                np.arena,
+                np.program,
+                nframes,
+                nsums,
+                narrow_aliasonly
+            )
+            testing.assert_true(nl.is_err(), "Codex R3 #4: record with narrow alias field Tiny = Int8 must refuse unbounded Lean export")
+        }
+        Err(_) => { testing.assert_true(false, "narrow_aliasonly fixture must parse") }
+    }
+
+    // 5. Indirect `alias Handler = fn(...)`, named indirect args, local generic copy, and supertrait `E0501`
+    let indirectaliasname = "pub record R { x Int }\nalias Handler = fn(inout R, inout R)\npub fn f(inout s R, h Handler) { h(s, s) }\n"
+    let r_ian = PureVerifier.check_source(indirectaliasname, false)
+    testing.assert_true(!r_ian.ok && r_ian.has_code(DiagCode.E0501), "Codex R3 #5: alias Handler = fn(inout R, inout R) must emit E0501")
+
+    let indirectnamed = "pub record R { x Int }\npub fn f(inout s R, h fn(inout R, inout R)) { h(x = s, y = s) }\n"
+    let r_in = PureVerifier.check_source(indirectnamed, false)
+    testing.assert_true(!r_in.ok && r_in.has_code(DiagCode.E0501), "Codex R3 #5: named indirect fn(inout R, inout R) must emit E0501")
+
+    let traitinherit = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub trait U: T {}\npub fn f[A U](a A, inout s R) { a.bump(s, s) }\n"
+    let r_ti = PureVerifier.check_source(traitinherit, false)
+    testing.assert_true(!r_ti.ok && r_ti.has_code(DiagCode.E0501), "Codex R3 #5: supertrait U: T method inout aliasing must emit E0501")
+
+    let traitlocal = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub fn f[A T](a A, inout s R) { let x = a; x.bump(s, s) }\n"
+    let r_tl = PureVerifier.check_source(traitlocal, false)
+    testing.assert_true(!r_tl.ok && r_tl.has_code(DiagCode.E0501), "Codex R3 #5: local copy of generic trait receiver must emit E0501")
+}
+
+@test
+pub fn test_inventory_conservation_where_and_record_lit() {
+    // Positive: playground `inventory-conservation` preset (bare-field record `where` conservation,
+    // branching `try_reserve`, record literal field seeding, and relational `if q <= inv.avail` call)
+    let ok_src = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+        ensures self.avail == old(self.avail) - qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn take_if(inout inv Inventory, q Int)
+    requires q > 0
+{
+    if q <= inv.avail {
+        inv.reserve(q)
+    }
+}
+
+pub fn main() Int {
+    var inv = Inventory { avail = 500, reserved = 0, total = 500 }
+    inv.reserve(120)
+    discard inv.try_reserve(80)
+    inv.avail + inv.reserved
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "inventory-conservation preset + relational take_if must verify cleanly")
+
+    // Negative 1: conservation broken by +1 in straight-line `reserve`
+    let bad_res = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty + 1
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_res, false).ok, "reserve violating avail + reserved == total by +1 must FAIL closed")
+
+    // Negative 2: conservation broken by +1 inside `if` branch of `try_reserve`
+    let bad_try = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty + 1
+            true
+        } else {
+            false
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_try, false).ok, "try_reserve violating conservation in then-branch must FAIL closed")
+
+    // Negative 3: caller passes qty exceeding seeded record literal field `avail = 500`
+    let bad_call = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+pub fn main() Int {
+    var inv = Inventory { avail = 500, reserved = 0, total = 500 }
+    inv.reserve(600)
+    0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_call, false).ok, "inv.reserve(600) exceeding avail=500 must FAIL closed")
+
+    // Negative 4: mutated `inv.avail` between guard `q <= inv.avail` and `inv.reserve(q)` must NOT reuse stale `old` relation!
+    let bad_stale_rel = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+pub fn bad_take(inout inv Inventory, q Int)
+    requires q > 0
+{
+    if q <= inv.avail {
+        inv.avail = 0
+        inv.total = inv.reserved
+        inv.reserve(q)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_stale_rel, false).ok, "mutating inv.avail after guard must invalidate stale rel_le before inv.reserve(q)")
 }

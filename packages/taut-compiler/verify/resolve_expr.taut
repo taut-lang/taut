@@ -586,80 +586,7 @@ impl Resolver {
                 i = v_inc(i)
                 continue
             }
-            match arena_get_pat(arena, arm.pat) {
-                Some(pn) => {
-                    if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
-                        has_wild = true
-                    } else if pn.kind.tag() == syntax.PatKind.PatBool.tag() {
-                        covered.push(pn.name)
-                    } else if pn.kind.tag() == syntax.PatKind.PatBind.tag() {
-                        discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
-                        if len(pn.sub_pats) > 0 {
-                            self.bind_pattern(arena, sc, pn.sub_pats[0], scrut_id, 0)
-                        }
-                    } else if pn.kind.tag() == syntax.PatKind.PatRecord.tag()
-                        || pn.kind.tag() == syntax.PatKind.PatTuple.tag()
-                        || pn.kind.tag() == syntax.PatKind.PatOr.tag() {
-                        self.bind_pattern(arena, sc, arm.pat, scrut_id, 0)
-                    } else if pn.kind.tag() == syntax.PatKind.PatIdent.tag()
-                        || pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
-                        let short_v = self.pat_short_variant(pn.name)
-                        let qual_prefix = self.pat_qual_prefix(pn.name)
-                        let is_builtin_res = short_v == "Ok" || short_v == "Err"
-                        let is_builtin_opt = short_v == "Some" || short_v == "None"
-                        let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
-                            || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
-                        if is_var_pat {
-                            // DEF-123: reject mismatched variant patterns on non-enum or wrong enum!
-                            if is_builtin_res {
-                                if scrut_t.kind.tag() != TyKind.TyResult.tag()
-                                    && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
-                                    self.add_diag(
-                                        DiagCode.E0205,
-                                        "pattern `" ++ pn.name ++ "` expects `Result[T, E]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
-                                        "match variants that belong to the scrutinee's type",
-                                        arm.span
-                                    )
-                                }
-                            } else if is_builtin_opt {
-                                if scrut_t.kind.tag() != TyKind.TyOption.tag()
-                                    && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
-                                    self.add_diag(
-                                        DiagCode.E0205,
-                                        "pattern `" ++ pn.name ++ "` expects `Option[T]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
-                                        "match variants that belong to the scrutinee's type",
-                                        arm.span
-                                    )
-                                }
-                            } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
-                                let wrong_qual = !qual_prefix.is_empty() && qual_prefix != scrut_t.name
-                                if wrong_qual || !self.enum_has_variant(scrut_t.name, short_v) {
-                                    self.add_diag(
-                                        DiagCode.E0205,
-                                        "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
-                                        "",
-                                        arm.span
-                                    )
-                                }
-                            } else if scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
-                                self.add_diag(
-                                    DiagCode.E0205,
-                                    "variant pattern `" ++ pn.name ++ "` cannot match non-enum type `" ++ scrut_t.display_name() ++ "`",
-                                    "",
-                                    arm.span
-                                )
-                            }
-                            covered.push(short_v)
-                            self.bind_pattern(arena, sc, arm.pat, scrut_id, 0)
-                        } else {
-                            // Plain lowercase identifier pattern acts as catch-all binding
-                            has_wild = true
-                            discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
-                        }
-                    }
-                }
-                None => {}
-            }
+            self.check_match_arm_pat(arena, sc, arm.pat, scrut_id, scrut_t, arm.span, covered, has_wild, 0)
             if arm.guard.is_some() {
                 discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
             }
@@ -735,6 +662,132 @@ impl Resolver {
             return name.slice(v_inc(last_dot), n)
         }
         name
+    }
+
+    /// Exhaustively checks a match arm pattern (`PatKind`, 0 `_ =>`), recursing through `PatOr`
+    /// and `PatBind` to record all covered variants for `E0301` and validate enum ownership (`E0205`),
+    /// including module-qualified enum variants like `syntax.DeclKind.DkFn`.
+    pure fn check_match_arm_pat(
+        inout self,
+        arena syntax.AstArena,
+        sc ScopeId,
+        pid syntax.PatId,
+        scrut_id SemTypeId,
+        scrut_t Ty,
+        sp syntax.Span,
+        inout covered List[Text],
+        inout has_wild Bool,
+        depth Int
+    ) {
+        if depth > 24 || !pid.is_some() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pid) {
+            Some(p) => p
+            None => { return }
+        }
+        match pn.kind {
+            PatWild => {
+                has_wild = true
+            }
+            PatBool => {
+                covered.push(pn.name)
+            }
+            PatBind => {
+                discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
+                if len(pn.sub_pats) > 0 {
+                    self.check_match_arm_pat(
+                        arena,
+                        sc,
+                        pn.sub_pats[0],
+                        scrut_id,
+                        scrut_t,
+                        sp,
+                        covered,
+                        has_wild,
+                        v_inc(depth)
+                    )
+                } else {
+                    has_wild = true
+                }
+            }
+            PatOr => {
+                var oi = 0
+                while oi < len(pn.sub_pats) {
+                    self.check_match_arm_pat(
+                        arena,
+                        sc,
+                        pn.sub_pats[oi],
+                        scrut_id,
+                        scrut_t,
+                        sp,
+                        covered,
+                        has_wild,
+                        v_inc(depth)
+                    )
+                    oi = v_inc(oi)
+                }
+            }
+            PatRecord | PatTuple => {
+                self.bind_pattern(arena, sc, pid, scrut_id, 0)
+            }
+            PatIdent | PatVariant => {
+                let short_v = self.pat_short_variant(pn.name)
+                let qual_prefix = self.pat_qual_prefix(pn.name)
+                let is_builtin_res = short_v == "Ok" || short_v == "Err"
+                let is_builtin_opt = short_v == "Some" || short_v == "None"
+                let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
+                    || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
+                if is_var_pat {
+                    if is_builtin_res {
+                        if scrut_t.kind.tag() != TyKind.TyResult.tag()
+                            && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "pattern `" ++ pn.name ++ "` expects `Result[T, E]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                                "match variants that belong to the scrutinee's type",
+                                sp
+                            )
+                        }
+                    } else if is_builtin_opt {
+                        if scrut_t.kind.tag() != TyKind.TyOption.tag()
+                            && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "pattern `" ++ pn.name ++ "` expects `Option[T]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                                "match variants that belong to the scrutinee's type",
+                                sp
+                            )
+                        }
+                    } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
+                        let qual_matches = qual_prefix.is_empty()
+                            || qual_prefix == scrut_t.name
+                            || qual_prefix.ends_with("." ++ scrut_t.name)
+                        if !qual_matches || !self.enum_has_variant(scrut_t.name, short_v) {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
+                                "",
+                                sp
+                            )
+                        }
+                    } else if scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "variant pattern `" ++ pn.name ++ "` cannot match non-enum type `" ++ scrut_t.display_name() ++ "`",
+                            "",
+                            sp
+                        )
+                    }
+                    covered.push(short_v)
+                    self.bind_pattern(arena, sc, pid, scrut_id, 0)
+                } else {
+                    has_wild = true
+                    discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
+                }
+            }
+            PatInt | PatStr | PatRange | PatUnquote => {}
+        }
     }
 
     pure fn pat_qual_prefix(self, name Text) Text {

@@ -293,7 +293,7 @@ impl Interval {
         if !iv_div_nonzero(other.lo, other.hi) {
             return IvOpResult { iv = Interval.top(), overflow_ok = false }
         }
-        if other.lo > 0 && other.hi > 0 && other.hi < VERIFY_I64_MAX {
+        if other.lo > 0 && other.hi > 0 {
             let bound = other.hi - 1
             if self.lo >= 0 {
                 return IvOpResult { iv = Interval.range(0, bound), overflow_ok = true }

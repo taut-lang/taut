@@ -1,668 +1,19 @@
 // packages/taut-compiler/verify/frame.taut
 // D-82 Slice 4: Unified Pure-Taut Interprocedural `Reads/Writes` Field-Level Frame Analyzer.
-// Single canonical `FnFrameSummary` source of truth feeding:
-//   1. Pure-Taut L0 Verifier (`l0_checker.taut` / `l0_bridge.taut` / `l0_linear.taut`)
-//   2. Pure-Taut Proof Receipt & Lean 4 Frame-Obligation Export (`emit_lean_frame_theorems`)
-//   3. Cross-Package Frame Digest (FNV-64) & Concurrency Disjointness (`frames_disjoint`)
-//   4. Pure-Taut MIR Function Metadata (`is_readonly`, `is_readnone`, `frame_digest`)
+// Uses exhaustive `match` dispatchers over `DeclKind`, `StmtKind`, and `ExprKind` (zero `_ =>`).
+// Data types live in `frame_types.taut`; Lean 4 emission lives in `lean_export.taut`.
 
 import std.text
 import taut_compiler.syntax
 
-pub const FRAME_MAX_DEPTH Int = 24
-pub const FRAME_MAX_PATH_DEPTH Int = 6
-pub const FRAME_MAX_FIXPOINT_ITERS Int = 32
-
 // ============================================================================
-// 1. Canonical Frame Data Model (`FieldFrameSet`, `ParamFrame`, `FnFrameSummary`)
-// ============================================================================
-
-/// Conservative field-level frame set for a single parameter:
-/// either `is_all = true` (whole parameter or unknown paths, fail-closed)
-/// or a sorted, deduplicated list of dotted relative field paths (e.g. `"balance"`, `"inner.pos"`).
-pub record FieldFrameSet {
-    pub is_all Bool
-    pub paths  List[Text]
-}
-
-impl FieldFrameSet {
-    pub pure fn empty() FieldFrameSet {
-        FieldFrameSet { is_all = false, paths = [] }
-    }
-
-    pub pure fn all() FieldFrameSet {
-        FieldFrameSet { is_all = true, paths = [] }
-    }
-
-    pub pure fn single(path Text) FieldFrameSet {
-        if path.is_empty() || frame_path_depth(path) > FRAME_MAX_PATH_DEPTH {
-            return FieldFrameSet.all()
-        }
-        FieldFrameSet { is_all = false, paths = [path] }
-    }
-
-    pub pure fn from_paths(raw List[Text]) FieldFrameSet {
-        var fs = FieldFrameSet.empty()
-        var i = 0
-        while i < len(raw) {
-            discard fs.insert(raw[i])
-            i = v_inc(i)
-        }
-        fs
-    }
-
-    pub pure fn is_empty(self) Bool {
-        !self.is_all && len(self.paths) == 0
-    }
-
-    pub pure fn equals(self, other FieldFrameSet) Bool {
-        if self.is_all != other.is_all {
-            return false
-        }
-        if self.is_all {
-            return true
-        }
-        if len(self.paths) != len(other.paths) {
-            return false
-        }
-        var i = 0
-        while i < len(self.paths) && i < len(other.paths) {
-            if self.paths[i] != other.paths[i] {
-                return false
-            }
-            i = v_inc(i)
-        }
-        true
-    }
-
-    /// Marks the entire parameter as accessed (fail-closed). Returns `true` iff state changed.
-    pub pure fn set_all(inout self) Bool {
-        if self.is_all {
-            return false
-        }
-        self.is_all = true
-        self.paths = []
-        true
-    }
-
-    /// Inserts a dotted relative path keeping `self.paths` sorted and deduplicated.
-    /// Widens fail-closed to `All` when `path` is empty or exceeds `FRAME_MAX_PATH_DEPTH`.
-    /// Returns `true` iff the set grew.
-    pub pure fn insert(inout self, path Text) Bool {
-        if self.is_all {
-            return false
-        }
-        if path.is_empty() || frame_path_depth(path) > FRAME_MAX_PATH_DEPTH {
-            return self.set_all()
-        }
-        var out List[Text] = []
-        var inserted = false
-        var i = 0
-        while i < len(self.paths) {
-            let cur = self.paths[i]
-            if cur == path {
-                return false
-            }
-            if !inserted && frame_text_lt(path, cur) {
-                out.push(path)
-                inserted = true
-            }
-            out.push(cur)
-            i = v_inc(i)
-        }
-        if !inserted {
-            out.push(path)
-        }
-        self.paths = out
-        true
-    }
-
-    /// Joins `other` into `self`. Returns `true` iff `self` changed.
-    pub pure fn union_with(inout self, other FieldFrameSet) Bool {
-        if other.is_empty() {
-            return false
-        }
-        if other.is_all {
-            return self.set_all()
-        }
-        if self.is_all {
-            return false
-        }
-        var changed = false
-        var i = 0
-        while i < len(other.paths) {
-            if self.insert(other.paths[i]) {
-                changed = true
-            }
-            i = v_inc(i)
-        }
-        changed
-    }
-
-    /// Sound prefix-conflict query: returns `true` iff `field_path` is accessed directly,
-    /// has an ancestor accessed (`field_path` under `m`), or has a descendant accessed (`m` under `field_path`).
-    pub pure fn touches_field(self, field_path Text) Bool {
-        if self.is_all {
-            return true
-        }
-        var i = 0
-        while i < len(self.paths) {
-            if frame_path_conflicts(self.paths[i], field_path) {
-                return true
-            }
-            i = v_inc(i)
-        }
-        false
-    }
-
-    /// Sound overlap test between two `FieldFrameSet`s (prefix/descendant-aware).
-    pub pure fn overlaps(self, other FieldFrameSet) Bool {
-        if self.is_empty() || other.is_empty() {
-            return false
-        }
-        if self.is_all || other.is_all {
-            return true
-        }
-        var i = 0
-        while i < len(self.paths) {
-            var j = 0
-            while j < len(other.paths) {
-                if frame_path_conflicts(self.paths[i], other.paths[j]) {
-                    return true
-                }
-                j = v_inc(j)
-            }
-            i = v_inc(i)
-        }
-        false
-    }
-
-    /// Prefixes every relative path with `prefix` (e.g. callee `"pos"` at `s.inner` -> `"inner.pos"`).
-    /// When `self` is `All`, maps to `FieldFrameSet.single(prefix)` so sibling fields of `s` remain untouched.
-    pub pure fn prefixed(self, prefix Text) FieldFrameSet {
-        if prefix.is_empty() {
-            return self
-        }
-        if self.is_empty() {
-            return FieldFrameSet.empty()
-        }
-        if self.is_all {
-            return FieldFrameSet.single(prefix)
-        }
-        var out = FieldFrameSet.empty()
-        var i = 0
-        while i < len(self.paths) {
-            discard out.insert(prefix ++ "." ++ self.paths[i])
-            i = v_inc(i)
-        }
-        out
-    }
-
-    pub pure fn format(self) Text {
-        if self.is_all {
-            return "*"
-        }
-        let b = text.TextBuilder.new()
-        b.push("[")
-        var i = 0
-        while i < len(self.paths) {
-            if i > 0 {
-                b.push(",")
-            }
-            b.push(self.paths[i])
-            i = v_inc(i)
-        }
-        b.push("]")
-        b.finish()
-    }
-}
-
-pub record ParamFrame {
-    pub param_name Text
-    pub is_inout   Bool
-    pub reads      FieldFrameSet
-    pub writes     FieldFrameSet
-    pub len_writes FieldFrameSet
-}
-
-impl ParamFrame {
-    pub pure fn new(name Text, is_inout Bool) ParamFrame {
-        ParamFrame {
-            param_name = name
-            is_inout = is_inout
-            reads = FieldFrameSet.empty()
-            writes = FieldFrameSet.empty()
-            len_writes = FieldFrameSet.empty()
-        }
-    }
-
-    pub pure fn fail_closed(name Text, is_inout Bool) ParamFrame {
-        ParamFrame {
-            param_name = name
-            is_inout = is_inout
-            reads = FieldFrameSet.all()
-            writes = if is_inout { FieldFrameSet.all() } else { FieldFrameSet.empty() }
-            len_writes = if is_inout { FieldFrameSet.all() } else { FieldFrameSet.empty() }
-        }
-    }
-
-    pub pure fn has_writes(self) Bool {
-        !self.writes.is_empty()
-    }
-
-    pub pure fn has_reads(self) Bool {
-        !self.reads.is_empty()
-    }
-}
-
-pub record FnFrameSummary {
-    pub fn_name       Text
-    pub params        List[ParamFrame]
-    pub reads_global  Bool
-    pub writes_global Bool
-    pub is_readonly   Bool
-    pub is_readnone   Bool
-    pub digest        UInt64
-}
-
-impl FnFrameSummary {
-    pub pure fn new(fn_name Text, params List[ParamFrame]) FnFrameSummary {
-        var s = FnFrameSummary {
-            fn_name = fn_name
-            params = params
-            reads_global = false
-            writes_global = false
-            is_readonly = false
-            is_readnone = false
-            digest = 0u64
-        }
-        s.digest = s.compute_digest()
-        s
-    }
-
-    pub pure fn find_param(self, name Text) Option[ParamFrame] {
-        var i = 0
-        while i < len(self.params) {
-            if self.params[i].param_name == name {
-                return Some(self.params[i])
-            }
-            i = v_inc(i)
-        }
-        None
-    }
-
-    pub pure fn param_at(self, idx Int) Option[ParamFrame] {
-        if idx >= 0 && idx < len(self.params) {
-            Some(self.params[idx])
-        } else {
-            None
-        }
-    }
-
-    /// Recomputes `is_readonly`, `is_readnone`, and the canonical FNV-64 `digest`.
-    /// Pure scalar register-only parameters (`Int`/`Bool`/fixed-width numerics with no field reads)
-    /// do not read memory, so a pure scalar function with no global accesses is `is_readnone = true`.
-    pub pure fn finalize(inout self, param_tys List[Text]) {
-        var any_write = self.writes_global
-        var any_mem_read = self.reads_global
-        var i = 0
-        while i < len(self.params) {
-            let p = self.params[i]
-            if p.has_writes() {
-                any_write = true
-            }
-            if p.has_reads() {
-                let pty = if i < len(param_tys) { param_tys[i] } else { "" }
-                let has_field_paths = !p.reads.is_all && len(p.reads.paths) > 0
-                if p.is_inout || has_field_paths || !frame_is_scalar_ty_name(pty) {
-                    any_mem_read = true
-                }
-            }
-            i = v_inc(i)
-        }
-        self.is_readonly = !any_write
-        self.is_readnone = self.is_readonly && !any_mem_read
-        self.digest = self.compute_digest()
-    }
-
-    /// Deterministic FNV-1a 64-bit digest over the canonical frame summary ONLY
-    /// (changes iff `reads`/`writes`/`globals`/`readonly`/`readnone` changes; invariant to body refactors).
-    pub pure fn compute_digest(self) UInt64 {
-        var h = fnv64_offset_basis()
-        h = fnv64_feed_text(h, "frame-v1:")
-        h = fnv64_feed_text(h, self.fn_name)
-        h = fnv64_feed_byte(h, 0x1Fu64)
-        h = fnv64_feed_int(h, len(self.params))
-        var i = 0
-        while i < len(self.params) {
-            let p = self.params[i]
-            h = fnv64_feed_byte(h, if p.is_inout { 0x49u64 } else { 0x56u64 })
-            h = fnv64_feed_frame_set(h, p.reads)
-            h = fnv64_feed_byte(h, 0x2Fu64)
-            h = fnv64_feed_frame_set(h, p.writes)
-            h = fnv64_feed_byte(h, 0x3Bu64)
-            i = v_inc(i)
-        }
-        h = fnv64_feed_byte(h, if self.reads_global { 1u64 } else { 0u64 })
-        h = fnv64_feed_byte(h, if self.writes_global { 1u64 } else { 0u64 })
-        h = fnv64_feed_byte(h, if self.is_readonly { 1u64 } else { 0u64 })
-        h = fnv64_feed_byte(h, if self.is_readnone { 1u64 } else { 0u64 })
-        h
-    }
-
-    pub pure fn digest_hex(self) Text {
-        frame_u64_to_hex16(self.digest)
-    }
-
-    pub pure fn format_json(self) Text {
-        let b = text.TextBuilder.new()
-        b.push("{\"fn\":\"")
-        b.push(self.fn_name)
-        b.push("\",\"digest\":\"")
-        b.push(self.digest_hex())
-        b.push("\",\"is_readonly\":")
-        b.push(if self.is_readonly { "true" } else { "false" })
-        b.push(",\"is_readnone\":")
-        b.push(if self.is_readnone { "true" } else { "false" })
-        b.push(",\"reads_global\":")
-        b.push(if self.reads_global { "true" } else { "false" })
-        b.push(",\"writes_global\":")
-        b.push(if self.writes_global { "true" } else { "false" })
-        b.push(",\"params\":[")
-        var i = 0
-        while i < len(self.params) {
-            if i > 0 {
-                b.push(",")
-            }
-            let p = self.params[i]
-            b.push("{\"name\":\"")
-            b.push(p.param_name)
-            b.push("\",\"inout\":")
-            b.push(if p.is_inout { "true" } else { "false" })
-            b.push(",\"reads\":\"")
-            b.push(p.reads.format())
-            b.push("\",\"writes\":\"")
-            b.push(p.writes.format())
-            b.push("\"}")
-            i = v_inc(i)
-        }
-        b.push("]}")
-        b.finish()
-    }
-}
-
-// ============================================================================
-// 2. Pure Helpers (FNV-64, Path Ordering/Conflict, Scalar Type Classification)
-// ============================================================================
-
-pure fn fnv64_offset_basis() UInt64 {
-    // 0xCBF29CE484222325u64 assembled from 32-bit halves so both Stage-0 and Pure-Taut MIR parse identically.
-    wrapping { (0xCBF29CE4u64 << 32u64) | 0x84222325u64 }
-}
-
-pure fn fnv64_prime() UInt64 {
-    1099511628211u64
-}
-
-pure fn fnv64_feed_byte(h UInt64, b UInt64) UInt64 {
-    wrapping { (h ^ (b & 0xFFu64)) * fnv64_prime() }
-}
-
-pure fn fnv64_feed_text(h UInt64, s Text) UInt64 {
-    var acc = h
-    let n = s.len()
-    var i = 0
-    while i < n {
-        let ch = s.byte_at(i).wrapping_as(UInt64)
-        acc = fnv64_feed_byte(acc, ch)
-        i = v_inc(i)
-    }
-    acc
-}
-
-pure fn fnv64_feed_int(h UInt64, v Int) UInt64 {
-    fnv64_feed_text(h, text.from_int(v))
-}
-
-pure fn fnv64_feed_frame_set(h UInt64, fs FieldFrameSet) UInt64 {
-    if fs.is_all {
-        return fnv64_feed_text(h, "*")
-    }
-    var acc = fnv64_feed_byte(h, 0x5Bu64)
-    var i = 0
-    while i < len(fs.paths) {
-        if i > 0 {
-            acc = fnv64_feed_byte(acc, 0x2Cu64)
-        }
-        acc = fnv64_feed_text(acc, fs.paths[i])
-        i = v_inc(i)
-    }
-    fnv64_feed_byte(acc, 0x5Du64)
-}
-
-pure fn frame_hex_nibble(n Int) Text {
-    let digits = "0123456789abcdef"
-    if n >= 0 && n < 16 {
-        digits.slice(n, v_inc(n))
-    } else {
-        "f"
-    }
-}
-
-pure fn frame_u64_to_hex16(v UInt64) Text {
-    let b = text.TextBuilder.new()
-    var shift = 60
-    while shift >= 0 {
-        let sh_u = shift.wrapping_as(UInt64)
-        let nib = wrapping { (v >> sh_u) & 0xFu64 }.wrapping_as(Int)
-        b.push(frame_hex_nibble(nib))
-        if shift < 4 {
-            break
-        }
-        shift = shift - 4
-    }
-    b.finish()
-}
-
-pure fn frame_text_lt(a Text, b Text) Bool {
-    let na = a.len()
-    let nb = b.len()
-    let lim = if na < nb { na } else { nb }
-    var i = 0
-    while i < lim {
-        let ba = a.byte_at(i)
-        let bb = b.byte_at(i)
-        if ba != bb {
-            return ba < bb
-        }
-        i = v_inc(i)
-    }
-    na < nb
-}
-
-pure fn frame_path_depth(path Text) Int {
-    if path.is_empty() {
-        return 0
-    }
-    var segs = 1
-    var i = 0
-    while i < path.len() {
-        if path.byte_at(i) == b'.' {
-            segs = v_inc(segs)
-        }
-        i = v_inc(i)
-    }
-    segs
-}
-
-/// True iff dotted field paths `a` and `b` alias (equal, `a` is ancestor of `b`, or `b` is ancestor of `a`).
-pub pure fn frame_path_conflicts(a Text, b Text) Bool {
-    if a == b {
-        return true
-    }
-    a.starts_with(b ++ ".") || b.starts_with(a ++ ".")
-}
-
-pure fn frame_is_scalar_ty_name(tname Text) Bool {
-    tname.match(
-        "Int"
-        | "Int8"
-        | "Int16"
-        | "Int32"
-        | "Int64"
-        | "ISize"
-        | "UInt8"
-        | "UInt16"
-        | "UInt32"
-        | "UInt64"
-        | "USize"
-        | "Byte"
-        | "Bool"
-        | "Float"
-        | "Float32"
-        | "Float64"
-        | "Unit"
-    )
-}
-
-pure fn frame_is_readonly_builtin_fn(name Text) Bool {
-    name.match("len" | "abs" | "min" | "max" | "is_finite" | "is_nan" | "float_is_nan")
-}
-
-pure fn frame_is_readonly_method(name Text) Bool {
-    name.match(
-        "len"
-        | "byte_len"
-        | "is_empty"
-        | "get"
-        | "first"
-        | "last"
-        | "byte_at"
-        | "slice"
-        | "starts_with"
-        | "ends_with"
-        | "contains"
-        | "trim"
-        | "find"
-        | "raw"
-        | "tag"
-        | "is_some"
-        | "is_none"
-        | "is_ok"
-        | "is_err"
-        | "clone"
-        | "to_bytes"
-        | "to_text"
-        | "name"
-    )
-}
-
-pure fn frame_is_mutating_container_method(name Text) Bool {
-    name.match(
-        "push"
-        | "pop"
-        | "clear"
-        | "extend"
-        | "append"
-        | "append_range"
-        | "push_text"
-        | "push_u32_le"
-        | "push_u32_be"
-        | "set"
-        | "put"
-        | "remove"
-    )
-}
-
-pure fn frame_is_literal_arg(arg Text) Bool {
-    if arg.is_empty() {
-        return false
-    }
-    if arg == "true" || arg == "false" {
-        return true
-    }
-    let b0 = arg.byte_at(0)
-    (b0 >= (b'0'.as(Int)) && b0 <= (b'9'.as(Int))) || b0 == (b'-'.as(Int)) || b0 == (b'"'.as(Int))
-}
-
-pure fn frame_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
-    if !tid.is_some() {
-        return ""
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
-        return ""
-    }
-    let tn = arena.types[idx]
-    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
-        return tn.name
-    }
-    ""
-}
-
-pure fn frame_text_list_contains(xs List[Text], target Text) Bool {
-    var i = 0
-    while i < len(xs) {
-        if xs[i] == target {
-            return true
-        }
-        i = v_inc(i)
-    }
-    false
-}
-
-pure fn frame_clone_texts(xs List[Text]) List[Text] {
-    var out List[Text] = []
-    var i = 0
-    while i < len(xs) {
-        out.push(xs[i])
-        i = v_inc(i)
-    }
-    out
-}
-
-pure fn frame_push_unique(inout xs List[Text], v Text) {
-    if !v.is_empty() && v != "_" && !frame_text_list_contains(xs, v) {
-        xs.push(v)
-    }
-}
-
-pure fn frame_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth Int) {
-    if depth > 12 || !pid.is_some() {
-        return
-    }
-    let pn = match arena_get_pat(arena, pid) {
-        Some(n) => n
-        None => { return }
-    }
-    let pk = pn.kind.tag()
-    if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag()) && !pn.name.is_empty() {
-        let b0 = pn.name.byte_at(0)
-        if !(b0 >= (b'A'.as(Int)) && b0 <= (b'Z'.as(Int))) {
-            frame_push_unique(out, pn.name)
-        }
-    }
-    var i = 0
-    while i < len(pn.sub_pats) {
-        frame_collect_pat_names(arena, pn.sub_pats[i], out, v_inc(depth))
-        i = v_inc(i)
-    }
-}
-
-// ============================================================================
-// 3. Internal Interprocedural Call Graph & Record Layout Metadata
+// 1. Internal Interprocedural Call Graph & Record Layout Metadata
 // ============================================================================
 
 record FrameRecField {
     owner   Text
     field   Text
     ty_head Text
-}
-
-record FrameRecDef {
-    name        Text
-    field_names List[Text]
-    field_tys   List[Text]
 }
 
 record FrameFnMeta {
@@ -698,7 +49,7 @@ record ParamPathHit {
 }
 
 // ============================================================================
-// 4. `FrameAnalyzer`: Interprocedural Fixed-Point Engine + Consumers
+// 2. `FrameAnalyzer`: Interprocedural Fixed-Point Engine + Consumers
 // ============================================================================
 
 pub record FrameAnalyzer {
@@ -776,46 +127,75 @@ impl FrameAnalyzer {
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
-                    let dk = d.kind.tag()
-                    if dk == syntax.DeclKind.DkRecord.tag() && !d.is_ghost {
-                        var fi = 0
-                        while fi < len(d.fields) {
-                            let f = d.fields[fi]
-                            if !f.is_ghost {
-                                self.records.push(FrameRecField {
-                                        owner = d.name
-                                        field = f.name
-                                        ty_head = frame_ast_type_head(arena, f.ty)
-                                })
-                            }
-                            fi = v_inc(fi)
-                        }
-                    } else if dk == syntax.DeclKind.DkStaticVar.tag() {
-                        frame_push_unique(self.static_vars, d.name)
-                    } else if dk == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
-                        self.register_fn(arena, d, d.name, "", false)
-                    } else if dk == syntax.DeclKind.DkExtern.tag() {
-                        var mi = 0
-                        while mi < len(d.methods) {
-                            match arena_get_decl(arena, d.methods[mi]) {
-                                Some(md) => { self.register_fn(arena, md, md.name, "", true) }
-                                None => {}
-                            }
-                            mi = v_inc(mi)
-                        }
-                    } else if dk == syntax.DeclKind.DkImpl.tag() {
-                        var mi = 0
-                        while mi < len(d.methods) {
-                            match arena_get_decl(arena, d.methods[mi]) {
-                                Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                        self.register_fn(arena, md, d.name ++ "." ++ md.name, d.name, false)
+                    match d.kind {
+                        syntax.DeclKind.DkRecord => {
+                            if !d.is_ghost {
+                                var fi = 0
+                                while fi < len(d.fields) {
+                                    let f = d.fields[fi]
+                                    if !f.is_ghost {
+                                        self.records.push(FrameRecField {
+                                                owner = d.name
+                                                field = f.name
+                                                ty_head = frame_ast_type_head(arena, f.ty)
+                                        })
                                     }
+                                    fi = v_inc(fi)
                                 }
-                                None => {}
                             }
-                            mi = v_inc(mi)
                         }
+                        syntax.DeclKind.DkStaticVar => {
+                            frame_push_unique(self.static_vars, d.name)
+                        }
+                        syntax.DeclKind.DkFn => {
+                            if !d.is_ghost && !d.is_proof {
+                                self.register_fn(arena, d, d.name, "", false)
+                            }
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => { self.register_fn(arena, md, md.name, "", true) }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                            && !md.is_ghost && !md.is_proof {
+                                            self.register_fn(arena, md, d.name ++ "." ++ md.name, d.name, false)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkTrait => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                            && !md.is_ghost && !md.is_proof {
+                                            self.register_fn(arena, md, d.name ++ "." ++ md.name, d.name, true)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
                 None => {}
@@ -868,6 +248,7 @@ impl FrameAnalyzer {
                 body = d.body
         })
         var summary = FnFrameSummary.new(full_name, pframes)
+        summary.is_public = is_extern || d.vis.tag() != syntax.VisKind.VisPrivate.tag()
         if is_opaque || is_extern || !has_body {
             summary.reads_global = true
             summary.writes_global = true
@@ -903,41 +284,61 @@ impl FrameAnalyzer {
             Some(n) => n
             None => { return None }
         }
-        let ek = en.kind.tag()
-        if ek == syntax.ExprKind.ExIdent.tag() {
-            return match FrameAnalyzer.find_param_idx(pnames, shadowed, en.text) {
+        match en.kind {
+            syntax.ExprKind.ExIdent => match FrameAnalyzer.find_param_idx(pnames, shadowed, en.text) {
                 Some(idx) => Some(ParamPathHit { param_idx = idx, rel_path = "", is_whole = true, through_index = false })
                 None => None
             }
-        }
-        if ek == syntax.ExprKind.ExField.tag() && !en.text.is_empty() {
-            match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, v_inc(depth)) {
-                Some(inner) => {
-                    let next_rel = if inner.rel_path.is_empty() { en.text } else { inner.rel_path ++ "." ++ en.text }
-                    return Some(ParamPathHit {
-                            param_idx = inner.param_idx
-                            rel_path = next_rel
-                            is_whole = false
-                            through_index = inner.through_index
-                    })
+            syntax.ExprKind.ExField => {
+                if en.text.is_empty() {
+                    return None
                 }
-                None => { return None }
-            }
-        }
-        if ek == syntax.ExprKind.ExIndex.tag() {
-            match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, v_inc(depth)) {
-                Some(inner) => {
-                    return Some(ParamPathHit {
-                            param_idx = inner.param_idx
-                            rel_path = inner.rel_path
-                            is_whole = inner.is_whole
-                            through_index = true
-                    })
+                match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, v_inc(depth)) {
+                    Some(inner) => {
+                        let next_rel = if inner.rel_path.is_empty() {
+                            en.text
+                        } else {
+                            inner.rel_path ++ "." ++ en.text
+                        }
+                        Some(ParamPathHit {
+                                param_idx = inner.param_idx
+                                rel_path = next_rel
+                                is_whole = false
+                                through_index = inner.through_index
+                        })
+                    }
+                    None => None
                 }
-                None => { return None }
             }
+            syntax.ExprKind.ExIndex => match FrameAnalyzer.extract_param_path(
+                arena,
+                en.lhs,
+                pnames,
+                shadowed,
+                v_inc(depth)
+            ) {
+                Some(inner) => Some(ParamPathHit {
+                        param_idx = inner.param_idx
+                        rel_path = inner.rel_path
+                        is_whole = inner.is_whole
+                        through_index = true
+                })
+                None => None
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
         }
-        None
     }
 
     pure fn record_param_read(inout self, fn_idx Int, hit ParamPathHit) {
@@ -977,8 +378,6 @@ impl FrameAnalyzer {
         }
     }
 
-    /// Walks index sub-expressions inside an lvalue place (e.g. `i` in `s.items[i] = v`) without
-    /// marking the lvalue's own target field as read.
     /// Fail-closed fallback for an entire function (used when recursion depth cap is hit
     /// or analysis cannot safely bound effects): widens all `inout` params to `All` and globals.
     pure fn fail_closed_fn(inout self, fn_idx Int) {
@@ -998,6 +397,8 @@ impl FrameAnalyzer {
         }
     }
 
+    /// Walks index sub-expressions inside an lvalue place (e.g. `i` in `s.items[i] = v`) without
+    /// marking the lvalue's own target field as read.
     pure fn walk_lvalue_indices(
         inout self,
         arena syntax.AstArena,
@@ -1018,11 +419,10 @@ impl FrameAnalyzer {
             Some(n) => n
             None => { return }
         }
-        let ek = en.kind.tag()
-        if ek == syntax.ExprKind.ExIndex.tag() {
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
             self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
-        } else if ek == syntax.ExprKind.ExField.tag() {
+        } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
             self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
         }
     }
@@ -1045,80 +445,80 @@ impl FrameAnalyzer {
         while i < len(stmts) {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
-                    let sk = st.kind.tag()
-                    if sk == syntax.StmtKind.StGhost.tag()
-                        || sk == syntax.StmtKind.StProof.tag()
-                        || sk == syntax.StmtKind.StAssert.tag() {
-                        // Ghost, proof, and assert clauses are spec/read-only and never widen runtime writes.
-                        i = v_inc(i)
-                        continue
-                    }
-                    if sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag() {
-                        if st.expr.is_some() {
-                            self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                    match st.kind {
+                        syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert => {
+                            // Ghost, proof, and assert clauses are spec/read-only and never widen runtime writes.
                         }
-                        if len(st.else_body) > 0 {
-                            self.walk_stmts(arena, fn_idx, st.else_body, pnames, cur_shadow, v_inc(depth))
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            if st.expr.is_some() {
+                                self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                            }
+                            if len(st.else_body) > 0 {
+                                self.walk_stmts(arena, fn_idx, st.else_body, pnames, cur_shadow, v_inc(depth))
+                            }
+                            frame_push_unique(cur_shadow, st.name)
+                            if st.pat.is_some() {
+                                frame_collect_pat_names(arena, st.pat, cur_shadow, 0)
+                            }
                         }
-                        frame_push_unique(cur_shadow, st.name)
-                        if st.pat.is_some() {
-                            frame_collect_pat_names(arena, st.pat, cur_shadow, 0)
-                        }
-                    } else if sk == syntax.StmtKind.StAssign.tag() {
-                        let is_compound = st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
-                        if st.expr.is_some() {
-                            self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
-                        }
-                        if st.lhs.is_some() {
-                            self.walk_lvalue_indices(arena, fn_idx, st.lhs, pnames, cur_shadow, v_inc(depth))
-                            match FrameAnalyzer.extract_param_path(arena, st.lhs, pnames, cur_shadow, 0) {
-                                Some(hit) => {
-                                    self.record_param_write(fn_idx, hit)
-                                    if is_compound {
-                                        self.record_param_read(fn_idx, hit)
+                        syntax.StmtKind.StAssign => {
+                            let is_compound = st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                            if st.expr.is_some() {
+                                self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                            }
+                            if st.lhs.is_some() {
+                                self.walk_lvalue_indices(arena, fn_idx, st.lhs, pnames, cur_shadow, v_inc(depth))
+                                match FrameAnalyzer.extract_param_path(arena, st.lhs, pnames, cur_shadow, 0) {
+                                    Some(hit) => {
+                                        self.record_param_write(fn_idx, hit)
+                                        if is_compound {
+                                            self.record_param_read(fn_idx, hit)
+                                        }
                                     }
-                                }
-                                None => {
-                                    // Check global `static var` mutation
-                                    match arena_get_expr(arena, st.lhs) {
-                                        Some(ln) => {
-                                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                                && !frame_text_list_contains(cur_shadow, ln.text)
-                                                && frame_text_list_contains(self.static_vars, ln.text) {
-                                                self.summaries[fn_idx].writes_global = true
-                                                if is_compound {
-                                                    self.summaries[fn_idx].reads_global = true
+                                    None => {
+                                        match arena_get_expr(arena, st.lhs) {
+                                            Some(ln) => {
+                                                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                    && !frame_text_list_contains(cur_shadow, ln.text)
+                                                    && frame_text_list_contains(self.static_vars, ln.text) {
+                                                    self.summaries[fn_idx].writes_global = true
+                                                    if is_compound {
+                                                        self.summaries[fn_idx].reads_global = true
+                                                    }
                                                 }
                                             }
+                                            None => {}
                                         }
-                                        None => {}
                                     }
                                 }
                             }
                         }
-                    } else if sk == syntax.StmtKind.StExpr.tag()
-                        || sk == syntax.StmtKind.StDiscard.tag()
-                        || sk == syntax.StmtKind.StReturn.tag() {
-                        if st.expr.is_some() {
-                            self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                        syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard | syntax.StmtKind.StReturn => {
+                            if st.expr.is_some() {
+                                self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                            }
                         }
-                    } else if sk == syntax.StmtKind.StWhile.tag() {
-                        if st.expr.is_some() {
-                            self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                        syntax.StmtKind.StWhile => {
+                            if st.expr.is_some() {
+                                self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                            }
+                            self.walk_stmts(arena, fn_idx, st.body, pnames, cur_shadow, v_inc(depth))
                         }
-                        self.walk_stmts(arena, fn_idx, st.body, pnames, cur_shadow, v_inc(depth))
-                    } else if sk == syntax.StmtKind.StFor.tag() {
-                        if st.expr.is_some() {
-                            self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                        syntax.StmtKind.StFor => {
+                            if st.expr.is_some() {
+                                self.walk_expr(arena, fn_idx, st.expr, pnames, cur_shadow, v_inc(depth))
+                            }
+                            var loop_shadow = frame_clone_texts(cur_shadow)
+                            frame_push_unique(loop_shadow, st.name)
+                            if st.pat.is_some() {
+                                frame_collect_pat_names(arena, st.pat, loop_shadow, 0)
+                            }
+                            self.walk_stmts(arena, fn_idx, st.body, pnames, loop_shadow, v_inc(depth))
                         }
-                        var loop_shadow = frame_clone_texts(cur_shadow)
-                        frame_push_unique(loop_shadow, st.name)
-                        if st.pat.is_some() {
-                            frame_collect_pat_names(arena, st.pat, loop_shadow, 0)
+                        syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
+                            self.walk_stmts(arena, fn_idx, st.body, pnames, cur_shadow, v_inc(depth))
                         }
-                        self.walk_stmts(arena, fn_idx, st.body, pnames, loop_shadow, v_inc(depth))
-                    } else if sk == syntax.StmtKind.StDefer.tag() || sk == syntax.StmtKind.StPhase.tag() {
-                        self.walk_stmts(arena, fn_idx, st.body, pnames, cur_shadow, v_inc(depth))
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
                     }
                 }
                 None => {}
@@ -1195,7 +595,6 @@ impl FrameAnalyzer {
                 }
             }
             if !resolved {
-                // Unknown or unmapped named argument -> fail closed on this call!
                 self.fail_closed_unknown_call(arena, fn_idx, args, pnames, shadowed, depth)
                 return
             }
@@ -1238,260 +637,262 @@ impl FrameAnalyzer {
             Some(n) => n
             None => { return }
         }
-        let ek = en.kind.tag()
-        if ek == syntax.ExprKind.ExInt.tag()
-            || ek == syntax.ExprKind.ExFloat.tag()
-            || ek == syntax.ExprKind.ExBool.tag()
-            || ek == syntax.ExprKind.ExStr.tag()
-            || ek == syntax.ExprKind.ExCStr.tag()
-            || ek == syntax.ExprKind.ExByteStr.tag() {
-            return
-        }
-        if ek == syntax.ExprKind.ExIdent.tag() {
-            match FrameAnalyzer.find_param_idx(pnames, shadowed, en.text) {
-                Some(pidx) => {
-                    self.record_param_read(
-                        fn_idx,
-                        ParamPathHit { param_idx = pidx, rel_path = "", is_whole = true, through_index = false }
-                    )
-                }
-                None => {
-                    if !frame_text_list_contains(shadowed, en.text)
-                        && frame_text_list_contains(self.static_vars, en.text) {
-                        self.summaries[fn_idx].reads_global = true
+        match en.kind {
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => {}
+            syntax.ExprKind.ExIdent => {
+                match FrameAnalyzer.find_param_idx(pnames, shadowed, en.text) {
+                    Some(pidx) => {
+                        self.record_param_read(
+                            fn_idx,
+                            ParamPathHit { param_idx = pidx, rel_path = "", is_whole = true, through_index = false }
+                        )
                     }
-                }
-            }
-            return
-        }
-        if ek == syntax.ExprKind.ExField.tag() {
-            match FrameAnalyzer.extract_param_path(arena, eid, pnames, shadowed, 0) {
-                Some(hit) => {
-                    self.walk_lvalue_indices(arena, fn_idx, eid, pnames, shadowed, v_inc(depth))
-                    self.record_param_read(fn_idx, hit)
-                    return
-                }
-                None => {
-                    self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                    return
-                }
-            }
-        }
-        if ek == syntax.ExprKind.ExIndex.tag() {
-            self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
-            match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, 0) {
-                Some(hit) => {
-                    self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                    self.record_param_read(fn_idx, hit)
-                    return
-                }
-                None => {
-                    self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                    return
-                }
-            }
-        }
-        if ek == syntax.ExprKind.ExCall.tag() {
-            match arena_get_expr(arena, en.lhs) {
-                Some(cal) => {
-                    if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        if frame_is_readonly_builtin_fn(cal.text) {
-                            var ai = 0
-                            while ai < len(en.args) {
-                                self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
-                                ai = v_inc(ai)
-                            }
-                            return
-                        }
-                        match self.find_fn_idx(cal.text) {
-                            Some(_) => {
-                                self.bind_known_call_args(
-                                    arena,
-                                    fn_idx,
-                                    cal.text,
-                                    0,
-                                    en.args,
-                                    en.arg_names,
-                                    pnames,
-                                    shadowed,
-                                    v_inc(depth)
-                                )
-                                return
-                            }
-                            None => {}
+                    None => {
+                        if !frame_text_list_contains(shadowed, en.text)
+                            && frame_text_list_contains(self.static_vars, en.text) {
+                            self.summaries[fn_idx].reads_global = true
                         }
                     }
                 }
-                None => {}
             }
-            // Indirect or unknown/external call -> fail closed!
-            self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-            self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
-            return
-        }
-        if ek == syntax.ExprKind.ExMethodCall.tag() {
-            // Case A: Receiver is rooted at a parameter (e.g. `acc.bump()`, `s.inner.advance()`, `acc.items.push(x)`)
-            match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, 0) {
-                Some(hit) => {
-                    let owner_root = if fn_idx >= 0 && fn_idx < len(self.fns)
-                        && hit.param_idx >= 0 && hit.param_idx < len(self.fns[fn_idx].param_tys) {
-                        self.fns[fn_idx].param_tys[hit.param_idx]
-                    } else {
-                        ""
+            syntax.ExprKind.ExField => {
+                match FrameAnalyzer.extract_param_path(arena, eid, pnames, shadowed, 0) {
+                    Some(hit) => {
+                        self.walk_lvalue_indices(arena, fn_idx, eid, pnames, shadowed, v_inc(depth))
+                        self.record_param_read(fn_idx, hit)
                     }
-                    let recv_ty = self.resolve_field_ty(owner_root, hit.rel_path)
-                    if !recv_ty.is_empty() {
-                        let mkey = recv_ty ++ "." ++ en.text
-                        match self.find_fn_idx(mkey) {
-                            Some(_) => {
-                                self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                                self.param_edges.push(FrameParamCallEdge {
-                                        caller_idx = fn_idx
-                                        callee_key = mkey
-                                        caller_param_idx = hit.param_idx
-                                        prefix = hit.rel_path
-                                        callee_param_idx = 0
-                                })
-                                self.bind_known_call_args(
-                                    arena,
-                                    fn_idx,
-                                    mkey,
-                                    1,
-                                    en.args,
-                                    en.arg_names,
-                                    pnames,
-                                    shadowed,
-                                    v_inc(depth)
-                                )
-                                return
-                            }
-                            None => {}
-                        }
+                    None => {
+                        self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
                     }
-                    if frame_is_readonly_method(en.text) {
+                }
+            }
+            syntax.ExprKind.ExIndex => {
+                self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
+                match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, 0) {
+                    Some(hit) => {
                         self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
                         self.record_param_read(fn_idx, hit)
-                        var ai = 0
-                        while ai < len(en.args) {
-                            self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
-                            ai = v_inc(ai)
-                        }
-                        return
                     }
-                    if frame_is_mutating_container_method(en.text) {
-                        self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                        self.record_param_read(fn_idx, hit)
-                        self.record_param_write(fn_idx, hit)
-                        var ai = 0
-                        while ai < len(en.args) {
-                            self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
-                            ai = v_inc(ai)
-                        }
-                        return
+                    None => {
+                        self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
                     }
-                    // Unknown method on parameter -> fail closed!
-                    self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-                    self.record_param_read(fn_idx, hit)
-                    self.record_param_write(fn_idx, hit)
-                    self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
-                    return
                 }
-                None => {}
             }
-            // Case B: Associated static method call `Type.method(args...)`
-            match arena_get_expr(arena, en.lhs) {
-                Some(rn) => {
-                    if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        let skey = rn.text ++ "." ++ en.text
-                        match self.find_fn_idx(skey) {
-                            Some(_) => {
-                                self.bind_known_call_args(
-                                    arena,
-                                    fn_idx,
-                                    skey,
-                                    0,
-                                    en.args,
-                                    en.arg_names,
-                                    pnames,
-                                    shadowed,
-                                    v_inc(depth)
-                                )
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cal) => {
+                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if frame_is_readonly_builtin_fn(cal.text) {
+                                var ai = 0
+                                while ai < len(en.args) {
+                                    self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
+                                    ai = v_inc(ai)
+                                }
                                 return
                             }
-                            None => {}
+                            match self.find_fn_idx(cal.text) {
+                                Some(_) => {
+                                    self.bind_known_call_args(
+                                        arena,
+                                        fn_idx,
+                                        cal.text,
+                                        0,
+                                        en.args,
+                                        en.arg_names,
+                                        pnames,
+                                        shadowed,
+                                        v_inc(depth)
+                                    )
+                                    return
+                                }
+                                None => {}
+                            }
                         }
                     }
+                    None => {}
                 }
-                None => {}
+                self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
             }
-            // Case C: Method call on non-param receiver (local/expression/builtin)
-            self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-            if frame_is_readonly_method(en.text) || frame_is_mutating_container_method(en.text) {
+            syntax.ExprKind.ExMethodCall => {
+                self.walk_method_call_expr(arena, fn_idx, en, pnames, shadowed, depth)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe => {
+                if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+                    self.summaries[fn_idx].reads_global = true
+                    self.summaries[fn_idx].writes_global = true
+                }
+                self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
+            }
+            syntax.ExprKind.ExIf => {
+                self.walk_expr(arena, fn_idx, en.cond, pnames, shadowed, v_inc(depth))
+                self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
+                if en.rhs.is_some() {
+                    self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
+                }
+            }
+            syntax.ExprKind.ExMatch => {
+                self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                var ai = 0
+                while ai < len(en.arms) {
+                    let arm = en.arms[ai]
+                    var arm_shadow = frame_clone_texts(shadowed)
+                    if arm.pat.is_some() {
+                        frame_collect_pat_names(arena, arm.pat, arm_shadow, 0)
+                    }
+                    if arm.guard.is_some() {
+                        self.walk_expr(arena, fn_idx, arm.guard, pnames, arm_shadow, v_inc(depth))
+                    }
+                    if arm.body.is_some() {
+                        self.walk_expr(arena, fn_idx, arm.body, pnames, arm_shadow, v_inc(depth))
+                    }
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary
+                | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                if en.cond.is_some() {
+                    self.walk_expr(arena, fn_idx, en.cond, pnames, shadowed, v_inc(depth))
+                }
+                if en.lhs.is_some() {
+                    self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                }
+                if en.rhs.is_some() {
+                    self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
+                }
                 var ai = 0
                 while ai < len(en.args) {
                     self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
                     ai = v_inc(ai)
                 }
+                if len(en.stmts) > 0 {
+                    self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
+                }
+            }
+        }
+    }
+
+    pure fn walk_method_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        fn_idx Int,
+        en syntax.ExprNode,
+        pnames List[Text],
+        shadowed List[Text],
+        depth Int
+    ) {
+        // Case A: Receiver is rooted at a parameter (e.g. `acc.bump()`, `s.inner.advance()`, `acc.items.push(x)`)
+        match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, 0) {
+            Some(hit) => {
+                let owner_root = if fn_idx >= 0 && fn_idx < len(self.fns)
+                    && hit.param_idx >= 0 && hit.param_idx < len(self.fns[fn_idx].param_tys) {
+                    self.fns[fn_idx].param_tys[hit.param_idx]
+                } else {
+                    ""
+                }
+                let recv_ty = self.resolve_field_ty(owner_root, hit.rel_path)
+                if !recv_ty.is_empty() {
+                    let mkey = recv_ty ++ "." ++ en.text
+                    match self.find_fn_idx(mkey) {
+                        Some(_) => {
+                            self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                            self.param_edges.push(FrameParamCallEdge {
+                                    caller_idx = fn_idx
+                                    callee_key = mkey
+                                    caller_param_idx = hit.param_idx
+                                    prefix = hit.rel_path
+                                    callee_param_idx = 0
+                            })
+                            self.bind_known_call_args(
+                                arena,
+                                fn_idx,
+                                mkey,
+                                1,
+                                en.args,
+                                en.arg_names,
+                                pnames,
+                                shadowed,
+                                v_inc(depth)
+                            )
+                            return
+                        }
+                        None => {}
+                    }
+                }
+                if frame_is_readonly_method(en.text) {
+                    self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                    self.record_param_read(fn_idx, hit)
+                    var ai = 0
+                    while ai < len(en.args) {
+                        self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
+                        ai = v_inc(ai)
+                    }
+                    return
+                }
+                if frame_is_mutating_container_method(en.text) {
+                    self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                    self.record_param_read(fn_idx, hit)
+                    self.record_param_write(fn_idx, hit)
+                    var ai = 0
+                    while ai < len(en.args) {
+                        self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
+                        ai = v_inc(ai)
+                    }
+                    return
+                }
+                self.walk_lvalue_indices(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+                self.record_param_read(fn_idx, hit)
+                self.record_param_write(fn_idx, hit)
+                self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
                 return
             }
-            self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
-            return
+            None => {}
         }
-        if ek == syntax.ExprKind.ExBlock.tag()
-            || ek == syntax.ExprKind.ExWrapping.tag()
-            || ek == syntax.ExprKind.ExUnsafe.tag() {
-            if ek == syntax.ExprKind.ExUnsafe.tag() {
-                self.summaries[fn_idx].reads_global = true
-                self.summaries[fn_idx].writes_global = true
+        // Case B: Associated static method call `Type.method(args...)`
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let skey = rn.text ++ "." ++ en.text
+                    match self.find_fn_idx(skey) {
+                        Some(_) => {
+                            self.bind_known_call_args(
+                                arena,
+                                fn_idx,
+                                skey,
+                                0,
+                                en.args,
+                                en.arg_names,
+                                pnames,
+                                shadowed,
+                                v_inc(depth)
+                            )
+                            return
+                        }
+                        None => {}
+                    }
+                }
             }
-            self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
-            return
+            None => {}
         }
-        if ek == syntax.ExprKind.ExIf.tag() {
-            self.walk_expr(arena, fn_idx, en.cond, pnames, shadowed, v_inc(depth))
-            self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
-            if en.rhs.is_some() {
-                self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
-            }
-            return
-        }
-        if ek == syntax.ExprKind.ExMatch.tag() {
-            self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+        // Case C: Method call on non-param receiver (local/expression/builtin)
+        self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
+        if frame_is_readonly_method(en.text) || frame_is_mutating_container_method(en.text) {
             var ai = 0
-            while ai < len(en.arms) {
-                let arm = en.arms[ai]
-                var arm_shadow = frame_clone_texts(shadowed)
-                if arm.pat.is_some() {
-                    frame_collect_pat_names(arena, arm.pat, arm_shadow, 0)
-                }
-                if arm.guard.is_some() {
-                    self.walk_expr(arena, fn_idx, arm.guard, pnames, arm_shadow, v_inc(depth))
-                }
-                if arm.body.is_some() {
-                    self.walk_expr(arena, fn_idx, arm.body, pnames, arm_shadow, v_inc(depth))
-                }
+            while ai < len(en.args) {
+                self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
                 ai = v_inc(ai)
             }
             return
         }
-        // Generic traversal for remaining compound expressions (binary, unary, cast, tuple, list, record lit, lambda)
-        if en.cond.is_some() {
-            self.walk_expr(arena, fn_idx, en.cond, pnames, shadowed, v_inc(depth))
-        }
-        if en.lhs.is_some() {
-            self.walk_expr(arena, fn_idx, en.lhs, pnames, shadowed, v_inc(depth))
-        }
-        if en.rhs.is_some() {
-            self.walk_expr(arena, fn_idx, en.rhs, pnames, shadowed, v_inc(depth))
-        }
-        var ai = 0
-        while ai < len(en.args) {
-            self.walk_expr(arena, fn_idx, en.args[ai], pnames, shadowed, v_inc(depth))
-            ai = v_inc(ai)
-        }
-        if len(en.stmts) > 0 {
-            self.walk_stmts(arena, fn_idx, en.stmts, pnames, shadowed, v_inc(depth))
-        }
+        self.fail_closed_unknown_call(arena, fn_idx, en.args, pnames, shadowed, v_inc(depth))
     }
 
     pure fn run_fixpoint(inout self) {
@@ -1499,7 +900,6 @@ impl FrameAnalyzer {
         var converged = false
         while iter < FRAME_MAX_FIXPOINT_ITERS {
             var changed = false
-            // Propagate function-level global reads/writes
             var fi = 0
             while fi < len(self.fn_edges) {
                 let fe = self.fn_edges[fi]
@@ -1523,7 +923,6 @@ impl FrameAnalyzer {
                 }
                 fi = v_inc(fi)
             }
-            // Propagate parameter-level reads/writes with nested path prefixing
             var ei = 0
             while ei < len(self.param_edges) {
                 let pe = self.param_edges[ei]
@@ -1553,9 +952,23 @@ impl FrameAnalyzer {
                                     ) {
                                         changed = true
                                     }
+                                    // Never leak a `pub fn` callee's body-only frame transitively through a private helper!
+                                    if self.summaries[cidx].is_public {
+                                        let pref_pub = FieldFrameSet.all().prefixed(pe.prefix)
+                                        if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
+                                            pref_pub
+                                        ) {
+                                            changed = true
+                                        }
+                                    }
+                                    let pref_pb = cparam.pub_boundary_writes.prefixed(pe.prefix)
+                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
+                                        pref_pb
+                                    ) {
+                                        changed = true
+                                    }
                                 }
                             } else {
-                                // Arity mismatch -> fail closed
                                 if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.set_all() {
                                     changed = true
                                 }
@@ -1564,6 +977,9 @@ impl FrameAnalyzer {
                                         changed = true
                                     }
                                     if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.set_all() {
+                                        changed = true
+                                    }
+                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.set_all() {
                                         changed = true
                                     }
                                 }
@@ -1580,7 +996,6 @@ impl FrameAnalyzer {
             }
             iter = v_inc(iter)
         }
-        // Fail-closed safeguard if a pathological cyclic graph did not converge within bound
         if !converged {
             var si = 0
             while si < len(self.summaries) {
@@ -1598,7 +1013,6 @@ impl FrameAnalyzer {
                 si = v_inc(si)
             }
         }
-        // Finalize `is_readonly`, `is_readnone`, and FNV-64 `digest`
         var si = 0
         while si < len(self.summaries) && si < len(self.fns) {
             self.summaries[si].finalize(self.fns[si].param_tys)
@@ -1667,580 +1081,5 @@ impl FrameAnalyzer {
         }
         b.push("]")
         b.finish()
-    }
-
-    /// Consumer 2 (Lean 4 Export): Emits a standalone, 0-`sorry` Lean 4.36.0 module containing
-    /// record structures, canonical FNV-64 frame digests, and proved unmodified-field preservation
-    /// theorems (`acc_post.id = acc_pre.id`, nested `s_post.inner.cap = s_pre.inner.cap`, etc.).
-    pub pure fn emit_lean_frame_theorems(
-        arena syntax.AstArena,
-        prog syntax.ProgramNode,
-        frames List[FnFrameSummary]
-    ) Text {
-        let raw_recs = collect_lean_record_defs(arena, prog)
-        let recs = topo_sort_lean_recs(raw_recs)
-        let fn_ptys = collect_lean_fn_param_tys(arena, prog)
-        let b = text.TextBuilder.new()
-        b.push_line("-- Auto-generated by Pure-Taut `FrameAnalyzer.emit_lean_frame_theorems` (D-82 Slice 4)")
-        b.push_line("-- Complete constructive proofs, zero custom axioms, official Lean 4.36.0 compatible.")
-        b.push_line("")
-
-        // 1. Emit Lean 4 structures in topological dependency order (dependencies before dependents)
-        var used_recs List[Text] = []
-        var ri = 0
-        while ri < len(recs) {
-            let r = recs[ri]
-            let sname = lean_sanitize_ident(r.name)
-            if !frame_text_list_contains(used_recs, sname) {
-                used_recs.push(sname)
-                b.push("structure ")
-                b.push(sname)
-                b.push_line(" where")
-                var fi = 0
-                while fi < len(r.field_names) && fi < len(r.field_tys) {
-                    b.push("  ")
-                    b.push(lean_sanitize_ident(r.field_names[fi]))
-                    b.push(" : ")
-                    b.push_line(lean_map_type_name(r.field_tys[fi], recs))
-                    fi = v_inc(fi)
-                }
-                b.push_line("deriving Repr, DecidableEq")
-                b.push_line("")
-            }
-            ri = v_inc(ri)
-        }
-
-        // 2. Emit canonical frame digests & unmodified-field preservation theorems per function
-        //    with deterministic collision disambiguation (`Pair.reset` vs `Pair_reset` -> unique Lean ids).
-        var used_lean_fns List[Text] = []
-        var si = 0
-        while si < len(frames) {
-            let f = frames[si]
-            let lean_fn = lean_alloc_unique_ident(used_lean_fns, lean_sanitize_ident(f.fn_name))
-            b.push("-- frame_digest: ")
-            b.push(f.fn_name)
-            b.push(" = 0x")
-            b.push_line(f.digest_hex())
-            b.push("def ")
-            b.push(lean_fn)
-            b.push("_frame_digest : UInt64 := 0x")
-            b.push_line(f.digest_hex())
-            b.push_line("")
-
-            var pi = 0
-            while pi < len(f.params) {
-                let p = f.params[pi]
-                if p.is_inout {
-                    let pty = lookup_lean_param_ty(fn_ptys, f.fn_name, pi)
-                    match find_lean_rec(recs, pty) {
-                        Some(rdef) => {
-                            if p.writes.is_all {
-                                b.push("-- ")
-                                b.push(f.fn_name)
-                                b.push("(")
-                                b.push(p.param_name)
-                                b.push_line("): writes = All (fail-closed; no field preservation theorem)")
-                                b.push_line("")
-                            } else {
-                                emit_lean_param_frame_theorems(b, lean_fn, p, rdef, recs)
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                pi = v_inc(pi)
-            }
-            si = v_inc(si)
-        }
-        b.finish()
-    }
-}
-
-// ============================================================================
-// 5. Disjointness Projection & Lean 4 Emission Helpers
-// ============================================================================
-
-pure fn project_call_frame_places(f FnFrameSummary, args List[Text]) (FieldFrameSet, FieldFrameSet) {
-    var rset = FieldFrameSet.empty()
-    var wset = FieldFrameSet.empty()
-    var i = 0
-    while i < len(f.params) {
-        let p = f.params[i]
-        if i >= len(args) {
-            if p.has_reads() {
-                discard rset.set_all()
-            }
-            if p.has_writes() {
-                discard wset.set_all()
-            }
-        } else {
-            let arg = args[i]
-            if arg.is_empty() || arg == "*" {
-                if p.has_reads() {
-                    discard rset.set_all()
-                }
-                if p.has_writes() {
-                    discard wset.set_all()
-                }
-            } else if !p.is_inout && frame_is_literal_arg(arg) {
-                // Pure scalar literal value argument aliases no shared place.
-                discard 0
-            } else {
-                if p.has_reads() {
-                    discard rset.union_with(p.reads.prefixed(arg))
-                }
-                if p.has_writes() {
-                    discard wset.union_with(p.writes.prefixed(arg))
-                }
-            }
-        }
-        i = v_inc(i)
-    }
-    (rset, wset)
-}
-
-record LeanFnParamTys {
-    fn_name   Text
-    param_tys List[Text]
-}
-
-pure fn collect_lean_record_defs(arena syntax.AstArena, prog syntax.ProgramNode) List[FrameRecDef] {
-    var out List[FrameRecDef] = []
-    var i = 0
-    while i < len(prog.decls) {
-        match arena_get_decl(arena, prog.decls[i]) {
-            Some(d) => {
-                if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost {
-                    var fnames List[Text] = []
-                    var ftys List[Text] = []
-                    var fi = 0
-                    while fi < len(d.fields) {
-                        if !d.fields[fi].is_ghost {
-                            fnames.push(d.fields[fi].name)
-                            ftys.push(frame_ast_type_head(arena, d.fields[fi].ty))
-                        }
-                        fi = v_inc(fi)
-                    }
-                    out.push(FrameRecDef { name = d.name, field_names = fnames, field_tys = ftys })
-                }
-            }
-            None => {}
-        }
-        i = v_inc(i)
-    }
-    out
-}
-
-pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode) List[LeanFnParamTys] {
-    var out List[LeanFnParamTys] = []
-    var i = 0
-    while i < len(prog.decls) {
-        match arena_get_decl(arena, prog.decls[i]) {
-            Some(d) => {
-                let dk = d.kind.tag()
-                if dk == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
-                    var ptys List[Text] = []
-                    var pi = 0
-                    while pi < len(d.params) {
-                        ptys.push(frame_ast_type_head(arena, d.params[pi].ty))
-                        pi = v_inc(pi)
-                    }
-                    out.push(LeanFnParamTys { fn_name = d.name, param_tys = ptys })
-                } else if dk == syntax.DeclKind.DkImpl.tag() {
-                    var mi = 0
-                    while mi < len(d.methods) {
-                        match arena_get_decl(arena, d.methods[mi]) {
-                            Some(md) => {
-                                if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                    var ptys List[Text] = []
-                                    var pi = 0
-                                    while pi < len(md.params) {
-                                        let p = md.params[pi]
-                                        if p.name == "self" {
-                                            ptys.push(d.name)
-                                        } else {
-                                            ptys.push(frame_ast_type_head(arena, p.ty))
-                                        }
-                                        pi = v_inc(pi)
-                                    }
-                                    out.push(LeanFnParamTys {
-                                            fn_name = d.name ++ "." ++ md.name
-                                            param_tys = ptys
-                                    })
-                                }
-                            }
-                            None => {}
-                        }
-                        mi = v_inc(mi)
-                    }
-                }
-            }
-            None => {}
-        }
-        i = v_inc(i)
-    }
-    out
-}
-
-pure fn lookup_lean_param_ty(tbl List[LeanFnParamTys], fn_name Text, pidx Int) Text {
-    var i = 0
-    while i < len(tbl) {
-        if tbl[i].fn_name == fn_name {
-            if pidx >= 0 && pidx < len(tbl[i].param_tys) {
-                return tbl[i].param_tys[pidx]
-            }
-            return ""
-        }
-        i = v_inc(i)
-    }
-    ""
-}
-
-pure fn find_lean_rec(recs List[FrameRecDef], name Text) Option[FrameRecDef] {
-    var i = 0
-    while i < len(recs) {
-        if recs[i].name == name {
-            return Some(recs[i])
-        }
-        i = v_inc(i)
-    }
-    None
-}
-
-pure fn lean_sanitize_ident(raw Text) Text {
-    let b = text.TextBuilder.new()
-    var i = 0
-    while i < raw.len() {
-        let ch = raw.byte_at(i)
-        if ch == b'.' || ch == b'-' {
-            b.push("_")
-        } else if i >= 0 && i < raw.len() {
-            b.push(raw.slice(i, v_inc(i)))
-        }
-        i = v_inc(i)
-    }
-    b.finish()
-}
-
-/// Allocates a unique Lean 4 identifier, appending `_1`, `_2`, ... on sanitized-name collisions
-/// (e.g. `Pair.reset` vs `Pair_reset`).
-pure fn lean_alloc_unique_ident(inout used List[Text], base Text) Text {
-    if !frame_text_list_contains(used, base) {
-        used.push(base)
-        return base
-    }
-    var n = 1
-    while n < 1000 {
-        let cand = base ++ "_" ++ text.from_int(n)
-        if !frame_text_list_contains(used, cand) {
-            used.push(cand)
-            return cand
-        }
-        n = v_inc(n)
-    }
-    base
-}
-
-/// Topologically sorts record definitions so every nested field record type is emitted BEFORE
-/// any enclosing record that references it (preventing Lean 4 forward-reference errors).
-pure fn topo_sort_lean_recs(recs List[FrameRecDef]) List[FrameRecDef] {
-    let n = len(recs)
-    var emitted = List.filled(if n > 0 { n } else { 1 }, false)
-    var out List[FrameRecDef] = []
-    var round = 0
-    while len(out) < n && round <= n {
-        var progressed = false
-        var i = 0
-        while i < n && i < len(emitted) {
-            if !emitted[i] {
-                let r = recs[i]
-                var deps_ready = true
-                var fi = 0
-                while fi < len(r.field_tys) {
-                    let fty = r.field_tys[fi]
-                    if fty != r.name {
-                        var j = 0
-                        while j < n && j < len(emitted) {
-                            if recs[j].name == fty && !emitted[j] {
-                                deps_ready = false
-                            }
-                            j = v_inc(j)
-                        }
-                    }
-                    fi = v_inc(fi)
-                }
-                if deps_ready {
-                    emitted[i] = true
-                    out.push(r)
-                    progressed = true
-                }
-            }
-            i = v_inc(i)
-        }
-        if !progressed {
-            // Break any hypothetical mutual recursion deterministically in source order
-            var k = 0
-            while k < n && k < len(emitted) {
-                if !emitted[k] {
-                    emitted[k] = true
-                    out.push(recs[k])
-                    break
-                }
-                k = v_inc(k)
-            }
-        }
-        round = v_inc(round)
-    }
-    out
-}
-
-pure fn lean_map_type_name(tname Text, recs List[FrameRecDef]) Text {
-    if tname == "Bool" {
-        return "Bool"
-    }
-    if tname == "Text" {
-        return "String"
-    }
-    if tname.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize") {
-        return "Int"
-    }
-    if tname.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte") {
-        return "Nat"
-    }
-    match find_lean_rec(recs, tname) {
-        Some(r) => lean_sanitize_ident(r.name)
-        None => "Int"
-    }
-}
-
-pure fn emit_lean_param_frame_theorems(
-    b text.TextBuilder,
-    lean_fn Text,
-    p ParamFrame,
-    rdef FrameRecDef,
-    recs List[FrameRecDef]
-) {
-    let pname = lean_sanitize_ident(p.param_name)
-    let rname = lean_sanitize_ident(rdef.name)
-    let pre_var = pname ++ "_pre"
-    let post_var = pname ++ "_post"
-    let apply_fn = lean_fn ++ "_apply_" ++ pname
-
-    // Partition top-level fields of `rdef` into modified vs untouched (preserving nested sub-fields too)
-    var mod_names List[Text] = []
-    var mod_tys List[Text] = []
-    var preserved_paths List[Text] = []
-    var fi = 0
-    while fi < len(rdef.field_names) && fi < len(rdef.field_tys) {
-        let fname = rdef.field_names[fi]
-        let fty = rdef.field_tys[fi]
-        if !p.writes.touches_field(fname) {
-            preserved_paths.push(fname)
-        } else {
-            // Check if this field is itself a nested record with untouched sub-fields
-            let exact_whole = frame_text_list_contains(p.writes.paths, fname)
-            match find_lean_rec(recs, fty) {
-                Some(sub_r) => {
-                    if !exact_whole {
-                        var sfi = 0
-                        while sfi < len(sub_r.field_names) && sfi < len(sub_r.field_tys) {
-                            let sub_f = sub_r.field_names[sfi]
-                            let sub_path = fname ++ "." ++ sub_f
-                            if !p.writes.touches_field(sub_path) {
-                                preserved_paths.push(sub_path)
-                            } else {
-                                mod_names.push(sub_path)
-                                mod_tys.push(lean_map_type_name(sub_r.field_tys[sfi], recs))
-                            }
-                            sfi = v_inc(sfi)
-                        }
-                    } else {
-                        mod_names.push(fname)
-                        mod_tys.push(lean_map_type_name(fty, recs))
-                    }
-                }
-                None => {
-                    mod_names.push(fname)
-                    mod_tys.push(lean_map_type_name(fty, recs))
-                }
-            }
-        }
-        fi = v_inc(fi)
-    }
-
-    // Build Lean parameter binder list `(pre : R) (w0_next : T0) ...`
-    let binders = text.TextBuilder.new()
-    binders.push("(")
-    binders.push(pre_var)
-    binders.push(" : ")
-    binders.push(rname)
-    binders.push(")")
-    let call_args = text.TextBuilder.new()
-    call_args.push(pre_var)
-    var mi = 0
-    while mi < len(mod_names) && mi < len(mod_tys) {
-        let wvar = lean_sanitize_ident(mod_names[mi]) ++ "_next"
-        binders.push(" (")
-        binders.push(wvar)
-        binders.push(" : ")
-        binders.push(mod_tys[mi])
-        binders.push(")")
-        call_args.push(" ")
-        call_args.push(wvar)
-        mi = v_inc(mi)
-    }
-    let binder_str = binders.finish()
-    let call_str = call_args.finish()
-
-    // Emit constructive frame-update function over ONLY written fields
-    b.push("def ")
-    b.push(apply_fn)
-    b.push(" ")
-    b.push(binder_str)
-    b.push(" : ")
-    b.push(rname)
-    b.push_line(" :=")
-    if len(mod_names) == 0 {
-        b.push("  ")
-        b.push_line(pre_var)
-    } else {
-        b.push("  { ")
-        b.push(pre_var)
-        b.push(" with ")
-        var emitted = 0
-        fi = 0
-        while fi < len(rdef.field_names) && fi < len(rdef.field_tys) {
-            let fname = rdef.field_names[fi]
-            let fty = rdef.field_tys[fi]
-            if p.writes.touches_field(fname) {
-                if emitted > 0 {
-                    b.push(", ")
-                }
-                let exact_whole = frame_text_list_contains(p.writes.paths, fname)
-                match find_lean_rec(recs, fty) {
-                    Some(sub_r) => {
-                        if !exact_whole {
-                            b.push(lean_sanitize_ident(fname))
-                            b.push(" := { ")
-                            b.push(pre_var)
-                            b.push(".")
-                            b.push(lean_sanitize_ident(fname))
-                            b.push(" with ")
-                            var sub_em = 0
-                            var sfi = 0
-                            while sfi < len(sub_r.field_names) {
-                                let sf = sub_r.field_names[sfi]
-                                let spath = fname ++ "." ++ sf
-                                if p.writes.touches_field(spath) {
-                                    if sub_em > 0 {
-                                        b.push(", ")
-                                    }
-                                    b.push(lean_sanitize_ident(sf))
-                                    b.push(" := ")
-                                    b.push(lean_sanitize_ident(spath))
-                                    b.push("_next")
-                                    sub_em = v_inc(sub_em)
-                                }
-                                sfi = v_inc(sfi)
-                            }
-                            b.push(" }")
-                        } else {
-                            b.push(lean_sanitize_ident(fname))
-                            b.push(" := ")
-                            b.push(lean_sanitize_ident(fname))
-                            b.push("_next")
-                        }
-                    }
-                    None => {
-                        b.push(lean_sanitize_ident(fname))
-                        b.push(" := ")
-                        b.push(lean_sanitize_ident(fname))
-                        b.push("_next")
-                    }
-                }
-                emitted = v_inc(emitted)
-            }
-            fi = v_inc(fi)
-        }
-        b.push_line(" }")
-    }
-    b.push_line("")
-
-    // Emit individual field-preservation theorem per untouched field (`acc_post.id = acc_pre.id`)
-    var pi = 0
-    while pi < len(preserved_paths) {
-        let ppath = preserved_paths[pi]
-        b.push("theorem ")
-        b.push(lean_fn)
-        b.push("_preserves_")
-        b.push(pname)
-        b.push("_")
-        b.push(lean_sanitize_ident(ppath))
-        b.push(" ")
-        b.push(binder_str)
-        b.push_line(" :")
-        b.push("    (")
-        b.push(apply_fn)
-        b.push(" ")
-        b.push(call_str)
-        b.push(").")
-        b.push(ppath)
-        b.push(" = ")
-        b.push(pre_var)
-        b.push(".")
-        b.push(ppath)
-        b.push_line(" := by")
-        b.push_line("  rfl")
-        b.push_line("")
-        pi = v_inc(pi)
-    }
-
-    // Emit combined conjunction theorem for all untouched fields
-    if len(preserved_paths) > 0 {
-        b.push("theorem ")
-        b.push(lean_fn)
-        b.push("_frame_")
-        b.push(pname)
-        b.push(" ")
-        b.push(binder_str)
-        b.push_line(" :")
-        b.push("    let ")
-        b.push(post_var)
-        b.push(" := ")
-        b.push(apply_fn)
-        b.push(" ")
-        b.push_line(call_str)
-        b.push("    ")
-        pi = 0
-        while pi < len(preserved_paths) {
-            if pi > 0 {
-                b.push(" ∧ ")
-            }
-            b.push(post_var)
-            b.push(".")
-            b.push(preserved_paths[pi])
-            b.push(" = ")
-            b.push(pre_var)
-            b.push(".")
-            b.push(preserved_paths[pi])
-            pi = v_inc(pi)
-        }
-        b.push_line(" := by")
-        b.push("  exact ")
-        if len(preserved_paths) == 1 {
-            b.push_line("rfl")
-        } else {
-            b.push("⟨")
-            pi = 0
-            while pi < len(preserved_paths) {
-                if pi > 0 {
-                    b.push(", ")
-                }
-                b.push("rfl")
-                pi = v_inc(pi)
-            }
-            b.push_line("⟩")
-        }
-        b.push_line("")
     }
 }

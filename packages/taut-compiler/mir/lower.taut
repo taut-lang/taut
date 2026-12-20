@@ -576,7 +576,10 @@ impl AstLowerer {
                                 }
                             }
                         }
-                        _ => {}
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
             }
@@ -631,7 +634,10 @@ impl AstLowerer {
                                 mi = mir_inc(mi)
                             }
                         }
-                        _ => {}
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
             }
@@ -729,7 +735,11 @@ impl AstLowerer {
                                 mi = mir_inc(mi)
                             }
                         }
-                        _ => {}
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
             }

@@ -270,7 +270,7 @@ impl L0Verifier {
                         Some(cn) => {
                             if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                 && (cn.text == "v_dec" || cn.text == "step_dec") {
-                                match extract_ident_or_raw(arena, in_e.args[0]) {
+                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                                     Some(arg_v) => {
                                         let aiv = env.get(arg_v)
                                         if !aiv.empty && aiv.lo >= 1 {
@@ -336,7 +336,7 @@ impl L0Verifier {
                     match arena_get_expr(arena, in_e.lhs) {
                         Some(rn) => {
                             if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "List" {
-                                match extract_ident_or_raw(arena, in_e.args[0]) {
+                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                                     Some(cap_v) => { env.add_eq_len(cap_v, name) }
                                     None => {}
                                 }
@@ -750,7 +750,9 @@ impl L0Verifier {
                 var pi = 0
                 while pi < len(pat_binds) {
                     arm_env.reset_local_binding(pat_binds[pi])
+                    arm_env.remove_nominal_raw_var(pat_binds[pi])
                     self.mark_shadowed_if_inout(arm_env, pat_binds[pi])
+                    arm_env.set(pat_binds[pi], Interval.top())
                     pi = v_inc(pi)
                 }
                 // Seed Option/Result `Some(v)` / `Ok(v)` payload binding type & initial interval
