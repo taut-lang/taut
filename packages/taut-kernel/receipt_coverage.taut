@@ -1,451 +1,18 @@
 // packages/taut-kernel/receipt_coverage.taut
 // Fail-Closed `taut-receipt-v1` Per-Layer Coverage & Split Endpoint Auditor (`D-81`).
-// Enforces:
-//   - `0/0` obligations (`expected == 0`) NEVER map to `CoverageVerdict.Covered` (ALWAYS `NoObligations`
-//     when unskipped, or `Uncovered` if skipped),
-//   - `skipped > 0` (e.g. `non_scalar` TV skips), `budget_exhausted > 0`, `failed > 0`, or
-//     `proved < expected` NEVER map to `CoverageVerdict.Covered`,
-//   - strict separation between `safety_lowering_endpoint` (`L0`/`Kova`/`LLVM TV`) and
-//     `functional_spec_endpoint` (`ensures` layers; NEVER inflated by lowering TV or when
-//     `unspec_pub_fns` is non-empty or functional obligations == 0),
-//   - zero `_ =>` wildcard arms on closed enums (`@deny(wildcard_match)`).
+// Types, canonical layer ceilings, and pure classifiers live in `receipt_types.taut`;
+// RFC-8259 strict JSON syntax & SHA-256 seals live in `receipt_seal.taut`.
 
 import std.encoding.json
-import std.ffi
 import std.text
-
-// =========================================================================
-// 1. Nominal Domain Counts (`D-54`, `D-64`)
-// =========================================================================
-
-/// Non-negative obligation count inside a verification layer (`>= 0`).
-@derive(Eq, Ord, Hash, Display)
-pub type ObligationCount = Int where self >= 0
-
-/// Non-negative count of skipped obligations inside a verification layer (`>= 0`).
-@derive(Eq, Ord, Hash, Display)
-pub type SkippedCount = Int where self >= 0
-
-/// Non-negative count of public functions lacking `ensures` postconditions (`>= 0`).
-@derive(Eq, Ord, Hash, Display)
-pub type UnspecFnCount = Int where self >= 0
-
-// =========================================================================
-// 2. Closed `@ffi.repr(UInt8)` Enums (Exhaustive Match Only — Zero `_ =>`)
-// =========================================================================
-
-/// Closed audit outcome enum for fail-closed certificate & receipt verification.
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum AuditStatus {
-    Verified = 0
-    Rejected = 1
-    Tampered = 2
-}
-
-impl AuditStatus {
-    @deny(wildcard_match)
-    pub pure fn from_result(res CheckResult) AuditStatus {
-        match VerdictTag.from_tag(res.verdict.raw()) {
-            Some(tag) => {
-                match tag {
-                    VerdictTag.Verified => AuditStatus.Verified
-                    VerdictTag.Rejected => AuditStatus.Rejected
-                    VerdictTag.Tampered => AuditStatus.Tampered
-                }
-            }
-            None => AuditStatus.Rejected
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn label(self) Text {
-        match self {
-            AuditStatus.Verified => "VERIFIED"
-            AuditStatus.Rejected => "REJECTED"
-            AuditStatus.Tampered => "TAMPERED"
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_verified(self) Bool
-        ensures result == (self.tag() == AuditStatus.Verified.tag())
-    {
-        self.tag() == AuditStatus.Verified.tag()
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_tampered(self) Bool
-        ensures result == (self.tag() == AuditStatus.Tampered.tag())
-    {
-        self.tag() == AuditStatus.Tampered.tag()
-    }
-
-    @deny(wildcard_match)
-    pub pure fn exit_code(self) Int
-        ensures result >= 0 && result <= 2
-        ensures (self.tag() == AuditStatus.Verified.tag()) => result == 0
-        ensures (self.tag() != AuditStatus.Verified.tag()) => result > 0
-    {
-        if self.tag() == AuditStatus.Verified.tag() {
-            0
-        } else if self.tag() == AuditStatus.Rejected.tag() {
-            1
-        } else {
-            2
-        }
-    }
-}
-
-/// Proof endpoint reached by a verification layer (mirrors `taut-receipt-v1`).
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum ProofEndpoint {
-    Hir         = 0
-    Mir         = 1
-    Kir         = 2
-    Object      = 3
-    LinkedImage = 4
-    Process     = 5
-}
-
-impl ProofEndpoint {
-    pub pure fn parse(s Text) Option[ProofEndpoint] {
-        match s {
-            "hir" => Some(ProofEndpoint.Hir)
-            "mir" => Some(ProofEndpoint.Mir)
-            "kir" => Some(ProofEndpoint.Kir)
-            "object" | "obj" => Some(ProofEndpoint.Object)
-            "linked_image" | "linked-image" | "image" => Some(ProofEndpoint.LinkedImage)
-            "process" => Some(ProofEndpoint.Process)
-            _ => None
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn label(self) Text {
-        match self {
-            Hir => "hir"
-            Mir => "mir"
-            Kir => "kir"
-            Object => "object"
-            LinkedImage => "linked_image"
-            Process => "process"
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn rank(self) Int
-        ensures result >= 0 && result <= 5
-        ensures result == self.tag().as(Int)
-    {
-        match self {
-            Hir => 0
-            Mir => 1
-            Kir => 2
-            Object => 3
-            LinkedImage => 4
-            Process => 5
-        }
-    }
-}
-
-/// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum CoverageVerdict {
-    Covered         = 0
-    NoObligations   = 1
-    Uncovered       = 2
-    BudgetExhausted = 3
-    Failed          = 4
-}
-
-impl CoverageVerdict {
-    pub pure fn parse(s Text) Option[CoverageVerdict] {
-        match s {
-            "COVERED" => Some(CoverageVerdict.Covered)
-            "NO_OBLIGATIONS" => Some(CoverageVerdict.NoObligations)
-            "UNCOVERED" => Some(CoverageVerdict.Uncovered)
-            "BUDGET_EXHAUSTED" => Some(CoverageVerdict.BudgetExhausted)
-            "FAILED" => Some(CoverageVerdict.Failed)
-            _ => None
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn label(self) Text {
-        match self {
-            Covered => "COVERED"
-            NoObligations => "NO_OBLIGATIONS"
-            Uncovered => "UNCOVERED"
-            BudgetExhausted => "BUDGET_EXHAUSTED"
-            Failed => "FAILED"
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_covered(self) Bool
-        ensures result == (self.tag() == CoverageVerdict.Covered.tag())
-    {
-        match self {
-            Covered => true
-            NoObligations | Uncovered | BudgetExhausted | Failed => false
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_no_obligations(self) Bool
-        ensures result == (self.tag() == CoverageVerdict.NoObligations.tag())
-    {
-        match self {
-            NoObligations => true
-            Covered | Uncovered | BudgetExhausted | Failed => false
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn blocks_strict_gate(self) Bool
-        ensures result == (self.tag() != CoverageVerdict.Covered.tag())
-    {
-        match self {
-            Covered => false
-            NoObligations | Uncovered | BudgetExhausted | Failed => true
-        }
-    }
-}
-
-/// Closed top-level verdict enum for `taut-receipt-v1`.
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum ReceiptVerdict {
-    ProvedClean           = 0
-    ProvedWithAssumptions = 1
-    Tainted               = 2
-    Failed                = 3
-}
-
-impl ReceiptVerdict {
-    pub pure fn parse(s Text) Option[ReceiptVerdict] {
-        match s {
-            "PROVED_CLEAN" => Some(ReceiptVerdict.ProvedClean)
-            "PROVED_WITH_ASSUMPTIONS" => Some(ReceiptVerdict.ProvedWithAssumptions)
-            "TAINTED" => Some(ReceiptVerdict.Tainted)
-            "FAILED" => Some(ReceiptVerdict.Failed)
-            _ => None
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_failed(self) Bool
-        ensures result == (self.tag() == ReceiptVerdict.Failed.tag())
-    {
-        self.tag() == ReceiptVerdict.Failed.tag()
-    }
-
-    @deny(wildcard_match)
-    pub pure fn claims_proved(self) Bool
-        ensures result == (self.tag() == ReceiptVerdict.ProvedClean.tag()
-        || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag())
-    {
-        self.tag() == ReceiptVerdict.ProvedClean.tag()
-            || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
-    }
-}
-
-/// Orthogonal axiom policy status for formal/Lean layers.
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum AxiomPolicyStatus {
-    Compliant       = 0
-    DisallowedAxiom = 1
-    Unchecked       = 2
-}
-
-impl AxiomPolicyStatus {
-    pub pure fn parse(s Text) Option[AxiomPolicyStatus] {
-        match s {
-            "COMPLIANT" => Some(AxiomPolicyStatus.Compliant)
-            "DISALLOWED_AXIOM" => Some(AxiomPolicyStatus.DisallowedAxiom)
-            "UNCHECKED" => Some(AxiomPolicyStatus.Unchecked)
-            _ => None
-        }
-    }
-}
-
-/// Closed semantic role classifying every verification layer.
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum LayerRole {
-    FunctionalSpec = 0
-    LoweringTv     = 1
-    ExportOnly     = 2
-}
-
-impl LayerRole {
-    pub pure fn from_layer_name(layer Text) LayerRole {
-        if layer.match("frontend_smt" | "lean4_replay" | "dep_kernel_replay") {
-            return LayerRole.FunctionalSpec
-        }
-        if layer == "lean4_export" {
-            return LayerRole.ExportOnly
-        }
-        LayerRole.LoweringTv
-    }
-}
-
-// =========================================================================
-// 3. Formally Proved Non-Vacuity Coverage Classifiers (`L0`/`L1-Z3`)
-// =========================================================================
-
-/// Pure fail-closed coverage classifier proving:
-///   - `expected == 0 && skipped == 0` -> `NoObligations` (NEVER `Covered`),
-///   - `skipped > 0` -> `Uncovered` (NEVER `Covered`),
-///   - `proved < expected` -> `Uncovered` (NEVER `Covered`),
-///   - `Covered` ONLY when `expected > 0 && skipped == 0 && proved >= expected`.
-pub pure fn classify_coverage_verdict(
-    expected Int,
-    proved Int,
-    skipped Int
-) CoverageVerdict
-    requires expected >= 0 && proved >= 0 && skipped >= 0
-    ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
-    ensures (expected == 0 && skipped == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
-    ensures expected == 0 => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (skipped > 0 || proved < expected) => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (expected == 0 || skipped > 0 || proved < expected) => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (expected > 0 && skipped == 0 && proved >= expected) => result.tag() == CoverageVerdict.Covered.tag()
-{
-    if skipped > 0 {
-        return CoverageVerdict.Uncovered
-    }
-    if expected == 0 {
-        return CoverageVerdict.NoObligations
-    }
-    if proved < expected {
-        return CoverageVerdict.Uncovered
-    }
-    CoverageVerdict.Covered
-}
-
-/// Pure fail-closed functional-specification coverage classifier proving:
-///   - `unspec_pub_fns > 0` NEVER yields `Covered`,
-///   - `expected == 0` NEVER yields `Covered` (`NoObligations` when `skipped == 0`),
-///   - `skipped > 0 || proved < expected` NEVER yields `Covered`.
-pub pure fn classify_functional_spec_verdict(
-    expected Int,
-    proved Int,
-    skipped Int,
-    unspec_pub_fns Int
-) CoverageVerdict
-    requires expected >= 0 && proved >= 0 && skipped >= 0 && unspec_pub_fns >= 0
-    ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
-    ensures (expected == 0 && skipped == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
-    ensures expected == 0 => result.tag() != CoverageVerdict.Covered.tag()
-    ensures unspec_pub_fns > 0 => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (skipped > 0 || proved < expected || unspec_pub_fns > 0) => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (expected == 0 || skipped > 0 || proved < expected || unspec_pub_fns > 0) => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (expected > 0 && skipped == 0 && proved >= expected && unspec_pub_fns == 0) => result.tag() == CoverageVerdict.Covered.tag()
-{
-    if skipped > 0 {
-        return CoverageVerdict.Uncovered
-    }
-    if expected == 0 {
-        return CoverageVerdict.NoObligations
-    }
-    if unspec_pub_fns > 0 || proved < expected {
-        return CoverageVerdict.Uncovered
-    }
-    CoverageVerdict.Covered
-}
-
-/// Pure fail-closed aggregate functional-specification verdict decision proving:
-///   - `receipt_failed` => `Failed`,
-///   - `0` functional obligations (`!has_any_expected`) => NEVER `Covered` (`NoObligations` if clean),
-///   - `unspec_pub_fns > 0` (`has_any_unspec`) => NEVER `Covered`,
-///   - `Covered` iff clean, `has_any_expected`, `!has_any_unspec`, and `has_covered_ep`.
-pub pure fn classify_aggregate_functional_verdict(
-    receipt_failed Bool,
-    has_failed_layer Bool,
-    has_budget_layer Bool,
-    has_uncovered_layer Bool,
-    has_any_expected Bool,
-    has_any_unspec Bool,
-    has_covered_ep Bool
-) CoverageVerdict
-    ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
-    ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
-    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && !has_any_expected) => result.tag() == CoverageVerdict.NoObligations.tag()
-    ensures !has_any_expected => result.tag() != CoverageVerdict.Covered.tag()
-    ensures has_any_unspec => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (receipt_failed || has_failed_layer || has_budget_layer || has_uncovered_layer || !has_any_expected || has_any_unspec || !has_covered_ep) => result.tag() != CoverageVerdict.Covered.tag()
-    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && has_any_expected && !has_any_unspec && has_covered_ep) => result.tag() == CoverageVerdict.Covered.tag()
-{
-    if receipt_failed || has_failed_layer {
-        return CoverageVerdict.Failed
-    }
-    if has_budget_layer {
-        return CoverageVerdict.BudgetExhausted
-    }
-    if has_uncovered_layer {
-        return CoverageVerdict.Uncovered
-    }
-    if !has_any_expected {
-        return CoverageVerdict.NoObligations
-    }
-    if has_any_unspec || !has_covered_ep {
-        return CoverageVerdict.Uncovered
-    }
-    CoverageVerdict.Covered
-}
-
-// =========================================================================
-// 4. JSON Extraction Helpers (Strict Non-Negative & Non-Empty Checks)
-// =========================================================================
-
-pure fn parse_nonempty_text_list(v json.JsonValue, field Text) Result[List[Text], KernelErr] {
-    let arr = json_as_array(v) ?? return Err(KernelErr.new(InvalidFormat, "`" ++ field ++ "` must be a JSON array"))
-    var out List[Text] = []
-    var i = 0
-    while i < arr.len() {
-        let s = arr[i].as_str() ?? return Err(KernelErr.new(InvalidFormat, "non-string element in `" ++ field ++ "`"))
-        if s.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "empty string element in `" ++ field ++ "`"))
-        }
-        out.push(s)
-        i = step_inc(i)
-    }
-    Ok(out)
-}
-
-pure fn get_obligation_count_or(obj json.JsonValue, key Text) Result[ObligationCount, KernelErr] {
-    match obj.get(key) {
-        None => Ok(ObligationCount.from(0))
-        Some(v) => {
-            let n = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
-            let cnt = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
-            Ok(cnt)
-        }
-    }
-}
-
-pure fn append_unique_texts(inout dst List[Text], src List[Text]) {
-    var i = 0
-    while i < src.len() {
-        if !text_list_contains(dst, src[i]) {
-            dst.push(src[i])
-        }
-        i = step_inc(i)
-    }
-}
 
 // =========================================================================
 // 5. `LayerCoverageRecord` & `EndpointCoverageSummary`
 // =========================================================================
 
 /// Pure-Taut mirror of `taut-receipt-v1` `LayerCoverageEntry` enforcing non-vacuity,
-/// nominal non-negative counts, axiom policy compliance, and strict separation of
-/// `safety_lowering_endpoint` vs `functional_spec_endpoint`.
+/// mandatory nominal counts, canonical layer/endpoint bounds, axiom policy compliance,
+/// and strict separation of `safety_lowering_endpoint` vs `functional_spec_endpoint`.
 pub record LayerCoverageRecord {
     pub layer                 Text
     pub endpoint              ProofEndpoint
@@ -466,38 +33,52 @@ pub record LayerCoverageRecord {
 }
 
 impl LayerCoverageRecord {
+    @deny(wildcard_match)
     pub pure fn from_json(obj json.JsonValue) Result[LayerCoverageRecord, KernelErr] {
-        match obj {
-            json.JObj(_) => {}
-            _ => { return Err(KernelErr.new(InvalidFormat, "layer_coverage entry must be a JSON object")) }
+        if !json_is_object(obj) {
+            return Err(KernelErr.new(InvalidFormat, "layer_coverage entry must be a JSON object"))
         }
         let layer = obj.get_str("layer") ?? return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `layer`"))
         if layer.len() == 0 {
             return Err(KernelErr.new(InvalidFormat, "layer_coverage entry has empty `layer`"))
+        }
+        let canon = CanonicalLayer.parse(layer) ?? return Err(
+            KernelErr.new(InvalidFormat, "unknown or non-canonical layer `" ++ layer ++ "`")
+        )
+        match obj.get("role") {
+            None => {}
+            Some(rv) => {
+                let rs = rv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`role` must be a string"))
+                let parsed_role = LayerRole.parse(rs) ?? return Err(KernelErr.new(InvalidFormat, "invalid layer `role` `" ++ rs ++ "`"))
+                if parsed_role != canon.role() {
+                    return Err(KernelErr.new(DigestMismatch, "layer `" ++ layer ++ "` `role` contradicts canonical role"))
+                }
+            }
         }
         let ep_str = obj.get_str("endpoint") ?? return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `endpoint`"))
         let endpoint = ProofEndpoint.parse(ep_str) ?? return Err(KernelErr.new(InvalidFormat, "invalid endpoint `" ++ ep_str ++ "`"))
         let v_str = obj.get_str("verdict") ?? return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `verdict`"))
         let verdict = CoverageVerdict.parse(v_str) ?? return Err(KernelErr.new(InvalidFormat, "invalid verdict `" ++ v_str ++ "`"))
 
-        let expected_obligations = get_obligation_count_or(obj, "expected_obligations")?
-        let generated_obligations = get_obligation_count_or(obj, "generated_obligations")?
-        let verified_obligations = get_obligation_count_or(obj, "verified_obligations")?
-        let budget_exhausted = get_obligation_count_or(obj, "budget_exhausted")?
-        let failed_obligations = get_obligation_count_or(obj, "failed_obligations")?
+        // Mandatory obligation counts (NEVER default to 0 when omitted!)
+        let expected_obligations = get_req_obligation_count(obj, "expected_obligations")?
+        let generated_obligations = get_req_obligation_count(obj, "generated_obligations")?
+        let verified_obligations = get_req_obligation_count(obj, "verified_obligations")?
+        let budget_exhausted = get_opt_obligation_count(obj, "budget_exhausted")?
+        let failed_obligations = get_opt_obligation_count(obj, "failed_obligations")?
 
         let skipped_count = match obj.get("skipped") {
             None => SkippedCount.from(0)
             Some(sv) => {
-                let a = json_as_array(sv) ?? return Err(KernelErr.new(InvalidFormat, "`skipped` is not an array"))
+                let a = json_as_array_strict(sv) ?? return Err(KernelErr.new(InvalidFormat, "`skipped` is not an array"))
                 var si = 0
                 while si < a.len() {
-                    let reason = a[si].get_str("reason") ?? return Err(
-                        KernelErr.new(InvalidFormat, "`skipped` entry missing string `reason`")
-                    )
-                    if reason.len() == 0 {
-                        return Err(KernelErr.new(InvalidFormat, "`skipped` entry has empty `reason`"))
+                    if !json_is_object(a[si]) {
+                        return Err(KernelErr.new(InvalidFormat, "`skipped` entry must be a JSON object"))
                     }
+                    discard get_req_nonblank_str(a[si], "fn_name", "`skipped` entry")?
+                    discard get_req_nonblank_str(a[si], "property", "`skipped` entry")?
+                    discard get_req_nonblank_str(a[si], "reason", "`skipped` entry")?
                     si = step_inc(si)
                 }
                 SkippedCount.try_from(a.len()) ?? return Err(KernelErr.new(InvalidFormat, "negative `skipped` length"))
@@ -505,7 +86,7 @@ impl LayerCoverageRecord {
         }
         let unspec_pub_fns = match obj.get("unspec_pub_fns") {
             None => []
-            Some(uv) => parse_nonempty_text_list(uv, "unspec_pub_fns")?
+            Some(uv) => parse_nonblank_text_list(uv, "unspec_pub_fns", true)?
         }
         let axiom_policy_status = match obj.get("axiom_policy_status") {
             None => AxiomPolicyStatus.Unchecked
@@ -516,11 +97,11 @@ impl LayerCoverageRecord {
         }
         let transitive_axioms = match obj.get("transitive_axioms") {
             None => []
-            Some(tv) => parse_nonempty_text_list(tv, "transitive_axioms")?
+            Some(tv) => parse_nonblank_text_list(tv, "transitive_axioms", true)?
         }
         let approved_axiom_policy = match obj.get("approved_axiom_policy") {
             None => []
-            Some(pv) => parse_nonempty_text_list(pv, "approved_axiom_policy")?
+            Some(pv) => parse_nonblank_text_list(pv, "approved_axiom_policy", true)?
         }
 
         var lean_replayed_roots = ObligationCount.from(0)
@@ -528,20 +109,24 @@ impl LayerCoverageRecord {
         var lean_axiom_compliance Option[AxiomPolicyStatus] = None
         match obj.get("lean_metrics") {
             None => {}
-            Some(json.JNull) => {}
             Some(lm) => {
                 match lm {
-                    json.JObj(_) => {}
-                    _ => { return Err(KernelErr.new(InvalidFormat, "`lean_metrics` must be a JSON object or null")) }
-                }
-                lean_replayed_roots = get_obligation_count_or(lm, "proof_term_replayed_roots")?
-                lean_total_roots = get_obligation_count_or(lm, "proof_term_total_roots")?
-                match lm.get("axiom_policy_compliance") {
-                    None => {}
-                    Some(cv) => {
-                        let cs = cv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`lean_metrics.axiom_policy_compliance` must be string"))
-                        let parsed = AxiomPolicyStatus.parse(cs) ?? return Err(KernelErr.new(InvalidFormat, "invalid `lean_metrics.axiom_policy_compliance`"))
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        discard get_req_obligation_count(lm, "source_tactic_auto_proved")?
+                        discard get_req_obligation_count(lm, "source_tactic_open_goals")?
+                        lean_replayed_roots = get_req_obligation_count(lm, "proof_term_replayed_roots")?
+                        lean_total_roots = get_req_obligation_count(lm, "proof_term_total_roots")?
+                        let cs = lm.get_str("axiom_policy_compliance") ?? return Err(
+                            KernelErr.new(InvalidFormat, "`lean_metrics` missing string `axiom_policy_compliance`")
+                        )
+                        let parsed = AxiomPolicyStatus.parse(cs) ?? return Err(
+                            KernelErr.new(InvalidFormat, "invalid `lean_metrics.axiom_policy_compliance`")
+                        )
                         lean_axiom_compliance = Some(parsed)
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(KernelErr.new(InvalidFormat, "`lean_metrics` must be a JSON object or null"))
                     }
                 }
             }
@@ -575,8 +160,47 @@ impl LayerCoverageRecord {
     pub pure fn is_functional_spec_layer(self) Bool {
         match self.role() {
             LayerRole.FunctionalSpec => true
-            LayerRole.LoweringTv | LayerRole.ExportOnly => false
+            LayerRole.LoweringTv | LayerRole.ExportOnly | LayerRole.Unknown => false
         }
+    }
+
+    /// True if `axiom_policy_status == DisallowedAxiom` or any transitive axiom violates
+    /// `approved_axiom_policy` (or the default approved standard axioms when policy is empty).
+    @deny(wildcard_match)
+    pub pure fn has_disallowed_axiom(self) Bool {
+        match self.axiom_policy_status {
+            AxiomPolicyStatus.DisallowedAxiom => true
+            AxiomPolicyStatus.Compliant | AxiomPolicyStatus.Unchecked => {
+                var i = 0
+                while i < self.transitive_axioms.len() {
+                    let ax = self.transitive_axioms[i]
+                    let ok = if self.approved_axiom_policy.len() > 0 {
+                        text_list_contains(self.approved_axiom_policy, ax)
+                    } else {
+                        is_default_approved_axiom(ax)
+                    }
+                    if !ok {
+                        return true
+                    }
+                    i = step_inc(i)
+                }
+                false
+            }
+        }
+    }
+
+    /// True when `lean_metrics` is present and proof-term root replay is incomplete or invalid.
+    pub pure fn has_incomplete_lean_replay(self) Bool {
+        if self.lean_axiom_compliance.is_none() {
+            return false
+        }
+        if self.lean_replayed_roots.raw() > self.lean_total_roots.raw() {
+            return true
+        }
+        if self.lean_total_roots.raw() > 0 && self.lean_replayed_roots.raw() < self.lean_total_roots.raw() {
+            return true
+        }
+        self.lean_total_roots.raw() == 0 && self.verified_obligations.raw() > 0
     }
 
     /// Deterministic fail-closed verdict delegating non-failed / non-budget cases to
@@ -600,16 +224,39 @@ impl LayerCoverageRecord {
         let exp = self.expected_obligations.raw()
         let gen = self.generated_obligations.raw()
         let skip = self.skipped_count.raw()
+        if skip > 0 {
+            return CoverageVerdict.Uncovered
+        }
+        if exp == 0 {
+            return CoverageVerdict.NoObligations
+        }
+        if self.has_incomplete_lean_replay() {
+            return CoverageVerdict.Uncovered
+        }
         let proved = match self.role() {
             LayerRole.ExportOnly => gen
             LayerRole.FunctionalSpec | LayerRole.LoweringTv => if gen == 0 { 0 } else { self.verified_obligations.raw() }
+            LayerRole.Unknown => 0
         }
         classify_coverage_verdict(exp, proved, skip)
     }
 
-    /// Verifies internal layer consistency (counts, verdict, axiom policy, and Lean metrics).
+    /// Verifies canonical layer identity, endpoint ceiling, obligation counts, verdict,
+    /// axiom policy compliance, and Lean replay metrics fail-closed.
     @deny(wildcard_match)
     pub pure fn check_integrity(self) CheckResult {
+        let canon = CanonicalLayer.parse(self.layer) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "unknown or non-canonical layer `" ++ self.layer ++ "`"
+        )
+        if !canon.allows_endpoint(self.endpoint) {
+            return CheckResult.tampered(
+                "layer `" ++ self.layer ++ "` cannot claim endpoint `" ++ self.endpoint.label() ++ "`"
+            )
+        }
+        if text_list_has_blank_or_dup(self.unspec_pub_fns) {
+            return CheckResult.rejected(InvalidFormat, "layer `" ++ self.layer ++ "` has invalid or duplicate `unspec_pub_fns`")
+        }
         if self.verified_obligations.raw() > self.generated_obligations.raw() {
             return CheckResult.tampered(
                 "layer `" ++ self.layer ++ "` verified_obligations exceeds generated_obligations"
@@ -624,15 +271,10 @@ impl LayerCoverageRecord {
         }
         match self.axiom_policy_status {
             AxiomPolicyStatus.Compliant => {
-                var i = 0
-                while i < self.transitive_axioms.len() {
-                    let ax = self.transitive_axioms[i]
-                    if !text_list_contains(self.approved_axiom_policy, ax) {
-                        return CheckResult.tampered(
-                            "layer `" ++ self.layer ++ "` COMPLIANT status contradicts disallowed axiom `" ++ ax ++ "`"
-                        )
-                    }
-                    i = step_inc(i)
+                if self.has_disallowed_axiom() {
+                    return CheckResult.tampered(
+                        "layer `" ++ self.layer ++ "` COMPLIANT status contradicts disallowed axiom"
+                    )
                 }
             }
             AxiomPolicyStatus.DisallowedAxiom | AxiomPolicyStatus.Unchecked => {}
@@ -660,11 +302,18 @@ impl LayerCoverageRecord {
         ensures self.skipped_count.raw() > 0 => !result
         ensures self.failed_obligations.raw() > 0 => !result
         ensures self.budget_exhausted.raw() > 0 => !result
+        ensures self.verified_obligations.raw() == 0 => !result
+        ensures self.verified_obligations.raw() < self.generated_obligations.raw() => !result
     {
         if self.skipped_count.raw() > 0
             || self.failed_obligations.raw() > 0
             || self.budget_exhausted.raw() > 0
+            || self.verified_obligations.raw() == 0
+            || self.verified_obligations.raw() < self.generated_obligations.raw()
         {
+            return false
+        }
+        if !self.check_integrity().is_verified() || self.has_disallowed_axiom() {
             return false
         }
         let exp_v = self.expected_verdict()
@@ -672,7 +321,7 @@ impl LayerCoverageRecord {
             return false
         }
         match self.role() {
-            LayerRole.ExportOnly => false
+            LayerRole.ExportOnly | LayerRole.Unknown => false
             LayerRole.LoweringTv => {
                 match exp_v {
                     CoverageVerdict.Covered => true
@@ -685,12 +334,7 @@ impl LayerCoverageRecord {
             LayerRole.FunctionalSpec => {
                 match exp_v {
                     CoverageVerdict.Covered => true
-                    CoverageVerdict.NoObligations => {
-                        self.layer == "frontend_smt"
-                            && self.failed_obligations.raw() == 0
-                            && self.budget_exhausted.raw() == 0
-                            && self.skipped_count.raw() == 0
-                    }
+                    CoverageVerdict.NoObligations => self.layer == "frontend_smt"
                     CoverageVerdict.Uncovered
                         | CoverageVerdict.BudgetExhausted
                         | CoverageVerdict.Failed => false
@@ -706,13 +350,28 @@ impl LayerCoverageRecord {
         ensures self.failed_obligations.raw() > 0 => !result
         ensures self.budget_exhausted.raw() > 0 => !result
         ensures self.verified_obligations.raw() < self.expected_obligations.raw() => !result
+        ensures self.verified_obligations.raw() > self.generated_obligations.raw() => !result
         ensures self.unspec_pub_fns.len() > 0 => !result
     {
         let role_ok = match self.role() {
             LayerRole.FunctionalSpec => true
-            LayerRole.LoweringTv | LayerRole.ExportOnly => false
+            LayerRole.LoweringTv | LayerRole.ExportOnly | LayerRole.Unknown => false
         }
-        if !role_ok || self.unspec_pub_fns.len() > 0 {
+        if !role_ok
+            || self.unspec_pub_fns.len() > 0
+            || self.expected_obligations.raw() == 0
+            || self.verified_obligations.raw() < self.expected_obligations.raw()
+            || self.verified_obligations.raw() > self.generated_obligations.raw()
+            || self.skipped_count.raw() > 0
+            || self.failed_obligations.raw() > 0
+            || self.budget_exhausted.raw() > 0
+        {
+            return false
+        }
+        if !self.check_integrity().is_verified()
+            || self.has_disallowed_axiom()
+            || self.has_incomplete_lean_replay()
+        {
             return false
         }
         let exp_v = self.expected_verdict()
@@ -720,13 +379,7 @@ impl LayerCoverageRecord {
             return false
         }
         match exp_v {
-            CoverageVerdict.Covered => {
-                self.expected_obligations.raw() > 0
-                    && self.verified_obligations.raw() >= self.expected_obligations.raw()
-                    && self.skipped_count.raw() == 0
-                    && self.failed_obligations.raw() == 0
-                    && self.budget_exhausted.raw() == 0
-            }
+            CoverageVerdict.Covered => true
             CoverageVerdict.NoObligations
                 | CoverageVerdict.Uncovered
                 | CoverageVerdict.BudgetExhausted
@@ -734,28 +387,15 @@ impl LayerCoverageRecord {
         }
     }
 
+    /// Unified single-source safety/lowering endpoint (delegates to `summarize_endpoints`).
     pub pure fn compute_safety_lowering_endpoint(
         entries List[LayerCoverageRecord],
         receipt_failed Bool
     ) Option[ProofEndpoint] {
-        if receipt_failed {
-            return None
-        }
-        var best Option[ProofEndpoint] = None
-        var i = 0
-        while i < entries.len() {
-            let e = entries[i]
-            if e.proves_safety_or_lowering() {
-                best = match best {
-                    None => Some(e.endpoint)
-                    Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
-                }
-            }
-            i = step_inc(i)
-        }
-        best
+        ReceiptCoverageAuditor.summarize_endpoints(entries, receipt_failed, []).safety_lowering_endpoint
     }
 
+    /// Unified single-source functional-spec endpoint (delegates to `summarize_endpoints`).
     pub pure fn compute_functional_spec_endpoint(
         entries List[LayerCoverageRecord],
         receipt_failed Bool,
@@ -766,33 +406,11 @@ impl LayerCoverageRecord {
         if receipt_failed || top_unspec_count > 0 {
             return None
         }
-        var best Option[ProofEndpoint] = None
-        var i = 0
-        while i < entries.len() {
-            let e = entries[i]
-            if e.unspec_pub_fns.len() > 0 {
-                return None
-            }
-            if e.is_functional_spec_layer() {
-                if !e.proves_functional_spec() && e.expected_obligations.raw() > 0 {
-                    return None
-                }
-                if e.proves_functional_spec() {
-                    best = match best {
-                        None => Some(e.endpoint)
-                        Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
-                    }
-                }
-            }
-            i = step_inc(i)
-        }
-        best
+        ReceiptCoverageAuditor.summarize_endpoints(entries, false, []).functional_spec_endpoint
     }
 
-    /// Formally verified functional-specification endpoint verdict across all layers:
-    ///   - `receipt_failed` => `Failed`,
-    ///   - `entries.len() == 0` (when not failed) => `NoObligations`,
-    ///   - `top_unspec_count > 0` => NEVER `Covered`.
+    /// Formally verified functional-specification endpoint verdict across all layers,
+    /// guaranteed identical to `ReceiptCoverageAuditor.summarize_endpoints`.
     @deny(wildcard_match)
     pub pure fn compute_functional_spec_verdict(
         entries List[LayerCoverageRecord],
@@ -810,60 +428,25 @@ impl LayerCoverageRecord {
         if entries.len() == 0 {
             return CoverageVerdict.NoObligations
         }
-        var has_failed = false
-        var has_budget = false
-        var has_uncovered = false
-        var has_any_expected = false
-        var has_any_unspec = top_unspec_count > 0
-        var has_covered_ep = false
-        var i = 0
-        while i < entries.len() {
-            let e = entries[i]
-            if e.unspec_pub_fns.len() > 0 {
-                has_any_unspec = true
-            }
-            match e.role() {
-                LayerRole.FunctionalSpec => {
-                    if e.expected_obligations.raw() > 0 {
-                        has_any_expected = true
-                    }
-                    let exp_v = e.expected_verdict()
-                    let eff_v = if e.verdict == exp_v { exp_v } else { CoverageVerdict.Uncovered }
-                    match eff_v {
-                        CoverageVerdict.Covered => {
-                            if e.proves_functional_spec() {
-                                has_covered_ep = true
-                            } else if e.unspec_pub_fns.len() > 0 {
-                                has_any_unspec = true
-                            } else {
-                                has_uncovered = true
-                            }
-                        }
-                        CoverageVerdict.NoObligations => {}
-                        CoverageVerdict.Uncovered => { has_uncovered = true }
-                        CoverageVerdict.BudgetExhausted => { has_budget = true }
-                        CoverageVerdict.Failed => { has_failed = true }
-                    }
-                }
-                LayerRole.LoweringTv | LayerRole.ExportOnly => {}
-            }
-            i = step_inc(i)
+        let s = ReceiptCoverageAuditor.summarize_endpoints(entries, false, [])
+        if top_unspec_count == 0 {
+            return s.functional_spec_verdict
         }
-        classify_aggregate_functional_verdict(
-            false,
-            has_failed,
-            has_budget,
-            has_uncovered,
-            has_any_expected,
-            top_unspec_count > 0 || has_any_unspec,
-            has_covered_ep
-        )
+        match s.functional_spec_verdict {
+            CoverageVerdict.Covered => CoverageVerdict.Uncovered
+            CoverageVerdict.NoObligations => CoverageVerdict.NoObligations
+            CoverageVerdict.Uncovered => CoverageVerdict.Uncovered
+            CoverageVerdict.BudgetExhausted => CoverageVerdict.BudgetExhausted
+            CoverageVerdict.Failed => CoverageVerdict.Failed
+        }
     }
 }
 
 /// Separated safety/lowering vs functional-spec endpoint and verdict summary.
-/// Static `where` invariant guarantees `functional_covered` can NEVER hold when
-/// `unspec_pub_fns` is non-empty or no functional spec endpoint was achieved.
+/// Static `where` invariants guarantee `functional_covered` can NEVER hold when
+/// `unspec_pub_fns` is non-empty, `has_functional_spec` is false, or
+/// `functional_spec_verdict != Covered`; `is_functional_spec_covered()` additionally
+/// verifies `functional_spec_endpoint` is `Some(_)` fail-closed.
 pub record EndpointCoverageSummary {
     pub safety_lowering_endpoint Option[ProofEndpoint]
     pub safety_lowering_verdict  CoverageVerdict
@@ -873,16 +456,62 @@ pub record EndpointCoverageSummary {
     pub has_safety_lowering      Bool
     pub has_functional_spec      Bool
     pub functional_covered       Bool
-    where !functional_covered || (has_functional_spec && unspec_pub_fns.len() == 0)
+    where !functional_covered || (
+        has_functional_spec
+        && unspec_pub_fns.len() == 0
+        && (match functional_spec_verdict {
+                CoverageVerdict.Covered => true
+                CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        })
+    )
 }
 
 impl EndpointCoverageSummary {
-    pub pure fn is_functional_spec_covered(self) Bool {
-        self.functional_spec_verdict.is_covered()
+    @deny(wildcard_match)
+    pub pure fn is_functional_spec_covered(self) Bool
+        ensures self.unspec_pub_fns.len() > 0 => !result
+        ensures !self.has_functional_spec => !result
+        ensures !self.functional_covered => !result
+    {
+        if self.unspec_pub_fns.len() > 0 || !self.has_functional_spec || !self.functional_covered {
+            return false
+        }
+        let has_ep = match self.functional_spec_endpoint {
+            Some(_) => true
+            None => false
+        }
+        let v_ok = match self.functional_spec_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
     }
 
-    pub pure fn is_safety_lowering_covered(self) Bool {
-        self.safety_lowering_verdict.is_covered()
+    @deny(wildcard_match)
+    pub pure fn is_safety_lowering_covered(self) Bool
+        ensures !self.has_safety_lowering => !result
+    {
+        if !self.has_safety_lowering {
+            return false
+        }
+        let has_ep = match self.safety_lowering_endpoint {
+            Some(_) => true
+            None => false
+        }
+        let v_ok = match self.safety_lowering_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
     }
 }
 
@@ -896,14 +525,15 @@ pub record ReceiptCoverageAuditor {
 
 impl ReceiptCoverageAuditor {
     pub pure fn new() ReceiptCoverageAuditor {
+        ReceiptCoverageAuditor { strict = false }
+    }
+
+    pub pure fn strict_mode() ReceiptCoverageAuditor {
         ReceiptCoverageAuditor { strict = true }
     }
 
     /// Computes separated safety/lowering and functional-spec endpoints + verdicts.
-    /// Formally proves:
-    ///   - failed receipts produce `!has_safety_lowering`, `!has_functional_spec`, `!functional_covered`,
-    ///   - non-empty `top_unspec_fns` NEVER yields `has_functional_spec` or `functional_covered`,
-    ///   - `functional_covered` implies `has_functional_spec`.
+    /// Rejects tampered/invalid layer records fail-closed (never yields `Covered`).
     @deny(wildcard_match)
     pub pure fn summarize_endpoints(
         entries List[LayerCoverageRecord],
@@ -946,6 +576,7 @@ impl ReceiptCoverageAuditor {
         var fs_has_uncovered = false
         var fs_has_any_expected = false
         var fs_has_any_unspec = false
+        var has_integrity_err = false
 
         var i = 0
         while i < entries.len() {
@@ -954,64 +585,98 @@ impl ReceiptCoverageAuditor {
             if e.unspec_pub_fns.len() > 0 {
                 fs_has_any_unspec = true
             }
+            if !e.check_integrity().is_verified() {
+                has_integrity_err = true
+                i = step_inc(i)
+                continue
+            }
             let exp_v = e.expected_verdict()
             let eff_v = if e.verdict == exp_v { exp_v } else { CoverageVerdict.Uncovered }
+            let bad_ax = e.has_disallowed_axiom()
 
             match e.role() {
                 LayerRole.ExportOnly => {}
+                LayerRole.Unknown => {
+                    has_integrity_err = true
+                }
                 LayerRole.LoweringTv => {
-                    if e.proves_safety_or_lowering() {
+                    if !bad_ax && e.proves_safety_or_lowering() {
                         best_sl = match best_sl {
                             None => Some(e.endpoint)
                             Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
                         }
                     }
-                    match eff_v {
-                        CoverageVerdict.Covered => { sl_has_covered = true }
-                        CoverageVerdict.NoObligations => { sl_has_no_obl = true }
-                        CoverageVerdict.Uncovered => { sl_has_uncovered = true }
-                        CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
-                        CoverageVerdict.Failed => { sl_has_failed = true }
+                    if bad_ax {
+                        sl_has_uncovered = true
+                    } else {
+                        match eff_v {
+                            CoverageVerdict.Covered => { sl_has_covered = true }
+                            CoverageVerdict.NoObligations => { sl_has_no_obl = true }
+                            CoverageVerdict.Uncovered => { sl_has_uncovered = true }
+                            CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
+                            CoverageVerdict.Failed => { sl_has_failed = true }
+                        }
                     }
                 }
                 LayerRole.FunctionalSpec => {
-                    if e.proves_safety_or_lowering() {
+                    if !bad_ax && e.proves_safety_or_lowering() {
                         best_sl = match best_sl {
                             None => Some(e.endpoint)
                             Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
                         }
                     }
-                    match eff_v {
-                        CoverageVerdict.Covered => { sl_has_covered = true }
-                        CoverageVerdict.NoObligations => { sl_has_no_obl = true }
-                        CoverageVerdict.Uncovered => { sl_has_uncovered = true }
-                        CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
-                        CoverageVerdict.Failed => { sl_has_failed = true }
+                    if bad_ax {
+                        sl_has_uncovered = true
+                    } else {
+                        match eff_v {
+                            CoverageVerdict.Covered => { sl_has_covered = true }
+                            CoverageVerdict.NoObligations => { sl_has_no_obl = true }
+                            CoverageVerdict.Uncovered => { sl_has_uncovered = true }
+                            CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
+                            CoverageVerdict.Failed => { sl_has_failed = true }
+                        }
                     }
                     if e.expected_obligations.raw() > 0 {
                         fs_has_any_expected = true
                     }
-                    match eff_v {
-                        CoverageVerdict.Covered => {
-                            if e.proves_functional_spec() {
-                                best_fs = match best_fs {
-                                    None => Some(e.endpoint)
-                                    Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
+                    if bad_ax || e.has_incomplete_lean_replay() {
+                        fs_has_uncovered = true
+                    } else {
+                        match eff_v {
+                            CoverageVerdict.Covered => {
+                                if e.proves_functional_spec() {
+                                    best_fs = match best_fs {
+                                        None => Some(e.endpoint)
+                                        Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
+                                    }
+                                } else if e.unspec_pub_fns.len() > 0 {
+                                    fs_has_any_unspec = true
+                                } else {
+                                    fs_has_uncovered = true
                                 }
-                            } else if e.unspec_pub_fns.len() > 0 {
-                                fs_has_any_unspec = true
-                            } else {
-                                fs_has_uncovered = true
                             }
+                            CoverageVerdict.NoObligations => {}
+                            CoverageVerdict.Uncovered => { fs_has_uncovered = true }
+                            CoverageVerdict.BudgetExhausted => { fs_has_budget = true }
+                            CoverageVerdict.Failed => { fs_has_failed = true }
                         }
-                        CoverageVerdict.NoObligations => {}
-                        CoverageVerdict.Uncovered => { fs_has_uncovered = true }
-                        CoverageVerdict.BudgetExhausted => { fs_has_budget = true }
-                        CoverageVerdict.Failed => { fs_has_failed = true }
                     }
                 }
             }
             i = step_inc(i)
+        }
+
+        if has_integrity_err {
+            return EndpointCoverageSummary {
+                safety_lowering_endpoint = None,
+                safety_lowering_verdict = CoverageVerdict.Uncovered,
+                functional_spec_endpoint = None,
+                functional_spec_verdict = CoverageVerdict.Uncovered,
+                unspec_pub_fns = merged_unspec,
+                has_safety_lowering = false,
+                has_functional_spec = false,
+                functional_covered = false,
+            }
         }
 
         let sl_verdict = if sl_has_failed {
@@ -1048,6 +713,13 @@ impl ReceiptCoverageAuditor {
             Some(_) => true
             None => false
         }
+        let fs_cov_exact = match fs_verdict {
+            CoverageVerdict.Covered => fs_is_cov && merged_unspec.len() == 0
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
 
         EndpointCoverageSummary {
             safety_lowering_endpoint = best_sl,
@@ -1056,11 +728,12 @@ impl ReceiptCoverageAuditor {
             functional_spec_verdict = fs_verdict,
             unspec_pub_fns = merged_unspec,
             has_safety_lowering = has_sl,
-            has_functional_spec = fs_is_cov,
-            functional_covered = fs_is_cov,
+            has_functional_spec = fs_cov_exact,
+            functional_covered = fs_cov_exact,
         }
     }
 
+    @deny(wildcard_match)
     pure fn check_optional_endpoint_field(
         root json.JsonValue,
         key Text,
@@ -1068,32 +741,39 @@ impl ReceiptCoverageAuditor {
     ) CheckResult {
         match root.get(key) {
             None => CheckResult.verified(1)
-            Some(json.JNull) => {
-                if expected.is_none() {
-                    CheckResult.verified(1)
-                } else {
-                    CheckResult.tampered("`" ++ key ++ "` null contradicts `layer_coverage`")
+            Some(v) => {
+                match v {
+                    json.JNull => {
+                        if expected.is_none() {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered("`" ++ key ++ "` null contradicts `layer_coverage`")
+                        }
+                    }
+                    json.JStr(raw) => {
+                        let parsed = ProofEndpoint.parse(raw) ?? return CheckResult.rejected(
+                            InvalidFormat,
+                            "invalid `" ++ key ++ "` `" ++ raw ++ "`"
+                        )
+                        let ok = match expected {
+                            Some(ep) => ep == parsed
+                            None => false
+                        }
+                        if ok {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered("`" ++ key ++ "` contradicts `layer_coverage`")
+                        }
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string or null")
+                    }
                 }
             }
-            Some(json.JStr(raw)) => {
-                let parsed = ProofEndpoint.parse(raw) ?? return CheckResult.rejected(
-                    InvalidFormat,
-                    "invalid `" ++ key ++ "` `" ++ raw ++ "`"
-                )
-                let ok = match expected {
-                    Some(ep) => ep == parsed
-                    None => false
-                }
-                if ok {
-                    CheckResult.verified(1)
-                } else {
-                    CheckResult.tampered("`" ++ key ++ "` contradicts `layer_coverage`")
-                }
-            }
-            Some(_) => CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string or null")
         }
     }
 
+    @deny(wildcard_match)
     pure fn check_optional_verdict_field(
         root json.JsonValue,
         key Text,
@@ -1101,26 +781,264 @@ impl ReceiptCoverageAuditor {
     ) CheckResult {
         match root.get(key) {
             None => CheckResult.verified(1)
-            Some(json.JStr(raw)) => {
-                let parsed = CoverageVerdict.parse(raw) ?? return CheckResult.rejected(
-                    InvalidFormat,
-                    "invalid `" ++ key ++ "` `" ++ raw ++ "`"
-                )
-                if parsed == expected {
-                    CheckResult.verified(1)
-                } else {
-                    CheckResult.tampered(
-                        "`" ++ key ++ "` `" ++ parsed.label()
-                        ++ "` contradicts expected `" ++ expected.label() ++ "`"
-                    )
+            Some(v) => {
+                match v {
+                    json.JStr(raw) => {
+                        let parsed = CoverageVerdict.parse(raw) ?? return CheckResult.rejected(
+                            InvalidFormat,
+                            "invalid `" ++ key ++ "` `" ++ raw ++ "`"
+                        )
+                        if parsed == expected {
+                            CheckResult.verified(1)
+                        } else {
+                            CheckResult.tampered(
+                                "`" ++ key ++ "` `" ++ parsed.label()
+                                ++ "` contradicts expected `" ++ expected.label() ++ "`"
+                            )
+                        }
+                    }
+                    json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string")
+                    }
                 }
             }
-            Some(_) => CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string")
         }
     }
 
-    /// Audits a `taut-receipt-v1` JSON object fail-closed.
+    /// Validates top-level `PROVED_CLEAN` consistency (`taint_reasons`, `proof_summary`,
+    /// `error_count`/`errors`, `function_breakdown`/`module_breakdown`, and `paranoid_audit`).
+    @deny(wildcard_match)
+    pure fn check_top_level_metadata(
+        root json.JsonValue,
+        receipt_verdict ReceiptVerdict
+    ) Result[Bool, CheckResult] {
+        let is_clean = receipt_verdict == ReceiptVerdict.ProvedClean
+        // 1. Optional `overall_verdict` must agree with `verdict`
+        match root.get("overall_verdict") {
+            None => {}
+            Some(ov) => {
+                let s = ov.as_str() ?? return Err(CheckResult.rejected(InvalidFormat, "`overall_verdict` must be a string"))
+                let parsed = ReceiptVerdict.parse(s) ?? return Err(
+                    CheckResult.rejected(InvalidFormat, "invalid `overall_verdict` `" ++ s ++ "`")
+                )
+                if parsed != receipt_verdict {
+                    return Err(CheckResult.tampered("`overall_verdict` contradicts `verdict`"))
+                }
+            }
+        }
+        // 2. `taint_reasons`
+        match root.get("taint_reasons") {
+            None => {}
+            Some(tv) => {
+                let taints = match parse_nonblank_text_list(tv, "taint_reasons", false) {
+                    Ok(xs) => xs
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                if is_clean && taints.len() > 0 {
+                    return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry non-empty `taint_reasons`"))
+                }
+            }
+        }
+        // 3. `proof_summary` (diagnostics_count, dep_kernel_certs, mir_verify_enabled)
+        var dep_kernel_certs = 0
+        var mir_verify_explicit_false = false
+        match root.get("proof_summary") {
+            None => {}
+            Some(ps) => {
+                if !json_is_object(ps) {
+                    return Err(CheckResult.rejected(InvalidFormat, "`proof_summary` must be a JSON object"))
+                }
+                let diag_cnt = match get_opt_obligation_count(ps, "diagnostics_count") {
+                    Ok(c) => c.raw()
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                if is_clean && diag_cnt > 0 {
+                    return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot have non-zero `diagnostics_count`"))
+                }
+                dep_kernel_certs = match get_opt_obligation_count(ps, "dep_kernel_certs") {
+                    Ok(c) => c.raw()
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                match ps.get("mir_verify_enabled") {
+                    None => {}
+                    Some(mv) => {
+                        let enabled = mv.as_bool() ?? return Err(
+                            CheckResult.rejected(InvalidFormat, "`proof_summary.mir_verify_enabled` must be bool")
+                        )
+                        if !enabled {
+                            mir_verify_explicit_false = true
+                        }
+                    }
+                }
+            }
+        }
+        // 4. Optional `error_count` / `errors`
+        let err_cnt = match get_opt_obligation_count(root, "error_count") {
+            Ok(c) => c.raw()
+            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+        }
+        if is_clean && err_cnt > 0 {
+            return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot have non-zero `error_count`"))
+        }
+        match root.get("errors") {
+            None => {}
+            Some(ev) => {
+                let earr = json_as_array_strict(ev) ?? return Err(CheckResult.rejected(InvalidFormat, "`errors` must be an array"))
+                if is_clean && earr.len() > 0 {
+                    return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry non-empty `errors`"))
+                }
+            }
+        }
+        // 5. Optional `function_breakdown` / `module_breakdown` refuted/unknown counts
+        let bkeys = ["function_breakdown", "module_breakdown"]
+        var bk = 0
+        while bk < bkeys.len() {
+            match root.get(bkeys[bk]) {
+                None => {}
+                Some(bv) => {
+                    let barr = json_as_array_strict(bv) ?? return Err(
+                        CheckResult.rejected(InvalidFormat, "`" ++ bkeys[bk] ++ "` must be an array")
+                    )
+                    var bi = 0
+                    while bi < barr.len() {
+                        if !json_is_object(barr[bi]) {
+                            return Err(CheckResult.rejected(InvalidFormat, "`" ++ bkeys[bk] ++ "` entry must be an object"))
+                        }
+                        let ref_cnt = match get_opt_obligation_count(barr[bi], "refuted") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let unk_cnt = match get_opt_obligation_count(barr[bi], "unknown") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        if is_clean && (ref_cnt > 0 || unk_cnt > 0) {
+                            return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry refuted or unknown breakdown entries"))
+                        }
+                        bi = step_inc(bi)
+                    }
+                }
+            }
+            bk = step_inc(bk)
+        }
+        // 6. Optional `paranoid_audit`
+        match root.get("paranoid_audit") {
+            None => {}
+            Some(pa) => {
+                match pa {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        var pa_ok = true
+                        match pa.get("ok") {
+                            Some(v) => {
+                                pa_ok = v.as_bool() ?? return Err(
+                                    CheckResult.rejected(InvalidFormat, "`paranoid_audit.ok` must be bool")
+                                )
+                            }
+                            None => {}
+                        }
+                        match pa.get("passed") {
+                            Some(v) => {
+                                let p = v.as_bool() ?? return Err(
+                                    CheckResult.rejected(InvalidFormat, "`paranoid_audit.passed` must be bool")
+                                )
+                                if !p {
+                                    pa_ok = false
+                                }
+                            }
+                            None => {}
+                        }
+                        match pa.get("status") {
+                            Some(v) => {
+                                let st = v.as_str() ?? return Err(
+                                    CheckResult.rejected(InvalidFormat, "`paranoid_audit.status` must be string")
+                                )
+                                if st != "PASS" {
+                                    pa_ok = false
+                                }
+                            }
+                            None => {}
+                        }
+                        if is_clean && !pa_ok {
+                            return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot have failed `paranoid_audit`"))
+                        }
+                        let kt = match get_opt_obligation_count(pa, "kernel_total") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let kv = match get_opt_obligation_count(pa, "kernel_verified") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let dt = match get_opt_obligation_count(pa, "dep_total") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let dv = match get_opt_obligation_count(pa, "dep_verified") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        if pa_ok && (kv != kt || dv != dt) {
+                            return Err(CheckResult.tampered("`paranoid_audit` ok=true requires verified == total"))
+                        }
+                        if pa_ok && dep_kernel_certs > 0 && dt == 0 {
+                            return Err(CheckResult.tampered("`paranoid_audit` reports 0 dep certs while `dep_kernel_certs > 0`"))
+                        }
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(CheckResult.rejected(InvalidFormat, "`paranoid_audit` must be a JSON object or null"))
+                    }
+                }
+            }
+        }
+        Ok(mir_verify_explicit_false)
+    }
+
+    /// Audits a `taut-receipt-v1` JSON object using this auditor's `strict` setting.
+    pub pure fn audit(self, root json.JsonValue) AuditReport {
+        ReceiptCoverageAuditor.audit_receipt_with_mode(root, self.strict)
+    }
+
+    /// Default fail-closed `taut-receipt-v1` audit (`strict = false`).
     pub pure fn audit_receipt(root json.JsonValue) AuditReport {
+        ReceiptCoverageAuditor.audit_receipt_with_mode(root, false)
+    }
+
+    /// Strict-gate fail-closed `taut-receipt-v1` audit (`strict = true`, enforcing
+    /// `blocks_strict_gate()`, zero `unspec_pub_fns`, and `functional_spec_covered`).
+    pub pure fn audit_receipt_strict(root json.JsonValue) AuditReport {
+        ReceiptCoverageAuditor.audit_receipt_with_mode(root, true)
+    }
+
+    pub pure fn audit_receipt_with_mode(root json.JsonValue, strict Bool) AuditReport {
+        if !json_is_object(root) {
+            return AuditReport.fail(
+                VERIFICATION_RECEIPT_FORMAT,
+                0,
+                0,
+                CheckResult.rejected(InvalidFormat, "receipt root must be a JSON object")
+            )
+        }
+        match validate_strict_json_syntax(root.stringify()) {
+            Err(e) => {
+                return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, CheckResult.rejected(e.code, e.detail))
+            }
+            Ok(_) => {}
+        }
+        let fmt = root.get_str("format") ?? return AuditReport.fail(
+            "unknown",
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "missing `format` field")
+        )
+        if fmt != VERIFICATION_RECEIPT_FORMAT {
+            return AuditReport.fail(
+                fmt,
+                0,
+                0,
+                CheckResult.rejected(InvalidFormat, "unsupported receipt format `" ++ fmt ++ "`")
+            )
+        }
         let schema_ver = root.get_int("schema_version") ?? return AuditReport.fail(
             VERIFICATION_RECEIPT_FORMAT,
             0,
@@ -1135,19 +1053,9 @@ impl ReceiptCoverageAuditor {
                 CheckResult.rejected(InvalidFormat, "unsupported `taut-receipt-v1` schema_version")
             )
         }
-        let sha = root.get_str("receipt_sha256") ?? return AuditReport.fail(
-            VERIFICATION_RECEIPT_FORMAT,
-            0,
-            0,
-            CheckResult.rejected(InvalidFormat, "missing `receipt_sha256`")
-        )
-        if !is_lower_hex_digest(sha) {
-            return AuditReport.fail(
-                VERIFICATION_RECEIPT_FORMAT,
-                0,
-                0,
-                CheckResult.tampered("malformed `receipt_sha256` digest")
-            )
+        let seal_res = ReceiptSealVerifier.verify_seals(root)
+        if !seal_res.is_verified() {
+            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, seal_res)
         }
         let raw_verdict = root.get_str("verdict") ?? return AuditReport.fail(
             VERIFICATION_RECEIPT_FORMAT,
@@ -1161,11 +1069,15 @@ impl ReceiptCoverageAuditor {
             0,
             CheckResult.rejected(InvalidFormat, "invalid `verdict` `" ++ raw_verdict ++ "`")
         )
+        let mir_verify_explicit_false = match ReceiptCoverageAuditor.check_top_level_metadata(root, receipt_verdict) {
+            Ok(flag) => flag
+            Err(res) => { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, res) }
+        }
 
         var top_unspec_fns List[Text] = []
         match root.get("unspec_pub_fns") {
             Some(uval) => {
-                match parse_nonempty_text_list(uval, "unspec_pub_fns") {
+                match parse_nonblank_text_list(uval, "unspec_pub_fns", true) {
                     Err(e) => {
                         return AuditReport.fail(
                             VERIFICATION_RECEIPT_FORMAT,
@@ -1180,38 +1092,22 @@ impl ReceiptCoverageAuditor {
             None => {}
         }
 
-        var has_lc_sha = false
-        match root.get("layer_coverage_sha256") {
-            None => {}
-            Some(v) => {
-                let s = v.as_str() ?? return AuditReport.fail(
-                    VERIFICATION_RECEIPT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "`layer_coverage_sha256` must be a string")
-                )
-                if s.len() > 0 {
-                    if !is_lower_hex_digest(s) {
-                        return AuditReport.fail(
-                            VERIFICATION_RECEIPT_FORMAT,
-                            0,
-                            0,
-                            CheckResult.tampered("malformed `layer_coverage_sha256` digest")
-                        )
-                    }
-                    has_lc_sha = true
-                }
-            }
-        }
-
         let layers_raw = match root.get("layer_coverage") {
             None => {
-                if has_lc_sha {
+                if receipt_verdict.claims_proved() || strict {
                     return AuditReport.fail(
                         VERIFICATION_RECEIPT_FORMAT,
                         0,
                         0,
-                        CheckResult.tampered("non-empty `layer_coverage_sha256` without `layer_coverage`")
+                        CheckResult.tampered("proved or strict receipt requires non-empty `layer_coverage`")
+                    )
+                }
+                if top_unspec_fns.len() > 0 {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        0,
+                        0,
+                        CheckResult.tampered("top-level `unspec_pub_fns` not backed by any `layer_coverage` entry")
                     )
                 }
                 let empty_v = if receipt_verdict.is_failed() {
@@ -1220,125 +1116,166 @@ impl ReceiptCoverageAuditor {
                     CoverageVerdict.NoObligations
                 }
                 let r_sl0 = ReceiptCoverageAuditor.check_optional_endpoint_field(root, "safety_lowering_endpoint", None)
-                if !r_sl0.is_verified() {
-                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_sl0)
-                }
+                if !r_sl0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_sl0) }
                 let r_fs0 = ReceiptCoverageAuditor.check_optional_endpoint_field(root, "functional_spec_endpoint", None)
-                if !r_fs0.is_verified() {
-                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_fs0)
-                }
+                if !r_fs0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_fs0) }
                 let r_slv0 = ReceiptCoverageAuditor.check_optional_verdict_field(
                     root,
                     "safety_lowering_verdict",
                     empty_v
                 )
-                if !r_slv0.is_verified() {
-                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_slv0)
-                }
+                if !r_slv0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_slv0) }
                 let r_fsv0 = ReceiptCoverageAuditor.check_optional_verdict_field(
                     root,
                     "functional_spec_verdict",
                     empty_v
                 )
-                if !r_fsv0.is_verified() {
-                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_fsv0)
-                }
+                if !r_fsv0.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, r_fsv0) }
                 return AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, 0, 0)
             }
             Some(v) => v
         }
-        let layers_arr = json_as_array(layers_raw) ?? return AuditReport.fail(
+        let layers_arr = json_as_array_strict(layers_raw) ?? return AuditReport.fail(
             VERIFICATION_RECEIPT_FORMAT,
             0,
             0,
             CheckResult.rejected(InvalidFormat, "`layer_coverage` is not an array")
         )
         let n = layers_arr.len()
-        if n == 0 {
-            if has_lc_sha {
-                return AuditReport.fail(
-                    VERIFICATION_RECEIPT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.tampered("non-empty `layer_coverage_sha256` with empty `layer_coverage`")
-                )
-            }
-            let has_claimed_ep = root.get_str("safety_lowering_endpoint").is_some()
-                || root.get_str("functional_spec_endpoint").is_some()
-            if has_claimed_ep {
-                return AuditReport.fail(
-                    VERIFICATION_RECEIPT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.tampered("endpoint claimed with empty `layer_coverage`")
-                )
-            }
+        if n == 0 && (receipt_verdict.claims_proved() || strict) {
+            return AuditReport.fail(
+                VERIFICATION_RECEIPT_FORMAT,
+                0,
+                0,
+                CheckResult.tampered("empty `layer_coverage` cannot claim proved or strict receipt")
+            )
         }
 
         var entries List[LayerCoverageRecord] = []
-        var seen_layers List[Text] = []
+        var seen_norm_layers List[Text] = []
+        var layer_unspec_union List[Text] = []
         var i = 0
         while i < n
             invariant i >= 0
         {
+            match layers_arr[i].get_str("layer") {
+                Some(raw_l) => {
+                    let norm_l = ascii_trim_lower(raw_l)
+                    if norm_l.len() > 0 && text_list_contains(seen_norm_layers, norm_l) {
+                        return AuditReport.fail(
+                            VERIFICATION_RECEIPT_FORMAT,
+                            n,
+                            i,
+                            CheckResult.tampered("duplicate layer_coverage entry `" ++ raw_l ++ "`")
+                        )
+                    }
+                    if norm_l.len() > 0 {
+                        seen_norm_layers.push(norm_l)
+                    }
+                }
+                None => {}
+            }
             let entry = match LayerCoverageRecord.from_json(layers_arr[i]) {
                 Err(e) => {
-                    return AuditReport.fail(
-                        VERIFICATION_RECEIPT_FORMAT,
-                        n,
-                        i,
+                    let res = if e.code == DigestMismatch {
+                        CheckResult.tampered(e.detail)
+                    } else {
                         CheckResult.rejected(e.code, e.detail)
-                    )
+                    }
+                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, i, res)
                 }
                 Ok(rec) => rec
             }
-            if text_list_contains(seen_layers, entry.layer) {
-                return AuditReport.fail(
-                    VERIFICATION_RECEIPT_FORMAT,
-                    n,
-                    i,
-                    CheckResult.tampered("duplicate layer_coverage entry `" ++ entry.layer ++ "`")
-                )
-            }
-            seen_layers.push(entry.layer)
-
             let integ = entry.check_integrity()
             if !integ.is_verified() {
                 return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, i, integ)
             }
-            if receipt_verdict.claims_proved()
-                && (entry.verdict == CoverageVerdict.Failed
-                || (entry.layer == "frontend_smt" && entry.verdict == CoverageVerdict.BudgetExhausted))
+            if mir_verify_explicit_false
+                && entry.layer == "frontend_smt"
+                && entry.endpoint != ProofEndpoint.Hir
             {
                 return AuditReport.fail(
                     VERIFICATION_RECEIPT_FORMAT,
                     n,
                     i,
-                    CheckResult.tampered(
-                        "top-level verdict `" ++ raw_verdict
-                        ++ "` contradicts `" ++ entry.verdict.label()
-                        ++ "` layer `" ++ entry.layer ++ "`"
-                    )
+                    CheckResult.tampered("`frontend_smt` cannot claim `mir` when `mir_verify_enabled == false`")
                 )
             }
-            var ui = 0
-            while ui < entry.unspec_pub_fns.len() {
-                let ufn = entry.unspec_pub_fns[ui]
-                if !text_list_contains(top_unspec_fns, ufn) {
+            if receipt_verdict == ReceiptVerdict.ProvedClean {
+                if entry.has_disallowed_axiom() {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        n,
+                        i,
+                        CheckResult.tampered("`PROVED_CLEAN` contradicts disallowed axiom in layer `" ++ entry.layer ++ "`")
+                    )
+                }
+                let bad_clean = match entry.verdict {
+                    CoverageVerdict.Covered => false
+                    CoverageVerdict.NoObligations => entry.layer != "frontend_smt"
+                    CoverageVerdict.Uncovered | CoverageVerdict.BudgetExhausted | CoverageVerdict.Failed => true
+                }
+                if bad_clean {
                     return AuditReport.fail(
                         VERIFICATION_RECEIPT_FORMAT,
                         n,
                         i,
                         CheckResult.tampered(
-                            "layer `" ++ entry.layer ++ "` unspec_pub_fn `" ++ ufn
-                            ++ "` omitted from top-level `unspec_pub_fns`"
+                            "`PROVED_CLEAN` contradicts `" ++ entry.verdict.label()
+                            ++ "` layer `" ++ entry.layer ++ "`"
                         )
                     )
                 }
-                ui = step_inc(ui)
+            } else if receipt_verdict.claims_proved() && entry.verdict == CoverageVerdict.Failed {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    n,
+                    i,
+                    CheckResult.tampered("proved receipt contradicts FAILED layer `" ++ entry.layer ++ "`")
+                )
             }
+            if strict && (entry.verdict.blocks_strict_gate() || entry.has_disallowed_axiom()) {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    n,
+                    i,
+                    CheckResult.rejected(
+                        InvalidFormat,
+                        "strict gate rejected layer `" ++ entry.layer ++ "` (" ++ entry.verdict.label() ++ ")"
+                    )
+                )
+            }
+            append_unique_texts(layer_unspec_union, entry.unspec_pub_fns)
             entries.push(entry)
             i = step_inc(i)
+        }
+
+        // Bidirectional `unspec_pub_fns` exact-union consistency check
+        var li = 0
+        while li < layer_unspec_union.len() {
+            let ufn = layer_unspec_union[li]
+            if !text_list_contains(top_unspec_fns, ufn) {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    n,
+                    0,
+                    CheckResult.tampered("layer `unspec_pub_fns` entry `" ++ ufn ++ "` omitted from top-level `unspec_pub_fns`")
+                )
+            }
+            li = step_inc(li)
+        }
+        var ti = 0
+        while ti < top_unspec_fns.len() {
+            let tfn = top_unspec_fns[ti]
+            if !text_list_contains(layer_unspec_union, tfn) {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    n,
+                    0,
+                    CheckResult.tampered("top-level `unspec_pub_fns` entry `" ++ tfn ++ "` not backed by any layer")
+                )
+            }
+            ti = step_inc(ti)
         }
 
         let summary = ReceiptCoverageAuditor.summarize_endpoints(
@@ -1352,32 +1289,36 @@ impl ReceiptCoverageAuditor {
             "safety_lowering_endpoint",
             summary.safety_lowering_endpoint
         )
-        if !r_sl_ep.is_verified() {
-            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_ep)
-        }
+        if !r_sl_ep.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_ep) }
         let r_fs_ep = ReceiptCoverageAuditor.check_optional_endpoint_field(
             root,
             "functional_spec_endpoint",
             summary.functional_spec_endpoint
         )
-        if !r_fs_ep.is_verified() {
-            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_ep)
-        }
+        if !r_fs_ep.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_ep) }
         let r_sl_v = ReceiptCoverageAuditor.check_optional_verdict_field(
             root,
             "safety_lowering_verdict",
             summary.safety_lowering_verdict
         )
-        if !r_sl_v.is_verified() {
-            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_v)
-        }
+        if !r_sl_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_v) }
         let r_fs_v = ReceiptCoverageAuditor.check_optional_verdict_field(
             root,
             "functional_spec_verdict",
             summary.functional_spec_verdict
         )
-        if !r_fs_v.is_verified() {
-            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v)
+        if !r_fs_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v) }
+
+        if strict && (!summary.is_functional_spec_covered() || summary.unspec_pub_fns.len() > 0) {
+            return AuditReport.fail(
+                VERIFICATION_RECEIPT_FORMAT,
+                n,
+                0,
+                CheckResult.rejected(
+                    InvalidFormat,
+                    "strict gate requires covered functional spec with 0 unspec_pub_fns"
+                )
+            )
         }
 
         AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, n, n)

@@ -936,7 +936,6 @@ fn test_trust_report_lean4_receipt_states_and_obligation_classes() {
 @test
 fn test_verification_receipt_no_obligations_and_split_endpoints() {
     let aud = ReceiptAuditor.new()
-    let valid_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
     // 1. 0/0 public function: `NO_OBLIGATIONS` + `unspec_pub_fns` + `safety_lowering_endpoint=hir` + no `functional_spec_endpoint`
     let zero_layer = json.JsonValue.object()
@@ -950,23 +949,32 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
     .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
     .set("verdict", json.JStr("NO_OBLIGATIONS"))
 
-    let honest_zero = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("safety_lowering_endpoint", json.JStr("hir"))
-    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
-    .set("layer_coverage", json.JArr([zero_layer]))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let honest_zero = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("hir"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+        .set("layer_coverage", json.JArr([zero_layer]))
+    )
     .stringify()
 
     let rep_ok = aud.audit_json(honest_zero)
     testing.assert_true(rep_ok.result.is_verified(), "honest NO_OBLIGATIONS receipt must pass kernel audit")
 
-    // 2. Forging 0/0 verdict as `COVERED` MUST fail closed!
-    let forged_zero = honest_zero.replace_all("NO_OBLIGATIONS", "COVERED")
-    let rep_forged = aud.audit_json(forged_zero)
-    testing.assert_true(rep_forged.result.is_tampered(), "forged 0/0 COVERED verdict must fail closed")
+    // 2. Re-sealed forging of 0/0 verdict as `COVERED` MUST fail closed!
+    let forged_zero = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("hir"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+        .set("layer_coverage", json.JArr([zero_layer.set("verdict", json.JStr("COVERED"))]))
+    )
+    .stringify()
+    testing.assert_true(aud.audit_json(forged_zero).result.is_tampered(), "forged 0/0 COVERED verdict must fail closed")
 
     // 3. Safety+lowering (`frontend_smt: NO_OBLIGATIONS @ hir` + `kova_mir_kir_tv: COVERED @ kir`):
     //    `safety_lowering_endpoint=kir` passes, while forging `functional_spec_endpoint=kir` MUST fail closed!
@@ -980,25 +988,28 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
     .set("failed_obligations", json.JInt(0))
     .set("verdict", json.JStr("COVERED"))
 
-    let honest_lowering_only = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("safety_lowering_endpoint", json.JStr("kir"))
-    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
-    .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let honest_lowering_only = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("kir"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+        .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
+    )
     .stringify()
     testing.assert_true(aud.audit_json(honest_lowering_only).result.is_verified(), "safety+lowering KIR receipt must pass")
 
-    let forged_conflated = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("safety_lowering_endpoint", json.JStr("kir"))
-    .set("functional_spec_endpoint", json.JStr("kir"))
-    .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let forged_conflated = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("kir"))
+        .set("functional_spec_endpoint", json.JStr("kir"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+        .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(forged_conflated).result.is_tampered(),
@@ -1017,14 +1028,15 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
     .set("failed_obligations", json.JInt(0))
     .set("verdict", json.JStr("COVERED"))
 
-    let honest_both = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("safety_lowering_endpoint", json.JStr("kir"))
-    .set("functional_spec_endpoint", json.JStr("hir"))
-    .set("layer_coverage", json.JArr([spec_layer, kir_tv]))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let honest_both = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("kir"))
+        .set("functional_spec_endpoint", json.JStr("hir"))
+        .set("layer_coverage", json.JArr([spec_layer, kir_tv]))
+    )
     .stringify()
     testing.assert_true(aud.audit_json(honest_both).result.is_verified(), "honest split endpoints receipt must pass")
 
@@ -1044,14 +1056,15 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
     .set("skipped", json.JArr([skip_entry]))
     .set("verdict", json.JStr("UNCOVERED"))
 
-    let forged_skip_ep = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("safety_lowering_endpoint", json.JStr("kir"))
-    .set("functional_spec_endpoint", json.JStr("hir"))
-    .set("layer_coverage", json.JArr([spec_layer, skipped_kir]))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let forged_skip_ep = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_WITH_ASSUMPTIONS"))
+        .set("safety_lowering_endpoint", json.JStr("kir"))
+        .set("functional_spec_endpoint", json.JStr("hir"))
+        .set("layer_coverage", json.JArr([spec_layer, skipped_kir]))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(forged_skip_ep).result.is_tampered(),
@@ -1090,13 +1103,14 @@ pure fn mk_test_layer_rec(
     }
 }
 
-pure fn mk_test_receipt_obj(layers List[json.JsonValue], sha Text) json.JsonValue {
-    json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("layer_coverage", json.JArr(layers))
-    .set("receipt_sha256", json.JStr(sha))
+pure fn mk_sealed_receipt_obj(layers List[json.JsonValue]) json.JsonValue {
+    ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("layer_coverage", json.JArr(layers))
+    )
 }
 
 @test
@@ -1178,7 +1192,6 @@ fn test_classify_coverage_verdict_and_endpoint_summary_invariants() {
 @test
 fn test_verification_receipt_adversarial_negative_controls() {
     let aud = ReceiptAuditor.new()
-    let valid_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
     let zero_layer = json.JsonValue.object()
     .set("layer", json.JStr("frontend_smt"))
@@ -1215,69 +1228,94 @@ fn test_verification_receipt_adversarial_negative_controls() {
 
     // 1. Honest split receipt: `safety_lowering_verdict=COVERED` (`kir`) + 0 functional `ensures`
     //    -> `functional_spec_verdict=NO_OBLIGATIONS`, `functional_spec_endpoint=null`, `unspec_pub_fns` populated.
-    let honest_split = mk_test_receipt_obj([zero_layer, kir_tv], valid_sha)
-    .set("safety_lowering_endpoint", json.JStr("kir"))
-    .set("safety_lowering_verdict", json.JStr("COVERED"))
-    .set("functional_spec_endpoint", json.JNull)
-    .set("functional_spec_verdict", json.JStr("NO_OBLIGATIONS"))
-    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
-    .stringify()
-    testing.assert_true(aud.audit_json(honest_split).status() == AuditStatus.Verified, "honest split receipt passes")
-
-    // 2. Forging `functional_spec_verdict=COVERED` when 0 functional `ensures` exist -> TAMPERED!
-    let forged_fs_verdict = honest_split.replace_all(
-        "\"functional_spec_verdict\":\"NO_OBLIGATIONS\"",
-        "\"functional_spec_verdict\":\"COVERED\""
+    let honest_split_obj = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("kir"))
+        .set("safety_lowering_verdict", json.JStr("COVERED"))
+        .set("functional_spec_endpoint", json.JNull)
+        .set("functional_spec_verdict", json.JStr("NO_OBLIGATIONS"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+        .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
     )
+    testing.assert_true(
+        aud.audit_json(honest_split_obj.stringify()).status() == AuditStatus.Verified,
+        "honest split receipt passes"
+    )
+    testing.assert_true(
+        !aud.audit_json_strict(honest_split_obj.stringify()).result.is_verified(),
+        "strict gate must reject NO_OBLIGATIONS / unspec_pub_fns"
+    )
+
+    // 2. Re-sealed forging `functional_spec_verdict=COVERED` when 0 functional `ensures` exist -> TAMPERED!
+    let forged_fs_verdict = ReceiptSealVerifier.seal_verification_receipt(
+        honest_split_obj.set("functional_spec_verdict", json.JStr("COVERED"))
+    )
+    .stringify()
     testing.assert_true(
         aud.audit_json(forged_fs_verdict).status() == AuditStatus.Tampered,
         "forged functional_spec_verdict=COVERED with 0 ensures must be rejected"
     )
 
-    // 3. Forging `llvm_mir_ir_tv` (`object`) into `functional_spec_endpoint=object` -> TAMPERED!
-    let forged_llvm = mk_test_receipt_obj([spec_hir, llvm_tv], valid_sha)
-    .set("safety_lowering_endpoint", json.JStr("object"))
-    .set("functional_spec_endpoint", json.JStr("object"))
+    // 3. Re-sealed forging `llvm_mir_ir_tv` (`object`) into `functional_spec_endpoint=object` -> TAMPERED!
+    let forged_llvm = ReceiptSealVerifier.seal_verification_receipt(
+        mk_sealed_receipt_obj([spec_hir, llvm_tv])
+        .set("safety_lowering_endpoint", json.JStr("object"))
+        .set("functional_spec_endpoint", json.JStr("object"))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(forged_llvm).status() == AuditStatus.Tampered,
         "LLVM TV must never inflate functional_spec_endpoint to object"
     )
 
-    // 4. Forging `skipped > 0` (`non_scalar`) layer as `COVERED` -> TAMPERED!
+    // 4. Re-sealed forging `skipped > 0` (`non_scalar`) layer as `COVERED` -> TAMPERED!
     let skip_non_scalar = json.JsonValue.object()
     .set("fn_name", json.JStr("scale_slice"))
     .set("property", json.JStr("mir_kir_equiv"))
     .set("reason", json.JStr("non_scalar"))
     let forged_skip_covered = kir_tv.set("skipped", json.JArr([skip_non_scalar]))
     testing.assert_true(
-        aud.audit_json(mk_test_receipt_obj([spec_hir, forged_skip_covered], valid_sha).stringify()).status()
+        aud.audit_json(mk_sealed_receipt_obj([spec_hir, forged_skip_covered]).stringify()).status()
         == AuditStatus.Tampered,
         "skipped non_scalar claiming COVERED must be rejected"
     )
 
-    // 5. Partial `unspec_pub_fns` claiming `functional_spec_endpoint=hir` -> TAMPERED!
+    // 5. Re-sealed partial `unspec_pub_fns` claiming `functional_spec_endpoint=hir` -> TAMPERED!
     let partial_spec = spec_hir.set("unspec_pub_fns", json.JArr([json.JStr("missing_ensures_pub")]))
-    let forged_unspec_claim = mk_test_receipt_obj([partial_spec], valid_sha)
-    .set("safety_lowering_endpoint", json.JStr("hir"))
-    .set("functional_spec_endpoint", json.JStr("hir"))
-    .set("unspec_pub_fns", json.JArr([json.JStr("missing_ensures_pub")]))
+    let forged_unspec_claim = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("safety_lowering_endpoint", json.JStr("hir"))
+        .set("functional_spec_endpoint", json.JStr("hir"))
+        .set("unspec_pub_fns", json.JArr([json.JStr("missing_ensures_pub")]))
+        .set("layer_coverage", json.JArr([partial_spec]))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(forged_unspec_claim).status() == AuditStatus.Tampered,
         "claiming functional_spec_endpoint=hir with non-empty unspec_pub_fns must fail closed"
     )
 
-    // 6. Hiding layer `unspec_pub_fns` from top-level `unspec_pub_fns` -> TAMPERED!
-    let hidden_unspec = mk_test_receipt_obj([zero_layer], valid_sha)
-    .set("safety_lowering_endpoint", json.JStr("hir"))
+    // 6. Re-sealed hiding layer `unspec_pub_fns` from top-level `unspec_pub_fns` -> TAMPERED!
+    let hidden_unspec = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("layer_coverage", json.JArr([zero_layer]))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(hidden_unspec).status() == AuditStatus.Tampered,
         "omitting layer unspec_pub_fns from top-level must fail closed"
     )
 
-    // 7. Duplicate layer smuggling (`kova_mir_kir_tv` UNCOVERED + fake COVERED) -> TAMPERED!
+    // 7. Re-sealed duplicate layer smuggling (`kova_mir_kir_tv` UNCOVERED + fake COVERED) -> TAMPERED!
     let skipped_kir_honest = json.JsonValue.object()
     .set("layer", json.JStr("kova_mir_kir_tv"))
     .set("endpoint", json.JStr("kir"))
@@ -1287,48 +1325,47 @@ fn test_verification_receipt_adversarial_negative_controls() {
     .set("skipped", json.JArr([skip_non_scalar]))
     .set("verdict", json.JStr("UNCOVERED"))
     testing.assert_true(
-        aud.audit_json(mk_test_receipt_obj([spec_hir, skipped_kir_honest, kir_tv], valid_sha).stringify()).status()
+        aud.audit_json(mk_sealed_receipt_obj([spec_hir, skipped_kir_honest, kir_tv]).stringify()).status()
         == AuditStatus.Tampered,
         "duplicate layer_coverage smuggling must fail closed"
     )
 
-    // 8. `verified_obligations > generated_obligations` -> TAMPERED!
+    // 8. Re-sealed `verified_obligations > generated_obligations` -> TAMPERED!
     let forged_over_verified = spec_hir.set("generated_obligations", json.JInt(0))
     testing.assert_true(
-        aud.audit_json(mk_test_receipt_obj([forged_over_verified], valid_sha).stringify()).status()
-        == AuditStatus.Tampered,
+        aud.audit_json(mk_sealed_receipt_obj([forged_over_verified]).stringify()).status() == AuditStatus.Tampered,
         "verified_obligations > generated_obligations must fail closed"
     )
 
-    // 9. Disallowed transitive axiom (`Taut.CertifiedOmega`) under `COMPLIANT` -> TAMPERED!
+    // 9. Re-sealed disallowed transitive axiom (`Taut.CertifiedOmega`) under `COMPLIANT` -> TAMPERED!
     let forged_axiom = spec_hir
     .set("layer", json.JStr("lean4_replay"))
     .set("axiom_policy_status", json.JStr("COMPLIANT"))
     .set("transitive_axioms", json.JArr([json.JStr("propext"), json.JStr("Taut.CertifiedOmega")]))
     .set("approved_axiom_policy", json.JArr([json.JStr("propext"), json.JStr("Quot.sound")]))
     testing.assert_true(
-        aud.audit_json(mk_test_receipt_obj([forged_axiom], valid_sha).stringify()).status()
-        == AuditStatus.Tampered,
+        aud.audit_json(mk_sealed_receipt_obj([forged_axiom]).stringify()).status() == AuditStatus.Tampered,
         "disallowed transitive axiom under COMPLIANT must fail closed"
     )
 
-    // 10. `PROVED_CLEAN` contradicting a `FAILED` layer & non-string endpoint -> TAMPERED / REJECTED!
+    // 10. Re-sealed `PROVED_CLEAN` contradicting a `FAILED` layer & non-string endpoint -> TAMPERED / REJECTED!
     let failed_layer = spec_hir
     .set("verified_obligations", json.JInt(0))
     .set("failed_obligations", json.JInt(1))
     .set("verdict", json.JStr("FAILED"))
     testing.assert_true(
-        aud.audit_json(mk_test_receipt_obj([failed_layer], valid_sha).stringify()).status()
-        == AuditStatus.Tampered,
+        aud.audit_json(mk_sealed_receipt_obj([failed_layer]).stringify()).status() == AuditStatus.Tampered,
         "PROVED_CLEAN with FAILED layer must fail closed"
     )
 
-    let bad_type_doc = json.JsonValue.object()
-    .set("schema_version", json.JInt(1))
-    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
-    .set("verdict", json.JStr("PROVED_CLEAN"))
-    .set("functional_spec_endpoint", json.JInt(42))
-    .set("receipt_sha256", json.JStr(valid_sha))
+    let bad_type_doc = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("functional_spec_endpoint", json.JInt(42))
+        .set("layer_coverage", json.JArr([spec_hir]))
+    )
     .stringify()
     testing.assert_true(
         aud.audit_json(bad_type_doc).status() == AuditStatus.Rejected,

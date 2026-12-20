@@ -338,7 +338,11 @@ impl KernelCli {
             }
             Ok(data) => data
         }
-        let report = self.auditor.audit_json(raw)
+        let report = if parsed.has_flag("strict") {
+            self.auditor.audit_json_strict(raw)
+        } else {
+            self.auditor.audit_json(raw)
+        }
         if parsed.has_flag("json") {
             io.println(report.to_json())
         } else if report.result.is_verified() {
