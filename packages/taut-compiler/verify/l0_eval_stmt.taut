@@ -65,20 +65,73 @@ impl L0Verifier {
                                 let ann_id = self.resolve_param_ty(arena, st.ty, types)
                                 let ann_ty = types.get(ann_id)
                                 let ann_elem = self.ast_type_first_arg_name(arena, st.ty)
+                                var bound_ty_name = ""
                                 if !ann_ty.name.is_empty() && ann_ty.name != "Any" {
+                                    bound_ty_name = ann_ty.name
                                     self.set_active_var_ty(st.name, ann_ty.name)
                                 } else if st.expr.is_some() {
-                                    let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
-                                    let inf_ty = types.get(inf_tid)
-                                    if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
-                                        self.set_active_var_ty(st.name, inf_ty.name)
-                                    }
-                                    if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
-                                        && inf_ty.elem.raw() > 0 {
-                                        let el_name = types.get(inf_ty.elem).name
-                                        if !el_name.is_empty() && el_name != "Any" {
-                                            self.set_active_var_elem(st.name, el_name)
+                                    let narrow_inf = self.infer_narrow_int_head(arena, st.expr, types, 0)
+                                    if is_narrow_int_type_head(narrow_inf) {
+                                        bound_ty_name = narrow_inf
+                                        self.set_active_var_ty(st.name, narrow_inf)
+                                    } else {
+                                        let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                                        let inf_ty = types.get(inf_tid)
+                                        if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
+                                            bound_ty_name = inf_ty.name
+                                            self.set_active_var_ty(st.name, inf_ty.name)
                                         }
+                                        if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
+                                            && inf_ty.elem.raw() > 0 {
+                                            let el_name = types.get(inf_ty.elem).name
+                                            if !el_name.is_empty() && el_name != "Any" {
+                                                self.set_active_var_elem(st.name, el_name)
+                                            }
+                                        }
+                                    }
+                                }
+                                if !bound_ty_name.is_empty()
+                                    && is_unoverridden_nominal_raw(bound_ty_name, types, self.frame_summaries) {
+                                    env.add_nominal_raw_var(st.name)
+                                }
+                                if st.ty.is_some() {
+                                    let st_tidx = st.ty.raw() - 1
+                                    if st_tidx >= 0 && st_tidx < len(arena.types) {
+                                        let stn = arena.types[st_tidx]
+                                        if stn.kind.tag() == syntax.TypeKind.TyFn.tag()
+                                            && len(stn.param_inout) > 0 {
+                                            self.active_fn_inouts.push(FnParamInoutEntry {
+                                                    name = st.name
+                                                    inouts = stn.param_inout
+                                            })
+                                        }
+                                    }
+                                } else if st.expr.is_some() {
+                                    match arena_get_expr(arena, st.expr) {
+                                        Some(ie) => {
+                                            if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                                match self.lookup_active_fn_inouts(ie.text) {
+                                                    Some(ios) => {
+                                                        self.active_fn_inouts.push(FnParamInoutEntry {
+                                                                name = st.name
+                                                                inouts = ios
+                                                        })
+                                                    }
+                                                    None => match types.find_fn(ie.text) {
+                                                        Some(fs) => {
+                                                            if len(fs.param_inout) > 0 {
+                                                                self.active_fn_inouts.push(FnParamInoutEntry {
+                                                                        name = st.name
+                                                                        inouts = fs.param_inout
+                                                                })
+                                                            }
+                                                        }
+                                                        None => {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 }
                                 if !ann_elem.is_empty() {
@@ -264,6 +317,20 @@ impl L0Verifier {
                                             } else {
                                                 r.iv
                                             }
+                                            if !self.in_wrapping && !self.defer_helper_ovf {
+                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
+                                                if is_narrow_int_type_head(nh) {
+                                                    let nb = int_width_bounds_for_head(nh)
+                                                    if next_iv.empty || next_iv.lo < nb.lo || next_iv.hi > nb.hi {
+                                                        self.add_diag(
+                                                            DiagCode.E0412,
+                                                            "potential narrow integer `" ++ nh ++ "` overflow in `+=`",
+                                                            "bound operands or use `wrapping { ... }`",
+                                                            st.span
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             env.set(ln.text, next_iv)
                                             if !rhs_iv.empty && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
                                                 env.demote_lt_to_le_on_inc(ln.text)
@@ -285,6 +352,20 @@ impl L0Verifier {
                                                         "bound operands or use `wrapping { ... }`",
                                                         st.span
                                                     )
+                                                }
+                                            }
+                                            if !self.in_wrapping && !self.defer_helper_ovf {
+                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
+                                                if is_narrow_int_type_head(nh) {
+                                                    let nb = int_width_bounds_for_head(nh)
+                                                    if r.iv.empty || r.iv.lo < nb.lo || r.iv.hi > nb.hi {
+                                                        self.add_diag(
+                                                            DiagCode.E0412,
+                                                            "potential narrow integer `" ++ nh ++ "` overflow in `-=`",
+                                                            "bound operands or use `wrapping { ... }`",
+                                                            st.span
+                                                        )
+                                                    }
                                                 }
                                             }
                                             env.set(ln.text, r.iv)
@@ -327,6 +408,32 @@ impl L0Verifier {
                                                                 None => {}
                                                             }
                                                             None => {}
+                                                        }
+                                                    }
+                                                }
+                                                let cur_fiv = env.get(fkey)
+                                                let post_fiv = if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                    rhs_iv
+                                                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                                    cur_fiv.add(rhs_iv).iv
+                                                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                                    cur_fiv.sub(rhs_iv).iv
+                                                } else {
+                                                    Interval.top()
+                                                }
+                                                if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                                    && !self.in_wrapping && !self.defer_helper_ovf {
+                                                    let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
+                                                    if is_narrow_int_type_head(nh) {
+                                                        let nb = int_width_bounds_for_head(nh)
+                                                        if post_fiv.empty || post_fiv.lo < nb.lo
+                                                            || post_fiv.hi > nb.hi {
+                                                            self.add_diag(
+                                                                DiagCode.E0412,
+                                                                "potential narrow integer `" ++ nh ++ "` overflow in compound field assignment",
+                                                                "bound operands within `" ++ nh ++ "` range or use `wrapping { ... }`",
+                                                                st.span
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -402,6 +509,7 @@ impl L0Verifier {
                             if !self.suppress_diags && !self.active_fn_name.is_empty() {
                                 var ret_env = env.clone_env()
                                 self.apply_env_defers(arena, ret_env, types, true)
+                                self.check_active_inout_record_wheres(arena, ret_env, types, st.span)
                                 L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
                                 self.snapshot_ret_finite(arena, st.expr, env, ret_env)
                                 let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }

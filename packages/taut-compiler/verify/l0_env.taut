@@ -31,20 +31,22 @@ pub record DeferEntry {
 }
 
 pub record L0Env {
-    pub bindings       List[EnvBinding]
-    pub len_map        List[EnvBinding]
-    pub lt_len         List[SymLenBound]
-    pub le_len         List[SymLenBound]
-    pub eq_len         List[SymLenBound]
-    pub sym_lin        List[SymLinBinding]
-    pub rel_le         List[RelDiffBound]
-    pub ne_consts      List[VarNeConst]
-    pub mutated_vars   List[Text]
-    pub const_names    List[Text]
-    pub shadowed_inout List[Text]
-    pub finite_vars    List[Text]
-    pub defers         List[DeferEntry]
-    pub unreachable    Bool
+    pub bindings              List[EnvBinding]
+    pub len_map               List[EnvBinding]
+    pub lt_len                List[SymLenBound]
+    pub le_len                List[SymLenBound]
+    pub eq_len                List[SymLenBound]
+    pub sym_lin               List[SymLinBinding]
+    pub rel_le                List[RelDiffBound]
+    pub ne_consts             List[VarNeConst]
+    pub mutated_vars          List[Text]
+    pub const_names           List[Text]
+    pub shadowed_inout        List[Text]
+    pub finite_vars           List[Text]
+    pub defers                List[DeferEntry]
+    pub has_user_raw_override Bool
+    pub nominal_raw_vars      List[Text]
+    pub unreachable           Bool
 }
 
 /// True iff `key` equals `target` or is nested beneath `target` (`target.*` or `target[...]`).
@@ -68,8 +70,132 @@ impl L0Env {
             shadowed_inout = []
             finite_vars = []
             defers = []
+            has_user_raw_override = false
+            nominal_raw_vars = []
             unreachable = false
         }
+    }
+
+    pub pure fn empty_preserving_raw_flags(self) L0Env {
+        var out = L0Env.new()
+        out.has_user_raw_override = self.has_user_raw_override
+        var i = 0
+        while i < len(self.nominal_raw_vars) {
+            out.nominal_raw_vars.push(self.nominal_raw_vars[i])
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pub pure fn add_nominal_raw_var(inout self, name Text) {
+        if !name.is_empty() && !list_has_text(self.nominal_raw_vars, name) {
+            self.nominal_raw_vars.push(name)
+        }
+    }
+
+    pub pure fn allows_raw_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
+        if !self.has_user_raw_override {
+            return true
+        }
+        match expr_arr_key(arena, lhs) {
+            Some(k) => list_has_text(self.nominal_raw_vars, k)
+            None => false
+        }
+    }
+
+    pub pure fn has_any_mutation_under(self, prefix Text) Bool {
+        var i = 0
+        while i < len(self.mutated_vars) {
+            let m = self.mutated_vars[i]
+            if env_key_is_or_under(m, prefix) || env_key_is_or_under(prefix, m) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Projects bindings/relations under `prefix` (e.g. `"s"` or `"s.r"`) onto `"self"` so
+    /// `record R ... where P(self)` clauses can be verified directly against post-state `self`.
+    pub pure fn project_prefix_as_self(self, prefix Text) L0Env {
+        var out = self.empty_preserving_raw_flags()
+        let dot_pfx = prefix ++ "."
+        let pfx_len = prefix.len()
+        var i = 0
+        while i < len(self.bindings) {
+            let b = self.bindings[i]
+            out.set(b.name, b.iv)
+            if b.name == prefix {
+                out.set("self", b.iv)
+            } else if b.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(b.name, pfx_len)
+                out.set("self" ++ tail, b.iv)
+            }
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(self.len_map) {
+            let b = self.len_map[j]
+            out.set_len(b.name, b.iv)
+            if b.name == prefix {
+                out.set_len("self", b.iv)
+            } else if b.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(b.name, pfx_len)
+                out.set_len("self" ++ tail, b.iv)
+            }
+            j = v_inc(j)
+        }
+        var ni = 0
+        while ni < len(self.ne_consts) {
+            let nc = self.ne_consts[ni]
+            out.ne_consts.push(nc)
+            if nc.name == prefix {
+                out.ne_consts.push(VarNeConst { name = "self", val = nc.val })
+            } else if nc.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(nc.name, pfx_len)
+                out.ne_consts.push(VarNeConst { name = "self" ++ tail, val = nc.val })
+            }
+            ni = v_inc(ni)
+        }
+        var ri = 0
+        while ri < len(self.rel_le) {
+            let r = self.rel_le[ri]
+            out.rel_le.push(r)
+            let nl = if r.lhs == prefix { "self" }
+            else if r.lhs.starts_with(dot_pfx) { "self" ++ text_tail_from(r.lhs, pfx_len) }
+            else { r.lhs }
+            let nr = if r.rhs == prefix { "self" }
+            else if r.rhs.starts_with(dot_pfx) { "self" ++ text_tail_from(r.rhs, pfx_len) }
+            else { r.rhs }
+            if nl != r.lhs || nr != r.rhs {
+                out.rel_le.push(RelDiffBound { lhs = nl, rhs = nr, max_diff = r.max_diff })
+            }
+            ri = v_inc(ri)
+        }
+        var si = 0
+        while si < len(self.sym_lin) {
+            let sb = self.sym_lin[si]
+            out.sym_lin.push(sb)
+            if sb.name == prefix {
+                out.sym_lin.push(SymLinBinding { name = "self", lin = sb.lin })
+            } else if sb.name.starts_with(dot_pfx) {
+                let tail = text_tail_from(sb.name, pfx_len)
+                out.sym_lin.push(SymLinBinding { name = "self" ++ tail, lin = sb.lin })
+            }
+            si = v_inc(si)
+        }
+        var fi = 0
+        while fi < len(self.finite_vars) {
+            let fv = self.finite_vars[fi]
+            out.add_finite(fv)
+            if fv == prefix {
+                out.add_finite("self")
+            } else if fv.starts_with(dot_pfx) {
+                out.add_finite("self" ++ text_tail_from(fv, pfx_len))
+            }
+            fi = v_inc(fi)
+        }
+        out
     }
 
     pub pure fn add_finite(inout self, name Text) {
@@ -208,6 +334,12 @@ impl L0Env {
             dfs.push(self.defers[di])
             di = v_inc(di)
         }
+        var nrvs List[Text] = []
+        var nri = 0
+        while nri < len(self.nominal_raw_vars) {
+            nrvs.push(self.nominal_raw_vars[nri])
+            nri = v_inc(nri)
+        }
         L0Env {
             bindings = bs
             len_map = ls
@@ -222,6 +354,8 @@ impl L0Env {
             shadowed_inout = shs
             finite_vars = fvs
             defers = dfs
+            has_user_raw_override = self.has_user_raw_override
+            nominal_raw_vars = nrvs
             unreachable = self.unreachable
         }
     }
@@ -900,6 +1034,8 @@ impl L0Env {
         out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
         out.defers = merge_defer_entries(self.defers, other.defers)
+        out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
+        out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
         out.unreachable = false
         out
     }
@@ -937,6 +1073,8 @@ impl L0Env {
         out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)
         out.defers = merge_defer_entries(self.defers, next.defers)
+        out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
+        out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
         out.unreachable = self.unreachable && next.unreachable
         out
     }

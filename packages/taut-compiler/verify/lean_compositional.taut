@@ -146,6 +146,7 @@ impl LeanExporter {
                                 b,
                                 arena,
                                 d,
+                                hir.types,
                                 frames,
                                 exported_helpers,
                                 recs,
@@ -608,6 +609,7 @@ pure fn emit_lean_compositional_caller(
     b text.TextBuilder,
     arena syntax.AstArena,
     d syntax.DeclNode,
+    types TypeTable,
     frames List[FnFrameSummary],
     helpers List[ExportedHelperMeta],
     recs List[FrameRecDef],
@@ -689,6 +691,13 @@ pure fn emit_lean_compositional_caller(
         caller_ptheads.push(th)
         if p.name == rec_arg_name && p.is_inout && th == hmeta.rec_type_name {
             rec_caller_pi = pi
+        }
+        let u_p = unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+        if is_narrow_int_type_head(u_p) {
+            return Err(
+                "compositional Lean export refused for `" ++ d.name ++ "`: narrow integer parameter `"
+                ++ p.name ++ "` (`" ++ u_p ++ "`) cannot be modeled as unbounded Lean Int"
+            )
         }
         pi = v_inc(pi)
     }
@@ -928,18 +937,19 @@ pure fn emit_lean_compositional_caller(
                 b.push(hmeta.lean_fn)
                 b.push("_spec ")
                 b.push_line(helper_spec_str)
-                b.push("  dsimp [")
-                b.push(lean_fn)
-                b.push_line("_exec]")
                 if matched_ci >= 0 {
+                    b.push("  dsimp only [")
+                    b.push(lean_fn)
+                    b.push_line("_exec]")
                     let proj = lean_and_proj(matched_ci, len(hmeta.conj_fields))
                     b.push("  exact h_call")
                     b.push_line(proj)
                 } else {
                     b.push("  dsimp only [")
+                    b.push(lean_fn)
+                    b.push("_exec] <;> dsimp only [")
                     b.push(hmeta.lean_fn)
-                    b.push_line("_exec] at h_call ⊢")
-                    b.push_line("  omega")
+                    b.push_line("_exec] at h_call ⊢ <;> first | trivial | omega")
                 }
                 b.push_line("")
                 emitted_props.push(post_prop_let)

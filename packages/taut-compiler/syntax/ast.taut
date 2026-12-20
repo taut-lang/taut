@@ -665,14 +665,15 @@ pub record MatchArmNode {
 }
 
 pub record TypeNode {
-    pub id       NodeId
-    pub kind     TypeKind
-    pub name     Text
-    pub args     List[TypeId]
-    pub ret_ty   TypeId
-    pub arr_len  ExprId
-    pub effects  List[Text]
-    pub span     Span
+    pub id          NodeId
+    pub kind        TypeKind
+    pub name        Text
+    pub args        List[TypeId]
+    pub param_inout List[Bool]
+    pub ret_ty      TypeId
+    pub arr_len     ExprId
+    pub effects     List[Text]
+    pub span        Span
 }
 
 pub record PatNode {
@@ -883,6 +884,7 @@ impl TypeNode {
             kind = kind
             name = name
             args = []
+            param_inout = []
             ret_ty = TypeId.none()
             arr_len = ExprId.none()
             effects = []

@@ -214,11 +214,12 @@ impl FieldFrameSet {
 }
 
 pub record ParamFrame {
-    pub param_name Text
-    pub is_inout   Bool
-    pub reads      FieldFrameSet
-    pub writes     FieldFrameSet
-    pub len_writes FieldFrameSet
+    pub param_name          Text
+    pub is_inout            Bool
+    pub reads               FieldFrameSet
+    pub writes              FieldFrameSet
+    pub len_writes          FieldFrameSet
+    pub pub_boundary_writes FieldFrameSet
 }
 
 impl ParamFrame {
@@ -229,6 +230,7 @@ impl ParamFrame {
             reads = FieldFrameSet.empty()
             writes = FieldFrameSet.empty()
             len_writes = FieldFrameSet.empty()
+            pub_boundary_writes = FieldFrameSet.empty()
         }
     }
 
@@ -239,6 +241,7 @@ impl ParamFrame {
             reads = FieldFrameSet.all()
             writes = if is_inout { FieldFrameSet.all() } else { FieldFrameSet.empty() }
             len_writes = if is_inout { FieldFrameSet.all() } else { FieldFrameSet.empty() }
+            pub_boundary_writes = if is_inout { FieldFrameSet.all() } else { FieldFrameSet.empty() }
         }
     }
 
@@ -295,6 +298,16 @@ impl FnFrameSummary {
         } else {
             None
         }
+    }
+
+    pub pure fn param_names_list(self) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < len(self.params) {
+            out.push(self.params[i].param_name)
+            i = v_inc(i)
+        }
+        out
     }
 
     /// Recomputes `is_readonly`, `is_readnone`, and the canonical FNV-64 `digest`.

@@ -952,6 +952,21 @@ impl FrameAnalyzer {
                                     ) {
                                         changed = true
                                     }
+                                    // Never leak a `pub fn` callee's body-only frame transitively through a private helper!
+                                    if self.summaries[cidx].is_public {
+                                        let pref_pub = FieldFrameSet.all().prefixed(pe.prefix)
+                                        if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
+                                            pref_pub
+                                        ) {
+                                            changed = true
+                                        }
+                                    }
+                                    let pref_pb = cparam.pub_boundary_writes.prefixed(pe.prefix)
+                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.union_with(
+                                        pref_pb
+                                    ) {
+                                        changed = true
+                                    }
                                 }
                             } else {
                                 if self.summaries[pe.caller_idx].params[pe.caller_param_idx].reads.set_all() {
@@ -962,6 +977,9 @@ impl FrameAnalyzer {
                                         changed = true
                                     }
                                     if self.summaries[pe.caller_idx].params[pe.caller_param_idx].len_writes.set_all() {
+                                        changed = true
+                                    }
+                                    if self.summaries[pe.caller_idx].params[pe.caller_param_idx].pub_boundary_writes.set_all() {
                                         changed = true
                                     }
                                 }

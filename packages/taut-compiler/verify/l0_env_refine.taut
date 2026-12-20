@@ -95,8 +95,8 @@ pub pure fn refine_env_from_cond(
         syntax.BinOpKind.BinNone.tag()
     }
 
-    // Form 1: `ident op const_int` or `ident.raw() op const_int` (including named consts / point `let`s)
-    let lhs_name_opt = extract_ident_or_raw(arena, cn.lhs)
+    // Form 1: `ident op const_int` or unoverridden `ident.raw() op const_int`
+    let lhs_name_opt = extract_ident_or_raw_in_env(arena, cn.lhs, env)
     match lhs_name_opt {
         Some(lname) => {
             let rc = eval_const_int_in_env(arena, cn.rhs, env, 0)
@@ -167,7 +167,7 @@ pub pure fn refine_env_from_cond(
                                                 env.add_lt_len(lname, aname)
                                             }
                                             None => {
-                                                match extract_ident_or_raw(arena, rn.lhs) {
+                                                match extract_ident_or_raw_in_env(arena, rn.lhs, env) {
                                                     Some(vname) => {
                                                         var arrs List[Text] = []
                                                         var lei = 0
@@ -201,7 +201,7 @@ pub pure fn refine_env_from_cond(
     }
 
     // Form 2: `const_int op ident` or `len(arr) > ident` / `len(arr) >= ident`
-    let rhs_name_opt = extract_ident_or_raw(arena, cn.rhs)
+    let rhs_name_opt = extract_ident_or_raw_in_env(arena, cn.rhs, env)
     match rhs_name_opt {
         Some(rname) => {
             let lc = eval_const_int_in_env(arena, cn.lhs, env, 0)
@@ -390,8 +390,90 @@ pub pure fn key_root_ident(key Text) Text {
     key
 }
 
-/// Extracts variable/field place name from `x`, `x.f`, `x.raw()`, or `x.f.raw()`.
-pub pure fn extract_ident_or_raw(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+pub record FnParamInoutEntry {
+    pub name   Text
+    pub inouts List[Bool]
+}
+
+/// Refines `env` on entry from a `record R ... where P(self)` clause applied to parameter path `prefix`.
+pub pure fn refine_env_from_record_where(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    inout env L0Env,
+    depth Int
+) {
+    if depth > 8 || !eid.is_some() || prefix.is_empty() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        refine_env_from_record_where(arena, en.lhs, prefix, env, v_inc(depth))
+        refine_env_from_record_where(arena, en.rhs, prefix, env, v_inc(depth))
+        return
+    }
+    let op_tag = en.bin_op.tag()
+    match extract_field_path_key(arena, en.lhs) {
+        Some(fp) => {
+            if fp.root == "self" {
+                let tail = text_tail_from(fp.key, 4)
+                let key = prefix ++ tail
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => {
+                        let cur = env.get(key)
+                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_lt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_le(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_gt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_ge(c)) }
+                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            env.set(key, cur.intersect(Interval.point(c)))
+                        }
+                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
+                        return
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    match extract_field_path_key(arena, en.rhs) {
+        Some(fp) => {
+            if fp.root == "self" {
+                let tail = text_tail_from(fp.key, 4)
+                let key = prefix ++ tail
+                match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                    Some(c) => {
+                        let cur = env.get(key)
+                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_gt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_ge(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_lt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_le(c)) }
+                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            env.set(key, cur.intersect(Interval.point(c)))
+                        }
+                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// Extracts variable/field place name from `x`, `x.f`, or unoverridden nominal `x.raw()`.
+pub pure fn extract_ident_or_raw_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[Text] {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
@@ -400,10 +482,11 @@ pub pure fn extract_ident_or_raw(arena syntax.AstArena, eid syntax.ExprId) Optio
         return Some(en.text)
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-        return expr_arr_key(arena, eid)
+        return expr_arr_key_in_env(arena, eid, env)
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
-        return expr_arr_key(arena, en.lhs)
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0
+        && env.allows_raw_identity(arena, en.lhs) {
+        return expr_arr_key_in_env(arena, en.lhs, env)
     }
     None
 }
@@ -529,7 +612,7 @@ pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, 
                     Some(c) => { return Some(base ++ "[" ++ text.from_int(c) ++ "]") }
                     None => {}
                 }
-                match extract_ident_or_raw(arena, en.rhs) {
+                match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                     Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
                     None => {}
                 }
@@ -612,7 +695,7 @@ pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Opti
     if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
         match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
             Some(base) => {
-                match extract_ident_or_raw(arena, en.rhs) {
+                match expr_arr_key_d(arena, en.rhs, v_inc(depth)) {
                     Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
                     None => {}
                 }

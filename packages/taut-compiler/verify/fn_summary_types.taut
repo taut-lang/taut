@@ -603,6 +603,236 @@ pub pure fn place_paths_overlap(a Text, b Text) Bool {
     false
 }
 
+/// Returns `true` iff ANY user method named `raw` exists in the program.
+pub pure fn program_has_user_raw_method(frames List[FnFrameSummary], types TypeTable) Bool {
+    var mi = 0
+    while mi < len(types.methods) {
+        if types.methods[mi].name == "raw" {
+            return true
+        }
+        mi = v_inc(mi)
+    }
+    var fi = 0
+    while fi < len(frames) {
+        if frames[fi].fn_name.ends_with(".raw") || frames[fi].fn_name == "raw" {
+            return true
+        }
+        fi = v_inc(fi)
+    }
+    false
+}
+
+/// Extracts the integer primitive type head from a suffixed integer literal (`127i8` -> `"Int8"`).
+pub pure fn int_literal_suffix_type_head(raw Text) Text {
+    if raw.ends_with("isize") { return "ISize" }
+    if raw.ends_with("usize") { return "USize" }
+    if raw.ends_with("i64") { return "Int64" }
+    if raw.ends_with("u64") { return "UInt64" }
+    if raw.ends_with("i32") { return "Int32" }
+    if raw.ends_with("u32") { return "UInt32" }
+    if raw.ends_with("i16") { return "Int16" }
+    if raw.ends_with("u16") { return "UInt16" }
+    if raw.ends_with("i8") { return "Int8" }
+    if raw.ends_with("u8") { return "UInt8" }
+    ""
+}
+
+/// Unwraps type aliases (`pub alias Tiny = Int8`, `pub alias PosTiny = Positive[Int8]`)
+/// and nominal wrappers to the underlying primitive/record name.
+pub pure fn unwrap_underlying_int_head_name(
+    arena syntax.AstArena,
+    types TypeTable,
+    head Text,
+    depth Int
+) Text {
+    if depth > 8 || head.is_empty() {
+        return head
+    }
+    if is_narrow_int_type_head(head) || head.match("Int" | "Int64" | "ISize") {
+        return head
+    }
+    var i = 0
+    while i < len(arena.decls) {
+        let d = arena.decls[i]
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == head && d.ret_ty.is_some() {
+            return unwrap_underlying_int_head_tid(arena, types, d.ret_ty, v_inc(depth))
+        }
+        i = v_inc(i)
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let bn = types.get(di.base_ty).name
+            if !bn.is_empty() && bn != head {
+                return unwrap_underlying_int_head_name(arena, types, bn, v_inc(depth))
+            }
+        }
+        None => {}
+    }
+    head
+}
+
+/// Unwraps generic refinement wrappers (`Positive[Int8]`, `NonNegative[UInt8]`) and type aliases (`Tiny`)
+/// from an AST `TypeId` down to the underlying scalar/record head name.
+pub pure fn unwrap_underlying_int_head_tid(
+    arena syntax.AstArena,
+    types TypeTable,
+    tid syntax.TypeId,
+    depth Int
+) Text {
+    if depth > 8 || !tid.is_some() {
+        return ""
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return ""
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+        return ""
+    }
+    if tn.name.match("Positive" | "NonNegative" | "NonZero" | "Finite" | "UnitInterval")
+        && len(tn.args) >= 1 {
+        return unwrap_underlying_int_head_tid(arena, types, tn.args[0], v_inc(depth))
+    }
+    unwrap_underlying_int_head_name(arena, types, tn.name, v_inc(depth))
+}
+
+/// Validates and maps call arguments (positional + named) onto formal parameter indices `0..len(pnames)`.
+/// Returns `Ok(perm)` where `perm[formal_idx - arg_offset]` is the call-site arg index (or `-1` if omitted),
+/// or `Err(reason)` on positional-after-named, unknown argument name, duplicate binding, or excess args.
+pub pure fn order_call_arg_indices(
+    args List[syntax.ExprId],
+    arg_names List[Text],
+    pnames List[Text],
+    arg_offset Int
+) Result[List[Int], Text] {
+    let off = if arg_offset < 0 { 0 } else { arg_offset }
+    let avail = if len(pnames) >= off { len(pnames) - off } else { 0 }
+    var perm List[Int] = []
+    var k = 0
+    while k < avail {
+        perm.push(-1)
+        k = v_inc(k)
+    }
+    var seen_named = false
+    var ai = 0
+    while ai < len(args) {
+        let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+        var rel_idx = ai
+        if !aname.is_empty() {
+            seen_named = true
+            var found = -1
+            var pi = off
+            while pi < len(pnames) {
+                if pnames[pi] == aname {
+                    found = pi - off
+                    break
+                }
+                pi = v_inc(pi)
+            }
+            if found < 0 {
+                return Err("unknown named argument `" ++ aname ++ "`")
+            }
+            rel_idx = found
+        } else if seen_named {
+            return Err("positional argument after named argument is forbidden")
+        }
+        if rel_idx < 0 || rel_idx >= len(perm) {
+            if seen_named {
+                return Err("named argument index out of range")
+            }
+            perm.push(ai)
+        } else {
+            if perm[rel_idx] >= 0 {
+                let full_p = wrapping { off + rel_idx }
+                let dup_nm = if full_p >= 0 && full_p < len(pnames) { pnames[full_p] } else { "?" }
+                return Err("duplicate argument for parameter `" ++ dup_nm ++ "`")
+            }
+            perm[rel_idx] = ai
+        }
+        ai = v_inc(ai)
+    }
+    Ok(perm)
+}
+
+/// Returns `true` iff any argument in `arg_names` is non-empty (named call syntax).
+pub pure fn call_has_named_args(arg_names List[Text]) Bool {
+    var i = 0
+    while i < len(arg_names) {
+        if !arg_names[i].is_empty() {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Returns `true` iff a positional argument appears after a named argument.
+pub pure fn has_pos_after_named(arg_names List[Text]) Bool {
+    var seen_named = false
+    var i = 0
+    while i < len(arg_names) {
+        if !arg_names[i].is_empty() {
+            seen_named = true
+        } else if seen_named {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Collects all `record ... where` obligations for `rec_name` and nested record fields beneath `prefix`.
+pub pure fn collect_record_where_obligations(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    prefix Text,
+    inout out_recs List[Text],
+    inout out_prefixes List[Text],
+    inout out_exprs List[syntax.ExprId],
+    depth Int
+) {
+    if depth > 6 || rec_name.is_empty() || prefix.is_empty() {
+        return
+    }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
+            var ci = 0
+            while ci < len(d.clauses) {
+                out_recs.push(rec_name)
+                out_prefixes.push(prefix)
+                out_exprs.push(d.clauses[ci])
+                ci = v_inc(ci)
+            }
+            var fi = 0
+            while fi < len(d.fields) {
+                let f = d.fields[fi]
+                if !f.is_ghost {
+                    let fhead = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
+                    if !fhead.is_empty() && fhead != rec_name && types.find_record(fhead).is_some() {
+                        collect_record_where_obligations(
+                            arena,
+                            types,
+                            fhead,
+                            prefix ++ "." ++ f.name,
+                            out_recs,
+                            out_prefixes,
+                            out_exprs,
+                            v_inc(depth)
+                        )
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            return
+        }
+        di = v_inc(di)
+    }
+}
+
 /// Returns `true` iff `head` is a narrow or unsigned integer primitive narrower/different from signed `Int`.
 pub pure fn is_narrow_int_type_head(head Text) Bool {
     head.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize")
@@ -710,6 +940,80 @@ pub pure fn record_direct_field_type_head(
         None => {}
     }
     ""
+}
+
+/// Resolves the direct AST `TypeId` of `rec_name.field_name` (or `TypeId.none()` if absent).
+pub pure fn record_direct_field_type_id(
+    arena syntax.AstArena,
+    rec_name Text,
+    field_name Text
+) syntax.TypeId {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var dfi = 0
+            while dfi < len(d.fields) {
+                if d.fields[dfi].name == field_name {
+                    return d.fields[dfi].ty
+                }
+                dfi = v_inc(dfi)
+            }
+        }
+        di = v_inc(di)
+    }
+    syntax.TypeId.none()
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's AST `TypeId`.
+pub pure fn resolve_field_path_type_id(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) syntax.TypeId {
+    let segs = split_dotted_field_path(rel_path)
+    if len(segs) == 0 || root_rec.is_empty() {
+        return syntax.TypeId.none()
+    }
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) {
+        let ftid = record_direct_field_type_id(arena, cur_rec, segs[si])
+        if v_inc(si) == len(segs) {
+            return ftid
+        }
+        let fhead = if ftid.is_some() {
+            unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+        } else {
+            record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        }
+        if fhead.is_empty() {
+            return syntax.TypeId.none()
+        }
+        cur_rec = fhead
+        si = v_inc(si)
+    }
+    syntax.TypeId.none()
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's unwrapped underlying type head
+/// (unwrapping aliases like `Tiny -> Int8` and generic refinements like `Positive[Int8] -> Int8`).
+pub pure fn resolve_field_path_underlying_int_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) Text {
+    let ftid = resolve_field_path_type_id(arena, types, root_rec, rel_path)
+    if ftid.is_some() {
+        let u = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+        if !u.is_empty() {
+            return u
+        }
+    }
+    let raw_h = resolve_field_path_type_head(arena, types, root_rec, rel_path)
+    unwrap_underlying_int_head_name(arena, types, raw_h, 0)
 }
 
 /// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's type head.
@@ -849,10 +1153,24 @@ pure fn record_field_decl_bounds(
         let fname = segs[si]
         let is_leaf = v_inc(si) == len(segs)
         if is_leaf {
+            var res_iv = Interval.top()
+            let ftid = record_direct_field_type_id(arena, cur_rec, fname)
+            if ftid.is_some() {
+                let u_head = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+                let u_iv = refinement_interval_for_type_head(u_head, types)
+                if !u_iv.is_top() {
+                    res_iv = res_iv.intersect(u_iv)
+                }
+            }
             let head = record_direct_field_type_head(arena, types, cur_rec, fname)
             let hiv = refinement_interval_for_type_head(head, types)
             if !hiv.is_top() {
-                return hiv
+                res_iv = res_iv.intersect(hiv)
+            }
+            let u_name = unwrap_underlying_int_head_name(arena, types, head, 0)
+            let univ = refinement_interval_for_type_head(u_name, types)
+            if !univ.is_top() {
+                res_iv = res_iv.intersect(univ)
             }
             match types.find_record(cur_rec) {
                 Some(ri) => {
@@ -861,11 +1179,11 @@ pure fn record_field_decl_bounds(
                         if ri.fields[fi].name == fname {
                             let ft = types.get(ri.fields[fi].ty)
                             if ft.has_ref {
-                                return Interval.range(ft.ref_lo, ft.ref_hi)
+                                res_iv = res_iv.intersect(Interval.range(ft.ref_lo, ft.ref_hi))
                             }
                             let iv = refinement_interval_for_type_head(ft.name, types)
                             if !iv.is_top() {
-                                return iv
+                                res_iv = res_iv.intersect(iv)
                             }
                         }
                         fi = v_inc(fi)
@@ -873,7 +1191,7 @@ pure fn record_field_decl_bounds(
                 }
                 None => {}
             }
-            return Interval.top()
+            return res_iv
         }
         let next_rec = record_direct_field_type_head(arena, types, cur_rec, fname)
         if next_rec.is_empty() {
@@ -902,6 +1220,7 @@ pure fn infer_summary_expr_type_head(
         None => { return "" }
     }
     match en.kind {
+        ExInt => int_literal_suffix_type_head(en.text)
         ExIdent => {
             let lh = state.lookup_local_head(en.text)
             if !lh.is_empty() {
@@ -932,17 +1251,109 @@ pure fn infer_summary_expr_type_head(
         ExUnary => infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
         ExBinary => {
             let lh = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
+            let lu = unwrap_underlying_int_head_name(arena, types, lh, 0)
+            if is_narrow_int_type_head(lu) {
+                return lu
+            }
+            let rh = infer_summary_expr_type_head(arena, en.rhs, state, pnames, ptnames, types, v_inc(depth))
+            let ru = unwrap_underlying_int_head_name(arena, types, rh, 0)
+            if is_narrow_int_type_head(ru) {
+                return ru
+            }
+            if !lh.is_empty() { lh } else { rh }
+        }
+        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
+            | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+            | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists
+            | ExBreak | ExContinue => ""
+    }
+}
+
+/// Infers the unwrapped narrow/underlying integer head of an expression inside private-helper synthesis
+/// (unwrapping `alias Tiny = Int8`, `Positive[Int8]`, and suffixed literals `127i8`).
+pub pure fn infer_summary_expr_narrow_head(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state SymState,
+    pnames List[Text],
+    ptnames List[Text],
+    pt_under List[Text],
+    types TypeTable,
+    depth Int
+) Text {
+    if depth > 16 || !eid.is_some() {
+        return ""
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return "" }
+    }
+    match en.kind {
+        ExInt => int_literal_suffix_type_head(en.text)
+        ExIdent => {
+            let lh = state.lookup_local_head(en.text)
+            if !lh.is_empty() {
+                return unwrap_underlying_int_head_name(arena, types, lh, 0)
+            }
+            let pidx = param_index_by_name(pnames, en.text)
+            if pidx >= 0 && pidx < len(pt_under) && !pt_under[pidx].is_empty() {
+                return pt_under[pidx]
+            }
+            if pidx >= 0 && pidx < len(ptnames) {
+                return unwrap_underlying_int_head_name(arena, types, ptnames[pidx], 0)
+            }
+            ""
+        }
+        ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if SymState.lookup_slot(state.locals, fp.root).is_some() {
+                    return ""
+                }
+                let pidx = param_index_by_name(pnames, fp.root)
+                if pidx >= 0 && pidx < len(ptnames) {
+                    let rel = text_tail_from(fp.key, v_inc(fp.root.len()))
+                    if !rel.is_empty() {
+                        return resolve_field_path_underlying_int_head(arena, types, ptnames[pidx], rel)
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+        ExUnary => infer_summary_expr_narrow_head(arena, en.lhs, state, pnames, ptnames, pt_under, types, v_inc(depth))
+        ExBinary => {
+            let lh = infer_summary_expr_narrow_head(
+                arena,
+                en.lhs,
+                state,
+                pnames,
+                ptnames,
+                pt_under,
+                types,
+                v_inc(depth)
+            )
             if is_narrow_int_type_head(lh) {
                 return lh
             }
-            let rh = infer_summary_expr_type_head(arena, en.rhs, state, pnames, ptnames, types, v_inc(depth))
+            let rh = infer_summary_expr_narrow_head(
+                arena,
+                en.rhs,
+                state,
+                pnames,
+                ptnames,
+                pt_under,
+                types,
+                v_inc(depth)
+            )
             if is_narrow_int_type_head(rh) {
                 return rh
             }
             if !lh.is_empty() { lh } else { rh }
         }
-        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
-            | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
+        ExCast => unwrap_underlying_int_head_tid(arena, types, en.ty, 0)
+        ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
             | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
             | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists
             | ExBreak | ExContinue => ""

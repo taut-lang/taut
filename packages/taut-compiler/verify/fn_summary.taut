@@ -159,6 +159,7 @@ pure fn sym_eval_affine_expr(
     state SymState,
     pnames List[Text],
     ptnames List[Text],
+    pt_under List[Text],
     types TypeTable,
     frames List[FnFrameSummary],
     inout preconds List[HelperPrecond],
@@ -223,6 +224,7 @@ pure fn sym_eval_affine_expr(
                         state,
                         pnames,
                         ptnames,
+                        pt_under,
                         types,
                         frames,
                         preconds,
@@ -235,7 +237,9 @@ pure fn sym_eval_affine_expr(
         }
         ExUnary => {
             if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                let op_head = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, 0)
+                let op_head = infer_summary_expr_narrow_head(
+                    arena, en.lhs, state, pnames, ptnames, pt_under, types, 0
+                )
                 let w_iv = int_width_bounds_for_head(op_head)
                 if is_narrow_int_type_head(op_head) {
                     has_narrow_arith = true
@@ -246,6 +250,7 @@ pure fn sym_eval_affine_expr(
                     state,
                     pnames,
                     ptnames,
+                    pt_under,
                     types,
                     frames,
                     preconds,
@@ -279,6 +284,7 @@ pure fn sym_eval_affine_expr(
                 state,
                 pnames,
                 ptnames,
+                pt_under,
                 types,
                 frames,
                 preconds,
@@ -294,6 +300,7 @@ pure fn sym_eval_affine_expr(
                 state,
                 pnames,
                 ptnames,
+                pt_under,
                 types,
                 frames,
                 preconds,
@@ -303,7 +310,9 @@ pure fn sym_eval_affine_expr(
                 Some(v) => v
                 None => { return None }
             }
-            let op_head = infer_summary_expr_type_head(arena, eid, state, pnames, ptnames, types, 0)
+            let op_head = infer_summary_expr_narrow_head(
+                arena, eid, state, pnames, ptnames, pt_under, types, 0
+            )
             let w_iv = int_width_bounds_for_head(op_head)
             if is_narrow_int_type_head(op_head) {
                 has_narrow_arith = true
@@ -634,6 +643,7 @@ pure fn synthesize_single_summary(
     var pnames List[Text] = []
     var pinouts List[Bool] = []
     var ptnames List[Text] = []
+    var pt_under List[Text] = []
     var preconds List[HelperPrecond] = []
     var pi = 0
     while pi < len(d.params) {
@@ -645,8 +655,17 @@ pure fn synthesize_single_summary(
         } else {
             summary_ast_type_head(arena, p.ty)
         }
+        let uhead = if p.name == "self" && !c.owner_ty.is_empty() {
+            c.owner_ty
+        } else {
+            let u = unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+            if !u.is_empty() { u } else { unwrap_underlying_int_head_name(arena, types, thead, 0) }
+        }
         ptnames.push(thead)
-        let piv = refinement_interval_for_type_head(thead, types)
+        pt_under.push(uhead)
+        let piv = refinement_interval_for_type_head(thead, types).intersect(
+            refinement_interval_for_type_head(uhead, types)
+        )
         if !piv.is_top() && !piv.empty {
             preconds.push(HelperPrecond {
                     kind = PrecondKind.PreParamRange
@@ -711,9 +730,11 @@ pure fn synthesize_single_summary(
                     )
                 }
                 let lhead = {
-                    let ann_h = summary_ast_type_head(arena, st.ty)
-                    if !ann_h.is_empty() { ann_h } else {
-                        infer_summary_expr_type_head(arena, st.expr, state, pnames, ptnames, types, 0)
+                    let ann_u = unwrap_underlying_int_head_tid(arena, types, st.ty, 0)
+                    if !ann_u.is_empty() { ann_u } else {
+                        infer_summary_expr_narrow_head(
+                            arena, st.expr, state, pnames, ptnames, pt_under, types, 0
+                        )
                     }
                 }
                 match sym_eval_affine_expr(
@@ -722,6 +743,7 @@ pure fn synthesize_single_summary(
                     state,
                     pnames,
                     ptnames,
+                    pt_under,
                     types,
                     frames,
                     preconds,
@@ -743,6 +765,7 @@ pure fn synthesize_single_summary(
                     state,
                     pnames,
                     ptnames,
+                    pt_under,
                     types,
                     frames,
                     preconds,
@@ -783,8 +806,13 @@ pure fn synthesize_single_summary(
                             let pfkey = "pfield:" ++ text.from_int(pidx) ++ ":" ++ rel
                             let cur_lin = SymState.lookup_slot(state.pfields, pfkey) ?? LinExpr.var_term(pfkey)
                             let fhead = if pidx < len(ptnames) {
-                                resolve_field_path_type_head(arena, types, ptnames[pidx], rel)
+                                resolve_field_path_underlying_int_head(arena, types, ptnames[pidx], rel)
                             } else { "" }
+                            if !is_scalar_int_type_head(fhead, types) {
+                                return PrivateFnSummary.ineligible(
+                                    c.fn_name, c.qualified_name, c.owner_ty, "whole non-scalar field reassignment `" ++ fp.key ++ "`", false, false, call_count, escapes_as_value
+                                )
+                            }
                             let fw_iv = int_width_bounds_for_head(fhead)
                             if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
                                 && is_narrow_int_type_head(fhead) {
@@ -826,16 +854,17 @@ pure fn synthesize_single_summary(
                 } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let pidx = param_index_by_name(pnames, ln.text)
                     if pidx >= 0 && pidx < len(pinouts) && pinouts[pidx] {
-                        if pidx >= len(ptnames) || !is_scalar_int_type_head(ptnames[pidx], types) {
+                        let p_uh = if pidx < len(pt_under) { pt_under[pidx] } else { "" }
+                        if pidx >= len(ptnames) || !is_scalar_int_type_head(p_uh, types) {
                             return PrivateFnSummary.ineligible(
                                 c.fn_name, c.qualified_name, c.owner_ty, "whole-record reassignment of inout param `" ++ ln.text ++ "`", false, false, call_count, escapes_as_value
                             )
                         }
                         let pkey = "param:" ++ text.from_int(pidx)
                         let cur_lin = SymState.lookup_slot(state.params, pkey) ?? LinExpr.var_term(pkey)
-                        let pw_iv = int_width_bounds_for_head(ptnames[pidx])
+                        let pw_iv = int_width_bounds_for_head(p_uh)
                         if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
-                            && is_narrow_int_type_head(ptnames[pidx]) {
+                            && is_narrow_int_type_head(p_uh) {
                             has_narrow_arith = true
                         }
                         match apply_assign_op_lin(st.assign_op, cur_lin, rhs_lin, pw_iv, st.expr, preconds) {
@@ -879,7 +908,7 @@ pure fn synthesize_single_summary(
             }
             StExpr => {
                 let composed_ok = try_compose_helper_call(
-                    arena, st.expr, state, pnames, pinouts, ptnames, types, frames, known, preconds, has_narrow_arith
+                    arena, st.expr, state, pnames, pinouts, ptnames, pt_under, types, frames, known, preconds, has_narrow_arith
                 )
                 if !composed_ok {
                     if is_last {
@@ -889,6 +918,7 @@ pure fn synthesize_single_summary(
                             state,
                             pnames,
                             ptnames,
+                            pt_under,
                             types,
                             frames,
                             preconds,
@@ -925,6 +955,7 @@ pure fn synthesize_single_summary(
                         state,
                         pnames,
                         ptnames,
+                        pt_under,
                         types,
                         frames,
                         preconds,
@@ -1141,6 +1172,7 @@ pure fn try_compose_helper_call(
     pnames List[Text],
     pinouts List[Bool],
     ptnames List[Text],
+    pt_under List[Text],
     types TypeTable,
     frames List[FnFrameSummary],
     known List[PrivateFnSummary],
@@ -1210,7 +1242,7 @@ pure fn try_compose_helper_call(
             to_lins.push(cur_p)
         } else {
             match sym_eval_affine_expr(
-                arena, arg_id, state, pnames, ptnames, types, frames, preconds, has_narrow_arith, 0
+                arena, arg_id, state, pnames, ptnames, pt_under, types, frames, preconds, has_narrow_arith, 0
             ) {
                 Some(alin) => {
                     from_keys.push("param:" ++ text.from_int(ai))

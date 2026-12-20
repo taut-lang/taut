@@ -270,7 +270,7 @@ impl L0Verifier {
                         Some(cn) => {
                             if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                 && (cn.text == "v_dec" || cn.text == "step_dec") {
-                                match extract_ident_or_raw(arena, in_e.args[0]) {
+                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                                     Some(arg_v) => {
                                         let aiv = env.get(arg_v)
                                         if !aiv.empty && aiv.lo >= 1 {
@@ -336,7 +336,7 @@ impl L0Verifier {
                     match arena_get_expr(arena, in_e.lhs) {
                         Some(rn) => {
                             if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "List" {
-                                match extract_ident_or_raw(arena, in_e.args[0]) {
+                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                                     Some(cap_v) => { env.add_eq_len(cap_v, name) }
                                     None => {}
                                 }

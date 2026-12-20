@@ -2317,3 +2317,113 @@ fn test_codex_r1_11_soundness_regressions() {
         bi = v_inc(bi)
     }
 }
+
+@test
+pub fn test_codex_r2_6_soundness_regressions() {
+    // 1. Named arguments in general L0 contract/refinement checking (`namedbad`, `namedref`, `namedret`, `namedret2`, `posafter`)
+    let namedbad = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R) { h(s = s, 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedbad, false).ok, "Codex R2 #1: positional-after-named must fail closed")
+
+    let namedref = "pub fn h(a Positive[Int], b Int) {}\npub fn f() { h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedref, false).ok, "Codex R2 #1: named arg reordering must enforce a: Positive[Int] on a=0")
+
+    let namedret = "fn h(a Int, b Int) Int\n    ensures result == a\n{ a }\npub fn f() Int\n    ensures result == 1\n{ h(b = 1, a = 2) }\n"
+    testing.assert_true(!PureVerifier.check_source(namedret, false).ok, "Codex R2 #1: named arg reordering must bind a=2 for callee ensures result == a")
+
+    let namedret2 = "fn h(a Int, b Int) Int\n    ensures result == a\n{ a }\npub fn f() Int\n    ensures result == 1\n{\n    let x = h(b = 1, a = 2)\n    x\n}\n"
+    testing.assert_true(!PureVerifier.check_source(namedret2, false).ok, "Codex R2 #1: let x = h(b=1, a=2) must bind a=2")
+
+    // 2. Narrow integer aliases, generic refinements, suffixed literals, and caller narrow arithmetic
+    let narrowalias = "pub alias Tiny = Int8\npub record R { x Tiny }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowalias, false).ok, "Codex R2 #2: alias Tiny = Int8 overflow must fail closed")
+
+    let narrowgen = "pub record R { x Positive[Int8] }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowgen, false).ok, "Codex R2 #2: Positive[Int8] overflow must fail closed")
+
+    let narrowpostiny = "pub alias PosTiny = Positive[Int8]\npub record R { x PosTiny }\nfn h(inout s R) {\n    let y = s.x + 1\n    s.x = y - 1\n}\npub fn f(inout s R)\n    requires s.x == 127\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowpostiny, false).ok, "Codex R2 #2: alias PosTiny = Positive[Int8] overflow must fail closed")
+
+    let narrowsuff = "pub record R { x Int }\nfn h(inout s R) {\n    let y = 127i8\n    let z = y + 1\n    s.x = 0\n}\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowsuff, false).ok, "Codex R2 #2: suffixed literal 127i8 + 1 overflow must fail closed")
+
+    let narrowarg = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int8)\n    requires a == 127\n    ensures s.x == a + 1\n{ h(s, a + 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(narrowarg, false).ok, "Codex R2 #2: caller Int8 a + 1 overflow at a == 127 must fail closed")
+
+    // 3. User `.raw()` override outside private helpers (`rawarg`, `rawplain`, `rawpost`, `rawres`, `rawcond`)
+    let rawarg = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    ensures s.x == a\n{ h(s, a.raw()) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawarg, false).ok, "Codex R2 #3: rawarg must not assume Int.raw() == self")
+
+    let rawplain = "impl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a Int) Int\n    ensures result == a.raw()\n{ a }\n"
+    testing.assert_true(!PureVerifier.check_source(rawplain, false).ok, "Codex R2 #3: rawplain must not assume Int.raw() == self")
+
+    let rawpost = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    ensures s.x == a.raw()\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawpost, false).ok, "Codex R2 #3: rawpost must not assume Int.raw() == self")
+
+    let rawres = "impl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a Int) Int\n    ensures result == a\n{ a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawres, false).ok, "Codex R2 #3: rawres must not assume Int.raw() == self")
+
+    let rawcond = "pub record R { x Int }\nimpl Int { pub pure fn raw(self) Int { 3 } }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int)\n    requires a.raw() == 3\n    ensures s.x == 3\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(rawcond, false).ok, "Codex R2 #3: rawcond must not refine a from overridden a.raw() == 3")
+
+    // 4. Nested record field reassignment (`nestcopy`, `nestread`) & transitive `pub fn` hop (`pubhop`, `pubhop2`)
+    let nestcopy = "pub record T { x Int }\npub record R { r T, x Int }\nfn h(inout s R, a T) {\n    s.r.x = 0\n    s.r = a\n}\npub fn f(inout s R, a T)\n    ensures s.r.x == 0\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(nestcopy, false).ok, "Codex R2 #4: nestcopy whole nested record reassignment must fail closed")
+
+    let nestread = "pub record T { x Int }\npub record R { r T, x Int }\nfn h(inout s R, a T) {\n    s.r = a\n    s.x = s.r.x\n}\npub fn f(inout s R, a T)\n    ensures s.x == old(s.r.x)\n{ h(s, a) }\n"
+    testing.assert_true(!PureVerifier.check_source(nestread, false).ok, "Codex R2 #4: nestread whole nested record reassignment must fail closed")
+
+    let pubhop = "pub record R { x Int, y Int }\npub fn g(inout s R) { s.x = 1 }\nfn h(inout s R) { g(s) }\npub fn f(inout s R)\n    ensures s.y == old(s.y)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(pubhop, false).ok, "Codex R2 #4: transitive pub fn hop must not leak g body frame through h")
+
+    let pubhop2 = "pub record R { x Int }\npub fn g(inout s R) {}\nfn h(inout s R) { g(s) }\npub fn f(inout s R)\n    ensures s.x == old(s.x)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(pubhop2, false).ok, "Codex R2 #4: empty pub fn hop must not leak body frame through h")
+
+    // 5. Indirect/trait `inout` exclusivity & `record ... where` on helper bodies & projected `inout` args
+    let indirectalias = "pub record R { x Int }\npub fn f(inout s R, h fn(inout R, inout R)) { h(s, s) }\n"
+    let r_ia = PureVerifier.check_source(indirectalias, false)
+    testing.assert_true(!r_ia.ok && r_ia.has_code(DiagCode.E0501), "Codex R2 #5: indirect fn(inout R, inout R) aliasing must emit E0501")
+
+    let traitalias = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub fn f[A T](a A, inout s R) { a.bump(s, s) }\n"
+    let r_ta = PureVerifier.check_source(traitalias, false)
+    testing.assert_true(!r_ta.ok && r_ta.has_code(DiagCode.E0501), "Codex R2 #5: trait method inout aliasing must emit E0501")
+
+    let wherehelper = "pub record R { x Int } where self.x == 1\nfn h(inout s R) { s.x = 0 }\n"
+    testing.assert_true(!PureVerifier.check_source(wherehelper, false).ok, "Codex R2 #5: uncalled private helper violating record where must fail closed")
+
+    let whereinelig = "pub record R { x Int, y Int } where self.x == 1\nfn h(inout s R) { if true { s.x = 0 } }\npub fn f(inout s R)\n    ensures s.y == old(s.y)\n{ h(s) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereinelig, false).ok, "Codex R2 #5: ineligible private helper violating record where must fail closed")
+
+    let whereproj = "pub record R { x Int, y Int } where self.x == 1\nfn h(inout x Int) { x = 0 }\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s.x) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereproj, false).ok, "Codex R2 #5: projected inout h(s.x) violating record where must fail closed")
+
+    let whereproj2 = "pub record T { x Int }\npub record R { r T } where self.r.x == 1\nfn h(inout t T) { t.x = 0 }\npub fn f(inout s R)\n    ensures s.r.x == 0\n{ h(s.r) }\n"
+    testing.assert_true(!PureVerifier.check_source(whereproj2, false).ok, "Codex R2 #5: projected inout h(s.r) violating nested record where must fail closed")
+
+    // 6. Compositional Lean 4 proof scripts for `enstrue`, `exparg2`, `exprarg` use `<;>` combinator (zero `No goals to be solved`)
+    let lean_ok_srcs = [
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0\n    ensures true\n{ h(s, 0) }\n",
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 3\n{ h(s, 1 + 2) }\n",
+        "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int, b Int)\n    requires a >= 0 && b >= 0\n    ensures s.x == a - b\n{ h(s, a - b) }\n",
+    ]
+    var li = 0
+    while li < len(lean_ok_srcs) {
+        let lsrc = lean_ok_srcs[li]
+        match syntax.Parser.parse_source(lsrc) {
+            Ok(lp) => {
+                var lres = Resolver.new()
+                let lhir = lres.resolve_program(lp.arena, lp.program)
+                let lframes = FrameAnalyzer.compute_program_frames(lp.arena, lp.program)
+                let lsums = FnSummaryAnalyzer.compute_program_summaries(lp.arena, lp.program, lhir.types, lframes, lsrc)
+                match LeanExporter.emit_compositional_lean_checked(lp.arena, lp.program, lframes, lsums, lsrc) {
+                    Ok(code) => {
+                        testing.assert_true(code.contains("theorem f_contract"), "Codex R2 #6: valid Lean export must emit f_contract")
+                        testing.assert_true(!code.contains("sorry"), "Codex R2 #6: valid Lean export must have 0 sorry")
+                    }
+                    Err(e) => { testing.assert_true(false, "Codex R2 #6: valid Lean export unexpectedly failed: " ++ e) }
+                }
+            }
+            Err(_) => { testing.assert_true(false, "valid Lean fixture must parse") }
+        }
+        li = v_inc(li)
+    }
+}

@@ -460,11 +460,11 @@ impl L0Verifier {
         }
 
         // 1. Pure structural AST equivalence
-        let lhs_is_res = allow_result && match extract_ident_or_raw(arena, en.lhs) {
+        let lhs_is_res = allow_result && match extract_ident_or_raw_in_env(arena, en.lhs, ens_eval_env) {
             Some(nm) => nm == "result"
             None => false
         }
-        let rhs_is_res = allow_result && match extract_ident_or_raw(arena, en.rhs) {
+        let rhs_is_res = allow_result && match extract_ident_or_raw_in_env(arena, en.rhs, ens_eval_env) {
             Some(nm) => nm == "result"
             None => false
         }
@@ -545,7 +545,7 @@ impl L0Verifier {
 
         // 2b. Excluded-constant disequality fast path (`code != 1` from `L0Env.ne_consts`)
         if op_tag == syntax.BinOpKind.BinNe.tag() {
-            match extract_ident_or_raw(arena, en.lhs) {
+            match extract_ident_or_raw_in_env(arena, en.lhs, ens_eval_env) {
                 Some(lname) => {
                     if !lhs_is_res {
                         match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
@@ -564,7 +564,7 @@ impl L0Verifier {
                 }
                 None => {}
             }
-            match extract_ident_or_raw(arena, en.rhs) {
+            match extract_ident_or_raw_in_env(arena, en.rhs, ens_eval_env) {
                 Some(rname) => {
                     if !rhs_is_res {
                         match eval_const_int_in_env(arena, en.lhs, ens_eval_env, 0) {
@@ -708,7 +708,7 @@ impl L0Verifier {
         }
 
         // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)` / `result < len(arr)`)
-        match extract_ident_or_raw(arena, en.lhs) {
+        match extract_ident_or_raw_in_env(arena, en.lhs, env) {
             Some(lname) => match extract_len_target_name(arena, en.rhs) {
                 Some(aname) => {
                     let aroot = key_root_ident(aname)
@@ -728,7 +728,7 @@ impl L0Verifier {
                     if !aname_shadowed && !aname_is_res {
                         let check_nm_opt = if lname == "result" && allow_result {
                             if ret_eid.is_some() {
-                                extract_ident_or_raw(arena, ret_eid)
+                                extract_ident_or_raw_in_env(arena, ret_eid, env)
                             } else {
                                 None
                             }
@@ -1007,13 +1007,13 @@ impl L0Verifier {
         }
         var slice = ResultBitSlice { shift = -1, mask = 0 }
         var other_eid = syntax.ExprId.none()
-        match extract_result_bitfield_slice(arena, lhs_eid) {
+        match extract_result_bitfield_slice(arena, lhs_eid, env) {
             Some(sl) => {
                 slice = sl
                 other_eid = rhs_eid
             }
             None => {
-                match extract_result_bitfield_slice(arena, rhs_eid) {
+                match extract_result_bitfield_slice(arena, rhs_eid, env) {
                     Some(sl) => {
                         slice = sl
                         other_eid = lhs_eid
@@ -1034,7 +1034,7 @@ impl L0Verifier {
         if !matched_val.is_some() {
             return None
         }
-        let val_base = unwrap_int_cast_or_raw(arena, matched_val, 0)
+        let val_base = unwrap_int_cast_or_raw(arena, matched_val, env, 0)
         match arena_get_expr(arena, other_eid) {
             Some(on) => {
                 if on.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -1050,7 +1050,7 @@ impl L0Verifier {
                         }
                     }
                     if rhs_val.is_some() {
-                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, 0)
+                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, env, 0)
                         if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
                             let bv_ok = KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, 0, slice.mask, 0, 0)
                             let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
@@ -1061,7 +1061,7 @@ impl L0Verifier {
             }
             None => {}
         }
-        let other_base = unwrap_int_cast_or_raw(arena, other_eid, 0)
+        let other_base = unwrap_int_cast_or_raw(arena, other_eid, env, 0)
         if expr_struct_eq_pure(arena, other_base, val_base, env, 0) {
             let val_iv = self.eval_expr_silent(arena, matched_val, env, types)
             if !val_iv.empty && iv_subset(val_iv.lo, val_iv.hi, 0, slice.mask) {

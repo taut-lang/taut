@@ -45,6 +45,7 @@ impl L0Verifier {
                             )
                         }
                     }
+                    self.check_narrow_arith_overflow(arena, eid, r.iv, types, en.span)
                     return r.iv
                 }
                 Interval.top()
@@ -152,7 +153,11 @@ impl L0Verifier {
                 }
                 let a = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let b = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
-                self.eval_binop(en.bin_op, a, b, en.span)
+                let res_iv = self.eval_binop(en.bin_op, a, b, en.span)
+                if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
+                    self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
+                }
+                res_iv
             }
             ExField => {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
@@ -231,7 +236,7 @@ impl L0Verifier {
                 var sym_lt_ok = false
                 var sym_idx_var = "idx"
                 if !arr_name.is_empty() && !idx_iv.empty && idx_iv.lo >= 0 {
-                    match extract_ident_or_raw(arena, en.rhs) {
+                    match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                         Some(ivar) => {
                             if env.has_lt_len(ivar, arr_name) {
                                 sym_lt_ok = true
@@ -255,7 +260,7 @@ impl L0Verifier {
                                                         }
                                                     }
                                                     None => {
-                                                        match extract_ident_or_raw(arena, rn.lhs) {
+                                                        match extract_ident_or_raw_in_env(arena, rn.lhs, env) {
                                                             Some(vname) => {
                                                                 if env.has_le_len(vname, arr_name) {
                                                                     sym_lt_ok = true
@@ -472,6 +477,23 @@ impl L0Verifier {
                     match FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
+                            let m_off = if len(fsum.params) > 0 && fsum.params[0].param_name == "self" { 1 } else { 0 }
+                            if call_has_named_args(en.arg_names) {
+                                match order_call_arg_indices(en.args, en.arg_names, fsum.param_names_list(), m_off) {
+                                    Ok(_) => {}
+                                    Err(msg) => {
+                                        self.add_diag(
+                                            DiagCode.E0411,
+                                            "invalid method call arguments to `" ++ fsum.fn_name ++ "`: " ++ msg,
+                                            "place all positional arguments before named arguments and match declared parameter names",
+                                            en.span
+                                        )
+                                        self.invalidate_single_arg(arena, en.lhs, env)
+                                        self.invalidate_all_call_args(arena, en.args, env)
+                                        return Interval.top()
+                                    }
+                                }
+                            }
                             if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
@@ -515,16 +537,36 @@ impl L0Verifier {
                 //    fail closed by invalidating receiver and all argument places!
                 if !applied_method_frame {
                     let suffix = "." ++ en.text
+                    let tp_bounds = if !owner_tn.is_empty() {
+                        self.lookup_active_tparam_bounds(owner_tn)
+                    } else { "" }
                     var matched_any_sum = false
                     var fsi = 0
                     while fsi < len(self.frame_summaries) {
                         let fsum = self.frame_summaries[fsi]
                         if fsum.fn_name.ends_with(suffix) || fsum.fn_name == en.text {
                             matched_any_sum = true
+                            let fn_len = fsum.fn_name.len()
+                            let sfx_len = suffix.len()
+                            let owner_pfx = if fsum.fn_name.ends_with(suffix) && fn_len > sfx_len && sfx_len >= 0 {
+                                fsum.fn_name.slice(0, fn_len - sfx_len)
+                            } else { "" }
+                            let matches_tparam = !tp_bounds.is_empty() && !owner_pfx.is_empty()
+                                && text_contains_word(tp_bounds, owner_pfx)
                             if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
+                                if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == v_inc(len(en.args))) {
+                                    discard self.check_frame_call_inout_aliasing(
+                                        arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
+                                    )
+                                }
                                 self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], fsum.is_public, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
+                                if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == len(en.args)) {
+                                    discard self.check_frame_call_inout_aliasing(
+                                        arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, fsum.fn_name, en.span, env
+                                    )
+                                }
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
                             }
                         }
@@ -561,7 +603,7 @@ impl L0Verifier {
                         while ci < len(fs.clauses) {
                             let cid = fs.clauses[ci]
                             if expr_mentions_ident(arena, cid, "result", 0) {
-                                var req_env = L0Env.new()
+                                var req_env = env.empty_preserving_raw_flags()
                                 req_env.set("result", Interval.top())
                                 var spi = 0
                                 while spi < len(arg_ivs) && spi < len(fs.param_names) {
@@ -589,13 +631,37 @@ impl L0Verifier {
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+                            if has_pos_after_named(en.arg_names) {
+                                self.add_diag(
+                                    DiagCode.E0411,
+                                    "positional argument after named argument is forbidden",
+                                    "place all positional arguments before named arguments",
+                                    en.span
+                                )
+                            }
                             // Indirect call (`(r.f)(s)` / `get_fn()(s)`): fail closed on all args!
                             self.invalidate_all_call_args(arena, en.args, env)
                             return Interval.top()
                         }
                         if self.is_shadowed_callee(cn.text, env) {
+                            if has_pos_after_named(en.arg_names) {
+                                self.add_diag(
+                                    DiagCode.E0411,
+                                    "positional argument after named argument is forbidden",
+                                    "place all positional arguments before named arguments",
+                                    en.span
+                                )
+                            }
                             // Local variable or caller parameter shadows top-level fn name (`let h = g; h(s)` / `h fn(inout R)`):
-                            // NEVER resolve to top-level `fn h`! Fail closed on all args!
+                            // Check pairwise `inout` exclusivity for function-typed params/aliases, then fail closed on all args!
+                            match self.lookup_active_fn_inouts(cn.text) {
+                                Some(finouts) => {
+                                    discard self.check_sig_call_inout_aliasing(
+                                        arena, en.args, en.arg_names, [], finouts, cn.text, en.span, env
+                                    )
+                                }
+                                None => {}
+                            }
                             self.invalidate_all_call_args(arena, en.args, env)
                             return Interval.top()
                         }
@@ -611,12 +677,52 @@ impl L0Verifier {
                         }
                         match types.find_fn(cn.text) {
                             Some(fs) => {
+                                // Validate and canonicalize named/positional arguments before ANY contract/refinement check!
+                                var ord_args List[syntax.ExprId] = en.args
+                                var ord_ivs List[Interval] = arg_ivs
+                                var ord_arg_names List[Text] = en.arg_names
+                                if call_has_named_args(en.arg_names) {
+                                    match order_call_arg_indices(en.args, en.arg_names, fs.param_names, 0) {
+                                        Ok(perm) => {
+                                            var na List[syntax.ExprId] = []
+                                            var niv List[Interval] = []
+                                            var nn List[Text] = []
+                                            var pk = 0
+                                            while pk < len(perm) {
+                                                let ci_idx = perm[pk]
+                                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
+                                                    na.push(en.args[ci_idx])
+                                                    niv.push(arg_ivs[ci_idx])
+                                                    nn.push("")
+                                                } else {
+                                                    na.push(syntax.ExprId.none())
+                                                    niv.push(Interval.top())
+                                                    nn.push("")
+                                                }
+                                                pk = v_inc(pk)
+                                            }
+                                            ord_args = na
+                                            ord_ivs = niv
+                                            ord_arg_names = nn
+                                        }
+                                        Err(msg) => {
+                                            self.add_diag(
+                                                DiagCode.E0411,
+                                                "invalid call arguments to `" ++ cn.text ++ "`: " ++ msg,
+                                                "place all positional arguments before named arguments and match declared parameter names",
+                                                en.span
+                                            )
+                                            self.invalidate_all_call_args(arena, en.args, env)
+                                            return Interval.top()
+                                        }
+                                    }
+                                }
                                 // Check MVS pairwise `inout` exclusivity (`E0501`) before any summary application!
                                 let aliased_inout = self.check_sig_call_inout_aliasing(
-                                    arena, en.args, en.arg_names, fs.param_names, fs.param_inout, cn.text, en.span, env
+                                    arena, ord_args, ord_arg_names, fs.param_names, fs.param_inout, cn.text, en.span, env
                                 )
                                 var pi = 0
-                                while pi < len(arg_ivs) && pi < len(fs.param_tys) {
+                                while pi < len(ord_ivs) && pi < len(fs.param_tys) {
                                     let pty = types.get(fs.param_tys[pi])
                                     let pb = self.refinement_bounds_for_ty(pty, types)
                                     if !pb.is_top() && !pb.empty {
@@ -624,7 +730,7 @@ impl L0Verifier {
                                         self.check_interval_contract(
                                             arena,
                                             pname,
-                                            arg_ivs[pi],
+                                            ord_ivs[pi],
                                             pb.lo,
                                             pb.hi,
                                             syntax.ExprId.none(),
@@ -669,9 +775,9 @@ impl L0Verifier {
                                         }
                                         None => {
                                             var ioi = 0
-                                            while ioi < len(en.args) && ioi < len(fs.param_inout) {
-                                                if fs.param_inout[ioi] {
-                                                    let root = scope_expr_root_ident(arena, en.args[ioi], 0)
+                                            while ioi < len(ord_args) && ioi < len(fs.param_inout) {
+                                                if fs.param_inout[ioi] && ord_args[ioi].is_some() {
+                                                    let root = scope_expr_root_ident(arena, ord_args[ioi], 0)
                                                     if !root.is_empty() {
                                                         env.invalidate_whole_var(root)
                                                     }
@@ -686,11 +792,11 @@ impl L0Verifier {
                                 while ci < len(fs.clauses) {
                                     let cid = fs.clauses[ci]
                                     if expr_mentions_ident(arena, cid, "result", 0) {
-                                        var req_env = L0Env.new()
+                                        var req_env = env.empty_preserving_raw_flags()
                                         req_env.set("result", Interval.top())
                                         var spi = 0
-                                        while spi < len(arg_ivs) && spi < len(fs.param_names) {
-                                            req_env.set(fs.param_names[spi], arg_ivs[spi])
+                                        while spi < len(ord_ivs) && spi < len(fs.param_names) {
+                                            req_env.set(fs.param_names[spi], ord_ivs[spi])
                                             spi = v_inc(spi)
                                         }
                                         refine_env_from_cond(arena, cid, true, req_env, 0)
@@ -1259,5 +1365,82 @@ impl L0Verifier {
             ai = v_inc(ai)
         }
         self.check_inout_places_overlap(places, callee, sp)
+    }
+
+    pure fn infer_narrow_int_head(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        types TypeTable,
+        depth Int
+    ) Text {
+        if depth > 12 || !eid.is_some() {
+            return ""
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return "" }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return int_literal_suffix_type_head(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let vt = self.lookup_active_var_ty(en.text)
+            if vt.match("Positive" | "NonNegative" | "NonZero") {
+                let ve = self.lookup_active_var_elem(en.text)
+                return unwrap_underlying_int_head_name(arena, types, ve, 0)
+            }
+            return unwrap_underlying_int_head_name(arena, types, vt, 0)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let owner = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            if !owner.is_empty() {
+                return resolve_field_path_underlying_int_head(arena, types, owner, en.text)
+            }
+            return ""
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+            return self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let lh = self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
+            if is_narrow_int_type_head(lh) {
+                return lh
+            }
+            return self.infer_narrow_int_head(arena, en.rhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+            return unwrap_underlying_int_head_tid(arena, types, en.ty, 0)
+        }
+        ""
+    }
+
+    pure fn check_narrow_arith_overflow(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        res_iv Interval,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.in_wrapping || self.defer_helper_ovf {
+            return
+        }
+        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+        if !is_narrow_int_type_head(nh) {
+            return
+        }
+        let nb = int_width_bounds_for_head(nh)
+        if res_iv.empty || res_iv.lo < nb.lo || res_iv.hi > nb.hi {
+            if !self.in_ghost {
+                self.active_may_trap = true
+            }
+            self.add_diag(
+                DiagCode.E0412,
+                "potential narrow integer `" ++ nh ++ "` overflow (inferred " ++ res_iv.format() ++ " exceeds " ++ nb.format() ++ ")",
+                "bound operands within `" ++ nh ++ "` range or use `wrapping { ... }`",
+                sp
+            )
+        }
     }
 }

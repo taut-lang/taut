@@ -889,13 +889,13 @@ pub pure fn expr_to_lin(
         }
         ExOld => {
             if len(en.args) == 1 {
-                expr_to_lin(arena, en.args[0], L0Env.new(), None, false, v_inc(depth))
+                expr_to_lin(arena, en.args[0], env.empty_preserving_raw_flags(), None, false, v_inc(depth))
             } else {
                 None
             }
         }
         ExMethodCall => {
-            if en.text == "raw" && len(en.args) == 0 {
+            if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
             } else {
                 None
@@ -977,6 +977,7 @@ pub pure fn expr_struct_eq_pure(
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
             && expr_struct_eq_pure(arena, a.rhs, b.rhs, env, v_inc(depth))
         ExMethodCall => a.text == "raw" && b.text == "raw" && len(a.args) == 0 && len(b.args) == 0
+            && env.allows_raw_identity(arena, a.lhs)
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
         ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExField
             | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
@@ -1235,15 +1236,21 @@ pub pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.Exp
     Some(fields)
 }
 
-/// Strips lossless integer/raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`) for bitwise matching.
-pub pure fn unwrap_int_cast_or_raw(arena syntax.AstArena, eid syntax.ExprId, depth Int) syntax.ExprId {
+/// Strips lossless integer/unoverridden-nominal-raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`).
+pub pure fn unwrap_int_cast_or_raw(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) syntax.ExprId {
     if depth > 8 {
         return eid
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
-                return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0
+                && env.allows_raw_identity(arena, en.lhs) {
+                return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
             }
             if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
                 if en.ty.is_some() {
@@ -1251,7 +1258,7 @@ pub pure fn unwrap_int_cast_or_raw(arena syntax.AstArena, eid syntax.ExprId, dep
                     if tidx >= 0 && tidx < len(arena.types) {
                         let nm = arena.types[tidx].name
                         if nm == "Int" || nm == "Int64" {
-                            return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+                            return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
                         }
                     }
                 }
@@ -1262,8 +1269,8 @@ pub pure fn unwrap_int_cast_or_raw(arena syntax.AstArena, eid syntax.ExprId, dep
     }
 }
 
-pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
-    let base = unwrap_int_cast_or_raw(arena, eid, 0)
+pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+    let base = unwrap_int_cast_or_raw(arena, eid, env, 0)
     match arena_get_expr(arena, base) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result"
         None => false
@@ -1271,7 +1278,11 @@ pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
 }
 
 /// Recognizes `((result[.as(Int)] >> shift) & mask)` or `(result[.as(Int)] & mask)` (`shift = 0`).
-pub pure fn extract_result_bitfield_slice(arena syntax.AstArena, eid syntax.ExprId) Option[ResultBitSlice] {
+pub pure fn extract_result_bitfield_slice(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[ResultBitSlice] {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
@@ -1303,13 +1314,13 @@ pub pure fn extract_result_bitfield_slice(arena syntax.AstArena, eid syntax.Expr
     if mask <= 0 || !target.is_some() {
         return None
     }
-    if is_result_expr(arena, target) {
+    if is_result_expr(arena, target, env) {
         return Some(ResultBitSlice { shift = 0, mask = mask })
     }
     match arena_get_expr(arena, target) {
         Some(sn) => {
             if sn.kind.tag() == syntax.ExprKind.ExBinary.tag() && sn.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
-                && is_result_expr(arena, sn.lhs) {
+                && is_result_expr(arena, sn.lhs, env) {
                 match eval_const_int_expr(arena, sn.rhs, 0) {
                     Some(sh) => {
                         if sh >= 0 && sh < 64 {

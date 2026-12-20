@@ -225,7 +225,7 @@ impl L0Verifier {
     ) AtomicCheckRes {
         var scrut_env = env.clone_env()
         let scrut_iv = self.eval_expr_silent_mut(arena, re.lhs, scrut_env, types)
-        let scrut_name_opt = extract_ident_or_raw(arena, re.lhs)
+        let scrut_name_opt = extract_ident_or_raw_in_env(arena, re.lhs, scrut_env)
         var rem_env = scrut_env.clone_env()
         var acc = AtomicCheckRes.proved(ProofTier.TierL0Interval, "match arms verified", false)
         var seen_bool_true = false
