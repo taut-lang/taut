@@ -116,6 +116,18 @@ impl LinExpr {
         false
     }
 
+    /// True iff any term overlaps bidirectionally with `target` (`a` overlaps `a[0]` and vice versa).
+    pub pure fn mentions_overlapping(self, target Text) Bool {
+        var i = 0
+        while i < len(self.terms) {
+            if env_key_overlaps(self.terms[i].name, target) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pub pure fn mentions_any(self, names List[Text]) Bool {
         var i = 0
         while i < len(names) {
@@ -492,6 +504,7 @@ impl L0Env {
             self.ne_consts = kept_ne
         }
         self.clear_where_preserved_for(name)
+        self.ext.clear_for_key(name, true, false, true)
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
@@ -565,6 +578,9 @@ impl L0Env {
     /// Returns tightest known upper bound `c` for `lhs - rhs <= c` (direct, reflexive, 1-hop, or interval).
     pub pure fn best_diff_le(self, lhs Text, rhs Text) Option[Int] {
         if lhs == rhs {
+            if list_has_text(self.ext.non_int_vars, key_root_ident(lhs)) {
+                return None
+            }
             return Some(0)
         }
         var best_has = false
@@ -955,8 +971,9 @@ pub pure fn expr_to_lin(
             }
         }
         ExWrapping => {
-            // Sound non-overflowing `wrapping { a + b }` / `wrapping { a - b }`: only treat as exact
-            // mathematical affine expression when operand intervals PROVE zero 64-bit wraparound!
+            // Sound non-overflowing `wrapping { a + b }` / `wrapping { a - b }`: ONLY admit as exact
+            // mathematical affine expression when BOTH operands are proven 64-bit signed `Int`/`Int64`
+            // (never narrow `UInt8`/`Int32`/etc.) AND operand intervals PROVE zero 64-bit wraparound!
             if len(en.stmts) == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(ws) => {
@@ -964,7 +981,9 @@ pub pure fn expr_to_lin(
                             match arena_get_expr(arena, ws.expr) {
                                 Some(we) => {
                                     if we.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                                        && we.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub) {
+                                        && we.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub)
+                                        && expr_is_proven_i64_in_env(arena, we.lhs, env, 0)
+                                        && expr_is_proven_i64_in_env(arena, we.rhs, env, 0) {
                                         let la = expr_to_lin(
                                             arena,
                                             we.lhs,

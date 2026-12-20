@@ -10,10 +10,6 @@
 import std.text
 import taut_compiler.syntax
 
-/// Physically and runtime-sound upper bound on any live container's element count
-/// on 64-bit targets (`2^48 - 1` = 256 TiB user virtual address space; `2 * MAX < I64_MAX`).
-pub const VERIFY_MAX_CONTAINER_LEN Int = 281474976710655
-
 pub record AssumedDisj {
     pub expr        syntax.ExprId
     pub polarity    Bool
@@ -71,21 +67,27 @@ pub record ElemRelFact {
 }
 
 pub record L0EnvExt {
-    pub assumed_disjs     List[AssumedDisj]
-    pub bool_facts        List[BoolVarFact]
-    pub div_facts         List[DivFact]
-    pub mod_zero_facts    List[ModZeroFact]
-    pub div_ub_facts      List[DivUbFact]
-    pub sym_len_lin       List[SymLinBinding]
-    pub range_eq_facts    List[RangeEqFact]
+    pub assumed_disjs      List[AssumedDisj]
+    pub bool_facts         List[BoolVarFact]
+    pub div_facts          List[DivFact]
+    pub mod_zero_facts     List[ModZeroFact]
+    pub div_ub_facts       List[DivUbFact]
+    pub sym_len_lin        List[SymLinBinding]
+    pub range_eq_facts     List[RangeEqFact]
     pub elem_eq_facts      List[ElemRelFact]
     pub elem_ne_witnesses  List[ElemRelFact]
     pub nominal_from_types List[Text]
     pub lin_le_facts       List[LinLeFact]
     pub local_rel_le       List[RelDiffBound]
     pub local_sym_lin      List[SymLinBinding]
+    pub int_scalar_vars    List[Text]
+    pub i64_vars           List[Text]
+    pub int_elem_arrs      List[Text]
+    pub non_int_vars       List[Text]
     pub pure_bool_seeded   Bool
     pub pure_bool_decls    List[Int]
+    pub non_inout_fns      List[Text]
+    pub has_inout_fns      List[Text]
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -163,13 +165,44 @@ pub pure fn collect_expr_var_deps(
 pure fn text_list_hits_key(vars List[Text], target Text) Bool {
     var i = 0
     while i < len(vars) {
-        let v = vars[i]
-        if env_key_is_or_under(v, target) || env_key_is_or_under(target, v) {
+        if env_key_overlaps(vars[i], target) {
             return true
         }
         i = v_inc(i)
     }
     false
+}
+
+pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
+    if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity {
+        return false
+    }
+    if len(a.subst_names) != len(b.subst_names) || len(a.subst_exprs) != len(b.subst_exprs)
+        || len(a.vars) != len(b.vars) {
+        return false
+    }
+    var i = 0
+    while i < len(a.subst_names) {
+        if a.subst_names[i] != b.subst_names[i] {
+            return false
+        }
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < len(a.subst_exprs) {
+        if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() {
+            return false
+        }
+        j = v_inc(j)
+    }
+    var k = 0
+    while k < len(a.vars) {
+        if a.vars[k] != b.vars[k] {
+            return false
+        }
+        k = v_inc(k)
+    }
+    true
 }
 
 pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
@@ -190,6 +223,40 @@ pure fn lin_eq_exact(a LinExpr, b LinExpr) Bool {
     }
 }
 
+pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn join_text_list_fast(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 || len(b) == 0 {
+        return []
+    }
+    if text_lists_eq_fast(a, b) {
+        return a
+    }
+    intersect_text_lists(a, b)
+}
+
+pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
+    if len(a) == 0 {
+        return b
+    }
+    if len(b) == 0 || text_lists_eq_fast(a, b) {
+        return a
+    }
+    merge_mutated_vars(a, b)
+}
+
 impl L0EnvExt {
     pub pure fn new() L0EnvExt {
         L0EnvExt {
@@ -206,8 +273,14 @@ impl L0EnvExt {
             lin_le_facts = []
             local_rel_le = []
             local_sym_lin = []
+            int_scalar_vars = []
+            i64_vars = []
+            int_elem_arrs = []
+            non_int_vars = []
             pure_bool_seeded = false
             pure_bool_decls = []
+            non_inout_fns = []
+            has_inout_fns = []
         }
     }
 
@@ -254,7 +327,7 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.bool_facts) {
                 let bf = self.bool_facts[i]
-                if !env_key_is_or_under(bf.name, target) {
+                if !env_key_overlaps(bf.name, target) {
                     k_bfs.push(bf)
                 }
                 i = v_inc(i)
@@ -268,7 +341,8 @@ impl L0EnvExt {
                 let df = self.div_facts[i]
                 let hit = (reset_own_binding && df.var_name == target)
                     || (reset_nested && (df.var_name.starts_with(dot_pfx) || df.var_name.starts_with(brk_pfx)))
-                    || df.numer_lin.mentions_or_under(target)
+                    || env_key_is_or_under(target, df.var_name)
+                    || df.numer_lin.mentions_overlapping(target)
                 if !hit { k_dfs.push(df) }
                 i = v_inc(i)
             }
@@ -281,6 +355,7 @@ impl L0EnvExt {
                 let mz = self.mod_zero_facts[i]
                 let hit = (reset_own_binding && mz.var_name == target)
                     || (reset_nested && (mz.var_name.starts_with(dot_pfx) || mz.var_name.starts_with(brk_pfx)))
+                    || env_key_is_or_under(target, mz.var_name)
                 if !hit { k_mzs.push(mz) }
                 i = v_inc(i)
             }
@@ -291,7 +366,7 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.div_ub_facts) {
                 let dub = self.div_ub_facts[i]
-                if !env_key_is_or_under(dub.lhs_var, target) && !dub.numer_lin.mentions_or_under(target) {
+                if !env_key_overlaps(dub.lhs_var, target) && !dub.numer_lin.mentions_overlapping(target) {
                     k_dubs.push(dub)
                 }
                 i = v_inc(i)
@@ -305,7 +380,7 @@ impl L0EnvExt {
                 let b = self.sym_len_lin[i]
                 let hit = (reset_own_len && b.name == target)
                     || (reset_nested && (b.name.starts_with(dot_pfx) || b.name.starts_with(brk_pfx)))
-                    || b.lin.mentions_or_under(target)
+                    || b.lin.mentions_overlapping(target)
                 if !hit { k_sll.push(b) }
                 i = v_inc(i)
             }
@@ -315,7 +390,7 @@ impl L0EnvExt {
             var k_llfs List[LinLeFact] = []
             var i = 0
             while i < len(self.lin_le_facts) {
-                if !self.lin_le_facts[i].lin.mentions_or_under(target) {
+                if !self.lin_le_facts[i].lin.mentions_overlapping(target) {
                     k_llfs.push(self.lin_le_facts[i])
                 }
                 i = v_inc(i)
@@ -327,7 +402,7 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.local_rel_le) {
                 let r = self.local_rel_le[i]
-                if !env_key_is_or_under(r.lhs, target) && !env_key_is_or_under(r.rhs, target) {
+                if !env_key_overlaps(r.lhs, target) && !env_key_overlaps(r.rhs, target) {
                     k_lrls.push(r)
                 }
                 i = v_inc(i)
@@ -339,7 +414,7 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.local_sym_lin) {
                 let b = self.local_sym_lin[i]
-                if !env_key_is_or_under(b.name, target) && !b.lin.mentions_or_under(target) {
+                if !env_key_overlaps(b.name, target) && !b.lin.mentions_overlapping(target) {
                     k_lsl.push(b)
                 }
                 i = v_inc(i)
@@ -351,8 +426,8 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.range_eq_facts) {
                 let rq = self.range_eq_facts[i]
-                let hit = env_key_is_or_under(rq.arr_a, target) || env_key_is_or_under(rq.arr_b, target)
-                    || rq.lo_lin.mentions_or_under(target) || rq.hi_lin.mentions_or_under(target)
+                let hit = env_key_overlaps(rq.arr_a, target) || env_key_overlaps(rq.arr_b, target)
+                    || rq.lo_lin.mentions_overlapping(target) || rq.hi_lin.mentions_overlapping(target)
                 if !hit { k_reqs.push(rq) }
                 i = v_inc(i)
             }
@@ -363,8 +438,8 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.elem_eq_facts) {
                 let ef = self.elem_eq_facts[i]
-                let hit = env_key_is_or_under(ef.arr_a, target) || env_key_is_or_under(ef.arr_b, target)
-                    || env_key_is_or_under(ef.idx_var, target)
+                let hit = env_key_overlaps(ef.arr_a, target) || env_key_overlaps(ef.arr_b, target)
+                    || env_key_overlaps(ef.idx_var, target)
                 if !hit { k_eeq.push(ef) }
                 i = v_inc(i)
             }
@@ -375,8 +450,8 @@ impl L0EnvExt {
             var i = 0
             while i < len(self.elem_ne_witnesses) {
                 let ef = self.elem_ne_witnesses[i]
-                let hit = env_key_is_or_under(ef.arr_a, target) || env_key_is_or_under(ef.arr_b, target)
-                    || env_key_is_or_under(ef.idx_var, target)
+                let hit = env_key_overlaps(ef.arr_a, target) || env_key_overlaps(ef.arr_b, target)
+                    || env_key_overlaps(ef.idx_var, target)
                 if !hit { k_ene.push(ef) }
                 i = v_inc(i)
             }
@@ -397,30 +472,26 @@ impl L0EnvExt {
 
     /// Sound conservative intersection across two joined control-flow branches.
     pub pure fn join(self, other L0EnvExt, mutated List[Text]) L0EnvExt {
-        let same_nfts = len(self.nominal_from_types) == len(other.nominal_from_types) && {
-            var eq = true
-            var ni = 0
-            while ni < len(self.nominal_from_types) {
-                if self.nominal_from_types[ni] != other.nominal_from_types[ni] {
-                    eq = false
-                    break
-                }
-                ni = v_inc(ni)
-            }
-            eq
-        }
-        let joined_nfts = if same_nfts {
-            self.nominal_from_types
-        } else {
-            intersect_text_lists(self.nominal_from_types, other.nominal_from_types)
-        }
+        let joined_nfts = join_text_list_fast(self.nominal_from_types, other.nominal_from_types)
         let pb_seeded = self.pure_bool_seeded || other.pure_bool_seeded
         let pb_decls = if self.pure_bool_seeded { self.pure_bool_decls } else { other.pure_bool_decls }
+        let ni_fns = if self.pure_bool_seeded { self.non_inout_fns } else { other.non_inout_fns }
+        let hi_fns = if self.pure_bool_seeded { self.has_inout_fns } else { other.has_inout_fns }
+        let j_ints = join_text_list_fast(self.int_scalar_vars, other.int_scalar_vars)
+        let j_i64s = join_text_list_fast(self.i64_vars, other.i64_vars)
+        let j_iarrs = join_text_list_fast(self.int_elem_arrs, other.int_elem_arrs)
+        let j_nonints = merge_text_list_fast(self.non_int_vars, other.non_int_vars)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
+            out.int_scalar_vars = j_ints
+            out.i64_vars = j_i64s
+            out.int_elem_arrs = j_iarrs
+            out.non_int_vars = j_nonints
             out.pure_bool_seeded = pb_seeded
             out.pure_bool_decls = pb_decls
+            out.non_inout_fns = ni_fns
+            out.has_inout_fns = hi_fns
             return out
         }
         var ads List[AssumedDisj] = []
@@ -430,8 +501,7 @@ impl L0EnvExt {
             if !ad.has_unknown && !text_list_hits_any(ad.vars, mutated) {
                 var j = 0
                 while j < len(other.assumed_disjs) {
-                    if other.assumed_disjs[j].expr.raw() == ad.expr.raw()
-                        && other.assumed_disjs[j].polarity == ad.polarity {
+                    if assumed_disj_eq(other.assumed_disjs[j], ad) {
                         ads.push(ad)
                         break
                     }
@@ -445,7 +515,7 @@ impl L0EnvExt {
         i = 0
         while i < len(self.bool_facts) {
             let bf = self.bool_facts[i]
-            if !list_has_text(mutated, bf.name) {
+            if !text_list_hits_key(mutated, bf.name) {
                 var j = 0
                 while j < len(other.bool_facts) {
                     if other.bool_facts[j].name == bf.name && other.bool_facts[j].val == bf.val {
@@ -462,7 +532,7 @@ impl L0EnvExt {
         i = 0
         while i < len(self.div_facts) {
             let df = self.div_facts[i]
-            if !list_has_text(mutated, df.var_name) && !df.numer_lin.mentions_any_root(mutated) {
+            if !text_list_hits_key(mutated, df.var_name) && !df.numer_lin.mentions_any_root(mutated) {
                 var j = 0
                 while j < len(other.div_facts) {
                     if other.div_facts[j].var_name == df.var_name
@@ -481,7 +551,7 @@ impl L0EnvExt {
         i = 0
         while i < len(self.mod_zero_facts) {
             let mz = self.mod_zero_facts[i]
-            if !list_has_text(mutated, mz.var_name) {
+            if !text_list_hits_key(mutated, mz.var_name) {
                 var j = 0
                 while j < len(other.mod_zero_facts) {
                     if other.mod_zero_facts[j].var_name == mz.var_name
@@ -499,7 +569,7 @@ impl L0EnvExt {
         i = 0
         while i < len(self.div_ub_facts) {
             let dub = self.div_ub_facts[i]
-            if !list_has_text(mutated, dub.lhs_var) && !dub.numer_lin.mentions_any_root(mutated) {
+            if !text_list_hits_key(mutated, dub.lhs_var) && !dub.numer_lin.mentions_any_root(mutated) {
                 var j = 0
                 while j < len(other.div_ub_facts) {
                     if other.div_ub_facts[j].lhs_var == dub.lhs_var
@@ -535,7 +605,8 @@ impl L0EnvExt {
         i = 0
         while i < len(self.range_eq_facts) {
             let rq = self.range_eq_facts[i]
-            if !list_has_text(mutated, rq.arr_a) && !list_has_text(mutated, rq.arr_b) {
+            if !text_list_hits_key(mutated, rq.arr_a) && !text_list_hits_key(mutated, rq.arr_b)
+                && !rq.lo_lin.mentions_any_root(mutated) && !rq.hi_lin.mentions_any_root(mutated) {
                 var j = 0
                 while j < len(other.range_eq_facts) {
                     let oq = other.range_eq_facts[j]
@@ -554,8 +625,8 @@ impl L0EnvExt {
         i = 0
         while i < len(self.elem_eq_facts) {
             let ef = self.elem_eq_facts[i]
-            if !list_has_text(mutated, ef.arr_a) && !list_has_text(mutated, ef.arr_b)
-                && !list_has_text(mutated, ef.idx_var) {
+            if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
+                && !text_list_hits_key(mutated, ef.idx_var) {
                 var j = 0
                 while j < len(other.elem_eq_facts) {
                     let of = other.elem_eq_facts[j]
@@ -573,8 +644,8 @@ impl L0EnvExt {
         i = 0
         while i < len(self.elem_ne_witnesses) {
             let ef = self.elem_ne_witnesses[i]
-            if !list_has_text(mutated, ef.arr_a) && !list_has_text(mutated, ef.arr_b)
-                && !list_has_text(mutated, ef.idx_var) {
+            if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
+                && !text_list_hits_key(mutated, ef.idx_var) {
                 var j = 0
                 while j < len(other.elem_ne_witnesses) {
                     let of = other.elem_ne_witnesses[j]
@@ -638,8 +709,14 @@ impl L0EnvExt {
             lin_le_facts = llfs
             local_rel_le = lrls
             local_sym_lin = lsl
+            int_scalar_vars = j_ints
+            i64_vars = j_i64s
+            int_elem_arrs = j_iarrs
+            non_int_vars = j_nonints
             pure_bool_seeded = pb_seeded
             pure_bool_decls = pb_decls
+            non_inout_fns = ni_fns
+            has_inout_fns = hi_fns
         }
     }
 }
@@ -649,25 +726,27 @@ impl L0Env {
         if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 {
             return
         }
+        var vars List[Text] = []
+        let unk = collect_expr_var_deps(arena, eid, vars, 0)
+        if unk {
+            return
+        }
+        let cand = AssumedDisj {
+            expr = eid
+            polarity = pol
+            subst_names = []
+            subst_exprs = []
+            vars = vars
+            has_unknown = false
+        }
         var i = 0
         while i < len(self.ext.assumed_disjs) {
-            if self.ext.assumed_disjs[i].expr.raw() == eid.raw() && self.ext.assumed_disjs[i].polarity == pol {
+            if assumed_disj_eq(self.ext.assumed_disjs[i], cand) {
                 return
             }
             i = v_inc(i)
         }
-        var vars List[Text] = []
-        let unk = collect_expr_var_deps(arena, eid, vars, 0)
-        if !unk {
-            self.ext.assumed_disjs.push(AssumedDisj {
-                    expr = eid
-                    polarity = pol
-                    subst_names = []
-                    subst_exprs = []
-                    vars = vars
-                    has_unknown = false
-            })
-        }
+        self.ext.assumed_disjs.push(cand)
     }
 
     pub pure fn add_assumed_disj(inout self, arena syntax.AstArena, eid syntax.ExprId) {
@@ -682,7 +761,11 @@ impl L0Env {
         subst_names List[Text],
         subst_exprs List[syntax.ExprId]
     ) {
-        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 {
+        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 || len(subst_names) != len(subst_exprs) {
+            return
+        }
+        var body_vars List[Text] = []
+        if collect_expr_var_deps(arena, eid, body_vars, 0) {
             return
         }
         var vars List[Text] = []
@@ -694,15 +777,34 @@ impl L0Env {
             }
             ai = v_inc(ai)
         }
+        // Also collect dependencies of ANY unsubstituted free variables referenced in `eid`.
+        var bi = 0
+        while bi < len(body_vars) {
+            let bv = body_vars[bi]
+            let root = key_root_ident(bv)
+            if !list_has_text(subst_names, bv) && !list_has_text(subst_names, root) {
+                if !list_has_text(vars, bv) { vars.push(bv) }
+                if !root.is_empty() && !list_has_text(vars, root) { vars.push(root) }
+            }
+            bi = v_inc(bi)
+        }
         if !unk {
-            self.ext.assumed_disjs.push(AssumedDisj {
-                    expr = eid
-                    polarity = pol
-                    subst_names = subst_names
-                    subst_exprs = subst_exprs
-                    vars = vars
-                    has_unknown = false
-            })
+            let cand = AssumedDisj {
+                expr = eid
+                polarity = pol
+                subst_names = subst_names
+                subst_exprs = subst_exprs
+                vars = vars
+                has_unknown = false
+            }
+            var di = 0
+            while di < len(self.ext.assumed_disjs) {
+                if assumed_disj_eq(self.ext.assumed_disjs[di], cand) {
+                    return
+                }
+                di = v_inc(di)
+            }
+            self.ext.assumed_disjs.push(cand)
         }
     }
 
@@ -994,19 +1096,110 @@ impl L0Env {
         self.ext.elem_ne_witnesses.push(ElemRelFact { arr_a = arr_a, arr_b = arr_b, idx_var = idx_var })
     }
 
-    pub pure fn has_valid_elem_ne_witness(self, arr_a Text, arr_b Text) Bool {
+    /// Sound witness check for negated `forall k in lo_lin..hi_lin { arr_a[k] == arr_b[k] }`:
+    /// requires `lo_lin <= idx_var < hi_lin` AND `0 <= idx_var < len(arr_a)` (never refutes empty range!).
+    pub pure fn has_valid_elem_ne_witness_in_range(
+        self,
+        arr_a Text,
+        arr_b Text,
+        lo_lin LinExpr,
+        hi_lin LinExpr
+    ) Bool {
         var i = 0
         while i < len(self.ext.elem_ne_witnesses) {
             let ef = self.ext.elem_ne_witnesses[i]
             if (ef.arr_a == arr_a && ef.arr_b == arr_b) || (ef.arr_a == arr_b && ef.arr_b == arr_a) {
                 let iv = self.get(ef.idx_var)
                 if !iv.empty && iv.lo >= 0 && self.proves_lt_len(ef.idx_var, arr_a) {
-                    return true
+                    let w_lin = LinExpr.var_term(ef.idx_var)
+                    let lo_ok = lo_lin.le_in_env(w_lin, self)
+                    var hi_is_arr_len = false
+                    if len(hi_lin.terms) == 1 && hi_lin.const_val == 0 && hi_lin.terms[0].coeff == 1 {
+                        let tname = hi_lin.terms[0].name
+                        let tlen = tname.len()
+                        if tname.starts_with("#len:") && tlen >= 5 {
+                            let h_arr = tname.slice(5, tlen)
+                            hi_is_arr_len = self.proves_lt_len(ef.idx_var, h_arr)
+                        } else if self.has_eq_len(tname, arr_a)
+                            || (self.has_eq_len(tname, arr_b) && self.proves_lt_len(ef.idx_var, arr_b)) {
+                            hi_is_arr_len = true
+                        }
+                    }
+                    let hi_ok = hi_is_arr_len || match w_lin.add(LinExpr.constant(1)) {
+                        Some(w_p1) => w_p1.le_in_env(hi_lin, self)
+                        None => false
+                    }
+                    if lo_ok && hi_ok {
+                        return true
+                    }
                 }
             }
             i = v_inc(i)
         }
         false
+    }
+
+    pub pure fn record_var_type_tags(
+        inout self,
+        name Text,
+        is_int_scalar Bool,
+        is_exact_i64 Bool,
+        is_int_elem_arr Bool,
+        is_non_int Bool
+    ) {
+        if name.is_empty() { return }
+        self.clear_var_type_tags(name)
+        if is_int_scalar && !list_has_text(self.ext.int_scalar_vars, name) {
+            self.ext.int_scalar_vars.push(name)
+        }
+        if is_exact_i64 && !list_has_text(self.ext.i64_vars, name) {
+            self.ext.i64_vars.push(name)
+        }
+        if is_int_elem_arr && !list_has_text(self.ext.int_elem_arrs, name) {
+            self.ext.int_elem_arrs.push(name)
+        }
+        if is_non_int && !list_has_text(self.ext.non_int_vars, name) {
+            self.ext.non_int_vars.push(name)
+        }
+    }
+
+    pub pure fn clear_var_type_tags(inout self, name Text) {
+        if list_has_text(self.ext.int_scalar_vars, name) {
+            var k List[Text] = []
+            var i = 0
+            while i < len(self.ext.int_scalar_vars) {
+                if self.ext.int_scalar_vars[i] != name { k.push(self.ext.int_scalar_vars[i]) }
+                i = v_inc(i)
+            }
+            self.ext.int_scalar_vars = k
+        }
+        if list_has_text(self.ext.i64_vars, name) {
+            var k List[Text] = []
+            var i = 0
+            while i < len(self.ext.i64_vars) {
+                if self.ext.i64_vars[i] != name { k.push(self.ext.i64_vars[i]) }
+                i = v_inc(i)
+            }
+            self.ext.i64_vars = k
+        }
+        if list_has_text(self.ext.int_elem_arrs, name) {
+            var k List[Text] = []
+            var i = 0
+            while i < len(self.ext.int_elem_arrs) {
+                if self.ext.int_elem_arrs[i] != name { k.push(self.ext.int_elem_arrs[i]) }
+                i = v_inc(i)
+            }
+            self.ext.int_elem_arrs = k
+        }
+        if list_has_text(self.ext.non_int_vars, name) {
+            var k List[Text] = []
+            var i = 0
+            while i < len(self.ext.non_int_vars) {
+                if self.ext.non_int_vars[i] != name { k.push(self.ext.non_int_vars[i]) }
+                i = v_inc(i)
+            }
+            self.ext.non_int_vars = k
+        }
     }
 
     pub pure fn add_nominal_from_type(inout self, tname Text) {
@@ -1036,5 +1229,189 @@ impl LinExpr {
             i = v_inc(i)
         }
         false
+    }
+}
+
+/// Fail-closed check: returns `true` ONLY when `eid` is proven to have exact 64-bit signed
+/// `Int`/`Int64` type under `env` (rejects narrow `UInt8`/`Int32`/etc., floats, and generics).
+pub pure fn expr_is_proven_i64_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 12 || !eid.is_some() {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt => {
+                let suf = int_literal_suffix_type_head(en.text)
+                suf.is_empty() || suf == "Int" || suf == "Int64"
+            }
+            syntax.ExprKind.ExIdent => list_has_text(env.ext.i64_vars, en.text)
+            syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
+                Some(k) => list_has_text(env.ext.i64_vars, k)
+                None => false
+            }
+            syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
+            syntax.ExprKind.ExMethodCall => {
+                (en.text == "len" && len(en.args) == 0)
+                    || (en.text == "byte_at" && len(en.args) == 1)
+                    || (en.text == "raw" && len(en.args) == 0
+                    && env.allows_raw_identity(arena, en.lhs)
+                    && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
+            }
+            syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+                && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
+            syntax.ExprKind.ExBinary => en.bin_op.match(
+                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+            ) && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
+                && expr_is_proven_i64_in_env(arena, en.rhs, env, v_inc(depth))
+            syntax.ExprKind.ExCast => {
+                if !en.flag && en.text != ".as?" && en.ty.is_some() {
+                    let tidx = en.ty.raw() - 1
+                    if tidx >= 0 && tidx < len(arena.types) {
+                        let tn = arena.types[tidx].name
+                        return tn == "Int" || tn == "Int64"
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                if len(en.stmts) == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return expr_is_proven_i64_in_env(arena, st.expr, env, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExIf => {
+                if len(en.stmts) == 1 && en.rhs.is_some() {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return expr_is_proven_i64_in_env(arena, st.expr, env, v_inc(depth))
+                                && expr_is_proven_i64_in_env(arena, en.rhs, env, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+        }
+        None => false
+    }
+}
+
+/// Fail-closed check: returns `true` ONLY when `eid` is proven to be a discrete integer scalar
+/// (never `Float`/`Float32` NaN, generic `T`, or unknown type).
+pub pure fn expr_is_proven_int_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 12 || !eid.is_some() {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt => true
+            syntax.ExprKind.ExIdent => list_has_text(env.ext.int_scalar_vars, en.text)
+                || env.has_const_name(en.text)
+            syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
+                Some(k) => list_has_text(env.ext.int_scalar_vars, k)
+                None => false
+            }
+            syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
+            syntax.ExprKind.ExMethodCall => {
+                (en.text == "len" && len(en.args) == 0)
+                    || (en.text == "byte_at" && len(en.args) == 1)
+                    || (en.text == "raw" && len(en.args) == 0
+                    && env.allows_raw_identity(arena, en.lhs)
+                    && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
+            }
+            syntax.ExprKind.ExIndex => match expr_arr_key_in_env(arena, en.lhs, env) {
+                Some(ak) => list_has_text(env.ext.int_elem_arrs, ak)
+                None => false
+            }
+            syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot)
+                && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
+            syntax.ExprKind.ExBinary => en.bin_op.match(
+                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+            ) && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
+                && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
+            syntax.ExprKind.ExOld => len(en.args) == 1
+                && expr_is_proven_int_in_env(arena, en.args[0], env, v_inc(depth))
+            syntax.ExprKind.ExCast => {
+                if !en.flag && en.text != ".as?" && en.ty.is_some() {
+                    let tidx = en.ty.raw() - 1
+                    if tidx >= 0 && tidx < len(arena.types) {
+                        let tn = arena.types[tidx].name
+                        return tn.match(
+                            "Int" | "Int64" | "Int32" | "Int16" | "Int8"
+                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
+                        )
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                if len(en.stmts) == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return expr_is_proven_int_in_env(arena, st.expr, env, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExIf => {
+                if len(en.stmts) == 1 && en.rhs.is_some() {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return expr_is_proven_int_in_env(arena, st.expr, env, v_inc(depth))
+                                && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExPackBits => true
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+        }
+        None => false
     }
 }

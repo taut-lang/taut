@@ -148,9 +148,6 @@ pub pure fn refine_env_from_cond(
                         }
                     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(lname, aname)
-                        let both = env.get(lname).intersect(env.get_len(aname))
-                        env.set(lname, both)
-                        env.set_len(aname, both)
                         match env.get_sym_lin(lname) {
                             Some(llin) => { env.set_sym_len_lin(aname, llin) }
                             None => {}
@@ -258,9 +255,6 @@ pub pure fn refine_env_from_cond(
                         }
                     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(rname, aname)
-                        let both = env.get(rname).intersect(env.get_len(aname))
-                        env.set(rname, both)
-                        env.set_len(aname, both)
                         // Propagate `sym_lin` of `rname` (e.g. `expected_rargs = decl.num_params + num_indices`)
                         // onto `aname`'s symbolic length (`sym_len_lin`)!
                         match env.get_sym_lin(rname) {

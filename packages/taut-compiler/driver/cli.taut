@@ -203,41 +203,60 @@ impl TautcDriver {
                 opts.no_origins = true
             } else if a == "--stdio" {
                 // default mode for `lsp`
-            } else if a == "-o" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.out_path = argv[i]
-            } else if a == "--receipt-out" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.receipt_out_path = argv[i]
-            } else if a == "--export-lean4" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.export_lean4_dir = argv[i]
-            } else if a == "--solver" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.proof_solver = spec.ProofSolver.parse(argv[i])
-            } else if a == "--rt-dir" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.rt_dir = argv[i]
-            } else if a == "--opt" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.opt_level = spec.OptLevel.parse(argv[i])
-            } else if a == "--emit-kbc" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.emit_kbc_path = argv[i]
-            } else if a == "--emit-obj" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.emit_obj_path = argv[i]
-            } else if a == "--std" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.std_override = argv[i]
-            } else if a == "--peer-compiler" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.peer_compiler = argv[i]
-            } else if a == "--target" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.target_override = argv[i]
-            } else if target.is_empty() && !a.starts_with("-") {
+            } else if a.match(
+                "-o" | "--receipt-out" | "--export-lean4" | "--solver" | "--rt-dir" | "--opt"
+                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--target"
+            ) {
+                let next_i = d_inc(i)
+                if next_i >= len(argv) {
+                    io.eprintln("error: option `" ++ a ++ "` requires a value")
+                    return 2
+                }
+                let val = argv[next_i]
+                if val.is_empty() || (val.starts_with("-") && a != "--opt") {
+                    io.eprintln("error: option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`")
+                    return 2
+                }
+                i = next_i
+                if a == "-o" {
+                    opts.out_path = val
+                } else if a == "--receipt-out" {
+                    opts.receipt_out_path = val
+                } else if a == "--export-lean4" {
+                    opts.export_lean4_dir = val
+                } else if a == "--solver" {
+                    opts.proof_solver = spec.ProofSolver.parse(val)
+                    if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
+                        io.eprintln("error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)")
+                        return 2
+                    }
+                } else if a == "--rt-dir" {
+                    opts.rt_dir = val
+                } else if a == "--opt" {
+                    if !val.match("O0" | "-O0" | "O2" | "-O2" | "O3" | "-O3") {
+                        io.eprintln("error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O2`, or `O3`)")
+                        return 2
+                    }
+                    opts.opt_level = spec.OptLevel.parse(val)
+                } else if a == "--emit-kbc" {
+                    opts.emit_kbc_path = val
+                } else if a == "--emit-obj" {
+                    opts.emit_obj_path = val
+                } else if a == "--std" {
+                    opts.std_override = val
+                } else if a == "--peer-compiler" {
+                    opts.peer_compiler = val
+                } else if a == "--target" {
+                    opts.target_override = val
+                }
+            } else if a.starts_with("-") {
+                io.eprintln("error: unknown option `" ++ a ++ "` (run `tautc-pure --help`)")
+                return 2
+            } else if target.is_empty() {
                 target = a
+            } else {
+                io.eprintln("error: unexpected extra positional argument `" ++ a ++ "`")
+                return 2
             }
             i = d_inc(i)
         }

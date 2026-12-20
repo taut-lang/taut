@@ -23,6 +23,7 @@ pub record Resolver {
     pub const_inits   List[ConstInitEntry]
     pub imported_mods List[Text]
     pub drop_types    List[Text]
+    pub active_ret_ty SemTypeId
 }
 
 impl Resolver {
@@ -36,6 +37,7 @@ impl Resolver {
             const_inits = []
             imported_mods = []
             drop_types = []
+            active_ret_ty = SemTypeId.from(0)
         }
     }
 
@@ -697,7 +699,10 @@ impl Resolver {
             i = v_inc(i)
         }
         let ret_ty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        let prev_ret_ty = self.active_ret_ty
+        self.active_ret_ty = ret_ty
         let body_ty = self.check_stmt_list(arena, owner, d.body, ret_ty, 0)
+        self.active_ret_ty = prev_ret_ty
         if !self.types_compatible(ret_ty, body_ty) {
             self.add_diag(
                 DiagCode.E0205,

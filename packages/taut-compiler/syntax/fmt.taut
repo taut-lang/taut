@@ -54,6 +54,12 @@ impl SyntaxFmt {
         }
     }
 
+    pub pure fn type_to_text(arena AstArena, tid TypeId) Text {
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_type(arena, tid, b, 0)
+        b.finish()
+    }
+
     pub pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
         if !tid.is_some() || depth > 32 {
             return
@@ -776,6 +782,12 @@ impl SyntaxFmt {
                         }
                         b.push(" in ")
                         SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                        var ii = 0
+                        while ii < len(s.invariants) {
+                            b.push(" invariant ")
+                            SyntaxFmt.fmt_expr(arena, s.invariants[ii], b, step_inc(depth))
+                            ii = step_inc(ii)
+                        }
                         b.push(" { ")
                         SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
                         b.push(" }")
@@ -1131,8 +1143,33 @@ impl SyntaxFmt {
                     b.push("alias ")
                 }
                 b.push(d.name)
-                b.push(" = ")
-                SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                if len(d.type_params) > 0 {
+                    b.push("[")
+                    var tpi = 0
+                    while tpi < len(d.type_params) {
+                        if tpi > 0 { b.push(", ") }
+                        b.push(d.type_params[tpi])
+                        tpi = step_inc(tpi)
+                    }
+                    b.push("]")
+                }
+                if len(d.supertraits) > 0 {
+                    b.push(": ")
+                    var bi = 0
+                    while bi < len(d.supertraits) {
+                        if bi > 0 { b.push(" + ") }
+                        b.push(d.supertraits[bi])
+                        bi = step_inc(bi)
+                    }
+                }
+                if d.ret_ty.is_some() {
+                    b.push(" = ")
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                if len(d.clauses) > 0 {
+                    b.push(" where ")
+                    SyntaxFmt.fmt_expr(arena, d.clauses[0], b, 0)
+                }
                 b.push("\n")
             }
             DkConst => {
@@ -1141,15 +1178,27 @@ impl SyntaxFmt {
                 }
                 b.push("const ")
                 b.push(d.name)
-                b.push(" = ")
-                SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                if d.expr.is_some() {
+                    b.push(" = ")
+                    SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                }
                 b.push("\n")
             }
             DkStaticVar => {
                 b.push("var ")
                 b.push(d.name)
-                b.push(" = ")
-                SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                if d.expr.is_some() {
+                    b.push(" = ")
+                    SyntaxFmt.fmt_expr(arena, d.expr, b, 0)
+                }
                 b.push("\n")
             }
             DkExtern | DkMacro | DkAttr | DkComptime | DkMacroCall => {

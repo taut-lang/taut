@@ -65,6 +65,11 @@ pub pure fn env_key_is_or_under(key Text, target Text) Bool {
     (ch == b'.' || ch == b'[') && key.starts_with(target)
 }
 
+/// True iff `a` and `b` overlap in either direction (`a` is/under `b` OR `b` is/under `a`).
+pub pure fn env_key_overlaps(a Text, b Text) Bool {
+    env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
+}
+
 impl L0Env {
     pub pure fn new() L0Env {
         L0Env {
@@ -555,7 +560,7 @@ impl L0Env {
             let is_own = nm == target
             let is_sub = nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)
             if (reset_own_len && is_own) || (reset_nested && is_sub) {
-                self.len_map[li] = EnvBinding { name = nm, iv = Interval.container_len() }
+                self.len_map[li] = EnvBinding { name = nm, iv = Interval.non_neg() }
             }
             li = v_inc(li)
         }
@@ -658,7 +663,7 @@ impl L0Env {
         self.mark_mutated(name)
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
-        self.set_len(name, Interval.container_len())
+        self.set_len(name, Interval.non_neg())
     }
 
     pub pure fn clear_ne_consts(inout self, name Text) {
@@ -923,6 +928,19 @@ impl L0Env {
         self.ext.clear_for_key(name, false, true, true)
     }
 
+    /// Drops all `eq_len` relations involving `idx_var` (used by monotone +/- step updates).
+    pure fn clear_eq_len_for_idx(inout self, idx_var Text) {
+        var kept_eq List[SymLenBound] = []
+        var k = 0
+        while k < len(self.eq_len) {
+            if self.eq_len[k].idx_var != idx_var && !eqlen_token_mentions_or_under(self.eq_len[k].idx_var, idx_var) {
+                kept_eq.push(self.eq_len[k])
+            }
+            k = v_inc(k)
+        }
+        self.eq_len = kept_eq
+    }
+
     /// Sound monotone decrement: if `idx <= len(arr)` and `idx -= d` with `d >= 1`, then `idx < len(arr)`.
     /// Strictly drops any stale `eq_len(idx, arr)` so `idx == 0` at loop exit can NEVER force `len(arr) == 0`!
     pub pure fn promote_le_to_lt_on_dec(inout self, idx_var Text) {
@@ -936,15 +954,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        var kept_eq List[SymLenBound] = []
-        var k = 0
-        while k < len(self.eq_len) {
-            if self.eq_len[k].idx_var != idx_var {
-                kept_eq.push(self.eq_len[k])
-            }
-            k = v_inc(k)
-        }
-        self.eq_len = kept_eq
+        self.clear_eq_len_for_idx(idx_var)
     }
 
     /// Sound monotone +1 step: `idx < len(arr)` becomes `idx <= len(arr)`; `idx <= len(arr)` and `eq_len` are dropped.
@@ -967,17 +977,9 @@ impl L0Env {
             }
             j = v_inc(j)
         }
-        var kept_eq List[SymLenBound] = []
-        var k = 0
-        while k < len(self.eq_len) {
-            if self.eq_len[k].idx_var != idx_var {
-                kept_eq.push(self.eq_len[k])
-            }
-            k = v_inc(k)
-        }
         self.lt_len = kept_lt
         self.le_len = new_le
-        self.eq_len = kept_eq
+        self.clear_eq_len_for_idx(idx_var)
     }
 
     /// Invalidates all symbolic bounds referencing `arr_var` (or any nested field/element under it)
@@ -1087,11 +1089,11 @@ impl L0Env {
         while i > 0 {
             let idx = v_dec(i)
             if self.len_map[idx].name == name {
-                return self.len_map[idx].iv.intersect(Interval.container_len())
+                return self.len_map[idx].iv.intersect(Interval.non_neg())
             }
             i = idx
         }
-        Interval.container_len()
+        Interval.non_neg()
     }
 
     pub pure fn reset_len_under(inout self, root Text) {
@@ -1099,7 +1101,7 @@ impl L0Env {
         while i < len(self.len_map) {
             let nm = self.len_map[i].name
             if nm == root || key_root_ident(nm) == root {
-                self.len_map[i] = EnvBinding { name = nm, iv = Interval.container_len() }
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.non_neg() }
             }
             i = v_inc(i)
         }

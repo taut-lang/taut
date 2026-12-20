@@ -1,0 +1,1045 @@
+// packages/taut-compiler/verify/l0_ast_effects.taut
+// Shared Exhaustive AST Effect & Control-Flow Walker (0 `_ =>` wildcards over all
+// StmtKind & ExprKind variants): writes, inout calls, breaks/continues, countdown decs.
+
+import std.text
+import taut_compiler.syntax
+
+pub record AstEffectSummary {
+    pub writes            List[Text]
+    pub call_arg_roots    List[Text]
+    pub has_unlabeled_brk Bool
+    pub has_labeled_brk   Bool
+    pub has_unlabeled_cnt Bool
+    pub has_labeled_cnt   Bool
+    pub has_return        Bool
+    pub has_call_effect   Bool
+    pub has_unknown_node  Bool
+    pub target_var        Text
+    pub target_non_dec    Bool
+    pub target_non_unit   Bool
+    pub target_dec_count  Int
+}
+
+impl AstEffectSummary {
+    pub pure fn new(target_var Text) AstEffectSummary {
+        AstEffectSummary {
+            writes = []
+            call_arg_roots = []
+            has_unlabeled_brk = false
+            has_labeled_brk = false
+            has_unlabeled_cnt = false
+            has_labeled_cnt = false
+            has_return = false
+            has_call_effect = false
+            has_unknown_node = false
+            target_var = target_var
+            target_non_dec = false
+            target_non_unit = false
+            target_dec_count = 0
+        }
+    }
+
+    pub pure fn may_mutate(self, name Text) Bool {
+        list_has_text(self.writes, name) || list_has_text(self.call_arg_roots, name)
+    }
+}
+
+pure fn method_is_known_container_mutator(name Text) Bool {
+    name.match(
+        "push" | "pop" | "clear" | "remove" | "insert" | "truncate" | "resize" | "drain"
+        | "extend" | "append_range" | "push_text" | "push_u32_le" | "push_u32_be"
+        | "set" | "swap" | "reverse" | "sort" | "push_byte" | "push_u16_le" | "push_u16_be"
+        | "push_u64_le" | "push_u64_be"
+    )
+}
+
+pure fn call_is_known_non_inout(
+    name Text,
+    non_inout List[Text],
+    has_inout List[Text],
+    frames List[FnFrameSummary],
+    allow_builtin_observer Bool
+) Bool {
+    if name.is_empty() {
+        return false
+    }
+    if sorted_text_contains(has_inout, name) {
+        return false
+    }
+    if sorted_text_contains(non_inout, name) {
+        return true
+    }
+    if !allow_builtin_observer {
+        return false
+    }
+    method_is_known_pure_observer(name, frames)
+}
+
+pure fn method_is_known_pure_observer(name Text, frames List[FnFrameSummary]) Bool {
+    if !name.match(
+        "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
+        | "raw" | "tag" | "as" | "wrapping_as"
+        | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
+    ) {
+        return false
+    }
+    let suffix = "." ++ name
+    var i = 0
+    while i < len(frames) {
+        if frames[i].fn_name.ends_with(suffix) {
+            var pi = 0
+            while pi < len(frames[i].params) {
+                if frames[i].params[pi].is_inout { return false }
+                pi = v_inc(pi)
+            }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Exhaustive statement-list effect & control-flow walker (all 16 `StmtKind` variants, 0 `_ =>`).
+pub pure fn walk_stmts_effects(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    shadowed List[Text],
+    loop_depth Int,
+    in_wrapping Bool,
+    frames List[FnFrameSummary],
+    inout acc AstEffectSummary,
+    depth Int
+) {
+    walk_stmts_effects_fast(arena, stmts, shadowed, loop_depth, in_wrapping, frames, [], [], acc, depth)
+}
+
+pure fn walk_stmts_effects_fast(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    shadowed List[Text],
+    loop_depth Int,
+    in_wrapping Bool,
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text],
+    inout acc AstEffectSummary,
+    depth Int
+) {
+    if depth > 64 {
+        acc.has_unknown_node = true
+        acc.target_non_dec = true
+        return
+    }
+    var cur_shadow = clone_text_list(shadowed)
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => match st.kind {
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                    if len(st.else_body) > 0 {
+                        walk_stmts_effects_fast(
+                            arena, st.else_body, cur_shadow, loop_depth, in_wrapping, frames, non_inout, has_inout, acc, v_inc(depth)
+                        )
+                    }
+                    if !acc.target_var.is_empty() && st.name == acc.target_var {
+                        acc.target_non_dec = true
+                    }
+                    scope_push_unique(cur_shadow, st.name)
+                    if st.pat.is_some() {
+                        let pns = collect_pat_bound_names(arena, st.pat, 0)
+                        if !acc.target_var.is_empty() && list_has_text(pns, acc.target_var) {
+                            acc.target_non_dec = true
+                        }
+                        scope_append_unique(cur_shadow, pns)
+                    }
+                }
+                syntax.StmtKind.StAssign => {
+                    walk_expr_effects_fast(
+                        arena,
+                        st.lhs,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                    let root = scope_expr_root_ident(arena, st.lhs, 0)
+                    if !root.is_empty() && !list_has_text(cur_shadow, root) {
+                        scope_push_unique(acc.writes, root)
+                        if !acc.target_var.is_empty() && root == acc.target_var {
+                            if in_wrapping || !expr_is_ident_named(arena, st.lhs, acc.target_var) {
+                                acc.target_non_dec = true
+                            } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                match eval_const_int_expr(arena, st.expr, 0) {
+                                    Some(c) => {
+                                        if c < 1 {
+                                            acc.target_non_dec = true
+                                        } else {
+                                            acc.target_dec_count = v_inc(acc.target_dec_count)
+                                            if c != 1 { acc.target_non_unit = true }
+                                        }
+                                    }
+                                    None => { acc.target_non_dec = true }
+                                }
+                            } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                var matched_dec = false
+                                match arena_get_expr(arena, st.expr) {
+                                    Some(e) => {
+                                        if e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                            && e.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+                                            && expr_is_ident_named(arena, e.lhs, acc.target_var) {
+                                            match eval_const_int_expr(arena, e.rhs, 0) {
+                                                Some(c) => {
+                                                    if c >= 1 {
+                                                        matched_dec = true
+                                                        acc.target_dec_count = v_inc(acc.target_dec_count)
+                                                        if c != 1 { acc.target_non_unit = true }
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if !matched_dec { acc.target_non_dec = true }
+                            } else {
+                                acc.target_non_dec = true
+                            }
+                        }
+                    }
+                }
+                syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                }
+                syntax.StmtKind.StReturn => {
+                    acc.has_return = true
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                }
+                syntax.StmtKind.StBreak => {
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                    if !st.label.is_empty() {
+                        acc.has_labeled_brk = true
+                    } else if loop_depth == 0 {
+                        acc.has_unlabeled_brk = true
+                    }
+                }
+                syntax.StmtKind.StContinue => {
+                    if !st.label.is_empty() {
+                        acc.has_labeled_cnt = true
+                    } else if loop_depth == 0 {
+                        acc.has_unlabeled_cnt = true
+                    }
+                }
+                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                    walk_expr_effects_fast(
+                        arena,
+                        st.expr,
+                        cur_shadow,
+                        loop_depth,
+                        in_wrapping,
+                        frames,
+                        non_inout,
+                        has_inout,
+                        acc,
+                        v_inc(depth)
+                    )
+                    var loop_shadow = clone_text_list(cur_shadow)
+                    if st.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        scope_push_unique(loop_shadow, st.name)
+                        if st.pat.is_some() {
+                            scope_append_unique(loop_shadow, collect_pat_bound_names(arena, st.pat, 0))
+                        }
+                    }
+                    walk_stmts_effects_fast(
+                        arena, st.body, loop_shadow, v_inc(loop_depth), in_wrapping, frames, non_inout, has_inout, acc, v_inc(depth)
+                    )
+                }
+                syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
+                    acc.has_unknown_node = true
+                    if len(st.body) > 0 {
+                        walk_stmts_effects_fast(
+                            arena, st.body, cur_shadow, loop_depth, in_wrapping, frames, non_inout, has_inout, acc, v_inc(depth)
+                        )
+                    }
+                    if st.expr.is_some() {
+                        walk_expr_effects_fast(
+                            arena,
+                            st.expr,
+                            cur_shadow,
+                            loop_depth,
+                            in_wrapping,
+                            frames,
+                            non_inout,
+                            has_inout,
+                            acc,
+                            v_inc(depth)
+                        )
+                    }
+                }
+                syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => {}
+            }
+            None => {
+                acc.has_unknown_node = true
+                acc.target_non_dec = true
+            }
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Exhaustive expression effect & control-flow walker (all 42 `ExprKind` variants, 0 `_ =>`).
+pub pure fn walk_expr_effects(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    shadowed List[Text],
+    loop_depth Int,
+    in_wrapping Bool,
+    frames List[FnFrameSummary],
+    inout acc AstEffectSummary,
+    depth Int
+) {
+    walk_expr_effects_fast(arena, eid, shadowed, loop_depth, in_wrapping, frames, [], [], acc, depth)
+}
+
+pure fn walk_expr_effects_fast(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    shadowed List[Text],
+    loop_depth Int,
+    in_wrapping Bool,
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text],
+    inout acc AstEffectSummary,
+    depth Int
+) {
+    if depth > 64 {
+        acc.has_unknown_node = true
+        acc.target_non_dec = true
+        return
+    }
+    if !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => {
+            acc.has_unknown_node = true
+            return
+        }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent => {}
+        syntax.ExprKind.ExBreak => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            if !en.text.is_empty() {
+                acc.has_labeled_brk = true
+            } else if loop_depth == 0 {
+                acc.has_unlabeled_brk = true
+            }
+        }
+        syntax.ExprKind.ExContinue => {
+            if !en.text.is_empty() {
+                acc.has_labeled_cnt = true
+            } else if loop_depth == 0 {
+                acc.has_unlabeled_cnt = true
+            }
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            var ai = 0
+            while ai < len(en.args) {
+                walk_expr_effects_fast(
+                    arena,
+                    en.args[ai],
+                    shadowed,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                ai = v_inc(ai)
+            }
+        }
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.rhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExSlice => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.rhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.cond,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExList | syntax.ExprKind.ExTuple | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.rhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            var ai = 0
+            while ai < len(en.args) {
+                walk_expr_effects_fast(
+                    arena,
+                    en.args[ai],
+                    shadowed,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                ai = v_inc(ai)
+            }
+        }
+        syntax.ExprKind.ExIf => {
+            walk_expr_effects_fast(
+                arena,
+                en.cond,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_stmts_effects_fast(
+                arena,
+                en.stmts,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.rhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExBlock => {
+            walk_stmts_effects_fast(
+                arena,
+                en.stmts,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExWrapping => {
+            walk_stmts_effects_fast(
+                arena,
+                en.stmts,
+                shadowed,
+                loop_depth,
+                true,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExUnsafe => {
+            acc.has_unknown_node = true
+            walk_stmts_effects_fast(
+                arena,
+                en.stmts,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExMatch => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            var mi = 0
+            while mi < len(en.arms) {
+                let arm = en.arms[mi]
+                var arm_shadow = clone_text_list(shadowed)
+                if arm.pat.is_some() {
+                    scope_append_unique(arm_shadow, collect_pat_bound_names(arena, arm.pat, 0))
+                }
+                walk_expr_effects_fast(
+                    arena,
+                    arm.guard,
+                    arm_shadow,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                walk_expr_effects_fast(
+                    arena,
+                    arm.body,
+                    arm_shadow,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                mi = v_inc(mi)
+            }
+        }
+        syntax.ExprKind.ExCall => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            var ai = 0
+            while ai < len(en.args) {
+                walk_expr_effects_fast(
+                    arena,
+                    en.args[ai],
+                    shadowed,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                ai = v_inc(ai)
+            }
+            let callee_nm = match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    cn.text
+                } else if cn.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    cn.text
+                } else {
+                    ""
+                }
+                None => ""
+            }
+            if callee_nm != "len" || len(en.args) != 1 {
+                if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
+                    var fsum_opt Option[FnFrameSummary] = None
+                    if !callee_nm.is_empty() && len(frames) > 0 {
+                        fsum_opt = FrameAnalyzer.find_summary(frames, callee_nm)
+                    }
+                    match fsum_opt {
+                        Some(fsum) => {
+                            var has_any_io = false
+                            var pi = 0
+                            while pi < len(fsum.params) {
+                                if fsum.params[pi].is_inout { has_any_io = true }
+                                pi = v_inc(pi)
+                            }
+                            if has_any_io {
+                                acc.has_call_effect = true
+                                var ci = 0
+                                while ci < len(en.args) {
+                                    let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
+                                    var may_io = true
+                                    if anm.is_empty() && ci < len(fsum.params) {
+                                        may_io = fsum.params[ci].is_inout
+                                    } else if !anm.is_empty() {
+                                        var k = 0
+                                        while k < len(fsum.params) {
+                                            if fsum.params[k].param_name == anm {
+                                                may_io = fsum.params[k].is_inout
+                                                break
+                                            }
+                                            k = v_inc(k)
+                                        }
+                                    }
+                                    if may_io {
+                                        let ar = scope_expr_root_ident(arena, en.args[ci], 0)
+                                        if !ar.is_empty() && !list_has_text(shadowed, ar) {
+                                            scope_push_unique(acc.call_arg_roots, ar)
+                                            if !acc.target_var.is_empty() && ar == acc.target_var {
+                                                acc.target_non_dec = true
+                                            }
+                                        }
+                                    }
+                                    ci = v_inc(ci)
+                                }
+                            }
+                        }
+                        None => {
+                            acc.has_call_effect = true
+                            var ci = 0
+                            while ci < len(en.args) {
+                                let ar = scope_expr_root_ident(arena, en.args[ci], 0)
+                                if !ar.is_empty() && !list_has_text(shadowed, ar) {
+                                    scope_push_unique(acc.call_arg_roots, ar)
+                                    if !acc.target_var.is_empty() && ar == acc.target_var {
+                                        acc.target_non_dec = true
+                                    }
+                                }
+                                ci = v_inc(ci)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        syntax.ExprKind.ExMethodCall => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            var ai = 0
+            while ai < len(en.args) {
+                walk_expr_effects_fast(
+                    arena,
+                    en.args[ai],
+                    shadowed,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                ai = v_inc(ai)
+            }
+            let r = scope_expr_root_ident(arena, en.lhs, 0)
+            if method_is_known_container_mutator(en.text) {
+                acc.has_call_effect = true
+                if !r.is_empty() && !list_has_text(shadowed, r) {
+                    scope_push_unique(acc.writes, r)
+                    scope_push_unique(acc.call_arg_roots, r)
+                    if !acc.target_var.is_empty() && r == acc.target_var {
+                        acc.target_non_dec = true
+                    }
+                }
+            } else if !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true) {
+                acc.has_call_effect = true
+                // Use conservative union across all matching method frame summaries (if any exist):
+                // mark receiver / argument `ci` as potentially mutated ONLY if NO summary exists
+                // or SOME matching method declares that parameter position `inout`!
+                let suffix = "." ++ en.text
+                var found_m = false
+                var self_may_io = false
+                var fi = 0
+                while fi < len(frames) {
+                    if frames[fi].fn_name.ends_with(suffix) {
+                        found_m = true
+                        if len(frames[fi].params) > 0 && frames[fi].params[0].is_inout {
+                            self_may_io = true
+                        }
+                    }
+                    fi = v_inc(fi)
+                }
+                if (!found_m || self_may_io) && !r.is_empty() && !list_has_text(shadowed, r) {
+                    scope_push_unique(acc.call_arg_roots, r)
+                    if !acc.target_var.is_empty() && r == acc.target_var {
+                        acc.target_non_dec = true
+                    }
+                }
+                var ci = 0
+                while ci < len(en.args) {
+                    var arg_may_io = !found_m
+                    if found_m {
+                        let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
+                        var fj = 0
+                        while fj < len(frames) {
+                            if frames[fj].fn_name.ends_with(suffix) {
+                                let fps = frames[fj].params
+                                if anm.is_empty() {
+                                    let pidx = v_inc(ci)
+                                    if pidx >= len(fps) || fps[pidx].is_inout {
+                                        arg_may_io = true
+                                    }
+                                } else {
+                                    var matched_p = false
+                                    var pk = 0
+                                    while pk < len(fps) {
+                                        if fps[pk].param_name == anm {
+                                            matched_p = true
+                                            if fps[pk].is_inout { arg_may_io = true }
+                                            break
+                                        }
+                                        pk = v_inc(pk)
+                                    }
+                                    if !matched_p { arg_may_io = true }
+                                }
+                            }
+                            fj = v_inc(fj)
+                        }
+                    }
+                    if arg_may_io {
+                        let ar = scope_expr_root_ident(arena, en.args[ci], 0)
+                        if !ar.is_empty() && !list_has_text(shadowed, ar) {
+                            scope_push_unique(acc.call_arg_roots, ar)
+                            if !acc.target_var.is_empty() && ar == acc.target_var {
+                                acc.target_non_dec = true
+                            }
+                        }
+                    }
+                    ci = v_inc(ci)
+                }
+            }
+        }
+        syntax.ExprKind.ExLambda | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote => {
+            acc.has_unknown_node = true
+            acc.target_non_dec = true
+        }
+        syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+            walk_expr_effects_fast(
+                arena,
+                en.rhs,
+                shadowed,
+                loop_depth,
+                in_wrapping,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
+        }
+    }
+}
+
+pub pure fn summarize_stmts_effects_with_tables(
+    arena syntax.AstArena, stmts List[syntax.StmtId], frames List[FnFrameSummary], non_inout List[Text], has_inout List[Text]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects_fast(arena, stmts, [], 0, false, frames, non_inout, has_inout, acc, 0)
+    acc
+}
+
+pub pure fn summarize_expr_effects_with_tables(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_expr_effects_fast(arena, eid, [], 0, false, frames, non_inout, has_inout, acc, 0)
+    acc
+}
+
+pub pure fn summarize_stmts_effects(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    frames List[FnFrameSummary]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects(arena, stmts, [], 0, false, frames, acc, 0)
+    acc
+}
+
+pub pure fn summarize_expr_effects(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    frames List[FnFrameSummary]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    walk_expr_effects(arena, eid, [], 0, false, frames, acc, 0)
+    acc
+}
+
+/// Summarizes effects of all pending `defer` entries in `defers` (for stale-return-expr checks).
+pub pure fn summarize_defer_effects(
+    arena syntax.AstArena,
+    defers List[DeferEntry],
+    frames List[FnFrameSummary]
+) AstEffectSummary {
+    var acc = AstEffectSummary.new("")
+    var i = 0
+    while i < len(defers) {
+        match arena_get_stmt(arena, defers[i].stmt) {
+            Some(dst) => {
+                if len(dst.body) > 0 {
+                    walk_stmts_effects(arena, dst.body, [], 0, false, frames, acc, 0)
+                }
+                if dst.expr.is_some() {
+                    walk_expr_effects(arena, dst.expr, [], 0, false, frames, acc, 0)
+                }
+            }
+            None => { acc.has_unknown_node = true }
+        }
+        i = v_inc(i)
+    }
+    acc
+}
+
+/// Collects outer variable names mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
+pub pure fn collect_outer_writes_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    shadowed List[Text],
+    depth Int
+) List[Text] {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects(arena, stmts, shadowed, 0, false, [], acc, depth)
+    acc.writes
+}
+
+pub pure fn collect_outer_writes_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    shadowed List[Text],
+    depth Int
+) List[Text] {
+    var acc = AstEffectSummary.new("")
+    walk_expr_effects(arena, eid, shadowed, 0, false, [], acc, depth)
+    acc.writes
+}
+
+/// Sound check via shared exhaustive walker: returns `true` iff `stmts` ONLY decrements `v`
+/// (`v -= c` / `v = v - c` with `c >= 1`; if `exact_unit == true`, requires exact `c == 1`)
+/// and NEVER overwrites `v` via `else`, `match`, `wrapping`, `unsafe`, `defer`, or `inout` calls.
+pub pure fn stmts_only_dec_var_checked(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    v Text,
+    exact_unit Bool,
+    frames List[FnFrameSummary]
+) Bool {
+    var acc = AstEffectSummary.new(v)
+    walk_stmts_effects(arena, stmts, [], 0, false, frames, acc, 0)
+    if acc.has_unknown_node || acc.target_non_dec {
+        return false
+    }
+    if exact_unit && (acc.target_non_unit || acc.target_dec_count != 1) {
+        return false
+    }
+    true
+}
+
+/// Sound outer-break check via shared exhaustive walker (handles nested loops & labeled breaks).
+pub pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    var acc = AstEffectSummary.new("")
+    walk_stmts_effects(arena, stmts, [], 0, false, [], acc, depth)
+    acc.has_unlabeled_brk || acc.has_labeled_brk || acc.has_unknown_node
+}

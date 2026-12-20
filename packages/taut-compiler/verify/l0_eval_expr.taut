@@ -196,7 +196,17 @@ impl L0Verifier {
                     }
                 }
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
-                    self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
+                    if self.in_wrapping {
+                        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                        if is_narrow_int_type_head(nh) {
+                            let nb = int_width_bounds_for_head(nh)
+                            if res_iv.empty || res_iv.lo < nb.lo || res_iv.hi > nb.hi {
+                                res_iv = nb
+                            }
+                        }
+                    } else {
+                        self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
+                    }
                 } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
                     self.check_narrow_div_overflow(arena, eid, a, b, types, en.span)
                 }

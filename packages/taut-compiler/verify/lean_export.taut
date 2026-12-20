@@ -555,11 +555,13 @@ pure fn emit_lean_param_frame_theorems(
 // ============================================================================
 
 pub record LeanExportObligation {
-    pub id           Text
-    pub fn_name      Text
-    pub theorem_name Text
-    pub file_name    Text
-    pub lean_source  Text
+    pub id                Text
+    pub fn_name           Text
+    pub theorem_name      Text
+    pub file_name         Text
+    pub proposition       Text
+    pub kernel_steps_json Text
+    pub lean_source       Text
 }
 
 pub record LeanExportBundle {
@@ -570,6 +572,7 @@ pub record LeanExportBundle {
 }
 
 /// Checks if a Taut AST type is a scalar `Int` or `Bool` supported in direct Lean 4 contract export.
+/// Narrow/unsigned integer widths (`UInt8`, `Int32`, etc.) and floats fail closed (`None`).
 pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Text] {
     if !tid.is_some() {
         return None
@@ -590,6 +593,7 @@ pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Te
 
 /// Translates a pure scalar/bool expression into Lean 4 syntax (`as_prop = true` emits `Prop`
 /// connectives `∧`/`∨`/`¬`/`=`/`≤`/`≥`; `as_prop = false` emits `Bool`/`Int` value exprs).
+/// Integer literals are ALWAYS explicitly typed `(n : Int)` so subtraction never defaults to `Nat`.
 /// Exhaustive 0-`_ =>` match on `ExprKind` / `BinOpKind` / `UnOpKind`.
 pure fn emit_lean_expr(
     arena syntax.AstArena,
@@ -605,7 +609,16 @@ pure fn emit_lean_expr(
         None => { return None }
     }
     match en.kind {
-        syntax.ExprKind.ExInt => Some(en.text)
+        syntax.ExprKind.ExInt => {
+            let suf = int_literal_suffix_type_head(en.text)
+            if is_narrow_int_type_head(suf) {
+                return None
+            }
+            match parse_int_lit(en.text) {
+                Some(v) => Some("(" ++ text.from_int(v) ++ " : Int)")
+                None => None
+            }
+        }
         syntax.ExprKind.ExBool => {
             if as_prop {
                 Some(if en.text == "true" { "True" } else { "False" })
@@ -847,8 +860,23 @@ pure fn extract_single_lean_theorem_block(lean_src Text, target_name Text) Text 
     b.finish()
 }
 
+/// Extracts the canonical proposition header (between `theorem <name>` and `:=`) from a Lean block.
+pure fn extract_lean_theorem_prop_from_block(blk Text, thm_name Text) Text {
+    let pfx = "theorem " ++ thm_name
+    match blk.find(pfx) {
+        Some(pos) => {
+            let tail = text_tail_from(blk, pos + pfx.len())
+            match tail.find(":=") {
+                Some(epos) => normalize_lean_ws(tail[0..epos])
+                None => ""
+            }
+        }
+        None => ""
+    }
+}
+
 /// Exports a single pure scalar/bool function's Lean 4 `def` + verified `ensures` theorems
-/// into `full_b`, `def_acc`, and `obls`, returning the count of exported contract obligations.
+/// into `full_b`, `def_acc`, and `obls`. Fails closed (`Err`) on ANY unsupported contract!
 pure fn export_single_pure_fn_obligations(
     src Text,
     arena syntax.AstArena,
@@ -856,27 +884,54 @@ pure fn export_single_pure_fn_obligations(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Int {
-    if d.kind.tag() != syntax.DeclKind.DkFn.tag()
-        || !d.is_pure || d.is_unsafe || d.is_ghost || d.is_proof
-        || len(d.body) != 1 || len(d.clauses) == 0 {
-        return 0
+) Result[Int, Text] {
+    if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof
+        || attrs_has(d.attrs, "verify.opaque") {
+        return Ok(0)
+    }
+    if len(d.clauses) == 0 {
+        return Ok(0)
+    }
+    var has_ensures = false
+    var hci = 0
+    while hci < len(d.clauses) {
+        if classify_fn_clause(src, arena, d.clauses[hci]).tag() == FnClauseKind.FnEnsures.tag() {
+            has_ensures = true
+            break
+        }
+        hci = v_inc(hci)
+    }
+    if !has_ensures {
+        return Ok(0)
+    }
+    if d.is_unsafe {
+        return Err("FAIL-CLOSED: unsafe function `" ++ d.name ++ "` with contracts cannot be exported to Lean 4")
+    }
+    if !d.is_pure {
+        return Err("FAIL-CLOSED: non-pure function `" ++ d.name ++ "` with contracts cannot be exported to Lean 4")
+    }
+    if len(d.body) != 1 {
+        return Err("FAIL-CLOSED: multi-statement function `" ++ d.name ++ "` with contracts cannot be faithfully exported to Lean 4")
     }
     let ret_lean_ty = match lean_scalar_type_opt(arena, d.ret_ty) {
         Some(rt) => rt
-        None => { return 0 }
+        None => {
+            return Err("FAIL-CLOSED: unsupported return type on `" ++ d.name ++ "` for Lean 4 contract export")
+        }
     }
     var pb = text.TextBuilder.new()
     var cb = text.TextBuilder.new()
+    var bool_params List[Text] = []
     var pi = 0
     while pi < len(d.params) {
         let p = d.params[pi]
         if p.is_inout {
-            return 0
+            return Err("FAIL-CLOSED: `inout` parameter `" ++ p.name ++ "` on `" ++ d.name ++ "` with contracts cannot be exported to Lean 4")
         }
         match lean_scalar_type_opt(arena, p.ty) {
             Some(pt) => {
                 let pn = lean_sanitize_ident(p.name)
+                if pt == "Bool" { bool_params.push(pn) }
                 pb.push(" (")
                 pb.push(pn)
                 pb.push(" : ")
@@ -885,7 +940,9 @@ pure fn export_single_pure_fn_obligations(
                 cb.push(" ")
                 cb.push(pn)
             }
-            None => { return 0 }
+            None => {
+                return Err("FAIL-CLOSED: unsupported parameter `" ++ p.name ++ "` type on `" ++ d.name ++ "` for Lean 4 export")
+            }
         }
         pi = v_inc(pi)
     }
@@ -894,11 +951,13 @@ pure fn export_single_pure_fn_obligations(
         None => syntax.ExprId.none()
     }
     if !body_eid.is_some() {
-        return 0
+        return Err("FAIL-CLOSED: non-expression body on `" ++ d.name ++ "` cannot be exported to Lean 4")
     }
     let body_lean = match emit_lean_expr(arena, body_eid, false, 0) {
         Some(bl) => bl
-        None => { return 0 }
+        None => {
+            return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` (e.g. div/rem/float/wrapping) cannot be exported to Lean 4")
+        }
     }
     let fn_id = lean_sanitize_ident(d.name)
     let pstr = pb.finish()
@@ -906,7 +965,9 @@ pure fn export_single_pure_fn_obligations(
     let fn_def = "def " ++ fn_id ++ pstr ++ " : " ++ ret_lean_ty ++ " :=\n  " ++ body_lean ++ "\n\n"
 
     var req_hyps List[Text] = []
+    var req_cids List[syntax.ExprId] = []
     var ens_props List[Text] = []
+    var ens_cids List[syntax.ExprId] = []
     var ens_is_eq_body List[Bool] = []
     var ci = 0
     while ci < len(d.clauses) {
@@ -914,23 +975,31 @@ pure fn export_single_pure_fn_obligations(
         let ck = classify_fn_clause(src, arena, cid)
         if ck.tag() == FnClauseKind.FnRequires.tag() {
             match emit_lean_expr(arena, cid, true, 0) {
-                Some(rp) => { req_hyps.push(rp) }
-                None => {}
+                Some(rp) => {
+                    req_hyps.push(rp)
+                    req_cids.push(cid)
+                }
+                None => {
+                    return Err("FAIL-CLOSED: unsupported `requires` clause in `" ++ d.name ++ "` cannot be exported to Lean 4")
+                }
             }
         } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
             match emit_lean_expr(arena, cid, true, 0) {
                 Some(ep) => {
                     let is_trivial = ep == ("(result = " ++ body_lean ++ ")")
                     ens_props.push(ep)
+                    ens_cids.push(cid)
                     ens_is_eq_body.push(is_trivial)
                 }
-                None => {}
+                None => {
+                    return Err("FAIL-CLOSED: unsupported `ensures` clause in `" ++ d.name ++ "` cannot be exported to Lean 4")
+                }
             }
         }
         ci = v_inc(ci)
     }
     if len(ens_props) == 0 {
-        return 0
+        return Ok(0)
     }
     full_b.push(fn_def)
     def_acc = def_acc ++ fn_def
@@ -950,17 +1019,14 @@ pure fn export_single_pure_fn_obligations(
     let req_hdr = req_b.finish()
     var added = 0
     var ei = 0
-    while ei < len(ens_props) && ei < len(ens_is_eq_body) {
+    while ei < len(ens_props) && ei < len(ens_is_eq_body) && ei < len(ens_cids) {
         let thm_name = "taut_obl_" ++ fn_id ++ "_ensures_" ++ text.from_int(ei)
+        let prop_raw = pstr ++ req_hdr ++ " :\n    let result := " ++ call_app ++ "\n    " ++ ens_props[ei]
+        let prop_norm = normalize_lean_ws(prop_raw)
         let tb = text.TextBuilder.new()
         tb.push("theorem ")
         tb.push(thm_name)
-        tb.push(pstr)
-        tb.push(req_hdr)
-        tb.push(" :\n    let result := ")
-        tb.push_line(call_app)
-        tb.push("    ")
-        tb.push(ens_props[ei])
+        tb.push(prop_raw)
         tb.push_line(" := by")
         if ens_is_eq_body[ei] {
             tb.push_line("  rfl")
@@ -977,29 +1043,43 @@ pure fn export_single_pure_fn_obligations(
             tb.push("  dsimp only [")
             tb.push(fn_id)
             tb.push_line("]")
-            tb.push_line("  first | rfl | decide")
+            if ens_props[ei].contains(" → ") {
+                tb.push_line("  intro h")
+                tb.push_line("  simpa using h")
+            } else if len(bool_params) == 1 && req_hdr.contains("¬") {
+                tb.push("  cases ")
+                tb.push(bool_params[0])
+                tb.push_line(" <;> simp_all")
+            } else {
+                tb.push_line("  first | rfl | assumption | decide | simp_all")
+            }
         }
         tb.push_line("")
         let thm_blk = tb.finish()
         full_b.push(thm_blk)
+        let ksteps = build_contract_kernel_steps_json(
+            arena, ret_lean_ty, body_eid, body_lean, req_cids, ens_cids[ei], ens_is_eq_body[ei], prop_norm
+        )
         let oid = "obl_" ++ text.from_int(len(obls))
         obls.push(LeanExportObligation {
                 id = oid
                 fn_name = d.name
                 theorem_name = thm_name
                 file_name = oid ++ "_" ++ thm_name ++ ".lean"
+                proposition = prop_norm
+                kernel_steps_json = ksteps
                 lean_source = cur_defs ++ "\n" ++ thm_blk
         })
         added = v_inc(added)
         ei = v_inc(ei)
     }
-    added
+    Ok(added)
 }
 
 impl LeanExporter {
     /// Gate C3: Exports a verified Taut program into a canonical, 0-`sorry`,
-    /// `taut-lean --strict` AND official Lean 4.36.0 compatible `TautSpecDefs.lean`
-    /// plus per-obligation standalone `.lean` proof files!
+    /// `taut-lean --strict` AND official Lean 4 compatible `TautSpecDefs.lean`
+    /// plus per-obligation standalone `.lean` proof files and real `taut-kernel` proof steps!
     pub pure fn export_lean4_bundle(src Text, rep VerifyReport) Result[LeanExportBundle, Text] {
         if !rep.ok || !rep.all_clauses_proved() {
             return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
@@ -1026,6 +1106,8 @@ impl LeanExporter {
         while fi < len(frame_thms) {
             let thm = frame_thms[fi]
             let blk = extract_single_lean_theorem_block(frame_lean, thm)
+            let prop_norm = extract_lean_theorem_prop_from_block(blk, thm)
+            let ksteps = build_frame_kernel_steps_json(thm, prop_norm)
             let obl_src = frame_preamble ++ "\n" ++ blk
             let oid = "obl_" ++ text.from_int(len(obls))
             obls.push(LeanExportObligation {
@@ -1033,20 +1115,50 @@ impl LeanExporter {
                     fn_name = thm
                     theorem_name = thm
                     file_name = oid ++ "_" ++ thm ++ ".lean"
+                    proposition = prop_norm
+                    kernel_steps_json = ksteps
                     lean_source = obl_src
             })
             fi = v_inc(fi)
         }
 
-        // 2. Pure scalar/bool function definitions + verified `ensures` contract theorems (`by rfl` / `by omega`)
+        // 2. Pure scalar/bool function definitions + verified `ensures` contract theorems (fail-closed!)
         var contract_cnt = 0
         var di = 0
         while di < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
-                    let added = export_single_pure_fn_obligations(src, arena, d, full_b, def_acc, obls)
-                    if added > 0 && contract_cnt <= VERIFY_I64_MAX - added {
-                        contract_cnt = contract_cnt + added
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        // Fail closed if any impl method has `ensures` clauses not exported!
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if len(md.clauses) > 0 && !md.is_ghost && !md.is_proof
+                                        && !attrs_has(md.attrs, "verify.opaque") {
+                                        var m_has_ens = false
+                                        var mci = 0
+                                        while mci < len(md.clauses) {
+                                            if classify_fn_clause(src, arena, md.clauses[mci]).tag() == FnClauseKind.FnEnsures.tag() {
+                                                m_has_ens = true
+                                                break
+                                            }
+                                            mci = v_inc(mci)
+                                        }
+                                        if m_has_ens {
+                                            return Err("FAIL-CLOSED: impl method `" ++ md.name ++ "` has `ensures` contracts not supported by direct Lean 4 export")
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    } else {
+                        let added = export_single_pure_fn_obligations(src, arena, d, full_b, def_acc, obls)?
+                        if added > 0 && contract_cnt <= VERIFY_I64_MAX - added {
+                            contract_cnt = contract_cnt + added
+                        }
                     }
                 }
                 None => {}

@@ -231,11 +231,11 @@ impl Resolver {
             res = self.check_fn_call(arena, owner, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             discard self.check_expr(arena, owner, en.cond, v_inc(depth))
-            let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
-            let t_div = stmt_list_diverges_all_paths(arena, en.stmts, 0)
+            let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+            let t_div = self.stmt_list_diverges_resolved(arena, en.stmts, 0)
             if en.rhs.is_some() {
                 let e_ty = self.check_expr(arena, owner, en.rhs, v_inc(depth))
-                let e_div = expr_diverges_all_paths(arena, en.rhs, 0)
+                let e_div = self.expr_diverges_resolved(arena, en.rhs, 0)
                 if !t_div && !e_div && !self.types_compatible(t_ty, e_ty) {
                     self.add_diag(
                         DiagCode.E0205,
@@ -258,7 +258,7 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
             res = self.check_match_expr(arena, owner, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() || en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
-            res = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
+            res = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
             let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let it = self.types.get(inner)
@@ -305,10 +305,71 @@ impl Resolver {
             }
             res = if en.ty.is_some() { self.types.resolve_ast_type(arena, en.ty) } else { self.types.ty_int() }
         } else if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
-            res = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
+            res = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
         }
         self.hir.record_expr_ty(eid, res)
         res
+    }
+
+    pure fn stmt_list_diverges_resolved(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+        if depth > 64 { return false }
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    let k = st.kind.tag()
+                    if k == syntax.StmtKind.StReturn.tag()
+                        || k == syntax.StmtKind.StBreak.tag()
+                        || k == syntax.StmtKind.StContinue.tag() {
+                        return true
+                    }
+                    if k == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
+                        if self.expr_diverges_resolved(arena, st.expr, v_inc(depth)) {
+                            return true
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn expr_diverges_resolved(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+        if depth > 64 || !eid.is_some() { return false }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        let ek = en.kind.tag()
+        if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag() {
+            return true
+        }
+        if ek == syntax.ExprKind.ExBlock.tag()
+            || ek == syntax.ExprKind.ExWrapping.tag()
+            || ek == syntax.ExprKind.ExUnsafe.tag() {
+            return self.stmt_list_diverges_resolved(arena, en.stmts, v_inc(depth))
+        }
+        if ek == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+            return self.stmt_list_diverges_resolved(arena, en.stmts, v_inc(depth))
+                && self.expr_diverges_resolved(arena, en.rhs, v_inc(depth))
+        }
+        if ek == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 {
+            let scrut_t = self.types.get(self.hir.expr_ty(en.lhs))
+            let is_exh = match_is_exhaustive_for_ty(arena, en.arms, scrut_t, self.types)
+            if is_exh {
+                var i = 0
+                while i < len(en.arms) {
+                    if !self.expr_diverges_resolved(arena, en.arms[i].body, v_inc(depth)) {
+                        return false
+                    }
+                    i = v_inc(i)
+                }
+                return true
+            }
+        }
+        false
     }
 
     pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
@@ -614,7 +675,7 @@ impl Resolver {
                 discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
             }
             let bt = self.check_expr(arena, owner, arm.body, v_inc(depth))
-            if res_ty.raw() == 0 && !expr_diverges_all_paths(arena, arm.body, 0) {
+            if res_ty.raw() == 0 && !self.expr_diverges_resolved(arena, arm.body, 0) {
                 res_ty = bt
             }
             self.syms.truncate_to(mark)

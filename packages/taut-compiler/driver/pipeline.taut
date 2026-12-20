@@ -284,6 +284,31 @@ impl CompilerPipeline {
         if !summary.ok {
             return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
         }
+        // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
+        if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
+            let drv_rec = ReceiptEmitter.emit_source_receipt(
+                path,
+                expanded,
+                rep,
+                true,
+                opts.strict_coverage,
+                false
+            )
+            if !opts.receipt_out_path.is_empty() {
+                match fs.write(opts.receipt_out_path, drv_rec.receipt_json) {
+                    Ok(_) => {}
+                    Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
+                }
+            }
+            if opts.strict_coverage && !drv_rec.strict_gate_passed {
+                return Err(
+                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ path
+                    ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
+                    ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
+                    ++ ", unspec_pub_fns=" ++ text.from_int(len(drv_rec.unspec_pub_fns)) ++ ")"
+                )
+            }
+        }
         let exp = CompilerPipeline.export_lean4_to_dir(path, opts.export_lean4_dir, expanded, rep)?
         Ok((summary, exp))
     }

@@ -188,26 +188,45 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
         } else {
             -1
         }
-        if acc < 0 || d < 0 || d >= base {
+        if d < 0 || d >= base {
             return None
         }
-        let next_acc = match v_checked_mul(acc, base) {
-            Some(prod) => match v_checked_add(prod, d) {
-                Some(sum) => sum
+        if neg {
+            if acc > 0 {
+                return None
+            }
+            let next_acc = match v_checked_mul(acc, base) {
+                Some(prod) => match v_checked_sub(prod, d) {
+                    Some(diff) => diff
+                    None => { return None }
+                }
                 None => { return None }
             }
-            None => { return None }
+            acc = next_acc
+        } else {
+            if acc < 0 {
+                return None
+            }
+            let next_acc = match v_checked_mul(acc, base) {
+                Some(prod) => match v_checked_add(prod, d) {
+                    Some(sum) => sum
+                    None => { return None }
+                }
+                None => { return None }
+            }
+            acc = next_acc
         }
-        acc = next_acc
         digits = v_inc(digits)
         i = v_inc(i)
     }
-    if digits == 0 || acc < 0 {
+    if digits == 0 {
         return None
     }
     if neg {
-        Some(0 - acc)
+        if acc > 0 { return None }
+        Some(acc)
     } else {
+        if acc < 0 { return None }
         Some(acc)
     }
 }

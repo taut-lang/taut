@@ -104,7 +104,10 @@ impl L0Verifier {
                                                     match arena_get_expr(arena, ie.lhs) { Some(tn) => tn.text, None => "Any" }
                                                 }
                                                 else if self.is_float_expr(arena, st.expr, types, 0) { "Float" }
-                                                else { "Any" }
+                                                else {
+                                                    let exact_int = self.infer_exact_int_head(arena, st.expr, types, 0)
+                                                    if !exact_int.is_empty() { exact_int } else { "Any" }
+                                                }
                                                 None => "Any"
                                             }
                                             bound_ty_name = prim_ty
@@ -124,6 +127,19 @@ impl L0Verifier {
                                     && is_unoverridden_nominal_raw(bound_ty_name, types, self.frame_summaries) {
                                     env.add_nominal_raw_var(st.name)
                                 }
+                                let b_under = unwrap_underlying_int_head_name(arena, types, bound_ty_name, 0)
+                                let b_unknown = b_under.is_empty() || b_under == "Any"
+                                let b_is_int = is_scalar_int_type_head(b_under, types)
+                                    || (b_unknown && st.expr.is_some()
+                                    && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
+                                let b_is_i64 = b_under == "Int" || b_under == "Int64"
+                                    || (b_unknown && st.expr.is_some()
+                                    && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
+                                let b_el = if !ann_elem.is_empty() { ann_elem } else { self.lookup_active_var_elem(st.name) }
+                                let b_is_int_arr = bound_ty_name == "Bytes"
+                                    || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
+                                let b_is_non_int = bound_ty_name.match("Float" | "Float32" | "Float64")
+                                env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
                                 if st.ty.is_some() {
                                     let st_fn_inouts = resolve_fn_type_param_inouts(arena, st.ty, 0)
                                     if len(st_fn_inouts) > 0 {
@@ -222,6 +238,7 @@ impl L0Verifier {
                                                     env.reset_strict_nested_len_under(base)
                                                     env.clear_strict_nested_len_bounds(base)
                                                     env.clear_ne_consts(base)
+                                                    env.ext.clear_for_key(base, false, false, true)
                                                 }
                                                 None => {}
                                             }
@@ -232,6 +249,7 @@ impl L0Verifier {
                                                     env.reset_strict_nested_len_under(base)
                                                     env.clear_strict_nested_len_bounds(base)
                                                     env.clear_ne_consts(base)
+                                                    env.ext.clear_for_key(base, false, false, true)
                                                     if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                                         match idx_c_opt {
                                                             Some(c) => {
@@ -664,11 +682,14 @@ impl L0Verifier {
                             }
                             if !self.suppress_diags && !self.active_fn_name.is_empty() {
                                 var ret_env = env.clone_env()
+                                let ret_stale = self.ret_expr_invalidated_by_defers(arena, st.expr, ret_env.defers)
                                 self.apply_env_defers(arena, ret_env, types, true)
                                 self.check_active_inout_record_wheres(arena, ret_env, false, types, st.span)
                                 L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
                                 self.snapshot_ret_finite(arena, st.expr, env, ret_env)
                                 let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
+                                let eff_ret_eid = if !ret_is_branching
+                                    && ret_stale { syntax.ExprId.none() } else { st.expr }
                                 let act_fn = self.active_fn_name
                                 let act_ret_ty = self.active_ret_ty_name
                                 let act_ret_b = self.active_ret_bounds
@@ -681,7 +702,7 @@ impl L0Verifier {
                                         act_ret_ty,
                                         act_ret_b,
                                         r_iv,
-                                        st.expr,
+                                        eff_ret_eid,
                                         ret_env,
                                         st.span
                                     )
@@ -695,7 +716,7 @@ impl L0Verifier {
                                         act_fn,
                                         act_body,
                                         ens_ret_env,
-                                        st.expr,
+                                        eff_ret_eid,
                                         r_iv,
                                         false,
                                         types,
@@ -1215,139 +1236,25 @@ impl L0Verifier {
         }
     }
 
-    pure fn check_callee_requires_clauses(
-        inout self,
+    /// True iff any pending `defer` statement may mutate a variable referenced by `ret_eid`
+    /// (preventing post-defer re-evaluation of `ret_eid` from reading post-defer mutated state).
+    pub pure fn ret_expr_invalidated_by_defers(
+        self,
         arena syntax.AstArena,
-        callee_name Text,
-        clauses List[syntax.ExprId],
-        pnames List[Text],
-        ord_args List[syntax.ExprId],
-        ord_ivs List[Interval],
-        self_eid syntax.ExprId,
-        self_iv Interval,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        if self.suppress_diags || len(clauses) == 0 {
-            return
+        ret_eid syntax.ExprId,
+        defers List[DeferEntry]
+    ) Bool {
+        if len(defers) == 0 || !ret_eid.is_some() {
+            return false
         }
-        var has_req = false
-        var ci = 0
-        while ci < len(clauses) {
-            if classify_fn_clause(self.source, arena, clauses[ci]).tag() == FnClauseKind.FnRequires.tag() {
-                has_req = true
-                break
-            }
-            ci = v_inc(ci)
+        let ds = summarize_defer_effects(arena, defers, self.frame_summaries)
+        if ds.has_unknown_node {
+            return true
         }
-        if !has_req {
-            return
+        var rvars List[Text] = []
+        if collect_expr_var_deps(arena, ret_eid, rvars, 0) {
+            return true
         }
-        var call_env = env.empty_preserving_raw_flags()
-        // Seed top-level const bindings so callee `requires` referencing module constants resolve.
-        var cni = 0
-        while cni < len(env.const_names) {
-            let cn = env.const_names[cni]
-            call_env.add_const_name(cn)
-            call_env.set(cn, env.get(cn))
-            cni = v_inc(cni)
-        }
-        var self_key = ""
-        if self_eid.is_some() {
-            call_env.set("self", self_iv)
-            match expr_arr_key_in_env(arena, self_eid, env) {
-                Some(sk) => {
-                    self_key = sk
-                    let s_dot = sk ++ "."
-                    let s_len = sk.len()
-                    var bi = 0
-                    while bi < len(env.bindings) {
-                        if env.bindings[bi].name.starts_with(s_dot) {
-                            call_env.set("self" ++ text_tail_from(env.bindings[bi].name, s_len), env.bindings[bi].iv)
-                        }
-                        bi = v_inc(bi)
-                    }
-                }
-                None => {}
-            }
-        }
-        var arg_keys List[Text] = []
-        var pi = 0
-        while pi < len(pnames) && pi < len(ord_ivs) {
-            let pn = pnames[pi]
-            call_env.set(pn, ord_ivs[pi])
-            var ak = ""
-            if pi < len(ord_args) && ord_args[pi].is_some() {
-                match expr_arr_key_in_env(arena, ord_args[pi], env) {
-                    Some(k) => {
-                        ak = k
-                        call_env.set_len(pn, env.get_len(k))
-                        let k_dot = k ++ "."
-                        let k_len = k.len()
-                        var bi = 0
-                        while bi < len(env.bindings) {
-                            if env.bindings[bi].name.starts_with(k_dot) {
-                                call_env.set(pn ++ text_tail_from(env.bindings[bi].name, k_len), env.bindings[bi].iv)
-                            }
-                            bi = v_inc(bi)
-                        }
-                        var ni = 0
-                        while ni < len(env.ne_consts) {
-                            if env.ne_consts[ni].name == k {
-                                call_env.add_ne_const(pn, env.ne_consts[ni].val)
-                            }
-                            ni = v_inc(ni)
-                        }
-                    }
-                    None => {}
-                }
-            }
-            arg_keys.push(ak)
-            pi = v_inc(pi)
-        }
-        var ai = 0
-        while ai < len(arg_keys) && ai < len(pnames) {
-            if !arg_keys[ai].is_empty() {
-                var aj = 0
-                while aj < len(arg_keys) && aj < len(pnames) {
-                    if ai != aj && !arg_keys[aj].is_empty() {
-                        match env.best_diff_le(arg_keys[ai], arg_keys[aj]) {
-                            Some(d) => { call_env.add_rel_le(pnames[ai], pnames[aj], d) }
-                            None => {}
-                        }
-                    }
-                    aj = v_inc(aj)
-                }
-            }
-            ai = v_inc(ai)
-        }
-        var ri = 0
-        while ri < len(env.rel_le) {
-            let r = env.rel_le[ri]
-            let nl = map_callee_rel_key(r.lhs, self_key, arg_keys, pnames, env)
-            let nr = map_callee_rel_key(r.rhs, self_key, arg_keys, pnames, env)
-            if !nl.is_empty() && !nr.is_empty() { call_env.add_rel_le(nl, nr, r.max_diff) }
-            ri = v_inc(ri)
-        }
-        project_assumed_disjs_to_call_env(arena, env, pnames, arg_keys, call_env)
-        ci = 0
-        while ci < len(clauses) {
-            let cid = clauses[ci]
-            if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnRequires.tag() {
-                let res = self.verify_pred_expr(
-                    arena, cid, true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
-                )
-                if res.status.tag() != ClauseStatus.Proved.tag() {
-                    self.add_diag(
-                        DiagCode.E0411,
-                        "call to `" ++ callee_name ++ "` may violate precondition `requires`: " ++ res.detail,
-                        "satisfy callee `requires` before calling `" ++ callee_name ++ "`",
-                        sp
-                    )
-                }
-            }
-            ci = v_inc(ci)
-        }
+        text_list_hits_any(rvars, ds.writes) || text_list_hits_any(rvars, ds.call_arg_roots)
     }
 }

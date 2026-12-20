@@ -475,6 +475,23 @@ impl L0Verifier {
                 }
                 None => {}
             }
+            if self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
+                && !expr_mentions_ident(arena, ret_eid, "result", 0) {
+                let r_chk = self.verify_pred_expr(
+                    arena,
+                    ret_eid,
+                    polarity,
+                    env,
+                    syntax.ExprId.none(),
+                    Interval.top(),
+                    false,
+                    types,
+                    1
+                )
+                if r_chk.status.tag() != ClauseStatus.Unsupported.tag() {
+                    return r_chk
+                }
+            }
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
         // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
@@ -643,6 +660,9 @@ impl L0Verifier {
             L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
             ens_eval_env.clear_ne_consts("result")
             ens_eval_env.clear_sym_lin("result")
+            if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
+                ens_eval_env.record_var_type_tags("result", false, false, false, true)
+            }
         }
 
         // 1. Pure structural AST equivalence
@@ -655,7 +675,7 @@ impl L0Verifier {
             None => false
         }
         let eq_struct = if lhs_is_res && rhs_is_res {
-            ret_eid.is_some()
+            true
         } else if lhs_is_res && ret_eid.is_some() {
             !expr_mentions_ident(arena, en.rhs, "result", 0)
                 && expr_struct_eq_pure(arena, ret_eid, en.rhs, env, 0)
@@ -1329,120 +1349,5 @@ impl L0Verifier {
             }
         }
         None
-    }
-
-    pub pure fn try_prove_runtime_assert(
-        inout self,
-        arena syntax.AstArena,
-        expr_id syntax.ExprId,
-        env L0Env,
-        types TypeTable
-    ) Bool {
-        let res = self.verify_pred_expr(
-            arena,
-            expr_id,
-            true,
-            env,
-            syntax.ExprId.none(),
-            Interval.top(),
-            false,
-            types,
-            0
-        )
-        res.status.tag() == ClauseStatus.Proved.tag()
-    }
-
-    pub pure fn check_assert_block(
-        inout self,
-        arena syntax.AstArena,
-        body List[syntax.StmtId],
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) Bool {
-        if self.suppress_diags {
-            return true
-        }
-        let n = len(body)
-        if n == 0 {
-            return true
-        }
-        var b_env = env.clone_env()
-        let prev_ghost = self.in_ghost
-        self.in_ghost = true
-        let last_idx = v_dec(n)
-        if last_idx > 0 {
-            var prefix List[syntax.StmtId] = []
-            var i = 0
-            while i < last_idx && i < len(body) {
-                prefix.push(body[i])
-                i = v_inc(i)
-            }
-            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
-        }
-        var ok = false
-        match arena_get_stmt(arena, body[last_idx]) {
-            Some(last_st) => {
-                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                    ok = self.check_assert_clause(arena, last_st.expr, b_env, types, sp)
-                } else {
-                    let fn_nm = self.active_fn_name
-                    let msg = "scoped `assert { ... }` in `" ++ fn_nm ++ "` missing trailing predicate"
-                    self.add_diag(DiagCode.E0411, msg, "end `assert { ... }` with a boolean predicate", sp)
-                    self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, msg, sp)
-                }
-            }
-            None => {}
-        }
-        self.in_ghost = prev_ghost
-        ok
-    }
-
-    pub pure fn check_assert_clause(
-        inout self,
-        arena syntax.AstArena,
-        expr_id syntax.ExprId,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) Bool {
-        if self.suppress_diags {
-            return true
-        }
-        let fn_nm = self.active_fn_name
-        let res = self.verify_pred_expr(
-            arena,
-            expr_id,
-            true,
-            env,
-            syntax.ExprId.none(),
-            Interval.top(),
-            false,
-            types,
-            0
-        )
-        if res.status.tag() == ClauseStatus.Proved.tag() {
-            self.add_proof(res.tier, "`assert` in `" ++ fn_nm ++ "` (" ++ res.detail ++ ")", sp)
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Proved, res.detail, sp)
-            return true
-        }
-        if res.status.tag() == ClauseStatus.Refuted.tag() {
-            self.add_diag(
-                DiagCode.E0414,
-                "`assert` in `" ++ fn_nm ++ "` refuted: " ++ res.detail,
-                "assertion is statically violated",
-                sp
-            )
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Refuted, res.detail, sp)
-            return false
-        }
-        self.add_diag(
-            DiagCode.E0411,
-            "`assert` in `" ++ fn_nm ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
-            "establish assertion facts before `assert`",
-            sp
-        )
-        self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
-        false
     }
 }

@@ -1,8 +1,9 @@
 // packages/taut-compiler/driver/workspace_cmd.taut
-// Gate C2-B: Multi-Package `taut.toml` Workspace & Directory-Package Bundler,
+// Gate C2-B: Multi-Package `taut.toml` Workspace & AST/Token-Aware Directory-Package Bundler,
 // `tautc-pure check <pkg|workspace>`, `tautc-pure build <pkg>`, and `tautc-pure test <file|pkg>`.
 // Strictly respects `D-26` (1 Directory = 1 Package: sibling `.taut` files share package-private symbols)
-// and `D-75` (100% Pure-Taut compilation through `comptime` -> fail-closed `verify` -> `mir` -> Kova `-O2`).
+// and fails closed on cross-package symbol collisions, private cross-package accesses, qualifier
+// shadowing, wildcard/selective inlined imports, and f-string qualifier interpolations!
 
 import std.os.fs
 import std.os.process
@@ -20,61 +21,20 @@ pub record BundledPackage {
     pub source         Text
 }
 
-pure fn ws_is_ident_byte(b Int) Bool {
-    (b >= b'a' && b <= b'z')
-        || (b >= b'A' && b <= b'Z')
-        || (b >= b'0' && b <= b'9')
-        || b == b'_'
+record ModSymEntry {
+    mod_key  Text
+    sym_name Text
+    is_pub   Bool
 }
 
-/// Rewrites `<qual>.` -> `""` at identifier boundaries outside string literals and `//` comments.
-pub pure fn strip_module_qualifier_line(line Text, qual Text) Text {
-    let qlen = qual.len()
-    if qlen == 0 || !line.contains(qual ++ ".") {
-        return line
-    }
-    let n = line.len()
-    let b = text.TextBuilder.new()
-    var in_str = false
-    var escaped = false
-    var i = 0
-    while i < n {
-        let ch = line.byte_at(i)
-        if !in_str && ch == b'/' && d_inc(i) < n && line.byte_at(d_inc(i)) == b'/' {
-            b.push(line[i..n])
-            break
-        }
-        if in_str {
-            b.push(line[i..d_inc(i)])
-            if escaped {
-                escaped = false
-            } else if ch == b'\\' {
-                escaped = true
-            } else if ch == b'"' {
-                in_str = false
-            }
-            i = d_inc(i)
-            continue
-        }
-        if ch == b'"' {
-            in_str = true
-            b.push("\"")
-            i = d_inc(i)
-            continue
-        }
-        let end_q = i + qlen
-        if end_q < n && line.byte_at(end_q) == b'.' {
-            let prev_ok = i == 0 || (!ws_is_ident_byte(line.byte_at(i - 1)) && line.byte_at(i - 1) != b'.')
-            let next_ok = d_inc(end_q) < n && ws_is_ident_byte(line.byte_at(d_inc(end_q)))
-            if prev_ok && next_ok && line[i..end_q] == qual {
-                i = d_inc(end_q)
-                continue
-            }
-        }
-        b.push(line[i..d_inc(i)])
-        i = d_inc(i)
-    }
-    b.finish()
+record QualTarget {
+    qual       Text
+    target_mod Text
+}
+
+record ByteCut {
+    start Int
+    end   Int
 }
 
 pure fn should_inline_std_module(mod_key Text) Bool {
@@ -98,6 +58,392 @@ pure fn ws_text_list_has(xs List[Text], item Text) Bool {
         i = d_inc(i)
     }
     false
+}
+
+pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) Int {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].mod_key == mod_key && syms[i].sym_name == sym_name {
+            return i
+        }
+        i = d_inc(i)
+    }
+    -1
+}
+
+pure fn ws_find_sym_other_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod {
+            return syms[i].mod_key
+        }
+        i = d_inc(i)
+    }
+    ""
+}
+
+pure fn ws_find_qual_target(qts List[QualTarget], qual Text) Text {
+    var i = 0
+    while i < len(qts) {
+        if qts[i].qual == qual {
+            return qts[i].target_mod
+        }
+        i = d_inc(i)
+    }
+    ""
+}
+
+pure fn ws_push_sym_checked(
+    inout syms List[ModSymEntry],
+    mod_key Text,
+    sym_name Text,
+    is_pub Bool
+) Result[Bool, Text] {
+    if sym_name.is_empty() {
+        return Ok(true)
+    }
+    let other_mod = ws_find_sym_other_mod(syms, mod_key, sym_name)
+    if !other_mod.is_empty() {
+        return Err(
+            "error[E0104]: ambiguous top-level symbol `" ++ sym_name
+            ++ "` declared in both `" ++ other_mod ++ "` and `" ++ mod_key
+            ++ "` cannot be soundly flattened"
+        )
+    }
+    let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
+    if existing < 0 {
+        syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub })
+    } else if is_pub && !syms[existing].is_pub {
+        syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true }
+    }
+    Ok(true)
+}
+
+/// Collects all top-level declared symbols (and `pub` visibility) of a parsed file,
+/// failing closed on any cross-package top-level symbol collision (`E0104`).
+pure fn collect_file_top_level_syms(
+    mod_key Text,
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    inout syms List[ModSymEntry]
+) Result[Bool, Text] {
+    var i = 0
+    while i < len(prog.decls) {
+        let did = prog.decls[i].raw()
+        if did > 0 && did <= len(arena.decls) {
+            let d = arena.decls[did - 1]
+            let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+            let dk = d.kind.tag()
+            if dk == syntax.DeclKind.DkFn.tag()
+                || dk == syntax.DeclKind.DkRecord.tag()
+                || dk == syntax.DeclKind.DkEnum.tag()
+                || dk == syntax.DeclKind.DkTrait.tag()
+                || dk == syntax.DeclKind.DkTypeAlias.tag()
+                || dk == syntax.DeclKind.DkConst.tag()
+                || dk == syntax.DeclKind.DkStaticVar.tag()
+                || dk == syntax.DeclKind.DkMacro.tag() {
+                ws_push_sym_checked(syms, mod_key, d.name, is_pub)?
+            } else if dk == syntax.DeclKind.DkExtern.tag() {
+                var mi = 0
+                while mi < len(d.methods) {
+                    let mdid = d.methods[mi].raw()
+                    if mdid > 0 && mdid <= len(arena.decls) {
+                        let md = arena.decls[mdid - 1]
+                        let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
+                        ws_push_sym_checked(syms, mod_key, md.name, m_pub)?
+                    }
+                    mi = d_inc(mi)
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    Ok(true)
+}
+
+/// Collects all top-level declaration names, parameter names, `let`/`var`/`for` bindings,
+/// pattern bindings, and lambda parameters declared in a file (to detect qualifier shadowing).
+pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
+    var out List[Text] = []
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() != syntax.DeclKind.DkImport.tag()
+            && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
+            && !d.name.is_empty() && !ws_text_list_has(out, d.name) {
+            out.push(d.name)
+        }
+        var pi = 0
+        while pi < len(d.params) {
+            let pn = d.params[pi].name
+            if !pn.is_empty() && !ws_text_list_has(out, pn) {
+                out.push(pn)
+            }
+            pi = d_inc(pi)
+        }
+        di = d_inc(di)
+    }
+    var si = 0
+    while si < len(arena.stmts) {
+        let st = arena.stmts[si]
+        let sk = st.kind.tag()
+        if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
+            || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+            if !ws_text_list_has(out, st.name) {
+                out.push(st.name)
+            }
+        }
+        si = d_inc(si)
+    }
+    var pai = 0
+    while pai < len(arena.pats) {
+        let pt = arena.pats[pai]
+        let pk = pt.kind.tag()
+        if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
+            && !pt.name.is_empty() {
+            if !ws_text_list_has(out, pt.name) {
+                out.push(pt.name)
+            }
+        }
+        pai = d_inc(pai)
+    }
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let en = arena.exprs[ei]
+        if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var ai = 0
+            while ai < len(en.arg_names) {
+                let an = en.arg_names[ai]
+                if !an.is_empty() && !ws_text_list_has(out, an) {
+                    out.push(an)
+                }
+                ai = d_inc(ai)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    out
+}
+
+pure fn ws_is_trivia_tok(tok syntax.Token) Bool {
+    tok.is_kind(syntax.TokKind.Newline) || tok.is_kind(syntax.TokKind.DocComment)
+}
+
+pure fn ws_pos_in_cuts(cuts List[ByteCut], pos Int) Bool {
+    var i = 0
+    while i < len(cuts) {
+        if pos >= cuts[i].start && pos < cuts[i].end {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn ws_apply_byte_cuts(src Text, cuts List[ByteCut]) Text {
+    if len(cuts) == 0 {
+        return src
+    }
+    // Insertion-sort cuts by start offset
+    var sorted List[ByteCut] = []
+    var i = 0
+    while i < len(cuts) {
+        sorted.push(cuts[i])
+        i = d_inc(i)
+    }
+    var j = 1
+    while j < len(sorted) {
+        let key = sorted[j]
+        var k = j
+        while k > 0 && k < len(sorted) && key.start < sorted[k - 1].start {
+            sorted[k] = sorted[k - 1]
+            k = d_dec(k)
+        }
+        if k >= 0 && k < len(sorted) {
+            sorted[k] = key
+        }
+        j = d_inc(j)
+    }
+    let n = src.len()
+    let b = text.TextBuilder.new()
+    var cursor = 0
+    var ci = 0
+    while ci < len(sorted) {
+        let s = if sorted[ci].start < cursor { cursor } else if sorted[ci].start > n { n } else { sorted[ci].start }
+        let e = if sorted[ci].end < s { s } else if sorted[ci].end > n { n } else { sorted[ci].end }
+        if s > cursor {
+            b.push(src[cursor..s])
+        }
+        cursor = e
+        ci = d_inc(ci)
+    }
+    if cursor < n {
+        b.push(src[cursor..n])
+    }
+    b.finish()
+}
+
+/// Token-aware rewriting of a single source file using the real `syntax.Lexer` & parsed AST:
+///   - Deletes exact `DkImport` AST byte spans (safe for multiline imports & multiline strings!)
+///   - Strips validated `qual.` prefixes ONLY on real `[Ident(qual), Dot, Ident(member)]` tokens
+///     NOT preceded by `Dot`, never touching strings/multiline strings/comments
+///   - Fails closed on shadowed qualifiers, unresolved cross-package symbols, private (`!pub`)
+///     cross-package accesses, and `f"..."` strings referencing an inlined qualifier!
+pure fn rewrite_inlined_file_ast_aware(
+    cur_mod Text,
+    lf loader.LoadedFile,
+    qts List[QualTarget],
+    all_syms List[ModSymEntry]
+) Result[Text, Text] {
+    // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
+    if len(qts) > 0 {
+        let bound = collect_file_bound_names(lf.arena)
+        var qi = 0
+        while qi < len(qts) {
+            if ws_text_list_has(bound, qts[qi].qual) {
+                return Err(
+                    "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
+                    ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
+                )
+            }
+            qi = d_inc(qi)
+        }
+    }
+
+    // 2. Collect exact byte spans of every top-level `DkImport` declaration (handles multiline imports!)
+    var cuts List[ByteCut] = []
+    var di = 0
+    while di < len(lf.program.decls) {
+        let did = lf.program.decls[di].raw()
+        if did > 0 && did <= len(lf.arena.decls) {
+            let d = lf.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                let s = d.span.start.raw()
+                let e = d.span.end.raw()
+                if s >= 0 && e > s && e <= lf.source.len() {
+                    cuts.push(ByteCut { start = s, end = e })
+                }
+            }
+        }
+        di = d_inc(di)
+    }
+
+    if len(qts) == 0 {
+        return Ok(ws_apply_byte_cuts(lf.source, cuts))
+    }
+
+    // 3. Tokenize with the real `syntax.Lexer` (immune to strings, multiline `"""..."""`, comments!)
+    let toks = match syntax.Lexer.tokenize(lf.source) {
+        Ok(ts) => ts
+        Err(se) => { return Err("error[" ++ se.code ++ "] " ++ lf.path ++ ": " ++ se.message) }
+    }
+
+    var prev_non_trivia_dot = false
+    var ti = 0
+    while ti < len(toks) {
+        let tok = toks[ti]
+        let tstart = tok.span.start.raw()
+        if ws_is_trivia_tok(tok) || ws_pos_in_cuts(cuts, tstart) {
+            ti = d_inc(ti)
+            continue
+        }
+        if tok.is_kind(syntax.TokKind.FStrLit) {
+            var qi = 0
+            while qi < len(qts) {
+                if tok.text.contains(qts[qi].qual ++ ".") {
+                    return Err(
+                        "error[E0104]: f-string interpolation referencing inlined module qualifier `"
+                        ++ qts[qi].qual ++ ".` in `" ++ lf.path ++ "` cannot be soundly flattened"
+                    )
+                }
+                qi = d_inc(qi)
+            }
+        }
+        if !prev_non_trivia_dot && tok.is_kind(syntax.TokKind.Ident) {
+            let target_mod = ws_find_qual_target(qts, tok.text)
+            if !target_mod.is_empty() {
+                var dot_i = d_inc(ti)
+                while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+                    dot_i = d_inc(dot_i)
+                }
+                if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+                    var mem_i = d_inc(dot_i)
+                    while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                        mem_i = d_inc(mem_i)
+                    }
+                    if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                        let mem_name = toks[mem_i].text
+                        let sym_idx = ws_find_sym_in_mod(all_syms, target_mod, mem_name)
+                        if sym_idx < 0 {
+                            return Err(
+                                "error[E0104]: unresolved cross-package symbol `"
+                                ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
+                                ++ "` (referenced from `" ++ lf.path ++ "`)"
+                            )
+                        }
+                        if target_mod != cur_mod && !all_syms[sym_idx].is_pub {
+                            return Err(
+                                "error[E0104]: cross-package access `"
+                                ++ tok.text ++ "." ++ mem_name ++ "` references private symbol in `"
+                                ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
+                            )
+                        }
+                        cuts.push(ByteCut { start = tstart, end = toks[dot_i].span.end.raw() })
+                        prev_non_trivia_dot = false
+                        ti = d_inc(dot_i)
+                        continue
+                    }
+                }
+            }
+        }
+        prev_non_trivia_dot = tok.is_kind(syntax.TokKind.Dot)
+        ti = d_inc(ti)
+    }
+
+    Ok(ws_apply_byte_cuts(lf.source, cuts))
+}
+
+/// Token-aware helper stripping `<qual>.` ONLY on real `[Ident(qual), Dot, Ident]` lexer tokens
+/// (immune to comments, strings, and multiline `"""..."""` literals!).
+pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text] {
+    if qual.is_empty() {
+        return Ok(src)
+    }
+    let toks = match syntax.Lexer.tokenize(src) {
+        Ok(ts) => ts
+        Err(se) => { return Err("error[" ++ se.code ++ "]: " ++ se.message) }
+    }
+    var cuts List[ByteCut] = []
+    var prev_dot = false
+    var ti = 0
+    while ti < len(toks) {
+        let tok = toks[ti]
+        if ws_is_trivia_tok(tok) {
+            ti = d_inc(ti)
+            continue
+        }
+        if !prev_dot && tok.is_kind(syntax.TokKind.Ident) && tok.text == qual {
+            var dot_i = d_inc(ti)
+            while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+                dot_i = d_inc(dot_i)
+            }
+            if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+                var mem_i = d_inc(dot_i)
+                while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                    mem_i = d_inc(mem_i)
+                }
+                if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                    cuts.push(ByteCut { start = tok.span.start.raw(), end = toks[dot_i].span.end.raw() })
+                    prev_dot = false
+                    ti = d_inc(dot_i)
+                    continue
+                }
+            }
+        }
+        prev_dot = tok.is_kind(syntax.TokKind.Dot)
+        ti = d_inc(ti)
+    }
+    Ok(ws_apply_byte_cuts(src, cuts))
 }
 
 /// Discovers all 0-parameter `@test` function names in a parsed program in source order.
@@ -153,8 +499,9 @@ pure fn strip_top_level_main_fn(src Text) Text {
 }
 
 impl CompilerPipeline {
-    /// Bundles a directory package (`D-26`) + its transitive path/workspace dependencies (and pure
-    /// inlinable `std.math.bigint`) in deterministic topological order into one verifiable source unit.
+    /// Soundly bundles a directory package (`D-26`) + its transitive path/workspace dependencies
+    /// (and pure inlinable `std.math.bigint`) in deterministic topological order using real
+    /// AST/Lexer spans, failing closed on collisions, private accesses, and shadowed qualifiers!
     pub fn bundle_package_dir(
         pkg_dir Text,
         std_override Text,
@@ -172,9 +519,11 @@ impl CompilerPipeline {
             return Err(eb.finish())
         }
 
-        // Collect all modules to inline in deterministic topological order (dependencies BEFORE dependents)
+        // 1. Collect modules & files to inline in topological order + build cross-package symbol table
         var inlined_mod_keys List[Text] = []
         var ordered_file_ids List[Int] = []
+        var ordered_file_mods List[Text] = []
+        var all_syms List[ModSymEntry] = []
         var oi = 0
         while oi < len(proj.topo_order) {
             let mid = proj.topo_order[oi].raw()
@@ -185,7 +534,13 @@ impl CompilerPipeline {
                     inlined_mod_keys.push(lm.key)
                     var fi = 0
                     while fi < len(lm.file_ids) {
-                        ordered_file_ids.push(lm.file_ids[fi].raw())
+                        let fid = lm.file_ids[fi].raw()
+                        if fid >= 0 && fid < len(proj.files) {
+                            let lf = proj.files[fid]
+                            collect_file_top_level_syms(lm.key, lf.arena, lf.program, all_syms)?
+                            ordered_file_ids.push(fid)
+                            ordered_file_mods.push(lm.key)
+                        }
                         fi = d_inc(fi)
                     }
                 }
@@ -196,13 +551,13 @@ impl CompilerPipeline {
             return Err("error[E0101]: no `.taut` source files found in package `" ++ pkg_dir ++ "`")
         }
 
-        // Collect all module aliases whose targets are inlined in this bundle + hoisted host `std.*` imports
+        // 2. Collect validated per-file qualifier mappings & hoisted external `std.*` imports
         var seen_imports List[Text] = []
-        var file_strip_quals List[List[Text]] = []
+        var file_qual_targets List[List[QualTarget]] = []
         var fi = 0
         while fi < len(ordered_file_ids) {
             let fid = ordered_file_ids[fi]
-            var quals List[Text] = []
+            var qts List[QualTarget] = []
             if fid >= 0 && fid < len(proj.files) {
                 let lf = proj.files[fid]
                 var ii = 0
@@ -210,9 +565,26 @@ impl CompilerPipeline {
                     let imp = lf.imports[ii]
                     let mk = imp.module_key
                     if ws_text_list_has(inlined_mod_keys, mk) {
+                        if imp.raw_path.contains(".*") || imp.raw_path.contains("{") {
+                            return Err(
+                                "error[E0104]: unsupported wildcard/selective import `"
+                                ++ imp.raw_path ++ "` on inlined package `" ++ mk
+                                ++ "` in `" ++ lf.path ++ "`"
+                            )
+                        }
                         let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
-                        if !q.is_empty() && !ws_text_list_has(quals, q) {
-                            quals.push(q)
+                        if !q.is_empty() {
+                            let prev_t = ws_find_qual_target(qts, q)
+                            if !prev_t.is_empty() && prev_t != mk {
+                                return Err(
+                                    "error[E0104]: ambiguous import qualifier `" ++ q
+                                    ++ "` maps to both `" ++ prev_t ++ "` and `" ++ mk
+                                    ++ "` in `" ++ lf.path ++ "`"
+                                )
+                            }
+                            if prev_t.is_empty() {
+                                qts.push(QualTarget { qual = q, target_mod = mk })
+                            }
                         }
                     } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
                         let imp_stmt = if !imp.alias.is_empty() {
@@ -227,10 +599,11 @@ impl CompilerPipeline {
                     ii = d_inc(ii)
                 }
             }
-            file_strip_quals.push(quals)
+            file_qual_targets.push(qts)
             fi = d_inc(fi)
         }
 
+        // 3. Emit hoisted external imports followed by AST/token-rewritten bodies in topological order
         let b = text.TextBuilder.new()
         var si = 0
         while si < len(seen_imports) {
@@ -242,26 +615,17 @@ impl CompilerPipeline {
         }
 
         fi = 0
-        while fi < len(ordered_file_ids) {
+        while fi < len(ordered_file_ids) && fi < len(ordered_file_mods) && fi < len(file_qual_targets) {
             let fid = ordered_file_ids[fi]
             if fid >= 0 && fid < len(proj.files) {
                 let lf = proj.files[fid]
-                let quals = file_strip_quals[fi]
-                let lines = lf.source.lines()
-                var li = 0
-                while li < len(lines) {
-                    let t = lines[li].trim()
-                    if !t.starts_with("import ") {
-                        var cur_line = lines[li]
-                        var qi = 0
-                        while qi < len(quals) {
-                            cur_line = strip_module_qualifier_line(cur_line, quals[qi])
-                            qi = d_inc(qi)
-                        }
-                        b.push_line(cur_line)
-                    }
-                    li = d_inc(li)
-                }
+                let rewritten = rewrite_inlined_file_ast_aware(
+                    ordered_file_mods[fi],
+                    lf,
+                    file_qual_targets[fi],
+                    all_syms
+                )?
+                b.push(rewritten)
                 b.push_line("")
             }
             fi = d_inc(fi)
@@ -286,13 +650,11 @@ impl CompilerPipeline {
             Ok(m) => m
             Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
         }
-        // Check if `dir` is a multi-member `[workspace]` root without direct root `.taut` files
-        let member_dirs = if len(man.members) > 0 {
-            loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members)
-        } else {
-            []
-        }
-        if len(member_dirs) > 0 {
+        if len(man.members) > 0 {
+            let member_dirs = match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
+                Ok(ds) => ds
+                Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
+            }
             var total_files = 0
             var total_mods = 0
             var total_l0 = 0
@@ -437,28 +799,38 @@ impl CompilerPipeline {
         hb.push_line(" passed; 0 failed\")")
         hb.push_line("    0")
         hb.push_line("}")
+        let harness_src = hb.finish()
 
+        // Unique per-run isolated temp directory derived from path + content digest (zero cross-run collisions!)
         let mod_name = CompilerPipeline.module_name_from_path(path)
-        let harness_src_path = "/tmp/tautc_pure_test_" ++ mod_name ++ ".taut"
-        let harness_bin_path = "/tmp/tautc_pure_test_" ++ mod_name ++ "_bin"
-        match fs.write(harness_src_path, hb.finish()) {
+        let run_tag = CompilerPipeline.sha256_hex_bytes((path ++ "|" ++ harness_src).to_bytes())[0..16]
+        let tmp_run_dir = "/tmp/tautc_pure_test_" ++ mod_name ++ "_" ++ run_tag
+        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+        if !fs.mkdir_all(tmp_run_dir) {
+            return Err("failed to create isolated test temp dir `" ++ tmp_run_dir ++ "`")
+        }
+        let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
+        let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
+        match fs.write(harness_src_path, harness_src) {
             Ok(_) => {}
-            Err(e) => { return Err("failed to write test harness: " ++ e.message()) }
+            Err(e) => {
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Err("failed to write test harness: " ++ e.message())
+            }
         }
 
         var bopts = opts
         bopts.out_path = harness_bin_path
         let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
-        discard fs.remove_file(harness_src_path)
         let art = match build_res {
             Ok(a) => a
             Err(e) => {
-                discard fs.remove_file(harness_bin_path)
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
                 return Err(e)
             }
         }
         let run_res = process.Process.spawn_capture(art.out_path, [])
-        discard fs.remove_file(art.out_path)
+        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
         Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr))
     }
 }

@@ -275,7 +275,7 @@ fn test_error_recovery_and_formatter_and_hir_json() {
         Ok(out) => {
             let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
             assert formatted.contains("import std.text")
-            assert formatted.contains("pub const N = (1 + (2 * 3))")
+            assert formatted.contains("pub const N Int = (1 + (2 * 3))")
             assert formatted.contains("pub pure fn id(x Int) Int")
 
             let hir_json = syntax.SyntaxFmt.to_hir_json(out.arena, out.program)
@@ -898,6 +898,64 @@ union ComptimeAttrs {
             match syntax.Parser.parse_source(fmted) {
                 Ok(_) => {}
                 Err(_) => { assert false }
+            }
+        }
+    }
+}
+
+@test
+fn test_codex_435_item29_embed_const_trait_alias_and_for_invariants_roundtrip() {
+    let src = """
+@embed_file("data.bin")
+pub const EMBED_DATA Bytes
+
+@embed_dir("assets")
+const ASSETS List[Text]
+
+pub trait Container {
+    type Item: Eq + Display = Int
+    alias Elem[T]: Ord = List[T]
+    fn get(self) Int
+}
+
+impl Container for Box {
+    type Item = Int
+    alias Elem[T] = List[T]
+    fn get(self) Int { 0 }
+}
+
+union LoopAttr {
+    @tag(comptime { var s = 0; for i in 0..4 invariant s >= 0 { s += i }; s })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("pub const EMBED_DATA Bytes\n")
+            assert !fmted.contains("EMBED_DATA Bytes =")
+            assert fmted.contains("const ASSETS List[Text]\n")
+            assert fmted.contains("type Item: Eq + Display = Int\n")
+            assert fmted.contains("alias Elem[T]: Ord = List[T]\n")
+            assert fmted.contains("type Item = Int\n")
+            assert fmted.contains("alias Elem[T] = List[T]\n")
+            assert fmted.contains("for i in 0..4 invariant (s >= 0)")
+            // Reparse formatted output and check structural preservation!
+            match syntax.Parser.parse_source(fmted) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    assert len(p2.program.decls) == len(p.program.decls)
+                    let fmted2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert fmted2.contains("pub const EMBED_DATA Bytes\n")
+                    assert !fmted2.contains("EMBED_DATA Bytes =")
+                    assert fmted2.contains("const ASSETS List[Text]\n")
+                    assert fmted2.contains("type Item: Eq + Display = Int\n")
+                    assert fmted2.contains("alias Elem[T]: Ord = List[T]\n")
+                    assert fmted2.contains("type Item = Int\n")
+                    assert fmted2.contains("alias Elem[T] = List[T]\n")
+                    assert fmted2.contains("for i in 0..4 invariant (s >= 0)")
+                }
             }
         }
     }

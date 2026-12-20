@@ -81,7 +81,7 @@ pure fn decl_is_verified_unit_inc(arena syntax.AstArena, pd syntax.DeclNode) Boo
                                         && c2.bin_op.tag() == syntax.BinOpKind.BinLt.tag()
                                         && expr_is_ident_named(arena, c2.lhs, p0)
                                         && match resolve_const_int_from_arena(arena, c2.rhs) {
-                                        Some(lim) => lim > VERIFY_MAX_CONTAINER_LEN
+                                        Some(lim) => lim >= VERIFY_I64_MAX
                                         None => false
                                     }
                                     None => false
@@ -110,7 +110,7 @@ pure fn decl_is_verified_unit_inc(arena syntax.AstArena, pd syntax.DeclNode) Boo
     false
 }
 
-/// Computes `v + 1` whenever `0 <= v < VERIFY_MAX_CONTAINER_LEN` (using precomputed `unit_inc_fns`).
+/// Computes `v + 1` whenever `0 <= v < VERIFY_I64_MAX` (using precomputed `unit_inc_fns`).
 pure fn match_verified_unit_inc_call(
     arena syntax.AstArena,
     call_eid syntax.ExprId,
@@ -188,7 +188,10 @@ pure fn analyze_counting_loop_body(
     ctr Text,
     arr Text,
     active_vars List[Text],
-    unit_inc_fns List[Text]
+    unit_inc_fns List[Text],
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text]
 ) (Bool, Int, Int) {
     var push_cnt = 0
     var inc_cnt = 0
@@ -200,16 +203,18 @@ pure fn analyze_counting_loop_body(
                     syntax.StmtKind.StBreak | syntax.StmtKind.StContinue => { return (false, 0, 0) }
                     syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
                         if st.name == ctr || st.name == arr { return (false, 0, 0) }
-                        if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, 0) { return (false, 0, 0) }
-                        if stmts_have_break_cont_or_mut(arena, st.else_body, ctr, arr, 0) { return (false, 0, 0) }
+                        if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
+                            return (false, 0, 0)
+                        }
+                        if stmts_has_loop_hazard(arena, st.else_body, ctr, arr, frames, non_inout, has_inout) {
+                            return (false, 0, 0)
+                        }
                     }
                     syntax.StmtKind.StAssign => {
-                        let lhs_nm = match arena_get_expr(arena, st.lhs) {
-                            Some(le) => if le.kind.tag() == syntax.ExprKind.ExIdent.tag() { le.text } else { "" }
-                            None => ""
-                        }
-                        if lhs_nm == arr { return (false, 0, 0) }
-                        if lhs_nm == ctr {
+                        let lhs_root = scope_expr_root_ident(arena, st.lhs, 0)
+                        if lhs_root == arr { return (false, 0, 0) }
+                        if lhs_root == ctr {
+                            if !expr_is_ident_named(arena, st.lhs, ctr) { return (false, 0, 0) }
                             if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                 match eval_const_int_expr(arena, st.expr, 0) {
                                     Some(c) => {
@@ -224,36 +229,56 @@ pure fn analyze_counting_loop_body(
                                 return (false, 0, 0)
                             }
                         } else {
-                            if expr_has_break_cont_or_mut(arena, st.lhs, ctr, arr, 0)
-                                || expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, 0) {
+                            if expr_has_loop_hazard(arena, st.lhs, ctr, arr, frames, non_inout, has_inout)
+                                || expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
                                 return (false, 0, 0)
                             }
                         }
                     }
                     syntax.StmtKind.StExpr => {
-                        // Direct unconditional `arr.push(...)` statement
-                        let is_push = match arena_get_expr(arena, st.expr) {
-                            Some(e) => e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                                && e.text == "push" && len(e.args) == 1
-                                && expr_is_ident_named(arena, e.lhs, arr)
-                            None => false
+                        // Direct unconditional `arr.push(arg)` statement: ALSO audit `arg` for breaks/conts/mutations!
+                        var is_push = false
+                        var push_arg = syntax.ExprId.none()
+                        match arena_get_expr(arena, st.expr) {
+                            Some(e) => {
+                                if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                    && e.text == "push" && len(e.args) == 1
+                                    && expr_is_ident_named(arena, e.lhs, arr) {
+                                    is_push = true
+                                    push_arg = e.args[0]
+                                }
+                            }
+                            None => {}
                         }
                         if is_push {
+                            if expr_has_loop_hazard(arena, push_arg, ctr, arr, frames, non_inout, has_inout) {
+                                return (false, 0, 0)
+                            }
                             push_cnt = v_inc(push_cnt)
-                        } else if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, 0) {
+                        } else if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
                             return (false, 0, 0)
                         }
                     }
                     syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
-                        if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, 0) { return (false, 0, 0) }
-                        // Nested loop may have its own break/continue, just forbid mutating outer `ctr` or `arr`!
-                        let inner_w = collect_outer_writes_stmts(arena, st.body, [], 0)
-                        if list_has_text(inner_w, ctr) || list_has_text(inner_w, arr) {
+                        if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
+                            return (false, 0, 0)
+                        }
+                        let inner_eff = summarize_stmts_effects_with_tables(
+                            arena,
+                            st.body,
+                            frames,
+                            non_inout,
+                            has_inout
+                        )
+                        if inner_eff.has_unknown_node || inner_eff.has_labeled_brk || inner_eff.has_labeled_cnt
+                            || inner_eff.may_mutate(ctr) || inner_eff.may_mutate(arr) {
                             return (false, 0, 0)
                         }
                     }
                     syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
-                        if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, 0) { return (false, 0, 0) }
+                        if expr_has_loop_hazard(arena, st.expr, ctr, arr, frames, non_inout, has_inout) {
+                            return (false, 0, 0)
+                        }
                     }
                     syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => {}
                     syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => { return (false, 0, 0) }
@@ -266,193 +291,36 @@ pure fn analyze_counting_loop_body(
     (true, push_cnt, inc_cnt)
 }
 
-pure fn stmts_have_break_cont_or_mut(
-    arena syntax.AstArena,
-    stmts List[syntax.StmtId],
-    ctr Text,
-    arr Text,
-    depth Int
-) Bool {
-    if depth > 48 { return true }
-    var i = 0
-    while i < len(stmts) {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => match st.kind {
-                syntax.StmtKind.StBreak | syntax.StmtKind.StContinue => { return true }
-                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
-                    if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, v_inc(depth))
-                        || stmts_have_break_cont_or_mut(arena, st.else_body, ctr, arr, v_inc(depth)) {
-                        return true
-                    }
-                }
-                syntax.StmtKind.StAssign => {
-                    let root = scope_expr_root_ident(arena, st.lhs, 0)
-                    if root == ctr || root == arr { return true }
-                    if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, v_inc(depth)) { return true }
-                }
-                syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard
-                    | syntax.StmtKind.StAssert => {
-                    if expr_has_break_cont_or_mut(arena, st.expr, ctr, arr, v_inc(depth)) { return true }
-                }
-                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
-                    let iw = collect_outer_writes_stmts(arena, st.body, [], 0)
-                    if list_has_text(iw, ctr) || list_has_text(iw, arr) { return true }
-                }
-                syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => {}
-                syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => { return true }
-            }
-            None => { return true }
-        }
-        i = v_inc(i)
-    }
-    false
-}
-
-pure fn expr_has_break_cont_or_mut(
+/// Checks loop hazard via the ONE shared exhaustive AST effect walker (`l0_scope.taut`):
+/// rejects any break, continue, unknown node, or write/inout-call mutation touching `ctr` or `arr`.
+pure fn expr_has_loop_hazard(
     arena syntax.AstArena,
     eid syntax.ExprId,
     ctr Text,
     arr Text,
-    depth Int
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text]
 ) Bool {
-    if depth > 48 { return true }
-    if !eid.is_some() { return false }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => true
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
-                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent => false
-            syntax.ExprKind.ExMethodCall => {
-                let r = scope_expr_root_ident(arena, en.lhs, 0)
-                if r == arr && en.text.match("push" | "pop" | "clear" | "remove" | "insert") {
-                    return true
-                }
-                if expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth)) { return true }
-                var ai = 0
-                while ai < len(en.args) {
-                    if expr_has_break_cont_or_mut(arena, en.args[ai], ctr, arr, v_inc(depth)) { return true }
-                    ai = v_inc(ai)
-                }
-                false
-            }
-            syntax.ExprKind.ExIf => {
-                expr_has_break_cont_or_mut(arena, en.cond, ctr, arr, v_inc(depth))
-                    || stmts_have_break_cont_or_mut(arena, en.stmts, ctr, arr, v_inc(depth))
-                    || expr_has_break_cont_or_mut(arena, en.rhs, ctr, arr, v_inc(depth))
-            }
-            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe => {
-                stmts_have_break_cont_or_mut(arena, en.stmts, ctr, arr, v_inc(depth))
-            }
-            syntax.ExprKind.ExMatch => {
-                if expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth)) { return true }
-                var ai = 0
-                while ai < len(en.arms) {
-                    if expr_has_break_cont_or_mut(arena, en.arms[ai].guard, ctr, arr, v_inc(depth))
-                        || expr_has_break_cont_or_mut(arena, en.arms[ai].body, ctr, arr, v_inc(depth)) {
-                        return true
-                    }
-                    ai = v_inc(ai)
-                }
-                false
-            }
-            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
-                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
-                expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth))
-            }
-            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
-                expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth))
-                    || expr_has_break_cont_or_mut(arena, en.rhs, ctr, arr, v_inc(depth))
-            }
-            syntax.ExprKind.ExSlice => {
-                expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth))
-                    || expr_has_break_cont_or_mut(arena, en.rhs, ctr, arr, v_inc(depth))
-                    || expr_has_break_cont_or_mut(arena, en.cond, ctr, arr, v_inc(depth))
-            }
-            syntax.ExprKind.ExCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
-                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits => {
-                if expr_has_break_cont_or_mut(arena, en.lhs, ctr, arr, v_inc(depth))
-                    || expr_has_break_cont_or_mut(arena, en.rhs, ctr, arr, v_inc(depth)) {
-                    return true
-                }
-                var ai = 0
-                while ai < len(en.args) {
-                    if expr_has_break_cont_or_mut(arena, en.args[ai], ctr, arr, v_inc(depth)) { return true }
-                    ai = v_inc(ai)
-                }
-                false
-            }
-            syntax.ExprKind.ExLambda | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
-                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
-                | syntax.ExprKind.ExExists => true
-        }
-        None => true
-    }
+    let eff = summarize_expr_effects_with_tables(arena, eid, frames, non_inout, has_inout)
+    eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
+        || eff.has_unlabeled_cnt || eff.has_labeled_cnt
+        || eff.may_mutate(ctr) || eff.may_mutate(arr)
 }
 
-/// Checks if a loop body ONLY decrements `v` (`v -= k` / `v = v - k` with `k >= 1`) and never writes `v` otherwise (0 `_ =>`).
-pure fn stmts_only_dec_var(arena syntax.AstArena, stmts List[syntax.StmtId], v Text, depth Int) Bool {
-    if depth > 12 { return false }
-    var i = 0
-    while i < len(stmts) {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => match st.kind {
-                syntax.StmtKind.StAssign => {
-                    let root = scope_expr_root_ident(arena, st.lhs, 0)
-                    if root == v {
-                        let is_ident = expr_is_ident_named(arena, st.lhs, v)
-                        if !is_ident { return false }
-                        if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
-                            match eval_const_int_expr(arena, st.expr, 0) {
-                                Some(c) => { if c < 1 { return false } }
-                                None => { return false }
-                            }
-                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
-                            let ok_sub = match arena_get_expr(arena, st.expr) {
-                                Some(e) => e.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                                    && e.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
-                                    && expr_is_ident_named(arena, e.lhs, v)
-                                    && match eval_const_int_expr(arena, e.rhs, 0) { Some(c) => c >= 1, None => false }
-                                None => false
-                            }
-                            if !ok_sub { return false }
-                        } else {
-                            return false
-                        }
-                    }
-                }
-                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
-                    if st.name == v { return false }
-                    if len(st.else_body) > 0 && !stmts_only_dec_var(arena, st.else_body, v, v_inc(depth)) {
-                        return false
-                    }
-                }
-                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
-                    let iw = collect_outer_writes_stmts(arena, st.body, [], 0)
-                    if list_has_text(iw, v) { return false }
-                }
-                syntax.StmtKind.StExpr => {
-                    match arena_get_expr(arena, st.expr) {
-                        Some(e) => {
-                            if e.kind.tag() == syntax.ExprKind.ExIf.tag() {
-                                if !stmts_only_dec_var(arena, e.stmts, v, v_inc(depth)) { return false }
-                            } else if e.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-                                if !stmts_only_dec_var(arena, e.stmts, v, v_inc(depth)) { return false }
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
-                    | syntax.StmtKind.StAssert | syntax.StmtKind.StDiscard | syntax.StmtKind.StGhost
-                    | syntax.StmtKind.StProof | syntax.StmtKind.StDecl => {}
-                syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => { return false }
-            }
-            None => { return false }
-        }
-        i = v_inc(i)
-    }
-    true
+pure fn stmts_has_loop_hazard(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    ctr Text,
+    arr Text,
+    frames List[FnFrameSummary],
+    non_inout List[Text],
+    has_inout List[Text]
+) Bool {
+    let eff = summarize_stmts_effects_with_tables(arena, stmts, frames, non_inout, has_inout)
+    eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
+        || eff.has_unlabeled_cnt || eff.has_labeled_cnt
+        || eff.may_mutate(ctr) || eff.may_mutate(arr)
 }
 
 impl L0Verifier {
@@ -470,14 +338,19 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) List[(Text, Text)] {
-        // 1. Preserve countdown `lt_len(v, arr)` when `v` only decreases inside `st.body` and `arr` is untouched!
+        let body_eff = summarize_stmts_effects_with_tables(
+            arena, st.body, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
+        )
+        // 1. Preserve countdown `lt_len(v, arr)` when `v` ONLY decreases inside `st.body` and `arr` is untouched!
         var lti = 0
         while lti < len(entry_env.lt_len) {
             let b = entry_env.lt_len[lti]
+            let arr_root = key_root_ident(b.arr_var)
             if !loop_env.has_lt_len(b.idx_var, b.arr_var)
-                && !list_has_text(body_writes, key_root_ident(b.arr_var))
+                && !list_has_text(body_writes, arr_root)
+                && !body_eff.may_mutate(arr_root)
                 && list_has_text(body_writes, b.idx_var)
-                && stmts_only_dec_var(arena, st.body, b.idx_var, 0) {
+                && stmts_only_dec_var_checked(arena, st.body, b.idx_var, false, self.frame_summaries) {
                 loop_env.add_lt_len(b.idx_var, b.arr_var)
             }
             lti = v_inc(lti)
@@ -494,7 +367,9 @@ impl L0Verifier {
                     // Extract unexpanded AST `lo` (e.g. `i + 1` even when `entry_env` has `i == la - 1`)!
                     let lo_raw = extract_forall_raw_lo(arena, inv_eid) ?? lo_e
                     // Check inductive step for countdown loop `while i >= 0` with `lo = i + 1`:
-                    if base_ok && !list_has_text(body_writes, arr_a) && !list_has_text(body_writes, arr_b) {
+                    if base_ok && !body_eff.may_mutate(arr_a) && !body_eff.may_mutate(arr_b)
+                        && !hi_e.mentions_any_root(body_eff.writes)
+                        && !hi_e.mentions_any_root(body_eff.call_arg_roots) {
                         var ctr_opt Option[Text] = None
                         if len(lo_raw.terms) == 1 && lo_raw.terms[0].coeff == 1 && lo_raw.const_val == 1 {
                             ctr_opt = Some(lo_raw.terms[0].name)
@@ -509,10 +384,20 @@ impl L0Verifier {
                                         prefix.push(st.body[pi])
                                         pi = v_inc(pi)
                                     }
-                                    let last_only = [st.body[blen - 1]]
-                                    let pref_writes = collect_outer_writes_stmts(arena, prefix, [], 0)
-                                    if !list_has_text(pref_writes, ctr)
-                                        && stmts_only_dec_var(arena, last_only, ctr, 0) {
+                                    let last_sid = st.body[blen - 1]
+                                    let last_only = [last_sid]
+                                    let last_is_direct_assign = match arena_get_stmt(arena, last_sid) {
+                                        Some(ls) => ls.kind.tag() == syntax.StmtKind.StAssign.tag()
+                                        None => false
+                                    }
+                                    let pref_eff = summarize_stmts_effects(arena, prefix, self.frame_summaries)
+                                    // Require: prefix has NO continue/unknown/ctr-mut, AND final stmt is exact top-level `ctr -= 1` / `ctr = ctr - 1`!
+                                    if last_is_direct_assign
+                                        && !pref_eff.has_unknown_node && !pref_eff.has_unlabeled_cnt
+                                        && !pref_eff.has_labeled_cnt
+                                        && !pref_eff.may_mutate(ctr) && !pref_eff.may_mutate(arr_a)
+                                        && !pref_eff.may_mutate(arr_b)
+                                        && stmts_only_dec_var_checked(arena, last_only, ctr, true, self.frame_summaries) {
                                         var pref_env = loop_env.clone_env()
                                         pref_env.add_range_eq(arr_a, arr_b, lo_raw, hi_e)
                                         refine_env_from_cond_subst(
@@ -581,7 +466,7 @@ impl L0Verifier {
                                                     let alen_e = entry_env.get_len(cand_arr)
                                                     if alen_e.is_point() && alen_e.lo == 0 {
                                                         let (ok_c, pcnt, icnt) = analyze_counting_loop_body(
-                                                            arena, st.body, ctr, cand_arr, self.active_var_names, self.unit_inc_fns
+                                                            arena, st.body, ctr, cand_arr, self.active_var_names, self.unit_inc_fns, self.frame_summaries, self.non_inout_fns, self.has_inout_fns
                                                         )
                                                         if ok_c && pcnt == 1 && icnt == 1 {
                                                             loop_env.add_eq_len(ctr, cand_arr)
@@ -707,19 +592,33 @@ impl L0Verifier {
                     let fpath = base_key ++ "." ++ pres[pi]
                     saved_paths.push(fpath)
                     saved_ivs.push(env.get_len(fpath))
+                    pi = v_inc(pi)
+                }
+                pi = 0
+                while pi < len(saved_paths) {
+                    let fpath = saved_paths[pi]
                     var ei = 0
                     while ei < len(env.eq_len) {
-                        if env.eq_len[ei].arr_var == fpath { saved_eq.push(env.eq_len[ei]) }
+                        let b = env.eq_len[ei]
+                        if b.arr_var == fpath && idx_untouched_by_self_frame(b.idx_var, base_key, fpath, saved_paths) {
+                            saved_eq.push(b)
+                        }
                         ei = v_inc(ei)
                     }
                     var li = 0
                     while li < len(env.lt_len) {
-                        if env.lt_len[li].arr_var == fpath { saved_lt.push(env.lt_len[li]) }
+                        let b = env.lt_len[li]
+                        if b.arr_var == fpath && idx_untouched_by_self_frame(b.idx_var, base_key, fpath, saved_paths) {
+                            saved_lt.push(b)
+                        }
                         li = v_inc(li)
                     }
                     var le_i = 0
                     while le_i < len(env.le_len) {
-                        if env.le_len[le_i].arr_var == fpath { saved_le.push(env.le_len[le_i]) }
+                        let b = env.le_len[le_i]
+                        if b.arr_var == fpath && idx_untouched_by_self_frame(b.idx_var, base_key, fpath, saved_paths) {
+                            saved_le.push(b)
+                        }
                         le_i = v_inc(le_i)
                     }
                     pi = v_inc(pi)
@@ -1026,6 +925,10 @@ impl L0Verifier {
             || en.bin_op.tag() != syntax.BinOpKind.BinAdd.tag() {
             return
         }
+        if !expr_is_proven_i64_in_env(arena, en.lhs, env, 0)
+            || !expr_is_proven_i64_in_env(arena, en.rhs, env, 0) {
+            return
+        }
         let aiv = self.eval_expr_silent(arena, en.lhs, env, types)
         let biv = self.eval_expr_silent(arena, en.rhs, env, types)
         if aiv.empty || biv.empty || !aiv.add(biv).overflow_ok {
@@ -1181,85 +1084,26 @@ pure fn seed_const_branch_rel_le(name Text, inout env L0Env) {
     }
 }
 
-/// Returns `true` iff `stmts` contains a `break` targeting the enclosing loop
-/// (unlabeled `break` inside nested `while`/`for` only breaks the inner loop; labeled `break` is treated conservatively!).
-pub pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if depth > 64 { return true }
-    var i = 0
-    while i < len(stmts) {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => match st.kind {
-                syntax.StmtKind.StBreak => { return true }
-                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
-                    if stmt_list_has_labeled_break(arena, st.body, v_inc(depth)) { return true }
-                }
-                syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
-                    | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard
-                    | syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost
-                    | syntax.StmtKind.StProof | syntax.StmtKind.StPhase | syntax.StmtKind.StContinue
-                    | syntax.StmtKind.StDecl => {
-                    if len(st.body) > 0 && stmt_list_has_outer_break(arena, st.body, v_inc(depth)) { return true }
-                    if len(st.else_body) > 0 && stmt_list_has_outer_break(arena, st.else_body, v_inc(depth)) {
-                        return true
-                    }
-                    if st.expr.is_some() && expr_has_outer_break(arena, st.expr, false, v_inc(depth)) { return true }
-                }
-            }
-            None => {}
-        }
-        i = v_inc(i)
+/// Sound check (Item 21): a length relation `(idx_var, fpath)` may be restored after a public
+/// `inout self` call preserving `len(fpath)` ONLY when `idx_var` cannot be mutated through `base_key`!
+pure fn idx_untouched_by_self_frame(
+    idx_var Text,
+    base_key Text,
+    fpath Text,
+    saved_paths List[Text]
+) Bool {
+    if idx_var == "#old_len:" ++ fpath {
+        return true
     }
-    false
-}
-
-pure fn stmt_list_has_labeled_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if depth > 64 { return true }
-    var i = 0
-    while i < len(stmts) {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => {
-                if st.kind.tag() == syntax.StmtKind.StBreak.tag() && !st.label.is_empty() {
-                    return true
-                }
-                if len(st.body) > 0 && stmt_list_has_labeled_break(arena, st.body, v_inc(depth)) { return true }
-                if len(st.else_body) > 0 && stmt_list_has_labeled_break(arena, st.else_body, v_inc(depth)) {
-                    return true
-                }
-                if st.expr.is_some() && expr_has_outer_break(arena, st.expr, true, v_inc(depth)) { return true }
-            }
-            None => {}
-        }
-        i = v_inc(i)
+    if idx_var.starts_with("#eqlen:") {
+        let (ok, k1, k2) = split_eqlen_token(idx_var)
+        if !ok { return false }
+        let k1_ok = !env_key_overlaps(k1, base_key) || list_has_text(saved_paths, k1)
+        let k2_ok = !env_key_overlaps(k2, base_key) || list_has_text(saved_paths, k2)
+        return k1_ok && k2_ok
     }
-    false
-}
-
-pure fn expr_has_outer_break(arena syntax.AstArena, eid syntax.ExprId, labeled_only Bool, depth Int) Bool {
-    if depth > 64 || !eid.is_some() { return depth > 64 }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExBreak.tag() {
-                return if labeled_only { !en.text.is_empty() } else { true }
-            }
-            if len(en.stmts) > 0 {
-                let hit = if labeled_only {
-                    stmt_list_has_labeled_break(arena, en.stmts, v_inc(depth))
-                } else {
-                    stmt_list_has_outer_break(arena, en.stmts, v_inc(depth))
-                }
-                if hit { return true }
-            }
-            if en.rhs.is_some() && expr_has_outer_break(arena, en.rhs, labeled_only, v_inc(depth)) { return true }
-            var ai = 0
-            while ai < len(en.arms) {
-                if en.arms[ai].body.is_some()
-                    && expr_has_outer_break(arena, en.arms[ai].body, labeled_only, v_inc(depth)) {
-                    return true
-                }
-                ai = v_inc(ai)
-            }
-            false
-        }
-        None => false
+    if idx_var.starts_with("#") {
+        return false
     }
+    !env_key_overlaps(idx_var, base_key)
 }

@@ -10,73 +10,6 @@
 import std.text
 import taut_compiler.syntax
 
-/// Resolves an expression `eid` under an optional formal-to-actual substitution `(snames, sexprs)`.
-pub pure fn resolve_subst_expr(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    snames List[Text],
-    sexprs List[syntax.ExprId]
-) syntax.ExprId {
-    if len(snames) == 0 || !eid.is_some() {
-        return eid
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                var i = 0
-                while i < len(snames) && i < len(sexprs) {
-                    if snames[i] == en.text {
-                        return sexprs[i]
-                    }
-                    i = v_inc(i)
-                }
-            }
-        }
-        None => {}
-    }
-    eid
-}
-
-/// Checks if `eid` is a pure side-effect-free expression safe to duplicate in substitutions (0 `_ =>`).
-pub pure fn expr_is_pure_subst_arg(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if depth > 12 || !eid.is_some() {
-        return false
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
-                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent => true
-            syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExUnary
-                | syntax.ExprKind.ExCast => expr_is_pure_subst_arg(arena, en.lhs, v_inc(depth))
-            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies => {
-                expr_is_pure_subst_arg(arena, en.lhs, v_inc(depth))
-                    && expr_is_pure_subst_arg(arena, en.rhs, v_inc(depth))
-            }
-            syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" || en.text == "raw") && len(en.args) == 0
-                    && expr_is_pure_subst_arg(arena, en.lhs, v_inc(depth))
-            }
-            syntax.ExprKind.ExCall => {
-                match arena_get_expr(arena, en.lhs) {
-                    Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len"
-                        && len(en.args) == 1 && expr_is_pure_subst_arg(arena, en.args[0], v_inc(depth))
-                    None => false
-                }
-            }
-            syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex
-                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
-                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
-                | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
-                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
-                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
-                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
-                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
-                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
-        }
-        None => false
-    }
-}
-
 /// Checks if `eid` mentions `"result"` or `old(...)` anywhere (0 `_ =>`).
 pub pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
     if depth > 16 || !eid.is_some() {
@@ -245,6 +178,9 @@ pub pure fn refine_env_from_cond_subst(
         refine_env_from_cond_subst(
             arena, cn.lhs, !polarity, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
         )
+        if depth == 0 {
+            env.propagate_rel_le_bounds()
+        }
         return
     }
     // Pure Bool predicate call unfolding: `bv_valid_width(bits)`, `bv_shift_range_valid(...)`, `euf_congruence_arity_ok(...)`
@@ -254,32 +190,59 @@ pub pure fn refine_env_from_cond_subst(
                 if fn_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     match find_pure_bool_helper_decl(arena, fn_e.text, active_vars, visited, env) {
                         Some(pd) => {
-                            if len(pd.params) == len(cn.args) && len(pd.clauses) <= 4 {
-                                var p_names List[Text] = []
-                                var a_exprs List[syntax.ExprId] = []
-                                var all_pure = true
-                                var pi = 0
-                                while pi < len(pd.params) && pi < len(cn.args) {
-                                    let resolved_a = resolve_subst_expr(arena, cn.args[pi], eff_snames, eff_sexprs)
-                                    if !expr_is_pure_subst_arg(arena, resolved_a, 0) {
-                                        all_pure = false
-                                        break
-                                    }
-                                    p_names.push(pd.params[pi].name)
-                                    a_exprs.push(resolved_a)
-                                    pi = v_inc(pi)
-                                }
-                                if all_pure && len(pd.body) > 0 {
-                                    var next_vis = clone_text_list(visited)
-                                    next_vis.push(pd.name)
-                                    match arena_get_stmt(arena, pd.body[0]) {
-                                        Some(bs) => {
-                                            refine_env_from_cond_subst(
-                                                arena, bs.expr, polarity, p_names, a_exprs, [], next_vis, env, v_inc(depth)
-                                            )
+                            if len(pd.body) > 0 {
+                                match order_pure_helper_call_args(pd, cn) {
+                                    Some((p_names, ord_args)) => {
+                                        var a_exprs List[syntax.ExprId] = []
+                                        var all_pure = true
+                                        var pi = 0
+                                        while pi < len(ord_args) {
+                                            let raw_a = ord_args[pi]
+                                            if len(eff_snames) > 0 {
+                                                let resolved_a = resolve_subst_expr(
+                                                    arena,
+                                                    raw_a,
+                                                    eff_snames,
+                                                    eff_sexprs
+                                                )
+                                                if resolved_a.raw() == raw_a.raw() {
+                                                    // Reject compound nested args containing unsubstituted callee vars!
+                                                    if !subst_expr_is_closed_and_safe(arena, raw_a, [], env, 0) {
+                                                        all_pure = false
+                                                        break
+                                                    }
+                                                }
+                                                if !expr_is_pure_subst_arg(arena, resolved_a, env, 0) {
+                                                    all_pure = false
+                                                    break
+                                                }
+                                                a_exprs.push(resolved_a)
+                                            } else {
+                                                if !expr_is_pure_subst_arg(arena, raw_a, env, 0) {
+                                                    all_pure = false
+                                                    break
+                                                }
+                                                a_exprs.push(raw_a)
+                                            }
+                                            pi = v_inc(pi)
                                         }
-                                        None => {}
+                                        if all_pure
+                                            && helper_decl_requires_satisfied(arena, pd, p_names, a_exprs, env) {
+                                            var next_vis = clone_text_list(visited)
+                                            next_vis.push(pd.name)
+                                            match arena_get_stmt(arena, pd.body[0]) {
+                                                Some(bs) => {
+                                                    if subst_expr_is_closed_and_safe(arena, bs.expr, p_names, env, 0) {
+                                                        refine_env_from_cond_subst(
+                                                            arena, bs.expr, polarity, p_names, a_exprs, [], next_vis, env, v_inc(depth)
+                                                        )
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
                                     }
+                                    None => {}
                                 }
                             }
                         }
@@ -289,27 +252,74 @@ pub pure fn refine_env_from_cond_subst(
             }
             None => {}
         }
+        if depth == 0 {
+            env.propagate_rel_le_bounds()
+        }
         return
     }
     if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
         return
     }
     if polarity && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-        refine_env_from_cond_subst(
-            arena, cn.lhs, true, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
+        let rhs_eff = summarize_expr_effects_with_tables(
+            arena,
+            cn.rhs,
+            [],
+            env.ext.non_inout_fns,
+            env.ext.has_inout_fns
         )
+        var lhs_safe = true
+        if rhs_eff.has_unknown_node {
+            lhs_safe = false
+        } else if rhs_eff.has_call_effect || len(rhs_eff.writes) > 0 {
+            var lvars List[Text] = []
+            let lunk = collect_expr_var_deps(arena, cn.lhs, lvars, 0)
+            if lunk || text_list_hits_any(lvars, rhs_eff.writes) || text_list_hits_any(lvars, rhs_eff.call_arg_roots) {
+                lhs_safe = false
+            }
+        }
+        if lhs_safe {
+            refine_env_from_cond_subst(
+                arena, cn.lhs, true, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
+            )
+        }
         refine_env_from_cond_subst(
             arena, cn.rhs, true, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
         )
+        if depth == 0 {
+            env.propagate_rel_le_bounds()
+        }
         return
     }
     if !polarity && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
-        refine_env_from_cond_subst(
-            arena, cn.lhs, false, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
+        let rhs_eff = summarize_expr_effects_with_tables(
+            arena,
+            cn.rhs,
+            [],
+            env.ext.non_inout_fns,
+            env.ext.has_inout_fns
         )
+        var lhs_safe = true
+        if rhs_eff.has_unknown_node {
+            lhs_safe = false
+        } else if rhs_eff.has_call_effect || len(rhs_eff.writes) > 0 {
+            var lvars List[Text] = []
+            let lunk = collect_expr_var_deps(arena, cn.lhs, lvars, 0)
+            if lunk || text_list_hits_any(lvars, rhs_eff.writes) || text_list_hits_any(lvars, rhs_eff.call_arg_roots) {
+                lhs_safe = false
+            }
+        }
+        if lhs_safe {
+            refine_env_from_cond_subst(
+                arena, cn.lhs, false, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
+            )
+        }
         refine_env_from_cond_subst(
             arena, cn.rhs, false, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
         )
+        if depth == 0 {
+            env.propagate_rel_le_bounds()
+        }
         return
     }
     // Negated conjunction `!(A && B)` == `!A || !B`: record negative-polarity `AssumedDisj` for ∨-elimination!
@@ -355,56 +365,95 @@ pub pure fn refine_env_from_cond_subst(
         }
         return
     }
-    // Leaf comparison: resolve substituted LHS & RHS
-    let l_eid = resolve_subst_expr(arena, cn.lhs, eff_snames, eff_sexprs)
-    let r_eid = resolve_subst_expr(arena, cn.rhs, eff_snames, eff_sexprs)
+    // Leaf comparison: enforce capture-avoiding closure, effect-freeness, and discrete-int NaN gating!
+    if len(eff_snames) > 0 {
+        if !subst_expr_is_closed_and_safe(arena, cn.lhs, eff_snames, env, 0)
+            || !subst_expr_is_closed_and_safe(arena, cn.rhs, eff_snames, env, 0) {
+            return
+        }
+    } else {
+        let leaf_eff = summarize_expr_effects_with_tables(
+            arena,
+            eff_eid,
+            [],
+            env.ext.non_inout_fns,
+            env.ext.has_inout_fns
+        )
+        if leaf_eff.has_unknown_node || len(leaf_eff.writes) > 0 {
+            return
+        }
+    }
+    let lhs_int = subst_expr_is_proven_int(arena, cn.lhs, eff_snames, eff_sexprs, env, 0)
+    let rhs_int = subst_expr_is_proven_int(arena, cn.rhs, eff_snames, eff_sexprs, env, 0)
+    let lhs_non_int = match arena_get_expr(arena, cn.lhs) {
+        Some(le) => le.kind.tag() == syntax.ExprKind.ExFloat.tag()
+            || (le.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(env.ext.non_int_vars, le.text))
+        None => false
+    }
+    let rhs_non_int = match arena_get_expr(arena, cn.rhs) {
+        Some(re) => re.kind.tag() == syntax.ExprKind.ExFloat.tag()
+            || (re.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(env.ext.non_int_vars, re.text))
+        None => false
+    }
+    let both_int = !lhs_non_int && !rhs_non_int
+        && ((lhs_int && rhs_int) || (len(eff_snames) == 0 && (lhs_int || rhs_int)))
+    // IEEE-754 NaN violates trichotomy: `!(x < y)` does NOT imply `x >= y` on Floats or unknown types!
+    if !polarity && cn.bin_op.match(
+        syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+    ) && !both_int {
+        return
+    }
     let op_tag = if polarity { cn.bin_op.tag() } else { flip_cmp_op(cn.bin_op.tag()) }
     if op_tag == syntax.BinOpKind.BinNone.tag() {
         return
     }
     // If no substitution is active, delegate standard numeric/length/rel refinement to `refine_env_from_cond`
     if len(eff_snames) == 0 {
-        refine_env_from_cond(arena, eff_eid, polarity, env, 0)
+        if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
+            refine_env_from_cond(arena, eff_eid, polarity, env, 0)
+        }
     } else {
-        refine_cmp_pair_direct(arena, l_eid, r_eid, op_tag, env)
+        refine_cmp_pair_subst(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, both_int, env)
     }
     if depth == 0 {
         env.propagate_rel_le_bounds()
     }
-    // Preserve direct 2-ident `rel_le` even when one ident has a multi-term `sym_lin` (e.g. `sum >= n` with `sum = start + k`)!
-    match extract_ident_or_raw_in_env(arena, l_eid, env) {
-        Some(lnm) => match extract_ident_or_raw_in_env(arena, r_eid, env) {
-            Some(rnm) => {
-                if lnm != rnm {
-                    if op_tag == syntax.BinOpKind.BinLe.tag() {
-                        env.add_rel_le(lnm, rnm, 0)
-                        env.add_local_rel_le(lnm, rnm, 0)
-                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
-                        env.add_rel_le(lnm, rnm, -1)
-                        env.add_local_rel_le(lnm, rnm, -1)
-                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-                        env.add_rel_le(rnm, lnm, 0)
-                        env.add_local_rel_le(rnm, lnm, 0)
-                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
-                        env.add_rel_le(rnm, lnm, -1)
-                        env.add_local_rel_le(rnm, lnm, -1)
-                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                        env.add_rel_le(lnm, rnm, 0)
-                        env.add_rel_le(rnm, lnm, 0)
-                        env.add_local_rel_le(lnm, rnm, 0)
-                        env.add_local_rel_le(rnm, lnm, 0)
+    // Preserve direct 2-ident `rel_le` strictly on proven integer domain (`<` => `-1` requires discrete integers!).
+    if both_int {
+        match resolve_subst_arr_key(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
+            Some(lnm) => match resolve_subst_arr_key(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
+                Some(rnm) => {
+                    if lnm != rnm {
+                        if op_tag == syntax.BinOpKind.BinLe.tag() {
+                            env.add_rel_le(lnm, rnm, 0)
+                            env.add_local_rel_le(lnm, rnm, 0)
+                        } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                            env.add_rel_le(lnm, rnm, -1)
+                            env.add_local_rel_le(lnm, rnm, -1)
+                        } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                            env.add_rel_le(rnm, lnm, 0)
+                            env.add_local_rel_le(rnm, lnm, 0)
+                        } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                            env.add_rel_le(rnm, lnm, -1)
+                            env.add_local_rel_le(rnm, lnm, -1)
+                        } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            env.add_rel_le(lnm, rnm, 0)
+                            env.add_rel_le(rnm, lnm, 0)
+                            env.add_local_rel_le(lnm, rnm, 0)
+                            env.add_local_rel_le(rnm, lnm, 0)
+                        }
                     }
                 }
+                None => {}
             }
             None => {}
         }
-        None => {}
     }
-    // Record sound multi-variable linear inequality fact (`off <= blen - width` => `off + width - blen <= 0`)!
-    if op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag() {
-        match expr_to_lin(arena, l_eid, env, None, false, 0) {
-            Some(ll) => match expr_to_lin(arena, r_eid, env, None, false, 0) {
+    // Record sound multi-variable linear inequality fact strictly on proven integer domain!
+    if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
+        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+        match eval_subst_lin(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
+            Some(ll) => match eval_subst_lin(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
                 Some(rl) => {
                     let norm_opt = if op_tag == syntax.BinOpKind.BinLe.tag() {
                         ll.sub(rl)
@@ -431,9 +480,9 @@ pub pure fn refine_env_from_cond_subst(
     }
     // Division upper-bound refinement: `v <= numer / d` (or `!(v > numer / d)`) with `numer >= 0, d > 0`
     // records exact `DivUbFact(v, d, numer_lin)` => `v * d <= numer_lin`!
-    if op_tag == syntax.BinOpKind.BinLe.tag() {
-        match extract_ident_or_raw_in_env(arena, l_eid, env) {
-            Some(vname) => match arena_get_expr(arena, r_eid) {
+    if len(eff_snames) == 0 && both_int && op_tag == syntax.BinOpKind.BinLe.tag() {
+        match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
+            Some(vname) => match arena_get_expr(arena, cn.rhs) {
                 Some(rn) => {
                     if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
                         && rn.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
@@ -460,50 +509,53 @@ pub pure fn refine_env_from_cond_subst(
             None => {}
         }
     }
-    // Element equality/disequality witness refinement: `a[i] < b[i]` / `a[i] > b[i]` / `!(a[i] < b[i]) && !(a[i] > b[i])`
-    let l_elem_opt = match extract_array_elem_key(arena, l_eid, env) {
-        Some(p) => Some(p)
-        None => match extract_ident_or_raw_in_env(arena, l_eid, env) {
-            Some(lnm) => env.lookup_elem_alias(lnm)
-            None => None
+    // Element equality/disequality witness refinement (strictly gated on proven integer element arrays for `<=`/`>=`!)
+    if len(eff_snames) == 0 {
+        let l_elem_opt = match extract_array_elem_key(arena, cn.lhs, env) {
+            Some(p) => Some(p)
+            None => match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
+                Some(lnm) => env.lookup_elem_alias(lnm)
+                None => None
+            }
         }
-    }
-    let r_elem_opt = match extract_array_elem_key(arena, r_eid, env) {
-        Some(p) => Some(p)
-        None => match extract_ident_or_raw_in_env(arena, r_eid, env) {
-            Some(rnm) => env.lookup_elem_alias(rnm)
-            None => None
+        let r_elem_opt = match extract_array_elem_key(arena, cn.rhs, env) {
+            Some(p) => Some(p)
+            None => match extract_ident_or_raw_in_env(arena, cn.rhs, env) {
+                Some(rnm) => env.lookup_elem_alias(rnm)
+                None => None
+            }
         }
-    }
-    match l_elem_opt {
-        Some((arr_a, idx_a)) => match r_elem_opt {
-            Some((arr_b, idx_b)) => {
-                if idx_a == idx_b && arr_a != arr_b {
-                    if op_tag == syntax.BinOpKind.BinLt.tag()
-                        || op_tag == syntax.BinOpKind.BinGt.tag()
-                        || op_tag == syntax.BinOpKind.BinNe.tag() {
-                        env.add_elem_ne_witness(arr_a, arr_b, idx_a)
-                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                        env.add_elem_eq(arr_a, arr_b, idx_a)
-                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-                        // Combined with `<=` proves `==`!
-                        match env.best_diff_le(l_alias_key(arr_a, idx_a), l_alias_key(arr_b, idx_b)) {
-                            Some(d) => { if d <= 0 { env.add_elem_eq(arr_a, arr_b, idx_a) } }
-                            None => {}
+        match l_elem_opt {
+            Some((arr_a, idx_a)) => match r_elem_opt {
+                Some((arr_b, idx_b)) => {
+                    if idx_a == idx_b && arr_a != arr_b {
+                        let both_int_arr = list_has_text(env.ext.int_elem_arrs, arr_a)
+                            && list_has_text(env.ext.int_elem_arrs, arr_b)
+                        if op_tag == syntax.BinOpKind.BinLt.tag()
+                            || op_tag == syntax.BinOpKind.BinGt.tag()
+                            || op_tag == syntax.BinOpKind.BinNe.tag() {
+                            env.add_elem_ne_witness(arr_a, arr_b, idx_a)
+                        } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            env.add_elem_eq(arr_a, arr_b, idx_a)
+                        } else if both_int_arr && op_tag == syntax.BinOpKind.BinGe.tag() {
+                            match env.best_diff_le(l_alias_key(arr_a, idx_a), l_alias_key(arr_b, idx_b)) {
+                                Some(d) => { if d <= 0 { env.add_elem_eq(arr_a, arr_b, idx_a) } }
+                                None => {}
+                            }
+                            env.add_rel_le(l_alias_key(arr_b, idx_b), l_alias_key(arr_a, idx_a), 0)
+                        } else if both_int_arr && op_tag == syntax.BinOpKind.BinLe.tag() {
+                            match env.best_diff_le(l_alias_key(arr_b, idx_b), l_alias_key(arr_a, idx_a)) {
+                                Some(d) => { if d <= 0 { env.add_elem_eq(arr_a, arr_b, idx_a) } }
+                                None => {}
+                            }
+                            env.add_rel_le(l_alias_key(arr_a, idx_a), l_alias_key(arr_b, idx_b), 0)
                         }
-                        env.add_rel_le(l_alias_key(arr_b, idx_b), l_alias_key(arr_a, idx_a), 0)
-                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
-                        match env.best_diff_le(l_alias_key(arr_b, idx_b), l_alias_key(arr_a, idx_a)) {
-                            Some(d) => { if d <= 0 { env.add_elem_eq(arr_a, arr_b, idx_a) } }
-                            None => {}
-                        }
-                        env.add_rel_le(l_alias_key(arr_a, idx_a), l_alias_key(arr_b, idx_b), 0)
                     }
                 }
+                None => {}
             }
             None => {}
         }
-        None => {}
     }
 }
 
@@ -540,37 +592,42 @@ impl L0Env {
     }
 }
 
-/// Direct comparison refinement for substituted expressions `(l_eid op r_eid)`.
-pure fn refine_cmp_pair_direct(
+/// Capture-avoiding comparison refinement for substituted expressions `(l_raw op r_raw)`.
+pure fn refine_cmp_pair_subst(
     arena syntax.AstArena,
-    l_eid syntax.ExprId,
-    r_eid syntax.ExprId,
+    l_raw syntax.ExprId,
+    r_raw syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
     op_tag UInt8,
+    both_int Bool,
     inout env L0Env
 ) {
-    let lname_opt = extract_ident_or_raw_in_env(arena, l_eid, env)
-    let rname_opt = extract_ident_or_raw_in_env(arena, r_eid, env)
+    let lname_opt = resolve_subst_arr_key(arena, l_raw, snames, sexprs, env, 0)
+    let rname_opt = resolve_subst_arr_key(arena, r_raw, snames, sexprs, env, 0)
     match lname_opt {
         Some(lname) => {
-            match eval_const_int_in_env(arena, r_eid, env, 0) {
-                Some(c) => {
-                    let cur = env.get(lname)
-                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(lname, cur.refine_lt(c)) }
-                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(lname, cur.refine_le(c)) }
-                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(lname, cur.refine_gt(c)) }
-                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(lname, cur.refine_ge(c)) }
-                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                        if env.excludes_const(lname, c) { env.unreachable = true }
-                        let next = cur.intersect(Interval.point(c))
-                        env.set(lname, next)
-                        if next.empty { env.unreachable = true }
+            if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
+                match eval_subst_const_int(arena, r_raw, snames, sexprs, env, 0) {
+                    Some(c) => {
+                        let cur = env.get(lname)
+                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(lname, cur.refine_lt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(lname, cur.refine_le(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(lname, cur.refine_gt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(lname, cur.refine_ge(c)) }
+                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            if env.excludes_const(lname, c) { env.unreachable = true }
+                            let next = cur.intersect(Interval.point(c))
+                            env.set(lname, next)
+                            if next.empty { env.unreachable = true }
+                        }
+                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
+                        return
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
-                    return
+                    None => {}
                 }
-                None => {}
             }
-            match extract_len_target_name(arena, r_eid) {
+            match resolve_subst_len_target(arena, r_raw, snames, sexprs, env) {
                 Some(aname) => {
                     if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(lname, aname)
@@ -588,25 +645,27 @@ pure fn refine_cmp_pair_direct(
     }
     match rname_opt {
         Some(rname) => {
-            match eval_const_int_in_env(arena, l_eid, env, 0) {
-                Some(c) => {
-                    let cur = env.get(rname)
-                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(rname, cur.refine_gt(c)) }
-                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(rname, cur.refine_ge(c)) }
-                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(rname, cur.refine_lt(c)) }
-                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(rname, cur.refine_le(c)) }
-                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                        if env.excludes_const(rname, c) { env.unreachable = true }
-                        let next = cur.intersect(Interval.point(c))
-                        env.set(rname, next)
-                        if next.empty { env.unreachable = true }
+            if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
+                match eval_subst_const_int(arena, l_raw, snames, sexprs, env, 0) {
+                    Some(c) => {
+                        let cur = env.get(rname)
+                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(rname, cur.refine_gt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(rname, cur.refine_ge(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(rname, cur.refine_lt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(rname, cur.refine_le(c)) }
+                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            if env.excludes_const(rname, c) { env.unreachable = true }
+                            let next = cur.intersect(Interval.point(c))
+                            env.set(rname, next)
+                            if next.empty { env.unreachable = true }
+                        }
+                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
+                        return
                     }
-                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
-                    return
+                    None => {}
                 }
-                None => {}
             }
-            match extract_len_target_name(arena, l_eid) {
+            match resolve_subst_len_target(arena, l_raw, snames, sexprs, env) {
                 Some(aname) => {
                     if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(rname, aname)
@@ -624,8 +683,8 @@ pure fn refine_cmp_pair_direct(
     }
     // `len(a) == len(b)`
     if op_tag == syntax.BinOpKind.BinEq.tag() {
-        match extract_len_target_name(arena, l_eid) {
-            Some(a1) => match extract_len_target_name(arena, r_eid) {
+        match resolve_subst_len_target(arena, l_raw, snames, sexprs, env) {
+            Some(a1) => match resolve_subst_len_target(arena, r_raw, snames, sexprs, env) {
                 Some(a2) => {
                     if a1 != a2 {
                         let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
@@ -642,50 +701,77 @@ pure fn refine_cmp_pair_direct(
             None => {}
         }
     }
-    match lname_opt {
-        Some(lname) => match rname_opt {
-            Some(rname) => {
-                let liv = env.get(lname)
-                let riv = env.get(rname)
-                if op_tag == syntax.BinOpKind.BinLt.tag() {
-                    if riv.hi < VERIFY_I64_MAX { env.set(lname, liv.refine_lt(riv.hi)) }
-                    if liv.lo > VERIFY_I64_MIN { env.set(rname, riv.refine_gt(liv.lo)) }
-                } else if op_tag == syntax.BinOpKind.BinLe.tag() {
-                    env.set(lname, liv.refine_le(riv.hi))
-                    env.set(rname, riv.refine_ge(liv.lo))
-                } else if op_tag == syntax.BinOpKind.BinGt.tag() {
-                    if riv.lo > VERIFY_I64_MIN { env.set(lname, liv.refine_gt(riv.lo)) }
-                    if liv.hi < VERIFY_I64_MAX { env.set(rname, riv.refine_lt(liv.hi)) }
-                } else if op_tag == syntax.BinOpKind.BinGe.tag() {
-                    env.set(lname, liv.refine_ge(riv.lo))
-                    env.set(rname, riv.refine_le(liv.hi))
-                } else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                    let both = liv.intersect(riv)
-                    env.set(lname, both)
-                    env.set(rname, both)
-                    // Propagate `eq_len` across `a == b`!
-                    var eqi = 0
-                    var to_add List[(Text, Text)] = []
-                    while eqi < len(env.eq_len) {
-                        if env.eq_len[eqi].idx_var == lname {
-                            to_add.push((rname, env.eq_len[eqi].arr_var))
-                        } else if env.eq_len[eqi].idx_var == rname {
-                            to_add.push((lname, env.eq_len[eqi].arr_var))
+    if both_int {
+        match lname_opt {
+            Some(lname) => match rname_opt {
+                Some(rname) => {
+                    let liv = env.get(lname)
+                    let riv = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        if riv.hi < VERIFY_I64_MAX { env.set(lname, liv.refine_lt(riv.hi)) }
+                        if liv.lo > VERIFY_I64_MIN { env.set(rname, riv.refine_gt(liv.lo)) }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.set(lname, liv.refine_le(riv.hi))
+                        env.set(rname, riv.refine_ge(liv.lo))
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        if riv.lo > VERIFY_I64_MIN { env.set(lname, liv.refine_gt(riv.lo)) }
+                        if liv.hi < VERIFY_I64_MAX { env.set(rname, riv.refine_lt(liv.hi)) }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.set(lname, liv.refine_ge(riv.lo))
+                        env.set(rname, riv.refine_le(liv.hi))
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        let both = liv.intersect(riv)
+                        env.set(lname, both)
+                        env.set(rname, both)
+                        var eqi = 0
+                        var to_add List[(Text, Text)] = []
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == lname {
+                                to_add.push((rname, env.eq_len[eqi].arr_var))
+                            } else if env.eq_len[eqi].idx_var == rname {
+                                to_add.push((lname, env.eq_len[eqi].arr_var))
+                            }
+                            eqi = v_inc(eqi)
                         }
-                        eqi = v_inc(eqi)
-                    }
-                    var ai = 0
-                    while ai < len(to_add) {
-                        env.add_eq_len(to_add[ai].0, to_add[ai].1)
-                        ai = v_inc(ai)
+                        var ai = 0
+                        while ai < len(to_add) {
+                            env.add_eq_len(to_add[ai].0, to_add[ai].1)
+                            ai = v_inc(ai)
+                        }
                     }
                 }
+                None => {}
             }
             None => {}
         }
-        None => {}
+        // Derive difference bound `lhs - rhs <= d` from capture-avoiding substituted linear forms!
+        match eval_subst_lin(arena, l_raw, snames, sexprs, env, 0) {
+            Some(ll) => match eval_subst_lin(arena, r_raw, snames, sexprs, env, 0) {
+                Some(rl) => match ll.sub(rl) {
+                    Some(diff) => match diff.as_diff_pair() {
+                        Some(dp) => {
+                            if op_tag == syntax.BinOpKind.BinLe.tag() {
+                                match v_checked_sub(0, dp.offset) { Some(d) => env.add_rel_le(dp.lhs, dp.rhs, d), None => {} }
+                            } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                                match v_checked_sub(-1, dp.offset) { Some(d) => env.add_rel_le(dp.lhs, dp.rhs, d), None => {} }
+                            } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                                env.add_rel_le(dp.rhs, dp.lhs, dp.offset)
+                            } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                                match v_checked_sub(dp.offset, 1) { Some(d) => env.add_rel_le(dp.rhs, dp.lhs, d), None => {} }
+                            } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                                match v_checked_sub(0, dp.offset) { Some(d) => env.add_rel_le(dp.lhs, dp.rhs, d), None => {} }
+                                env.add_rel_le(dp.rhs, dp.lhs, dp.offset)
+                            }
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
     }
-    refine_rel_from_cmp(arena, l_eid, r_eid, op_tag, env)
 }
 
 impl L0Verifier {
@@ -749,7 +835,7 @@ impl L0Verifier {
         // Case A: `result => Q` (or `!result => Q`) on a Bool-returning expression `ret_eid`:
         if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
             && expr_is_ident_named(arena, ant_eid, "result")
-            && expr_is_pure_bool_checkable(arena, ret_eid, 0)
+            && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
             && !self.expr_mentions_mutated_param(arena, ret_eid, env) {
             var assumed_env = env.clone_env()
             refine_env_from_cond_subst(
@@ -776,11 +862,12 @@ impl L0Verifier {
         if fast.status.tag() == ClauseStatus.Proved.tag() {
             return fast
         }
-        // Case C: Deduction Theorem — if `ant_eid` mentions ONLY entry parameters (no `result` / `old`),
-        // re-evaluate the function body from `active_entry_env + ant_eid` and prove `cons_eid` on ALL exit paths!
+        // Case C: Deduction Theorem — ONLY when `ant_eid` mentions immutable, unmutated, non-`inout`
+        // entry parameters (so entry-state == post-state strictly!), re-evaluate `active_body` from
+        // `active_entry_env + ant_eid` and verify EVERY reachable `return` AND tail exit!
         if allow_result && depth < 6 && len(self.active_body) > 0
             && !expr_mentions_result_or_old(arena, ant_eid, 0)
-            && self.expr_only_mentions_entry_params(arena, ant_eid) {
+            && self.expr_only_mentions_immutable_entry_params(arena, ant_eid, env) {
             var entry_assumed = self.active_entry_env.clone_env()
             refine_env_from_cond_subst(
                 arena, ant_eid, ant_pol, [], [], self.active_all_params, [], entry_assumed, 0
@@ -818,15 +905,28 @@ impl L0Verifier {
         false
     }
 
-    pure fn expr_only_mentions_entry_params(self, arena syntax.AstArena, eid syntax.ExprId) Bool {
+    /// Fail-closed check: returns `true` iff every variable referenced in `eid` is an immutable,
+    /// non-`inout`, unmutated, unshadowed parameter (guaranteeing entry-state == exit-state!).
+    pure fn expr_only_mentions_immutable_entry_params(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env
+    ) Bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return false
         }
+        let body_eff = summarize_stmts_effects(arena, self.active_body, self.frame_summaries)
         var i = 0
         while i < len(vars) {
             let root = key_root_ident(vars[i])
             if !list_has_text(self.active_all_params, root) {
+                return false
+            }
+            if list_has_text(self.active_inout_params, root)
+                || env.is_mutated(root) || env.is_shadowed_inout(root)
+                || body_eff.may_mutate(root) {
                 return false
             }
             i = v_inc(i)
@@ -834,7 +934,8 @@ impl L0Verifier {
         true
     }
 
-    /// Re-evaluates a function body silently under `assumed_entry` and checks `cons_eid` at the tail.
+    /// Re-evaluates a function body silently under `assumed_entry` via `verify_ensures_on_stmt_list`,
+    /// explicitly checking EVERY reachable `return` expression AND tail exit (never skipping returns!).
     pure fn verify_body_under_assumed_entry(
         inout self,
         arena syntax.AstArena,
@@ -846,25 +947,24 @@ impl L0Verifier {
     ) AtomicCheckRes {
         let prev_sup = self.suppress_diags
         self.suppress_diags = true
-        var env = assumed_entry.clone_env()
-        let blen = len(body)
-        if blen == 0 {
+        if len(body) == 0 {
             self.suppress_diags = prev_sup
             return AtomicCheckRes.unsupported("empty body in deduction check")
         }
-        // Refuse silent early returns inside deduction re-eval unless handled via path splitter:
-        // check `verify_ensures_on_branch_stmts` which splits `if`/`return`/`while` cleanly!
-        let res = self.verify_ensures_on_branch_stmts(arena, cons_eid, body, env, types, depth)
+        let res = self.verify_ensures_on_stmt_list(arena, cons_eid, body, assumed_entry, types, depth)
         self.suppress_diags = prev_sup
         res
     }
 
-    /// Sound natural-deduction ∨-elimination: tries splitting on an assumed disjunction in `env.ext.assumed_disjs`.
-    pub pure fn verify_via_assumed_disj_split(
+    /// Single unified natural-deduction ∨-elimination splitter (handles BOTH direct goals and
+    /// substituted helper goals without duplicating loops, and NEVER re-evaluates mutated `ret_eid`).
+    pure fn verify_goal_via_assumed_disj(
         inout self,
         arena syntax.AstArena,
         pred_eid syntax.ExprId,
         polarity Bool,
+        goal_snames List[Text],
+        goal_sexprs List[syntax.ExprId],
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
@@ -875,6 +975,9 @@ impl L0Verifier {
         if depth > 6 || len(env.ext.assumed_disjs) == 0 {
             return None
         }
+        let ret_can_reeval = allow_result && ret_eid.is_some()
+            && !self.expr_mentions_mutated_param(arena, ret_eid, env)
+            && !self.expr_has_any_mutated_var(arena, ret_eid, env)
         var ai = 0
         while ai < len(env.ext.assumed_disjs) {
             let ad = env.ext.assumed_disjs[ai]
@@ -886,7 +989,6 @@ impl L0Verifier {
                     var bi = 0
                     while bi < len(branches) {
                         var b_env = env.clone_env()
-                        // Remove the disjunction we just split on to guarantee strict termination!
                         var rest_ads List[AssumedDisj] = []
                         var ri = 0
                         while ri < len(b_env.ext.assumed_disjs) {
@@ -899,14 +1001,22 @@ impl L0Verifier {
                         )
                         if !b_env.is_unreachable() {
                             b_env.propagate_sym_lin_intervals()
-                            let b_iv = if allow_result && ret_eid.is_some() {
-                                self.eval_expr_silent(arena, ret_eid, b_env, types)
+                            let bres = if len(goal_snames) == 0 {
+                                let b_iv = if ret_can_reeval {
+                                    let re_iv = self.eval_expr_silent(arena, ret_eid, b_env, types)
+                                    let inter = ret_iv.intersect(re_iv)
+                                    if !inter.empty { inter } else { ret_iv }
+                                } else {
+                                    ret_iv
+                                }
+                                self.verify_pred_expr(
+                                    arena, pred_eid, polarity, b_env, ret_eid, b_iv, allow_result, types, v_inc(depth)
+                                )
                             } else {
-                                ret_iv
+                                self.verify_subst_pred_expr(
+                                    arena, pred_eid, polarity, goal_snames, goal_sexprs, b_env, types, v_inc(depth)
+                                )
                             }
-                            let bres = self.verify_pred_expr(
-                                arena, pred_eid, polarity, b_env, ret_eid, b_iv, allow_result, types, v_inc(depth)
-                            )
                             if bres.status.tag() != ClauseStatus.Proved.tag() {
                                 all_proved = false
                                 break
@@ -926,6 +1036,32 @@ impl L0Verifier {
             ai = v_inc(ai)
         }
         None
+    }
+
+    pure fn expr_has_any_mutated_var(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+        var vars List[Text] = []
+        if collect_expr_var_deps(arena, eid, vars, 0) {
+            return true
+        }
+        text_list_hits_any(vars, env.mutated_vars)
+    }
+
+    /// Sound natural-deduction ∨-elimination: delegates directly to unified `verify_goal_via_assumed_disj`.
+    pub pure fn verify_via_assumed_disj_split(
+        inout self,
+        arena syntax.AstArena,
+        pred_eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) Option[AtomicCheckRes] {
+        self.verify_goal_via_assumed_disj(
+            arena, pred_eid, polarity, [], [], env, ret_eid, ret_iv, allow_result, types, depth
+        )
     }
 
     pub pure fn verify_subst_pred_expr(
@@ -970,31 +1106,36 @@ impl L0Verifier {
                 if direct.status.tag() == ClauseStatus.Proved.tag() {
                     return direct
                 }
-                // Try ∨-elimination over `env.ext.assumed_disjs`!
-                return self.verify_subst_via_assumed_disj(
-                    arena,
-                    eff_eid,
-                    true,
-                    eff_sn,
-                    eff_se,
-                    env,
-                    types,
-                    v_inc(depth)
-                )
+                return match self.verify_goal_via_assumed_disj(
+                    arena, eff_eid, true, eff_sn, eff_se, env, syntax.ExprId.none(), Interval.top(), false, types, v_inc(depth)
+                ) {
+                    Some(r) => r
+                    None => AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
+                }
             }
             if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 let a = self.verify_subst_pred_expr(arena, en.lhs, false, eff_sn, eff_se, env, types, v_inc(depth))
                 let b = self.verify_subst_pred_expr(arena, en.rhs, false, eff_sn, eff_se, env, types, v_inc(depth))
                 return combine_disj_status(a, b)
             }
-            // Comparison leaf under substitution: evaluate LHS and RHS intervals/LinExpr directly!
-            let l_eid = resolve_subst_expr(arena, en.lhs, eff_sn, eff_se)
-            let r_eid = resolve_subst_expr(arena, en.rhs, eff_sn, eff_se)
+            // Capture-avoiding comparison leaf under substitution: require closed safe exprs + integer NaN gating!
+            if !subst_expr_is_closed_and_safe(arena, en.lhs, eff_sn, env, 0)
+                || !subst_expr_is_closed_and_safe(arena, en.rhs, eff_sn, env, 0) {
+                return AtomicCheckRes.unsupported("unclosed expression in substituted predicate")
+            }
+            let both_int = subst_expr_is_proven_int(arena, en.lhs, eff_sn, eff_se, env, 0)
+                && subst_expr_is_proven_int(arena, en.rhs, eff_sn, eff_se, env, 0)
+            if !polarity && en.bin_op.match(
+                syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+            ) && !both_int {
+                return AtomicCheckRes.unsupported("negated floating-point ordering cannot flip across NaN")
+            }
             let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
             if op_tag != syntax.BinOpKind.BinNone.tag() {
-                let liv = self.eval_expr_silent(arena, l_eid, env, types)
-                let riv = self.eval_expr_silent(arena, r_eid, env, types)
-                if !liv.empty && !riv.empty {
+                let liv = self.eval_subst_interval(arena, en.lhs, eff_sn, eff_se, env, types, 0)
+                let riv = self.eval_subst_interval(arena, en.rhs, eff_sn, eff_se, env, types, 0)
+                if !liv.empty && !riv.empty
+                    && (both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
                     if op_tag == syntax.BinOpKind.BinEq.tag() && liv.is_point() && riv.is_point() && liv.lo == riv.lo {
                         return AtomicCheckRes.proved(
                             ProofTier.TierL0Interval,
@@ -1019,8 +1160,8 @@ impl L0Verifier {
                     }
                 }
                 if op_tag == syntax.BinOpKind.BinNe.tag() {
-                    match extract_ident_or_raw_in_env(arena, l_eid, env) {
-                        Some(lnm) => match eval_const_int_in_env(arena, r_eid, env, 0) {
+                    match resolve_subst_arr_key(arena, en.lhs, eff_sn, eff_se, env, 0) {
+                        Some(lnm) => match eval_subst_const_int(arena, en.rhs, eff_sn, eff_se, env, 0) {
                             Some(rc) => {
                                 if env.excludes_const(lnm, rc) {
                                     return AtomicCheckRes.proved(
@@ -1034,8 +1175,8 @@ impl L0Verifier {
                         }
                         None => {}
                     }
-                    match extract_ident_or_raw_in_env(arena, r_eid, env) {
-                        Some(rnm) => match eval_const_int_in_env(arena, l_eid, env, 0) {
+                    match resolve_subst_arr_key(arena, en.rhs, eff_sn, eff_se, env, 0) {
+                        Some(rnm) => match eval_subst_const_int(arena, en.lhs, eff_sn, eff_se, env, 0) {
                             Some(lc) => {
                                 if env.excludes_const(rnm, lc) {
                                     return AtomicCheckRes.proved(
@@ -1050,28 +1191,55 @@ impl L0Verifier {
                         None => {}
                     }
                 }
-                match expr_to_lin(arena, l_eid, env, None, false, 0) {
-                    Some(ll) => match expr_to_lin(arena, r_eid, env, None, false, 0) {
-                        Some(rl) => match ll.sub(rl) {
-                            Some(diff) => {
-                                match diff.as_diff_pair() {
-                                    Some(dp) => match check_rel_diff_pair(env, dp, op_tag) {
-                                        Some(r) => { return r }
-                                        None => {}
-                                    }
-                                    None => {}
+                // Check symbolic `idx < len(arr)` / `idx <= len(arr)` under recursive substitution!
+                if op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinLe.tag() {
+                    match resolve_subst_arr_key(arena, en.lhs, eff_sn, eff_se, env, 0) {
+                        Some(ik) => match resolve_subst_len_target(arena, en.rhs, eff_sn, eff_se, env) {
+                            Some(ak) => {
+                                if op_tag == syntax.BinOpKind.BinLt.tag() && env.proves_lt_len(ik, ak) {
+                                    return AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "substituted idx < len proved",
+                                        false
+                                    )
                                 }
-                                let div = diff.eval_interval(env)
-                                let dr = eval_diff_against_zero(div, op_tag)
-                                if dr.status.tag() != ClauseStatus.Unsupported.tag() {
-                                    return dr
+                                if op_tag == syntax.BinOpKind.BinLe.tag() && env.proves_le_len(ik, ak) {
+                                    return AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "substituted idx <= len proved",
+                                        false
+                                    )
                                 }
                             }
                             None => {}
                         }
                         None => {}
                     }
-                    None => {}
+                }
+                if both_int {
+                    match eval_subst_lin(arena, en.lhs, eff_sn, eff_se, env, 0) {
+                        Some(ll) => match eval_subst_lin(arena, en.rhs, eff_sn, eff_se, env, 0) {
+                            Some(rl) => match ll.sub(rl) {
+                                Some(diff) => {
+                                    match diff.as_diff_pair() {
+                                        Some(dp) => match check_rel_diff_pair(env, dp, op_tag) {
+                                            Some(r) => { return r }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                    let div = diff.eval_interval(env)
+                                    let dr = eval_diff_against_zero(div, op_tag)
+                                    if dr.status.tag() != ClauseStatus.Unsupported.tag() {
+                                        return dr
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
                 }
             }
         }
@@ -1081,128 +1249,6 @@ impl L0Verifier {
             )
         }
         AtomicCheckRes.unsupported("substituted predicate unproved by L0")
-    }
-
-    pure fn verify_subst_via_assumed_disj(
-        inout self,
-        arena syntax.AstArena,
-        eid syntax.ExprId,
-        polarity Bool,
-        snames List[Text],
-        sexprs List[syntax.ExprId],
-        env L0Env,
-        types TypeTable,
-        depth Int
-    ) AtomicCheckRes {
-        if depth > 14 || len(env.ext.assumed_disjs) == 0 {
-            return AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
-        }
-        var ai = 0
-        while ai < len(env.ext.assumed_disjs) {
-            let ad = env.ext.assumed_disjs[ai]
-            if !ad.has_unknown {
-                var branches List[syntax.ExprId] = []
-                if collect_disj_branches(arena, ad.expr, ad.polarity, branches, 0)
-                    && len(branches) >= 2 && len(branches) <= 8 {
-                    var all_ok = true
-                    var bi = 0
-                    while bi < len(branches) {
-                        var b_env = env.clone_env()
-                        var rest List[AssumedDisj] = []
-                        var ri = 0
-                        while ri < len(b_env.ext.assumed_disjs) {
-                            if ri != ai { rest.push(b_env.ext.assumed_disjs[ri]) }
-                            ri = v_inc(ri)
-                        }
-                        b_env.ext.assumed_disjs = rest
-                        refine_env_from_cond_subst(
-                            arena, branches[bi], ad.polarity, ad.subst_names, ad.subst_exprs, self.active_var_names, [], b_env, 0
-                        )
-                        if !b_env.is_unreachable() {
-                            // Propagate concrete equality through `sym_lin` (e.g. `bits = cert.bits` when `cert.bits == 8`)!
-                            b_env.propagate_sym_lin_intervals()
-                            let r = self.verify_subst_pred_expr(
-                                arena, eid, polarity, snames, sexprs, b_env, types, v_inc(depth)
-                            )
-                            if r.status.tag() != ClauseStatus.Proved.tag() {
-                                all_ok = false
-                                break
-                            }
-                        }
-                        bi = v_inc(bi)
-                    }
-                    if all_ok {
-                        return AtomicCheckRes.proved(
-                            ProofTier.TierL0Interval,
-                            "substituted predicate proved across assumed disjunction cases",
-                            false
-                        )
-                    }
-                }
-            }
-            ai = v_inc(ai)
-        }
-        AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
-    }
-}
-
-/// Projects caller `assumed_disjs` (e.g. `bv_valid_width(cert.bits)` with `let bits = cert.bits`)
-/// into callee `call_env` without variable name collisions.
-pub pure fn project_assumed_disjs_to_call_env(
-    arena syntax.AstArena,
-    env L0Env,
-    pnames List[Text],
-    arg_keys List[Text],
-    inout call_env L0Env
-) {
-    if len(env.ext.assumed_disjs) == 0 {
-        return
-    }
-    var ai = 0
-    while ai < len(env.ext.assumed_disjs) {
-        let ad = env.ext.assumed_disjs[ai]
-        if !ad.has_unknown && len(ad.subst_names) == 1 && len(ad.subst_exprs) == 1 {
-            match expr_arr_key_in_env(arena, ad.subst_exprs[0], env) {
-                Some(src_k) => {
-                    var pi = 0
-                    while pi < len(arg_keys) && pi < len(pnames) {
-                        let ak = arg_keys[pi]
-                        let matches_direct = !ak.is_empty() && ak == src_k
-                        let matches_sym = if !ak.is_empty() && !matches_direct {
-                            match env.get_sym_lin(ak) {
-                                Some(sl) => match sl.single_term() {
-                                    Some(t) => t.coeff == 1 && sl.const_val == 0 && strip_old_wrapper(t.name) == src_k
-                                    None => false
-                                }
-                                None => false
-                            }
-                        } else {
-                            false
-                        }
-                        if matches_direct || matches_sym {
-                            if !list_has_text(pnames, src_k) {
-                                call_env.set(src_k, env.get(src_k))
-                                call_env.set_sym_lin(pnames[pi], LinExpr.var_term(src_k))
-                                call_env.ext.assumed_disjs.push(ad)
-                            } else if pnames[pi] == ad.subst_names[0] {
-                                call_env.ext.assumed_disjs.push(AssumedDisj {
-                                        expr = ad.expr
-                                        polarity = ad.polarity
-                                        subst_names = []
-                                        subst_exprs = []
-                                        vars = [pnames[pi]]
-                                        has_unknown = false
-                                })
-                            }
-                            break
-                        }
-                        pi = v_inc(pi)
-                    }
-                }
-                None => {}
-            }
-        }
-        ai = v_inc(ai)
     }
 }
 
@@ -1350,50 +1396,6 @@ pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) Bool {
                 )
             }
             false
-        }
-        None => false
-    }
-}
-
-pure fn expr_is_pure_bool_checkable(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if depth > 12 || !eid.is_some() {
-        return false
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExBool | syntax.ExprKind.ExIdent => true
-            syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNot.tag()
-                && expr_is_pure_bool_checkable(arena, en.lhs, v_inc(depth))
-            syntax.ExprKind.ExBinary => {
-                if en.bin_op.match(syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr) {
-                    return expr_is_pure_bool_checkable(arena, en.lhs, v_inc(depth))
-                        && expr_is_pure_bool_checkable(arena, en.rhs, v_inc(depth))
-                }
-                en.bin_op.match(
-                    syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                )
-            }
-            syntax.ExprKind.ExCall => {
-                var i = 0
-                while i < len(en.args) {
-                    if !expr_is_pure_subst_arg(arena, en.args[i], 0) { return false }
-                    i = v_inc(i)
-                }
-                true
-            }
-            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
-                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
-                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
-                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
-                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
-                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
-                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
-                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
-                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
-                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
-                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
         }
         None => false
     }

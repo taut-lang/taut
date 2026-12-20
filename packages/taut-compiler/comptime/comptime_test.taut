@@ -954,3 +954,85 @@ comptime {
         }
     }
 }
+
+@test
+fn test_codex_435_item29_clone_and_expand_fmt_roundtrip() {
+    let src = """
+@embed_file("data.bin")
+pub const EMBED_DATA Bytes
+
+pub trait Container {
+    type Item: Eq + Display = Int
+    alias Elem[T]: Ord = List[T]
+    fn get(self) Int
+}
+
+impl Container for Box {
+    type Item = Int
+    alias Elem[T] = List[T]
+    fn get(self) Int { 0 }
+}
+
+pub pure fn sum_upto(n Int) Int {
+    var acc = 0
+    for i in 0..n
+        invariant acc >= 0
+    {
+        acc = acc + i
+    }
+    acc
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse failed")
+            return
+        }
+    }
+    // Clone every top-level decl into a fresh arena via AstCloner
+    var dst = syntax.AstArena.new()
+    var cloned_decls List[syntax.DeclId] = []
+    var di = 0
+    while di < len(parsed.program.decls) {
+        match AstCloner.clone_decl(parsed.arena, dst, parsed.program.decls[di], 0) {
+            Ok(nd) => cloned_decls.push(nd)
+            Err(_) => { testing.assert_true(false, "AstCloner.clone_decl failed") }
+        }
+        di = ct_step_inc(di)
+    }
+    var fb = text.TextBuilder.new()
+    var ci = 0
+    while ci < len(cloned_decls) {
+        ExpandFmt.fmt_decl(dst, cloned_decls[ci], [], ExpandFormatOptions.clean(), fb, 0, 0)
+        ci = ct_step_inc(ci)
+    }
+    let formatted = fb.finish()
+    testing.assert_true(formatted.contains("pub const EMBED_DATA Bytes\n"), "embed const type preserved without `=`")
+    testing.assert_true(!formatted.contains("EMBED_DATA Bytes ="), "embed const must not emit dangling `=`")
+    testing.assert_true(formatted.contains("type Item: Eq + Display = Int\n"), "trait associated type bounds+default preserved")
+    testing.assert_true(formatted.contains("alias Elem[T]: Ord = List[T]\n"), "trait alias generic+bounds+default preserved")
+    testing.assert_true(formatted.contains("type Item = Int\n"), "impl type keyword preserved")
+    testing.assert_true(formatted.contains("alias Elem[T] = List[T]\n"), "impl alias generic preserved")
+    testing.assert_true(formatted.contains("invariant (acc >= 0)") || formatted.contains("invariant acc >= 0"), "for invariant preserved")
+    // Reparse the ExpandFmt output cleanly!
+    match syntax.Parser.parse_source(formatted) {
+        Ok(p2) => {
+            testing.assert_true(len(p2.program.decls) == len(parsed.program.decls), "reparse decl count preserved")
+        }
+        Err(e) => {
+            testing.assert_true(false, "reparse of ExpandFmt output failed: " ++ e.message)
+        }
+    }
+    // Also roundtrip through full `expand_program_to_source_with_opts`!
+    match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(exp_src) => {
+            testing.assert_true(exp_src.contains("pub const EMBED_DATA Bytes\n"), "expanded embed const preserved")
+            testing.assert_true(exp_src.contains("alias Elem[T]: Ord = List[T]\n"), "expanded trait alias preserved")
+            testing.assert_true(syntax.Parser.parse_source(exp_src).is_ok(), "expanded source reparses cleanly")
+        }
+        Err(e) => {
+            testing.assert_true(false, "expand_program_to_source_with_opts failed: " ++ e.format("test.taut"))
+        }
+    }
+}

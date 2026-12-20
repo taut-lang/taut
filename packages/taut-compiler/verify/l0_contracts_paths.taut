@@ -171,12 +171,6 @@ impl L0Verifier {
                                 Interval.top(),
                                 types
                             )
-                        } else if expr_returns_all_paths(arena, re.rhs, 0) {
-                            AtomicCheckRes.proved(
-                                ProofTier.TierL0Interval,
-                                "else branch verified at explicit return",
-                                false
-                            )
                         } else if L0Verifier.expr_is_branching_tail(arena, re.rhs) {
                             let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
                             self.verify_ensures_on_expr(
@@ -558,6 +552,13 @@ impl L0Verifier {
                                                 }
                                                 self.mark_shadowed_if_inout(t_env, st.name)
                                                 t_env.set(st.name, t_iv)
+                                                t_env.record_var_type_tags(
+                                                    st.name,
+                                                    expr_is_proven_int_in_env(arena, ts.expr, t_env, 0),
+                                                    expr_is_proven_i64_in_env(arena, ts.expr, t_env, 0),
+                                                    false,
+                                                    false
+                                                )
                                                 self.seed_binding_lengths(arena, st.name, ts.expr, t_env)
                                                 if !self.is_active_param(st.name) {
                                                     match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
@@ -607,6 +608,13 @@ impl L0Verifier {
                                                 }
                                                 self.mark_shadowed_if_inout(e_env, st.name)
                                                 e_env.set(st.name, e_iv)
+                                                e_env.record_var_type_tags(
+                                                    st.name,
+                                                    expr_is_proven_int_in_env(arena, else_expr, e_env, 0),
+                                                    expr_is_proven_i64_in_env(arena, else_expr, e_env, 0),
+                                                    false,
+                                                    false
+                                                )
                                                 self.seed_binding_lengths(arena, st.name, else_expr, e_env)
                                                 if !self.is_active_param(st.name) {
                                                     match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
@@ -656,6 +664,9 @@ impl L0Verifier {
                             None => {}
                         }
                     }
+                    if summarize_stmts_effects(arena, [sid], self.frame_summaries).has_return {
+                        return AtomicCheckRes.unsupported("early return inside unsplit compound statement")
+                    }
                     let prev = self.suppress_diags
                     self.suppress_diags = true
                     discard self.eval_stmt_list(arena, [sid], cur_env, types, 0)
@@ -690,6 +701,8 @@ impl L0Verifier {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
         } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
             self.verify_ensures_on_stmt_list(arena, ecid, if_ex.stmts, then_env, types, v_inc(split_depth))
+        } else if summarize_stmts_effects(arena, if_ex.stmts, self.frame_summaries).has_return {
+            AtomicCheckRes.unsupported("partial early return inside if branch")
         } else {
             let then_locals = collect_block_local_decls(arena, if_ex.stmts)
             let then_writes = collect_outer_writes_stmts(arena, if_ex.stmts, [], 0)
@@ -721,6 +734,8 @@ impl L0Verifier {
                     } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
                         if stmt_list_returns_all_paths(arena, er.stmts, 0) {
                             self.verify_ensures_on_stmt_list(arena, ecid, er.stmts, else_env, types, v_inc(split_depth))
+                        } else if summarize_stmts_effects(arena, er.stmts, self.frame_summaries).has_return {
+                            AtomicCheckRes.unsupported("partial early return inside else branch")
                         } else {
                             let el_locals = collect_block_local_decls(arena, er.stmts)
                             let el_writes = collect_outer_writes_stmts(arena, er.stmts, [], 0)
@@ -764,8 +779,9 @@ impl L0Verifier {
         if n == 0 {
             return self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
         }
-        if stmt_list_returns_all_paths(arena, stmts, 0) {
-            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "branch verified at explicit return", false)
+        if stmt_list_returns_all_paths(arena, stmts, 0)
+            || summarize_stmts_effects(arena, stmts, self.frame_summaries).has_return {
+            return self.verify_ensures_on_stmt_list(arena, ecid, stmts, b_env, types, v_inc(depth))
         }
         let last_idx = v_dec(n)
         if last_idx > 0 {
@@ -1221,6 +1237,9 @@ impl L0Verifier {
                             }
                             None => {}
                         }
+                    }
+                    if summarize_stmts_effects(arena, [sid], self.frame_summaries).has_return {
+                        return AtomicCheckRes.unsupported("early return inside unsplit compound statement")
                     }
                     let prev = self.suppress_diags
                     self.suppress_diags = true

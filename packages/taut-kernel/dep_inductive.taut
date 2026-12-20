@@ -181,7 +181,7 @@ impl DepIndVerifier {
             arity_pos = step_inc(arity_pos)
             peel_guard = step_inc(peel_guard)
         }
-        if param_fvs.len() != decl.num_params {
+        if param_fvs.len() != decl.num_params || decl.num_params > 128 {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` parameter arity mismatch"))
         }
         let final_w = match kernel.whnf(
@@ -199,6 +199,9 @@ impl DepIndVerifier {
         let sort_level = kernel.levels.normalize(fnd.level, 0)
         let is_prop = !kernel.levels.is_definitely_nonzero(sort_level, 0)
         let num_indices = index_fvs.len()
+        if num_indices > 128 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` index arity exceeds limit"))
+        }
 
         // Temporarily register inductive head so constructors can reference `decl.name`.
         let empty_rules List[DepRecRule] = []
