@@ -287,24 +287,31 @@ pub fn main() Int {
                         frames,
                         src
                     )
-                    let lean_out = LeanExporter.emit_compositional_lean(
+                    match LeanExporter.emit_compositional_lean_checked(
                         parsed.arena,
                         parsed.program,
                         frames,
                         sums,
                         src
-                    )
-                    if !out_path.is_empty() {
-                        match fs.write(out_path, lean_out) {
-                            Ok(_) => { return 0 }
-                            Err(_) => {
-                                io.println("error: could not write file `" ++ out_path ++ "`")
-                                return 2
+                    ) {
+                        Ok(lean_out) => {
+                            if !out_path.is_empty() {
+                                match fs.write(out_path, lean_out) {
+                                    Ok(_) => { return 0 }
+                                    Err(_) => {
+                                        io.println("error: could not write file `" ++ out_path ++ "`")
+                                        return 2
+                                    }
+                                }
                             }
+                            io.println(lean_out)
+                            return 0
+                        }
+                        Err(msg) => {
+                            io.println("error: " ++ msg)
+                            return 1
                         }
                     }
-                    io.println(lean_out)
-                    return 0
                 }
             }
         }

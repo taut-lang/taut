@@ -253,6 +253,7 @@ impl ParamFrame {
 
 pub record FnFrameSummary {
     pub fn_name       Text
+    pub is_public     Bool
     pub params        List[ParamFrame]
     pub reads_global  Bool
     pub writes_global Bool
@@ -265,6 +266,7 @@ impl FnFrameSummary {
     pub pure fn new(fn_name Text, params List[ParamFrame]) FnFrameSummary {
         var s = FnFrameSummary {
             fn_name = fn_name
+            is_public = false
             params = params
             reads_global = false
             writes_global = false

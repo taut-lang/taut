@@ -274,6 +274,7 @@ pub enum DiagCode {
     E0821 = 16
     E0823 = 17
     E0001 = 18
+    E0501 = 19
 }
 
 impl DiagCode {
@@ -298,6 +299,7 @@ impl DiagCode {
             E0821 => "E0821"
             E0823 => "E0823"
             E0001 => "E0001"
+            E0501 => "E0501"
         }
     }
 }

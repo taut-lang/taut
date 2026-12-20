@@ -61,6 +61,7 @@ pub record PrivateFnSummary {
     pub is_opaque          Bool
     pub call_count         Int
     pub escapes_as_value   Bool
+    pub has_narrow_arith   Bool
     pub param_names        List[Text]
     pub param_inout        List[Bool]
     pub param_type_names   List[Text]
@@ -91,6 +92,7 @@ impl PrivateFnSummary {
             is_opaque = is_opaque
             call_count = call_count
             escapes_as_value = escapes_as_value
+            has_narrow_arith = false
             param_names = []
             param_inout = []
             param_type_names = []
@@ -133,15 +135,44 @@ record SymSlot {
 }
 
 record SymState {
-    locals  List[SymSlot]
-    params  List[SymSlot]
-    pfields List[SymSlot]
-    written List[FieldTransition]
+    locals      List[SymSlot]
+    local_heads List[Text]
+    params      List[SymSlot]
+    pfields     List[SymSlot]
+    written     List[FieldTransition]
 }
 
 impl SymState {
     pure fn new() SymState {
-        SymState { locals = [], params = [], pfields = [], written = [] }
+        SymState { locals = [], local_heads = [], params = [], pfields = [], written = [] }
+    }
+
+    pure fn lookup_local_head(self, name Text) Text {
+        var i = len(self.locals)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.locals[idx].key == name && idx < len(self.local_heads) {
+                return self.local_heads[idx]
+            }
+            i = idx
+        }
+        ""
+    }
+
+    pure fn upsert_local(inout self, key Text, lin LinExpr, ty_head Text) {
+        var i = 0
+        while i < len(self.locals) {
+            if self.locals[i].key == key {
+                self.locals[i] = SymSlot { key = key, lin = lin }
+                if i < len(self.local_heads) {
+                    self.local_heads[i] = ty_head
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.locals.push(SymSlot { key = key, lin = lin })
+        self.local_heads.push(ty_head)
     }
 
     pure fn lookup_slot(slots List[SymSlot], key Text) Option[LinExpr] {
@@ -496,5 +527,424 @@ pub pure fn parse_pfield_key(key Text) Option[ParsedPFieldKey] {
     match parse_int_lit(idx_str) {
         Some(idx) => if idx >= 0 { Some(ParsedPFieldKey { param_idx = idx, field_path = fpath }) } else { None }
         None => None
+    }
+}
+
+/// Resolves positional and named call arguments into canonical formal parameter order `0..len(param_names)-1`.
+/// Fails closed (`None`) on arity mismatch, unknown arg name, duplicate binding, or positional after named.
+pub pure fn resolve_call_args_by_param_order(
+    args List[syntax.ExprId],
+    arg_names List[Text],
+    param_names List[Text]
+) Option[List[syntax.ExprId]] {
+    let np = len(param_names)
+    if len(args) != np {
+        return None
+    }
+    var out List[syntax.ExprId] = []
+    var k = 0
+    while k < np {
+        out.push(syntax.ExprId.none())
+        k = v_inc(k)
+    }
+    var seen_named = false
+    var ai = 0
+    while ai < len(args) {
+        let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+        var pidx = ai
+        if !aname.is_empty() {
+            seen_named = true
+            pidx = -1
+            var j = 0
+            while j < np {
+                if param_names[j] == aname {
+                    pidx = j
+                    break
+                }
+                j = v_inc(j)
+            }
+            if pidx < 0 {
+                return None
+            }
+        } else if seen_named {
+            return None
+        }
+        if pidx < 0 || pidx >= len(out) || out[pidx].is_some() {
+            return None
+        }
+        out[pidx] = args[ai]
+        ai = v_inc(ai)
+    }
+    var ci = 0
+    while ci < len(out) {
+        if !out[ci].is_some() {
+            return None
+        }
+        ci = v_inc(ci)
+    }
+    Some(out)
+}
+
+/// Conservative MVS place-overlap test (`s` vs `s`, `s` vs `s.x`, `xs[i]` vs `xs[j]`).
+pub pure fn place_paths_overlap(a Text, b Text) Bool {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if a == b || a.starts_with(b ++ ".") || b.starts_with(a ++ ".") {
+        return true
+    }
+    if a.contains("[") || b.contains("[") {
+        let ra = key_root_ident(a)
+        let rb = key_root_ident(b)
+        if !ra.is_empty() && ra == rb {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` iff `head` is a narrow or unsigned integer primitive narrower/different from signed `Int`.
+pub pure fn is_narrow_int_type_head(head Text) Bool {
+    head.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize")
+}
+
+/// Exact arithmetic overflow bounds for an integer type head.
+pub pure fn int_width_bounds_for_head(head Text) Interval {
+    if head == "Int8" { return Interval.range(-128, 127) }
+    if head == "UInt8" || head == "Byte" { return Interval.range(0, 255) }
+    if head == "Int16" { return Interval.range(-32768, 32767) }
+    if head == "UInt16" { return Interval.range(0, 65535) }
+    if head == "Int32" { return Interval.range(-2147483648, 2147483647) }
+    if head == "UInt32" { return Interval.range(0, 4294967295) }
+    if head == "UInt64" || head == "USize" { return Interval.non_neg() }
+    Interval.top()
+}
+
+/// Returns `true` iff `head` is a scalar integer type (never a record/enum/container).
+pub pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
+    if head.match(
+        "Int" | "Int64" | "ISize" | "Int8" | "Int16" | "Int32"
+        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        | "Positive" | "NonNegative" | "NonZero"
+    ) {
+        return true
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let bt = types.get(di.base_ty)
+            bt.kind.is_int_scalar()
+        }
+        None => false
+    }
+}
+
+/// Returns `true` iff `tn` is a nominal `type Name = Base` wrapper with NO user-defined `raw` method override.
+pub pure fn is_unoverridden_nominal_raw(tn Text, types TypeTable, frames List[FnFrameSummary]) Bool {
+    if tn.is_empty() {
+        return false
+    }
+    if types.find_distinct(tn).is_none() {
+        return false
+    }
+    if types.find_method(tn, "raw").is_some() {
+        return false
+    }
+    FrameAnalyzer.find_summary(frames, tn ++ ".raw").is_none()
+}
+
+/// Splits a dotted path `"a.b.c"` into `["a", "b", "c"]`.
+pub pure fn split_dotted_field_path(path Text) List[Text] {
+    var segs List[Text] = []
+    let n = path.len()
+    var start = 0
+    var i = 0
+    while i < n {
+        if path.byte_at(i) == b'.' {
+            if start >= 0 && i > start && i <= n {
+                segs.push(path.slice(start, i))
+            }
+            start = v_inc(i)
+        }
+        i = v_inc(i)
+    }
+    if start < n {
+        segs.push(text_tail_from(path, start))
+    }
+    segs
+}
+
+/// Resolves the direct field type head of `rec_name.field_name` (checking both `TypeTable` and AST decls).
+pub pure fn record_direct_field_type_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    field_name Text
+) Text {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
+            var dfi = 0
+            while dfi < len(d.fields) {
+                if d.fields[dfi].name == field_name {
+                    let h = frame_ast_type_head(arena, d.fields[dfi].ty)
+                    if !h.is_empty() {
+                        return h
+                    }
+                }
+                dfi = v_inc(dfi)
+            }
+        }
+        di = v_inc(di)
+    }
+    match types.find_record(rec_name) {
+        Some(ri) => {
+            var fi = 0
+            while fi < len(ri.fields) {
+                if ri.fields[fi].name == field_name {
+                    return types.get(ri.fields[fi].ty).name
+                }
+                fi = v_inc(fi)
+            }
+        }
+        None => {}
+    }
+    ""
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning the leaf field's type head.
+pub pure fn resolve_field_path_type_head(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) Text {
+    let segs = split_dotted_field_path(rel_path)
+    if len(segs) == 0 || root_rec.is_empty() {
+        return ""
+    }
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) {
+        let fhead = record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        if fhead.is_empty() {
+            return ""
+        }
+        if v_inc(si) == len(segs) {
+            return fhead
+        }
+        cur_rec = fhead
+        si = v_inc(si)
+    }
+    ""
+}
+
+/// Walks a dotted field path (`"r.x"`) from `root_rec`, returning every record type name along the chain (`["R", "T"]`).
+pub pure fn resolve_field_path_owner_records(
+    arena syntax.AstArena,
+    types TypeTable,
+    root_rec Text,
+    rel_path Text
+) List[Text] {
+    var recs List[Text] = []
+    if root_rec.is_empty() {
+        return recs
+    }
+    recs.push(root_rec)
+    let segs = split_dotted_field_path(rel_path)
+    var cur_rec = root_rec
+    var si = 0
+    while si < len(segs) && v_inc(si) < len(segs) {
+        let next_ty = record_direct_field_type_head(arena, types, cur_rec, segs[si])
+        if next_ty.is_empty() || types.find_record(next_ty).is_none() {
+            break
+        }
+        if !list_has_text(recs, next_ty) {
+            recs.push(next_ty)
+        }
+        cur_rec = next_ty
+        si = v_inc(si)
+    }
+    recs
+}
+
+pure fn param_index_by_name(pnames List[Text], name Text) Int {
+    var i = 0
+    while i < len(pnames) {
+        if pnames[i] == name {
+            return i
+        }
+        i = v_inc(i)
+    }
+    -1
+}
+
+pure fn summary_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() {
+        return ""
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return ""
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+        return tn.name
+    }
+    ""
+}
+
+pure fn refinement_interval_for_type_head(head Text, types TypeTable) Interval {
+    if head == "Positive" {
+        return Interval.range(1, VERIFY_I64_MAX)
+    }
+    if head == "NonNegative" {
+        return Interval.non_neg()
+    }
+    if head == "UInt8" || head == "Byte" {
+        return Interval.range(0, 255)
+    }
+    if head == "UInt16" {
+        return Interval.range(0, 65535)
+    }
+    if head == "UInt32" {
+        return Interval.range(0, 4294967295)
+    }
+    if head == "UInt64" || head == "USize" {
+        return Interval.non_neg()
+    }
+    if head == "Int8" {
+        return Interval.range(-128, 127)
+    }
+    if head == "Int16" {
+        return Interval.range(-32768, 32767)
+    }
+    if head == "Int32" {
+        return Interval.range(-2147483648, 2147483647)
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            if di.has_bounds {
+                return Interval.range(di.bound_lo, di.bound_hi)
+            }
+        }
+        None => {}
+    }
+    Interval.top()
+}
+
+pure fn record_field_decl_bounds(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    field_path Text
+) Interval {
+    let segs = split_dotted_field_path(field_path)
+    if len(segs) == 0 || rec_name.is_empty() {
+        return Interval.top()
+    }
+    var cur_rec = rec_name
+    var si = 0
+    while si < len(segs) {
+        let fname = segs[si]
+        let is_leaf = v_inc(si) == len(segs)
+        if is_leaf {
+            let head = record_direct_field_type_head(arena, types, cur_rec, fname)
+            let hiv = refinement_interval_for_type_head(head, types)
+            if !hiv.is_top() {
+                return hiv
+            }
+            match types.find_record(cur_rec) {
+                Some(ri) => {
+                    var fi = 0
+                    while fi < len(ri.fields) {
+                        if ri.fields[fi].name == fname {
+                            let ft = types.get(ri.fields[fi].ty)
+                            if ft.has_ref {
+                                return Interval.range(ft.ref_lo, ft.ref_hi)
+                            }
+                            let iv = refinement_interval_for_type_head(ft.name, types)
+                            if !iv.is_top() {
+                                return iv
+                            }
+                        }
+                        fi = v_inc(fi)
+                    }
+                }
+                None => {}
+            }
+            return Interval.top()
+        }
+        let next_rec = record_direct_field_type_head(arena, types, cur_rec, fname)
+        if next_rec.is_empty() {
+            return Interval.top()
+        }
+        cur_rec = next_rec
+        si = v_inc(si)
+    }
+    Interval.top()
+}
+
+pure fn infer_summary_expr_type_head(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state SymState,
+    pnames List[Text],
+    ptnames List[Text],
+    types TypeTable,
+    depth Int
+) Text {
+    if depth > 16 || !eid.is_some() {
+        return ""
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return "" }
+    }
+    match en.kind {
+        ExIdent => {
+            let lh = state.lookup_local_head(en.text)
+            if !lh.is_empty() {
+                return lh
+            }
+            let pidx = param_index_by_name(pnames, en.text)
+            if pidx >= 0 && pidx < len(ptnames) {
+                return ptnames[pidx]
+            }
+            ""
+        }
+        ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if SymState.lookup_slot(state.locals, fp.root).is_some() {
+                    return ""
+                }
+                let pidx = param_index_by_name(pnames, fp.root)
+                if pidx >= 0 && pidx < len(ptnames) {
+                    let rel = text_tail_from(fp.key, v_inc(fp.root.len()))
+                    if !rel.is_empty() {
+                        return resolve_field_path_type_head(arena, types, ptnames[pidx], rel)
+                    }
+                }
+                ""
+            }
+            None => ""
+        }
+        ExUnary => infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
+        ExBinary => {
+            let lh = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, v_inc(depth))
+            if is_narrow_int_type_head(lh) {
+                return lh
+            }
+            let rh = infer_summary_expr_type_head(arena, en.rhs, state, pnames, ptnames, types, v_inc(depth))
+            if is_narrow_int_type_head(rh) {
+                return rh
+            }
+            if !lh.is_empty() { lh } else { rh }
+        }
+        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce
+            | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall
+            | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+            | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists
+            | ExBreak | ExContinue => ""
     }
 }

@@ -153,123 +153,16 @@ impl FnSummaryAnalyzer {
     }
 }
 
-pure fn param_index_by_name(pnames List[Text], name Text) Int {
-    var i = 0
-    while i < len(pnames) {
-        if pnames[i] == name {
-            return i
-        }
-        i = v_inc(i)
-    }
-    -1
-}
-
-pure fn summary_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
-    if !tid.is_some() {
-        return ""
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
-        return ""
-    }
-    let tn = arena.types[idx]
-    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
-        return tn.name
-    }
-    ""
-}
-
-pure fn refinement_interval_for_type_head(head Text, types TypeTable) Interval {
-    if head == "Positive" {
-        return Interval.range(1, VERIFY_I64_MAX)
-    }
-    if head == "NonNegative" {
-        return Interval.non_neg()
-    }
-    if head == "UInt8" {
-        return Interval.range(0, 255)
-    }
-    if head == "UInt16" {
-        return Interval.range(0, 65535)
-    }
-    if head == "UInt32" {
-        return Interval.range(0, 4294967295)
-    }
-    if head == "UInt64" {
-        return Interval.non_neg()
-    }
-    if head == "Int8" {
-        return Interval.range(-128, 127)
-    }
-    if head == "Int16" {
-        return Interval.range(-32768, 32767)
-    }
-    if head == "Int32" {
-        return Interval.range(-2147483648, 2147483647)
-    }
-    match types.find_distinct(head) {
-        Some(di) => {
-            if di.has_bounds {
-                return Interval.range(di.bound_lo, di.bound_hi)
-            }
-        }
-        None => {}
-    }
-    Interval.top()
-}
-
-pure fn record_field_decl_bounds(
-    arena syntax.AstArena,
-    types TypeTable,
-    rec_name Text,
-    field_name Text
-) Interval {
-    match types.find_record(rec_name) {
-        Some(ri) => {
-            var fi = 0
-            while fi < len(ri.fields) {
-                if ri.fields[fi].name == field_name {
-                    let ft = types.get(ri.fields[fi].ty)
-                    if ft.has_ref {
-                        return Interval.range(ft.ref_lo, ft.ref_hi)
-                    }
-                    let iv = refinement_interval_for_type_head(ft.name, types)
-                    if !iv.is_top() {
-                        return iv
-                    }
-                }
-                fi = v_inc(fi)
-            }
-            var di = 0
-            while di < len(arena.decls) {
-                let d = arena.decls[di]
-                if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
-                    var dfi = 0
-                    while dfi < len(d.fields) {
-                        if d.fields[dfi].name == field_name {
-                            let head = summary_ast_type_head(arena, d.fields[dfi].ty)
-                            let hiv = refinement_interval_for_type_head(head, types)
-                            if !hiv.is_top() {
-                                return hiv
-                            }
-                        }
-                        dfi = v_inc(dfi)
-                    }
-                }
-                di = v_inc(di)
-            }
-        }
-        None => {}
-    }
-    Interval.top()
-}
-
 pure fn sym_eval_affine_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     state SymState,
     pnames List[Text],
+    ptnames List[Text],
+    types TypeTable,
+    frames List[FnFrameSummary],
     inout preconds List[HelperPrecond],
+    inout has_narrow_arith Bool,
     depth Int
 ) Option[LinExpr] {
     if depth > 24 || !eid.is_some() {
@@ -301,6 +194,9 @@ pure fn sym_eval_affine_expr(
         }
         ExField => match extract_field_path_key(arena, eid) {
             Some(fp) => {
+                if SymState.lookup_slot(state.locals, fp.root).is_some() {
+                    return None
+                }
                 let pidx = param_index_by_name(pnames, fp.root)
                 if pidx >= 0 {
                     let pfx_len = v_inc(fp.root.len())
@@ -319,14 +215,43 @@ pure fn sym_eval_affine_expr(
         }
         ExMethodCall => {
             if en.text == "raw" && len(en.args) == 0 {
-                sym_eval_affine_expr(arena, en.lhs, state, pnames, preconds, v_inc(depth))
-            } else {
-                None
+                let rhead = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, 0)
+                if is_unoverridden_nominal_raw(rhead, types, frames) {
+                    return sym_eval_affine_expr(
+                        arena,
+                        en.lhs,
+                        state,
+                        pnames,
+                        ptnames,
+                        types,
+                        frames,
+                        preconds,
+                        has_narrow_arith,
+                        v_inc(depth)
+                    )
+                }
             }
+            None
         }
         ExUnary => {
             if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                match sym_eval_affine_expr(arena, en.lhs, state, pnames, preconds, v_inc(depth)) {
+                let op_head = infer_summary_expr_type_head(arena, en.lhs, state, pnames, ptnames, types, 0)
+                let w_iv = int_width_bounds_for_head(op_head)
+                if is_narrow_int_type_head(op_head) {
+                    has_narrow_arith = true
+                }
+                match sym_eval_affine_expr(
+                    arena,
+                    en.lhs,
+                    state,
+                    pnames,
+                    ptnames,
+                    types,
+                    frames,
+                    preconds,
+                    has_narrow_arith,
+                    v_inc(depth)
+                ) {
                     Some(inner) => {
                         preconds.push(HelperPrecond {
                                 kind = PrecondKind.PreNoOverflow
@@ -334,8 +259,8 @@ pure fn sym_eval_affine_expr(
                                 op = syntax.BinOpKind.BinSub
                                 lhs = LinExpr.constant(0)
                                 rhs = inner
-                                req_lo = VERIFY_I64_MIN
-                                req_hi = VERIFY_I64_MAX
+                                req_lo = w_iv.lo
+                                req_hi = w_iv.hi
                                 expr_id = eid
                                 label = "checked unary negation"
                         })
@@ -348,13 +273,40 @@ pure fn sym_eval_affine_expr(
             }
         }
         ExBinary => {
-            let la = match sym_eval_affine_expr(arena, en.lhs, state, pnames, preconds, v_inc(depth)) {
+            let la = match sym_eval_affine_expr(
+                arena,
+                en.lhs,
+                state,
+                pnames,
+                ptnames,
+                types,
+                frames,
+                preconds,
+                has_narrow_arith,
+                v_inc(depth)
+            ) {
                 Some(v) => v
                 None => { return None }
             }
-            let rb = match sym_eval_affine_expr(arena, en.rhs, state, pnames, preconds, v_inc(depth)) {
+            let rb = match sym_eval_affine_expr(
+                arena,
+                en.rhs,
+                state,
+                pnames,
+                ptnames,
+                types,
+                frames,
+                preconds,
+                has_narrow_arith,
+                v_inc(depth)
+            ) {
                 Some(v) => v
                 None => { return None }
+            }
+            let op_head = infer_summary_expr_type_head(arena, eid, state, pnames, ptnames, types, 0)
+            let w_iv = int_width_bounds_for_head(op_head)
+            if is_narrow_int_type_head(op_head) {
+                has_narrow_arith = true
             }
             if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
                 preconds.push(HelperPrecond {
@@ -363,8 +315,8 @@ pure fn sym_eval_affine_expr(
                         op = syntax.BinOpKind.BinAdd
                         lhs = la
                         rhs = rb
-                        req_lo = VERIFY_I64_MIN
-                        req_hi = VERIFY_I64_MAX
+                        req_lo = w_iv.lo
+                        req_hi = w_iv.hi
                         expr_id = eid
                         label = "checked `+` overflow"
                 })
@@ -377,8 +329,8 @@ pure fn sym_eval_affine_expr(
                         op = syntax.BinOpKind.BinSub
                         lhs = la
                         rhs = rb
-                        req_lo = VERIFY_I64_MIN
-                        req_hi = VERIFY_I64_MAX
+                        req_lo = w_iv.lo
+                        req_hi = w_iv.hi
                         expr_id = eid
                         label = "checked `-` overflow"
                 })
@@ -392,8 +344,8 @@ pure fn sym_eval_affine_expr(
                             op = syntax.BinOpKind.BinMul
                             lhs = la
                             rhs = rb
-                            req_lo = VERIFY_I64_MIN
-                            req_hi = VERIFY_I64_MAX
+                            req_lo = w_iv.lo
+                            req_hi = w_iv.hi
                             expr_id = eid
                             label = "checked `*` overflow"
                     })
@@ -406,8 +358,8 @@ pure fn sym_eval_affine_expr(
                             op = syntax.BinOpKind.BinMul
                             lhs = la
                             rhs = rb
-                            req_lo = VERIFY_I64_MIN
-                            req_hi = VERIFY_I64_MAX
+                            req_lo = w_iv.lo
+                            req_hi = w_iv.hi
                             expr_id = eid
                             label = "checked `*` overflow"
                     })
@@ -428,26 +380,31 @@ pure fn collect_record_where_preconds(
     types TypeTable,
     rec_name Text,
     param_idx Int,
+    prefix Text,
     state SymState,
     inout preconds List[HelperPrecond]
-) {
+) Bool {
     match types.find_record(rec_name) {
         Some(ri) => {
             var wi = 0
             while wi < len(ri.where_exprs) {
                 let wid = ri.where_exprs[wi]
-                emit_self_where_precond(arena, wid, rec_name, param_idx, state, preconds, 0)
+                if !emit_self_where_precond(arena, wid, rec_name, param_idx, prefix, state, preconds, 0) {
+                    return false
+                }
                 wi = v_inc(wi)
             }
         }
         None => {}
     }
+    true
 }
 
 pure fn eval_self_where_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     param_idx Int,
+    prefix Text,
     state SymState,
     depth Int
 ) Option[LinExpr] {
@@ -470,7 +427,8 @@ pure fn eval_self_where_lin(
                 if fp.root == "self" {
                     let rel = text_tail_from(fp.key, 5)
                     if !rel.is_empty() {
-                        let pfkey = "pfield:" ++ text.from_int(param_idx) ++ ":" ++ rel
+                        let full_rel = if prefix.is_empty() { rel } else { prefix ++ "." ++ rel }
+                        let pfkey = "pfield:" ++ text.from_int(param_idx) ++ ":" ++ full_rel
                         return match SymState.lookup_slot(state.pfields, pfkey) {
                             Some(fv) => Some(fv)
                             None => Some(LinExpr.var_term(pfkey))
@@ -482,17 +440,17 @@ pure fn eval_self_where_lin(
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-        return match eval_self_where_lin(arena, en.lhs, param_idx, state, v_inc(depth)) {
+        return match eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, v_inc(depth)) {
             Some(inner) => inner.neg()
             None => None
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-        let la = match eval_self_where_lin(arena, en.lhs, param_idx, state, v_inc(depth)) {
+        let la = match eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, v_inc(depth)) {
             Some(v) => v
             None => { return None }
         }
-        let rb = match eval_self_where_lin(arena, en.rhs, param_idx, state, v_inc(depth)) {
+        let rb = match eval_self_where_lin(arena, en.rhs, param_idx, prefix, state, v_inc(depth)) {
             Some(v) => v
             None => { return None }
         }
@@ -507,33 +465,47 @@ pure fn emit_self_where_precond(
     eid syntax.ExprId,
     rec_name Text,
     param_idx Int,
+    prefix Text,
     state SymState,
     inout preconds List[HelperPrecond],
     depth Int
-) {
+) Bool {
     if depth > 12 || !eid.is_some() {
-        return
+        return false
     }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
-        None => { return }
+        None => { return false }
     }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
-        return
+        return false
     }
     if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-        emit_self_where_precond(arena, en.lhs, rec_name, param_idx, state, preconds, v_inc(depth))
-        emit_self_where_precond(arena, en.rhs, rec_name, param_idx, state, preconds, v_inc(depth))
-        return
+        let ok_l = emit_self_where_precond(arena, en.lhs, rec_name, param_idx, prefix, state, preconds, v_inc(depth))
+        let ok_r = emit_self_where_precond(arena, en.rhs, rec_name, param_idx, prefix, state, preconds, v_inc(depth))
+        return ok_l && ok_r
     }
-    let l_opt = eval_self_where_lin(arena, en.lhs, param_idx, state, 0)
-    let r_opt = eval_self_where_lin(arena, en.rhs, param_idx, state, 0)
+    let l_opt = eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, 0)
+    let r_opt = eval_self_where_lin(arena, en.rhs, param_idx, prefix, state, 0)
     match l_opt {
         Some(ll) => match r_opt {
             Some(rl) => match ll.sub(rl) {
                 Some(diff) => {
                     let op = en.bin_op.tag()
-                    if op == syntax.BinOpKind.BinGe.tag() {
+                    if op == syntax.BinOpKind.BinEq.tag() {
+                        preconds.push(HelperPrecond {
+                                kind = PrecondKind.PreFieldRange
+                                param_idx = param_idx
+                                op = syntax.BinOpKind.BinEq
+                                lhs = diff
+                                rhs = LinExpr.constant(0)
+                                req_lo = 0
+                                req_hi = 0
+                                expr_id = eid
+                                label = "record `" ++ rec_name ++ "` `where` equality invariant"
+                        })
+                        return true
+                    } else if op == syntax.BinOpKind.BinGe.tag() {
                         preconds.push(HelperPrecond {
                                 kind = PrecondKind.PreFieldRange
                                 param_idx = param_idx
@@ -545,6 +517,7 @@ pure fn emit_self_where_precond(
                                 expr_id = eid
                                 label = "record `" ++ rec_name ++ "` `where` invariant"
                         })
+                        return true
                     } else if op == syntax.BinOpKind.BinGt.tag() {
                         preconds.push(HelperPrecond {
                                 kind = PrecondKind.PreFieldRange
@@ -557,6 +530,7 @@ pure fn emit_self_where_precond(
                                 expr_id = eid
                                 label = "record `" ++ rec_name ++ "` `where` invariant"
                         })
+                        return true
                     } else if op == syntax.BinOpKind.BinLe.tag() {
                         preconds.push(HelperPrecond {
                                 kind = PrecondKind.PreFieldRange
@@ -569,6 +543,7 @@ pure fn emit_self_where_precond(
                                 expr_id = eid
                                 label = "record `" ++ rec_name ++ "` `where` invariant"
                         })
+                        return true
                     } else if op == syntax.BinOpKind.BinLt.tag() {
                         preconds.push(HelperPrecond {
                                 kind = PrecondKind.PreFieldRange
@@ -581,13 +556,15 @@ pure fn emit_self_where_precond(
                                 expr_id = eid
                                 label = "record `" ++ rec_name ++ "` `where` invariant"
                         })
+                        return true
                     }
+                    false
                 }
-                None => {}
+                None => false
             }
-            None => {}
+            None => false
         }
-        None => {}
+        None => false
     }
 }
 
@@ -706,6 +683,7 @@ pure fn synthesize_single_summary(
     }
 
     var state = SymState.new()
+    var has_narrow_arith = false
     var has_ret = false
     var ret_lin = LinExpr.constant(0)
     let blen = len(d.body)
@@ -716,14 +694,7 @@ pure fn synthesize_single_summary(
             Some(s) => s
             None => {
                 return PrivateFnSummary.ineligible(
-                    c.fn_name,
-                    c.qualified_name,
-                    c.owner_ty,
-                    "missing statement node",
-                    false,
-                    false,
-                    call_count,
-                    escapes_as_value
+                    c.fn_name, c.qualified_name, c.owner_ty, "missing statement node", false, false, call_count, escapes_as_value
                 )
             }
         }
@@ -731,58 +702,57 @@ pure fn synthesize_single_summary(
             StLet | StVar => {
                 if st.name.is_empty() || len(st.else_body) > 0 {
                     return PrivateFnSummary.ineligible(
-                        c.fn_name,
-                        c.qualified_name,
-                        c.owner_ty,
-                        "pattern/else binding in private helper",
-                        false,
-                        false,
-                        call_count,
-                        escapes_as_value
+                        c.fn_name, c.qualified_name, c.owner_ty, "pattern/else binding in private helper", false, false, call_count, escapes_as_value
                     )
                 }
-                let sh_idx = param_index_by_name(pnames, st.name)
-                if sh_idx >= 0 && sh_idx < len(pinouts) && pinouts[sh_idx] {
+                if param_index_by_name(pnames, st.name) >= 0 {
                     return PrivateFnSummary.ineligible(
-                        c.fn_name,
-                        c.qualified_name,
-                        c.owner_ty,
-                        "local binding shadows inout param",
-                        false,
-                        false,
-                        call_count,
-                        escapes_as_value
+                        c.fn_name, c.qualified_name, c.owner_ty, "local binding shadows parameter `" ++ st.name ++ "`", false, false, call_count, escapes_as_value
                     )
                 }
-                match sym_eval_affine_expr(arena, st.expr, state, pnames, preconds, 0) {
-                    Some(vlin) => { SymState.upsert_slot(state.locals, st.name, vlin) }
+                let lhead = {
+                    let ann_h = summary_ast_type_head(arena, st.ty)
+                    if !ann_h.is_empty() { ann_h } else {
+                        infer_summary_expr_type_head(arena, st.expr, state, pnames, ptnames, types, 0)
+                    }
+                }
+                match sym_eval_affine_expr(
+                    arena,
+                    st.expr,
+                    state,
+                    pnames,
+                    ptnames,
+                    types,
+                    frames,
+                    preconds,
+                    has_narrow_arith,
+                    0
+                ) {
+                    Some(vlin) => { state.upsert_local(st.name, vlin, lhead) }
                     None => {
                         return PrivateFnSummary.ineligible(
-                            c.fn_name,
-                            c.qualified_name,
-                            c.owner_ty,
-                            "non-affine local binding",
-                            false,
-                            false,
-                            call_count,
-                            escapes_as_value
+                            c.fn_name, c.qualified_name, c.owner_ty, "non-affine local binding", false, false, call_count, escapes_as_value
                         )
                     }
                 }
             }
             StAssign => {
-                let rhs_lin = match sym_eval_affine_expr(arena, st.expr, state, pnames, preconds, 0) {
+                let rhs_lin = match sym_eval_affine_expr(
+                    arena,
+                    st.expr,
+                    state,
+                    pnames,
+                    ptnames,
+                    types,
+                    frames,
+                    preconds,
+                    has_narrow_arith,
+                    0
+                ) {
                     Some(v) => v
                     None => {
                         return PrivateFnSummary.ineligible(
-                            c.fn_name,
-                            c.qualified_name,
-                            c.owner_ty,
-                            "non-affine assignment RHS",
-                            false,
-                            false,
-                            call_count,
-                            escapes_as_value
+                            c.fn_name, c.qualified_name, c.owner_ty, "non-affine assignment RHS", false, false, call_count, escapes_as_value
                         )
                     }
                 }
@@ -790,14 +760,7 @@ pure fn synthesize_single_summary(
                     Some(n) => n
                     None => {
                         return PrivateFnSummary.ineligible(
-                            c.fn_name,
-                            c.qualified_name,
-                            c.owner_ty,
-                            "missing assignment LHS",
-                            false,
-                            false,
-                            call_count,
-                            escapes_as_value
+                            c.fn_name, c.qualified_name, c.owner_ty, "missing assignment LHS", false, false, call_count, escapes_as_value
                         )
                     }
                 }
@@ -807,45 +770,32 @@ pure fn synthesize_single_summary(
                             let pidx = param_index_by_name(pnames, fp.root)
                             if pidx < 0 || pidx >= len(pinouts) || !pinouts[pidx] {
                                 return PrivateFnSummary.ineligible(
-                                    c.fn_name,
-                                    c.qualified_name,
-                                    c.owner_ty,
-                                    "field write not on inout param",
-                                    false,
-                                    false,
-                                    call_count,
-                                    escapes_as_value
+                                    c.fn_name, c.qualified_name, c.owner_ty, "field write not on inout param", false, false, call_count, escapes_as_value
                                 )
                             }
                             let pfx_len = v_inc(fp.root.len())
                             let rel = text_tail_from(fp.key, pfx_len)
                             if rel.is_empty() {
                                 return PrivateFnSummary.ineligible(
-                                    c.fn_name,
-                                    c.qualified_name,
-                                    c.owner_ty,
-                                    "malformed field path",
-                                    false,
-                                    false,
-                                    call_count,
-                                    escapes_as_value
+                                    c.fn_name, c.qualified_name, c.owner_ty, "malformed field path", false, false, call_count, escapes_as_value
                                 )
                             }
                             let pfkey = "pfield:" ++ text.from_int(pidx) ++ ":" ++ rel
                             let cur_lin = SymState.lookup_slot(state.pfields, pfkey) ?? LinExpr.var_term(pfkey)
-                            let next_opt = apply_assign_op_lin(st.assign_op, cur_lin, rhs_lin, st.expr, preconds)
+                            let fhead = if pidx < len(ptnames) {
+                                resolve_field_path_type_head(arena, types, ptnames[pidx], rel)
+                            } else { "" }
+                            let fw_iv = int_width_bounds_for_head(fhead)
+                            if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                && is_narrow_int_type_head(fhead) {
+                                has_narrow_arith = true
+                            }
+                            let next_opt = apply_assign_op_lin(st.assign_op, cur_lin, rhs_lin, fw_iv, st.expr, preconds)
                             let next_lin = match next_opt {
                                 Some(nv) => nv
                                 None => {
                                     return PrivateFnSummary.ineligible(
-                                        c.fn_name,
-                                        c.qualified_name,
-                                        c.owner_ty,
-                                        "unsupported compound field assign op",
-                                        false,
-                                        false,
-                                        call_count,
-                                        escapes_as_value
+                                        c.fn_name, c.qualified_name, c.owner_ty, "unsupported compound field assign op", false, false, call_count, escapes_as_value
                                     )
                                 }
                             }
@@ -869,113 +819,95 @@ pure fn synthesize_single_summary(
                         }
                         None => {
                             return PrivateFnSummary.ineligible(
-                                c.fn_name,
-                                c.qualified_name,
-                                c.owner_ty,
-                                "unresolvable field LHS",
-                                false,
-                                false,
-                                call_count,
-                                escapes_as_value
+                                c.fn_name, c.qualified_name, c.owner_ty, "unresolvable field LHS", false, false, call_count, escapes_as_value
                             )
                         }
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let pidx = param_index_by_name(pnames, ln.text)
                     if pidx >= 0 && pidx < len(pinouts) && pinouts[pidx] {
+                        if pidx >= len(ptnames) || !is_scalar_int_type_head(ptnames[pidx], types) {
+                            return PrivateFnSummary.ineligible(
+                                c.fn_name, c.qualified_name, c.owner_ty, "whole-record reassignment of inout param `" ++ ln.text ++ "`", false, false, call_count, escapes_as_value
+                            )
+                        }
                         let pkey = "param:" ++ text.from_int(pidx)
                         let cur_lin = SymState.lookup_slot(state.params, pkey) ?? LinExpr.var_term(pkey)
-                        match apply_assign_op_lin(st.assign_op, cur_lin, rhs_lin, st.expr, preconds) {
+                        let pw_iv = int_width_bounds_for_head(ptnames[pidx])
+                        if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                            && is_narrow_int_type_head(ptnames[pidx]) {
+                            has_narrow_arith = true
+                        }
+                        match apply_assign_op_lin(st.assign_op, cur_lin, rhs_lin, pw_iv, st.expr, preconds) {
                             Some(nv) => { state.set_transition(pidx, ln.text, "", nv) }
                             None => {
                                 return PrivateFnSummary.ineligible(
-                                    c.fn_name,
-                                    c.qualified_name,
-                                    c.owner_ty,
-                                    "unsupported compound param assign op",
-                                    false,
-                                    false,
-                                    call_count,
-                                    escapes_as_value
+                                    c.fn_name, c.qualified_name, c.owner_ty, "unsupported compound param assign op", false, false, call_count, escapes_as_value
                                 )
                             }
                         }
                     } else {
                         match SymState.lookup_slot(state.locals, ln.text) {
-                            Some(cur_l) => match apply_assign_op_lin(st.assign_op, cur_l, rhs_lin, st.expr, preconds) {
-                                Some(nv) => { SymState.upsert_slot(state.locals, ln.text, nv) }
-                                None => {
-                                    return PrivateFnSummary.ineligible(
-                                        c.fn_name,
-                                        c.qualified_name,
-                                        c.owner_ty,
-                                        "unsupported local compound assign",
-                                        false,
-                                        false,
-                                        call_count,
-                                        escapes_as_value
-                                    )
+                            Some(cur_l) => {
+                                let lh = state.lookup_local_head(ln.text)
+                                let lw_iv = int_width_bounds_for_head(lh)
+                                if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                    && is_narrow_int_type_head(lh) {
+                                    has_narrow_arith = true
+                                }
+                                match apply_assign_op_lin(st.assign_op, cur_l, rhs_lin, lw_iv, st.expr, preconds) {
+                                    Some(nv) => { state.upsert_local(ln.text, nv, lh) }
+                                    None => {
+                                        return PrivateFnSummary.ineligible(
+                                            c.fn_name, c.qualified_name, c.owner_ty, "unsupported local compound assign", false, false, call_count, escapes_as_value
+                                        )
+                                    }
                                 }
                             }
                             None => {
                                 return PrivateFnSummary.ineligible(
-                                    c.fn_name,
-                                    c.qualified_name,
-                                    c.owner_ty,
-                                    "unknown assignment target",
-                                    false,
-                                    false,
-                                    call_count,
-                                    escapes_as_value
+                                    c.fn_name, c.qualified_name, c.owner_ty, "unknown assignment target", false, false, call_count, escapes_as_value
                                 )
                             }
                         }
                     }
                 } else {
                     return PrivateFnSummary.ineligible(
-                        c.fn_name,
-                        c.qualified_name,
-                        c.owner_ty,
-                        "non-scalar/field assignment target",
-                        false,
-                        false,
-                        call_count,
-                        escapes_as_value
+                        c.fn_name, c.qualified_name, c.owner_ty, "non-scalar/field assignment target", false, false, call_count, escapes_as_value
                     )
                 }
             }
             StExpr => {
-                let composed_ok = try_compose_helper_call(arena, st.expr, state, pnames, pinouts, known, preconds)
+                let composed_ok = try_compose_helper_call(
+                    arena, st.expr, state, pnames, pinouts, ptnames, types, frames, known, preconds, has_narrow_arith
+                )
                 if !composed_ok {
                     if is_last {
-                        match sym_eval_affine_expr(arena, st.expr, state, pnames, preconds, 0) {
+                        match sym_eval_affine_expr(
+                            arena,
+                            st.expr,
+                            state,
+                            pnames,
+                            ptnames,
+                            types,
+                            frames,
+                            preconds,
+                            has_narrow_arith,
+                            0
+                        ) {
                             Some(rlin) => {
                                 has_ret = true
                                 ret_lin = rlin
                             }
                             None => {
                                 return PrivateFnSummary.ineligible(
-                                    c.fn_name,
-                                    c.qualified_name,
-                                    c.owner_ty,
-                                    "non-affine expression statement",
-                                    false,
-                                    false,
-                                    call_count,
-                                    escapes_as_value
+                                    c.fn_name, c.qualified_name, c.owner_ty, "non-affine expression statement", false, false, call_count, escapes_as_value
                                 )
                             }
                         }
                     } else {
                         return PrivateFnSummary.ineligible(
-                            c.fn_name,
-                            c.qualified_name,
-                            c.owner_ty,
-                            "non-composable call/effect statement",
-                            false,
-                            false,
-                            call_count,
-                            escapes_as_value
+                            c.fn_name, c.qualified_name, c.owner_ty, "non-composable call/effect statement", false, false, call_count, escapes_as_value
                         )
                     }
                 }
@@ -983,32 +915,29 @@ pure fn synthesize_single_summary(
             StReturn => {
                 if !is_last {
                     return PrivateFnSummary.ineligible(
-                        c.fn_name,
-                        c.qualified_name,
-                        c.owner_ty,
-                        "early return in private helper",
-                        false,
-                        false,
-                        call_count,
-                        escapes_as_value
+                        c.fn_name, c.qualified_name, c.owner_ty, "early return in private helper", false, false, call_count, escapes_as_value
                     )
                 }
                 if st.expr.is_some() {
-                    match sym_eval_affine_expr(arena, st.expr, state, pnames, preconds, 0) {
+                    match sym_eval_affine_expr(
+                        arena,
+                        st.expr,
+                        state,
+                        pnames,
+                        ptnames,
+                        types,
+                        frames,
+                        preconds,
+                        has_narrow_arith,
+                        0
+                    ) {
                         Some(rlin) => {
                             has_ret = true
                             ret_lin = rlin
                         }
                         None => {
                             return PrivateFnSummary.ineligible(
-                                c.fn_name,
-                                c.qualified_name,
-                                c.owner_ty,
-                                "non-affine return expression",
-                                false,
-                                false,
-                                call_count,
-                                escapes_as_value
+                                c.fn_name, c.qualified_name, c.owner_ty, "non-affine return expression", false, false, call_count, escapes_as_value
                             )
                         }
                     }
@@ -1017,14 +946,7 @@ pure fn synthesize_single_summary(
             StGhost | StProof => {}
             StWhile | StFor | StBreak | StContinue | StAssert | StDefer | StDiscard | StPhase | StDecl => {
                 return PrivateFnSummary.ineligible(
-                    c.fn_name,
-                    c.qualified_name,
-                    c.owner_ty,
-                    "control flow/loop/defer/assert in private helper",
-                    false,
-                    false,
-                    call_count,
-                    escapes_as_value
+                    c.fn_name, c.qualified_name, c.owner_ty, "control flow/loop/defer/assert in private helper", false, false, call_count, escapes_as_value
                 )
             }
         }
@@ -1039,12 +961,37 @@ pure fn synthesize_single_summary(
             while wi < len(state.written) {
                 if state.written[wi].param_idx == rpi {
                     touched_rec = true
-                    break
+                    let wfp = state.written[wi].field_path
+                    if !wfp.is_empty() {
+                        let segs = split_dotted_field_path(wfp)
+                        var cur_rec = ptnames[rpi]
+                        var cur_pfx = ""
+                        var sgi = 0
+                        while sgi < len(segs) && v_inc(sgi) < len(segs) {
+                            let next_ty = record_direct_field_type_head(arena, types, cur_rec, segs[sgi])
+                            cur_pfx = if cur_pfx.is_empty() { segs[sgi] } else { cur_pfx ++ "." ++ segs[sgi] }
+                            if !next_ty.is_empty() && types.find_record(next_ty).is_some() {
+                                if !collect_record_where_preconds(arena, types, next_ty, rpi, cur_pfx, state, preconds) {
+                                    return PrivateFnSummary.ineligible(
+                                        c.fn_name, c.qualified_name, c.owner_ty, "unverified nested record where invariant on `" ++ next_ty ++ "`", false, false, call_count, escapes_as_value
+                                    )
+                                }
+                                cur_rec = next_ty
+                            } else {
+                                break
+                            }
+                            sgi = v_inc(sgi)
+                        }
+                    }
                 }
                 wi = v_inc(wi)
             }
             if touched_rec {
-                collect_record_where_preconds(arena, types, ptnames[rpi], rpi, state, preconds)
+                if !collect_record_where_preconds(arena, types, ptnames[rpi], rpi, "", state, preconds) {
+                    return PrivateFnSummary.ineligible(
+                        c.fn_name, c.qualified_name, c.owner_ty, "unverified record where invariant on `" ++ ptnames[rpi] ++ "`", false, false, call_count, escapes_as_value
+                    )
+                }
             }
         }
         rpi = v_inc(rpi)
@@ -1134,6 +1081,7 @@ pure fn synthesize_single_summary(
         is_opaque = false
         call_count = call_count
         escapes_as_value = escapes_as_value
+        has_narrow_arith = has_narrow_arith
         param_names = pnames
         param_inout = pinouts
         param_type_names = ptnames
@@ -1148,6 +1096,7 @@ pure fn apply_assign_op_lin(
     op syntax.AssignOpKind,
     cur LinExpr,
     rhs LinExpr,
+    width_iv Interval,
     eid syntax.ExprId,
     inout preconds List[HelperPrecond]
 ) Option[LinExpr] {
@@ -1160,8 +1109,8 @@ pure fn apply_assign_op_lin(
                     op = syntax.BinOpKind.BinAdd
                     lhs = cur
                     rhs = rhs
-                    req_lo = VERIFY_I64_MIN
-                    req_hi = VERIFY_I64_MAX
+                    req_lo = width_iv.lo
+                    req_hi = width_iv.hi
                     expr_id = eid
                     label = "checked `+=` overflow"
             })
@@ -1174,8 +1123,8 @@ pure fn apply_assign_op_lin(
                     op = syntax.BinOpKind.BinSub
                     lhs = cur
                     rhs = rhs
-                    req_lo = VERIFY_I64_MIN
-                    req_hi = VERIFY_I64_MAX
+                    req_lo = width_iv.lo
+                    req_hi = width_iv.hi
                     expr_id = eid
                     label = "checked `-=` overflow"
             })
@@ -1191,8 +1140,12 @@ pure fn try_compose_helper_call(
     inout state SymState,
     pnames List[Text],
     pinouts List[Bool],
+    ptnames List[Text],
+    types TypeTable,
+    frames List[FnFrameSummary],
     known List[PrivateFnSummary],
-    inout preconds List[HelperPrecond]
+    inout preconds List[HelperPrecond],
+    inout has_narrow_arith Bool
 ) Bool {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -1205,33 +1158,33 @@ pure fn try_compose_helper_call(
         Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
         None => ""
     }
-    if cname.is_empty() {
+    if cname.is_empty() || SymState.lookup_slot(state.locals, cname).is_some()
+        || param_index_by_name(pnames, cname) >= 0 {
         return false
     }
     let csum = match FnSummaryAnalyzer.find_summary(known, cname) {
         Some(s) => s
         None => { return false }
     }
-    if !csum.is_eligible || len(en.args) != len(csum.param_names) {
+    if !csum.is_eligible {
         return false
     }
-    var ani = 0
-    while ani < len(en.arg_names) {
-        if !en.arg_names[ani].is_empty() {
-            return false
-        }
-        ani = v_inc(ani)
+    let ord_args = match resolve_call_args_by_param_order(en.args, en.arg_names, csum.param_names) {
+        Some(v) => v
+        None => { return false }
     }
     var from_keys List[Text] = []
     var to_lins List[LinExpr] = []
     var caller_pidx List[Int] = []
+    var used_inout_pidx List[Int] = []
     var ai = 0
-    while ai < len(en.args) {
-        let arg_id = en.args[ai]
+    while ai < len(ord_args) {
+        let arg_id = ord_args[ai]
         var mapped_pidx = -1
         match arena_get_expr(arena, arg_id) {
             Some(an) => {
-                if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                if an.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && SymState.lookup_slot(state.locals, an.text).is_none() {
                     mapped_pidx = param_index_by_name(pnames, an.text)
                 }
             }
@@ -1242,13 +1195,23 @@ pure fn try_compose_helper_call(
             if mapped_pidx < 0 || mapped_pidx >= len(pinouts) || !pinouts[mapped_pidx] {
                 return false
             }
+            var ui = 0
+            while ui < len(used_inout_pidx) {
+                if used_inout_pidx[ui] == mapped_pidx {
+                    return false
+                }
+                ui = v_inc(ui)
+            }
+            used_inout_pidx.push(mapped_pidx)
             let pkey_callee = "param:" ++ text.from_int(ai)
             let pkey_caller = "param:" ++ text.from_int(mapped_pidx)
             let cur_p = SymState.lookup_slot(state.params, pkey_caller) ?? LinExpr.var_term(pkey_caller)
             from_keys.push(pkey_callee)
             to_lins.push(cur_p)
         } else {
-            match sym_eval_affine_expr(arena, arg_id, state, pnames, preconds, 0) {
+            match sym_eval_affine_expr(
+                arena, arg_id, state, pnames, ptnames, types, frames, preconds, has_narrow_arith, 0
+            ) {
                 Some(alin) => {
                     from_keys.push("param:" ++ text.from_int(ai))
                     to_lins.push(alin)
@@ -1257,6 +1220,9 @@ pure fn try_compose_helper_call(
             }
         }
         ai = v_inc(ai)
+    }
+    if csum.has_narrow_arith {
+        has_narrow_arith = true
     }
     var pf_refs List[Text] = []
     var ti = 0

@@ -490,8 +490,10 @@ impl PerceusPlanner {
                     let z = f.alloc_val()
                     var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
                     zi.imm_int = 0
-                    f.blocks[bi].insts.push(zi)
-                    f.blocks[bi].term = MirTerm.jump(ep_bb, [z])
+                    if bi < len(f.blocks) {
+                        f.blocks[bi].insts.push(zi)
+                        f.blocks[bi].term = MirTerm.jump(ep_bb, [z])
+                    }
                 } else {
                     f.blocks[bi].term = MirTerm.jump(ep_bb, [])
                 }

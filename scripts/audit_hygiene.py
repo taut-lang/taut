@@ -979,132 +979,309 @@ def check_no_ghost_attrs(errors: list[str]) -> None:
 def check_compiler_enum_exhaustiveness(errors: list[str]) -> None:
     """Enforce 3-tier ergonomic exhaustiveness on closed compiler enums in verify/ and mir/ (`H22`).
 
-    Scans production `.taut` files under `packages/taut-compiler/{verify,mir}/` (excluding `*_test.taut`).
-    Any `match` whose arms dispatch on closed compiler enum variants (`ExprKind`, `StmtKind`, `TyKind`,
-    `DeclKind`, `MirOpKind`, `MirTermKind`, `MirTypeKind`, `BinOpKind`, `UnOpKind`, `AssignOpKind`,
-    `PatKind`, `TypeKind`, `AliasKind`, `CowMutMode`, `PrecondKind`, `ClauseStatus`, etc.) MUST NOT
-    contain a top-level `_ =>` wildcard catch-all arm:
-      - In soundness-critical dispatchers (`effects.taut`, `frame.taut`, `fn_summary*.taut`, `types.taut`,
-        `l0_eval_*.taut`, `l0_linear.taut`, `mir_ir.taut`, `mir_verify.taut`, `perceus_rc.taut`,
-        `kbc_emit.taut`, `lower*.taut`): strictly 0 `_ =>` (NO `@allow` escape hatches permitted).
-      - In other `verify/`/`mir/` files: `_ =>` is rejected unless immediately annotated with
-        `// @allow(wildcard_match: <reason>)` (for provably fail-closed fallbacks or safe optimization matchers).
+    Scans production `.taut` files under `packages/taut-compiler/{verify,mir}/` (excluding `*_test.taut`)
+    using a tokenizing match-arm scanner (catching multiline, same-line, comma-less, qualified,
+    newline-split `_\\n=>`, and wildcard-only `match k { _ => ... }` forms):
+      - By default, ALL files in `verify/` and `mir/` (including newly added files) are strictly
+        fail-closed with 0 `_ =>` wildcards on closed compiler enums (no `@allow` escape hatch).
+      - ONLY explicitly allowlisted non-soundness helper files (`allow_wildcard_files`) may use
+        `_ =>` on a closed compiler enum, and ONLY with an immediate `// @allow(wildcard_match: <reason>)`.
     """
-    strict_no_allow_files = {
-        "packages/taut-compiler/verify/effects.taut",
-        "packages/taut-compiler/verify/frame.taut",
-        "packages/taut-compiler/verify/fn_summary.taut",
-        "packages/taut-compiler/verify/fn_summary_types.taut",
-        "packages/taut-compiler/verify/types.taut",
-        "packages/taut-compiler/verify/l0_eval_stmt.taut",
-        "packages/taut-compiler/verify/l0_eval_expr.taut",
-        "packages/taut-compiler/verify/l0_linear.taut",
-        "packages/taut-compiler/mir/mir_ir.taut",
-        "packages/taut-compiler/mir/mir_verify.taut",
-        "packages/taut-compiler/mir/perceus_rc.taut",
-        "packages/taut-compiler/mir/kbc_emit.taut",
-        "packages/taut-compiler/mir/lower.taut",
-        "packages/taut-compiler/mir/lower_containers.taut",
-        "packages/taut-compiler/mir/lower_expr.taut",
-        "packages/taut-compiler/mir/lower_match.taut",
-        "packages/taut-compiler/mir/lower_stmt.taut",
+    allow_wildcard_files = {
+        "packages/taut-compiler/verify/l0_counterexample.taut",
+        "packages/taut-compiler/verify/l0_bridge.taut",
     }
-    enum_qual_rx = re.compile(
-        r"\b(?:ExprKind|StmtKind|TyKind|DeclKind|MirOpKind|MirTermKind|MirTypeKind|"
-        r"BinOpKind|UnOpKind|AssignOpKind|PatKind|TypeKind|AliasKind|CowMutMode|"
-        r"ClauseStatus|ClauseKind|FnClauseKind|PrecondKind|DiagCode|ProofTier|"
-        r"SymKind|LinearState|GatePolarity|L0BvOp)\.[A-Za-z0-9_]+"
-    )
+    compiler_enum_names = {
+        "ExprKind", "StmtKind", "TyKind", "DeclKind", "MirOpKind", "MirTermKind", "MirTypeKind",
+        "BinOpKind", "UnOpKind", "AssignOpKind", "PatKind", "TypeKind", "AliasKind", "CowMutMode",
+        "ClauseStatus", "ClauseKind", "FnClauseKind", "PrecondKind", "DiagCode", "ProofTier",
+        "SymKind", "LinearState", "GatePolarity", "L0BvOp",
+    }
     enum_unqual_rx = re.compile(
-        r"(?:^|[|\s])(?:Ex|St|Ty|Dk|Op|Term|Mt|Bin|Un|Assign|Pat|Alias|Cow|Pre|Clause|Fn|Bv|Sym|Lin)[A-Z][A-Za-z0-9_]*\b"
+        r"^(?:Ex|St|Ty|Dk|Op|Term|Mt|Bin|Un|Assign|Pat|Alias|Cow|Pre|Clause|Fn|Bv|Sym|Lin)[A-Z][A-Za-z0-9_]*$"
     )
     allow_rx = re.compile(r"//\s*@allow\s*\(\s*wildcard_match\s*:\s*[^)\s][^)]*\)")
+    enum_union = "|".join(sorted(compiler_enum_names))
+    typed_var_rx = re.compile(
+        rf"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:{enum_union})\b"
+    )
+
+    def _tokenize(raw: str) -> list[tuple[str, str, int]]:
+        toks: list[tuple[str, str, int]] = []
+        n = len(raw)
+        i = 0
+        line = 1
+        while i < n:
+            ch = raw[i]
+            if ch == "\n":
+                line += 1
+                i += 1
+                continue
+            if ch in " \t\r":
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+                while i < n and raw[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                    if raw[i] == "\n":
+                        line += 1
+                    i += 1
+                i = min(n, i + 2)
+                continue
+            if ch == '"':
+                start_ln = line
+                if i + 2 < n and raw[i : i + 3] == '"""':
+                    i += 3
+                    while i + 2 < n and raw[i : i + 3] != '"""':
+                        if raw[i] == "\n":
+                            line += 1
+                        i += 1
+                    i = min(n, i + 3)
+                else:
+                    i += 1
+                    while i < n:
+                        c2 = raw[i]
+                        if c2 == "\\" and i + 1 < n:
+                            if raw[i + 1] == "\n":
+                                line += 1
+                            i += 2
+                            continue
+                        if c2 == "\n":
+                            line += 1
+                        i += 1
+                        if c2 == '"':
+                            break
+                toks.append(("STR", '""', start_ln))
+                continue
+            if ch == "'":
+                start_ln = line
+                i += 1
+                while i < n:
+                    c2 = raw[i]
+                    if c2 == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    i += 1
+                    if c2 == "'":
+                        break
+                toks.append(("CHAR", "''", start_ln))
+                continue
+            if ch == "=" and i + 1 < n and raw[i + 1] == ">":
+                toks.append(("ARROW", "=>", line))
+                i += 2
+                continue
+            if ch in "{}()[],;|.":
+                toks.append((ch, ch, line))
+                i += 1
+                continue
+            if ch.isalpha() or ch == "_":
+                j = i + 1
+                while j < n and (raw[j].isalnum() or raw[j] == "_"):
+                    j += 1
+                toks.append(("IDENT", raw[i:j], line))
+                i = j
+                continue
+            if ch.isdigit():
+                j = i + 1
+                while j < n and (raw[j].isalnum() or raw[j] == "_"):
+                    j += 1
+                toks.append(("NUM", raw[i:j], line))
+                i = j
+                continue
+            toks.append(("SYM", ch, line))
+            i += 1
+        return toks
+
+    def _extract_arm_pattern(toks: list[tuple[str, str, int]], seg_start: int, arrow_idx: int) -> list[tuple[str, str, int]]:
+        """Extract the arm pattern tokens immediately preceding `=>` at `arrow_idx`."""
+        end = arrow_idx
+        # Strip optional `if <guard>` at depth 0 before `=>`
+        pdepth = 0
+        bdepth = 0
+        k = seg_start
+        while k < arrow_idx:
+            tk, tv, _ = toks[k]
+            if tk in "([":
+                pdepth += 1
+            elif tk in ")]" and pdepth > 0:
+                pdepth -= 1
+            elif tk == "{":
+                bdepth += 1
+            elif tk == "}" and bdepth > 0:
+                bdepth -= 1
+            elif pdepth == 0 and bdepth == 0 and tk == "IDENT" and tv == "if":
+                end = k
+                break
+            k += 1
+
+        # Walk backwards from `end - 1` collecting a valid pattern token run:
+        # pattern atoms separated by `|` or `.`, plus balanced `(...)` / `[...]` subpatterns.
+        # Stops at `{`, `,`, `;`, `ARROW`, or an adjacent non-pattern / previous-body token.
+        pat: list[tuple[str, str, int]] = []
+        idx = end - 1
+        need_connector = False
+        while idx >= seg_start:
+            tk, tv, _ = toks[idx]
+            if tk in (",", ";", "{", "ARROW"):
+                break
+            if tk in (")", "]"):
+                if need_connector:
+                    break
+                close_ch = tk
+                open_ch = "(" if close_ch == ")" else "["
+                d = 1
+                pat.append(toks[idx])
+                idx -= 1
+                while idx >= seg_start and d > 0:
+                    if toks[idx][0] == close_ch:
+                        d += 1
+                    elif toks[idx][0] == open_ch:
+                        d -= 1
+                    pat.append(toks[idx])
+                    idx -= 1
+                # Keep the constructor name immediately preceding `(` if any
+                need_connector = False
+                continue
+            if tk in ("|", "."):
+                pat.append(toks[idx])
+                need_connector = False
+                idx -= 1
+                continue
+            if tk in ("IDENT", "NUM", "STR", "CHAR"):
+                if need_connector:
+                    # Two adjacent atoms without `|` or `.` (e.g. `true _ =>` comma-less arm separator)
+                    break
+                pat.append(toks[idx])
+                need_connector = True
+                idx -= 1
+                continue
+            break
+        pat.reverse()
+        return pat
 
     def _scan_taut_file(p: Path) -> None:
         rel = p.relative_to(ROOT).as_posix()
         raw = p.read_text(encoding="utf-8")
         lines = raw.splitlines()
-        n = len(raw)
-        # Strip comments & string literals preserving newlines and positions for brace matching.
-        clean_chars = list(raw)
-        i = 0
-        while i < n:
-            ch = raw[i]
-            if ch == "/" and i + 1 < n and raw[i + 1] == "/":
-                while i < n and raw[i] != "\n":
-                    clean_chars[i] = " "
-                    i += 1
-                continue
-            if ch == '"':
-                clean_chars[i] = " "
-                i += 1
-                while i < n:
-                    c2 = raw[i]
-                    if c2 == "\\" and i + 1 < n:
-                        clean_chars[i] = " "
-                        clean_chars[i + 1] = " "
-                        i += 2
-                        continue
-                    if c2 != "\n":
-                        clean_chars[i] = " "
-                    i += 1
-                    if c2 == '"':
-                        break
-                continue
-            i += 1
-        clean = "".join(clean_chars)
+        toks = _tokenize(raw)
+        enum_typed_vars = set(typed_var_rx.findall(raw))
+        ntoks = len(toks)
+        ti = 0
+        while ti < ntoks:
+            if toks[ti][0] == "IDENT" and toks[ti][1] == "match":
+                # Skip postfix `x.match(Pat)` calls (followed by `(`)
+                if ti + 1 < ntoks and toks[ti + 1][0] == "(":
+                    ti += 1
+                    continue
+                is_postfix_match = ti > 0 and toks[ti - 1][0] == "."
+                # Find matching `{` of match block
+                brace_idx = -1
+                if is_postfix_match:
+                    if ti + 1 < ntoks and toks[ti + 1][0] == "{":
+                        brace_idx = ti + 1
+                else:
+                    k = ti + 1
+                    pd = 0
+                    while k < ntoks:
+                        tk = toks[k][0]
+                        if tk in "([":
+                            pd += 1
+                        elif tk in ")]" and pd > 0:
+                            pd -= 1
+                        elif pd == 0 and tk == "{":
+                            brace_idx = k
+                            break
+                        elif pd == 0 and tk in (";", "}"):
+                            break
+                        k += 1
+                if brace_idx < 0:
+                    ti += 1
+                    continue
 
-        for m in re.finditer(r"\bmatch\b", clean):
-            # Find opening `{` of match expression (before any newline-separated non-scrutinee `{` is fine in Taut)
-            brace_open = clean.find("{", m.end())
-            if brace_open < 0:
-                continue
-            # Extract match block at depth 1 and collect top-level arm LHSs
-            depth = 0
-            pos = brace_open
-            arm_lhss: list[tuple[int, str]] = []
-            line_start = brace_open + 1
-            while pos < n:
-                ch = clean[pos]
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
+                scrut_toks = toks[ti + 1 : brace_idx] if not is_postfix_match else toks[max(0, ti - 4) : ti - 1]
+                # Collect depth-1 arrows in `{ ... }`
+                depth = 0
+                pdepth = 0
+                pos = brace_idx
+                seg_start = brace_idx + 1
+                arms: list[list[tuple[str, str, int]]] = []
+                while pos < ntoks:
+                    tk = toks[pos][0]
+                    if tk == "{":
+                        depth += 1
+                    elif tk == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif depth == 1:
+                        if tk in "([":
+                            pdepth += 1
+                        elif tk in ")]" and pdepth > 0:
+                            pdepth -= 1
+                        elif pdepth == 0 and tk == "ARROW":
+                            arms.append(_extract_arm_pattern(toks, seg_start, pos))
+                            seg_start = pos + 1
+                    pos += 1
+
+                if not arms:
+                    ti += 1
+                    continue
+
+                # Determine whether this `match` dispatches on a closed compiler enum:
+                # 1. Any arm pattern mentions a compiler enum name (`ExprKind.ExInt`) or variant (`ExInt`), OR
+                # 2. The scrutinee is a compiler-enum-typed variable (`k ExprKind`) or `.kind`/`.bin_op`/`.un_op`/`.assign_op`
+                #    (excluding `.tag()` which produces an open `UInt8`).
+                is_compiler_enum = False
+                for pat in arms:
+                    for pi, (ptk, ptv, _) in enumerate(pat):
+                        if ptk == "IDENT" and ptv in compiler_enum_names:
+                            is_compiler_enum = True
+                            break
+                        if ptk == "IDENT" and enum_unqual_rx.match(ptv):
+                            is_compiler_enum = True
+                            break
+                        if ptk == "." and pi > 0 and pat[pi - 1][1] in compiler_enum_names:
+                            is_compiler_enum = True
+                            break
+                    if is_compiler_enum:
                         break
-                elif depth == 1 and ch == "=" and pos + 1 < n and clean[pos + 1] == ">":
-                    seg = clean[line_start:pos]
-                    # Keep only the portion after the last newline or `{`
-                    nl = max(seg.rfind("\n"), seg.rfind(";"))
-                    lhs = seg[nl + 1 :].strip() if nl >= 0 else seg.strip()
-                    ln = raw.count("\n", 0, pos) + 1
-                    arm_lhss.append((ln, lhs))
-                    line_start = pos + 2
-                pos += 1
-            if not arm_lhss:
-                continue
-            is_compiler_enum = any(
-                enum_qual_rx.search(lhs) or enum_unqual_rx.search(lhs)
-                for _, lhs in arm_lhss
-            )
-            if not is_compiler_enum:
-                continue
-            for ln, lhs in arm_lhss:
-                if lhs == "_" or re.search(r"(?:^|\|)\s*_\s*(?:\||$)", lhs):
-                    cur_line = lines[ln - 1] if 0 <= ln - 1 < len(lines) else ""
-                    prev_line = lines[ln - 2] if 0 <= ln - 2 < len(lines) else ""
-                    has_allow = bool(allow_rx.search(cur_line) or allow_rx.search(prev_line))
-                    if rel in strict_no_allow_files:
-                        errors.append(
-                            f"[H22:compiler-enum-exhaustiveness] {rel}:{ln}: forbidden `_ =>` wildcard on closed "
-                            "compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
-                        )
-                    elif not has_allow:
-                        errors.append(
-                            f"[H22:compiler-enum-exhaustiveness] {rel}:{ln}: unannotated `_ =>` wildcard on closed "
-                            "compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate "
-                            "`// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
-                        )
+                if not is_compiler_enum and scrut_toks:
+                    scrut_idents = [tv for tk, tv, _ in scrut_toks if tk == "IDENT"]
+                    if "tag" not in scrut_idents:
+                        if len(scrut_toks) == 1 and scrut_toks[0][0] == "IDENT" and scrut_toks[0][1] in enum_typed_vars:
+                            is_compiler_enum = True
+                        elif scrut_idents and scrut_idents[-1] in ("kind", "bin_op", "un_op", "assign_op"):
+                            is_compiler_enum = True
+
+                if is_compiler_enum:
+                    for pat in arms:
+                        pd = 0
+                        for ptk, ptv, pln in pat:
+                            if ptk in "([":
+                                pd += 1
+                            elif ptk in ")]" and pd > 0:
+                                pd -= 1
+                            elif pd == 0 and ptk == "IDENT" and ptv == "_":
+                                cur_line = lines[pln - 1] if 0 <= pln - 1 < len(lines) else ""
+                                prev_line = lines[pln - 2] if 0 <= pln - 2 < len(lines) else ""
+                                has_allow = bool(allow_rx.search(cur_line) or allow_rx.search(prev_line))
+                                if rel not in allow_wildcard_files:
+                                    errors.append(
+                                        f"[H22:compiler-enum-exhaustiveness] {rel}:{pln}: forbidden `_ =>` wildcard on closed "
+                                        "compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
+                                    )
+                                elif not has_allow:
+                                    errors.append(
+                                        f"[H22:compiler-enum-exhaustiveness] {rel}:{pln}: unannotated `_ =>` wildcard on closed "
+                                        "compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate "
+                                        "`// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
+                                    )
+                                break
+            ti += 1
 
     for sub in ("packages/taut-compiler/verify", "packages/taut-compiler/mir"):
         sub_dir = ROOT / sub
@@ -1120,43 +1297,55 @@ def check_compiler_enum_exhaustiveness(errors: list[str]) -> None:
 def check_crates_hard_lock(errors: list[str]) -> None:
     """Enforce Total `crates/` Hard Lock (`D-79` / `H23:crates-hard-lock`).
 
-    When running in a git repository where `origin/main` exists, fails closed if ANY file
-    under `crates/` is modified or untracked relative to `origin/main`, unless explicit
-    human break-glass env `TAUT_ALLOW_STAGE0_UNLOCK=1` is set. All new compiler, verifier,
-    receipt, comptime, and backend work MUST land exclusively in Pure Taut.
+    Independently inspects all 4 git states under `crates/` unless explicit human
+    break-glass env `TAUT_ALLOW_STAGE0_UNLOCK=1` is set:
+      1. Committed edits `<base>..HEAD` (`origin/main` -> fallback `main` -> fallback `HEAD~1`),
+      2. Staged edits (`git diff --cached`),
+      3. Unstaged working-tree edits (`git diff`), and
+      4. Untracked files (`git ls-files --others --exclude-standard`).
     """
     if os.environ.get("TAUT_ALLOW_STAGE0_UNLOCK") == "1":
         return
     import subprocess
-    rev = subprocess.run(
-        ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "origin/main"],
-        text=True,
-        capture_output=True,
-    )
-    if rev.returncode != 0:
+
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(ROOT), *args], text=True, capture_output=True)
+
+    if _git("rev-parse", "--is-inside-work-tree").returncode != 0:
         return
-    mb_out = subprocess.run(
-        ["git", "-C", str(ROOT), "merge-base", "origin/main", "HEAD"],
-        text=True,
-        capture_output=True,
-    )
-    base_ref = mb_out.stdout.strip() if mb_out.returncode == 0 and mb_out.stdout.strip() else "origin/main"
-    diff_out = subprocess.run(
-        ["git", "-C", str(ROOT), "diff", "--name-only", base_ref, "--", "crates/"],
-        text=True,
-        capture_output=True,
-    )
-    untracked_out = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files", "--others", "--exclude-standard", "--", "crates/"],
-        text=True,
-        capture_output=True,
-    )
-    touched: list[str] = []
-    if diff_out.returncode == 0:
-        touched.extend(l.strip() for l in diff_out.stdout.splitlines() if l.strip())
-    if untracked_out.returncode == 0:
-        touched.extend(l.strip() for l in untracked_out.stdout.splitlines() if l.strip())
-    for rel in sorted(set(touched)):
+
+    touched: set[str] = set()
+
+    # 1. Committed branch edits: origin/main -> main -> HEAD~1
+    base_ref: str | None = None
+    for cand in ("origin/main", "main"):
+        if _git("rev-parse", "--verify", "--quiet", cand).returncode == 0:
+            mb = _git("merge-base", cand, "HEAD")
+            base_ref = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else cand
+            break
+    if base_ref is None and _git("rev-parse", "--verify", "--quiet", "HEAD~1").returncode == 0:
+        base_ref = "HEAD~1"
+    if base_ref is not None:
+        committed = _git("diff", "--name-only", f"{base_ref}..HEAD", "--", "crates/")
+        if committed.returncode == 0:
+            touched.update(l.strip() for l in committed.stdout.splitlines() if l.strip())
+
+    # 2. Staged index edits
+    staged = _git("diff", "--cached", "--name-only", "--", "crates/")
+    if staged.returncode == 0:
+        touched.update(l.strip() for l in staged.stdout.splitlines() if l.strip())
+
+    # 3. Unstaged working-tree edits
+    unstaged = _git("diff", "--name-only", "--", "crates/")
+    if unstaged.returncode == 0:
+        touched.update(l.strip() for l in unstaged.stdout.splitlines() if l.strip())
+
+    # 4. Untracked files under crates/
+    untracked = _git("ls-files", "--others", "--exclude-standard", "--", "crates/")
+    if untracked.returncode == 0:
+        touched.update(l.strip() for l in untracked.stdout.splitlines() if l.strip())
+
+    for rel in sorted(touched):
         errors.append(
             f"[H23:crates-hard-lock] {rel}: `crates/` (Rust Stage-0) is strictly locked (`D-79`); "
             "implement compiler/verifier/receipt/comptime/backend changes in Pure Taut (`packages/taut-compiler/`, "

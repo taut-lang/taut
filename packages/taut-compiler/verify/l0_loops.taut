@@ -751,6 +751,7 @@ impl L0Verifier {
                 while pi < len(pat_binds) {
                     arm_env.reset_local_binding(pat_binds[pi])
                     self.mark_shadowed_if_inout(arm_env, pat_binds[pi])
+                    arm_env.set(pat_binds[pi], Interval.top())
                     pi = v_inc(pi)
                 }
                 // Seed Option/Result `Some(v)` / `Ok(v)` payload binding type & initial interval

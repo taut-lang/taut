@@ -177,8 +177,23 @@ impl FrameAnalyzer {
                                 mi = v_inc(mi)
                             }
                         }
+                        syntax.DeclKind.DkTrait => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                            && !md.is_ghost && !md.is_proof {
+                                            self.register_fn(arena, md, d.name ++ "." ++ md.name, d.name, true)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
-                            | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst
+                            | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst
                             | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
                             | syntax.DeclKind.DkMacroCall => {}
                     }
@@ -233,6 +248,7 @@ impl FrameAnalyzer {
                 body = d.body
         })
         var summary = FnFrameSummary.new(full_name, pframes)
+        summary.is_public = is_extern || d.vis.tag() != syntax.VisKind.VisPrivate.tag()
         if is_opaque || is_extern || !has_body {
             summary.reads_global = true
             summary.writes_global = true

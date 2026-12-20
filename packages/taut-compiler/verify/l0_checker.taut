@@ -238,7 +238,7 @@ impl L0Verifier {
                 return
             }
             if pidx >= 0 && pidx < len(fsum.params) {
-                self.apply_param_frame_to_arg(arena, args[i], fsum.params[pidx], env)
+                self.apply_param_frame_to_arg(arena, args[i], fsum.params[pidx], fsum.is_public, env)
             }
             i = v_inc(i)
         }
@@ -249,9 +249,45 @@ impl L0Verifier {
         arena syntax.AstArena,
         arg_eid syntax.ExprId,
         pf ParamFrame,
+        is_public Bool,
         inout env L0Env
     ) {
-        if !pf.is_inout || !pf.has_writes() {
+        if !pf.is_inout {
+            return
+        }
+        if is_public {
+            let arg_is_index = match arena_get_expr(arena, arg_eid) {
+                Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                None => false
+            }
+            if arg_is_index && expr_has_nonconst_index(arena, arg_eid, env, 0) {
+                match expr_first_nonconst_index_base(arena, arg_eid, env, 0) {
+                    Some(base) => {
+                        env.reset_strict_nested_len_under(base)
+                        env.clear_strict_nested_len_bounds(base)
+                    }
+                    None => {}
+                }
+                return
+            }
+            match expr_arr_key_in_env(arena, arg_eid, env) {
+                Some(key) => {
+                    if key == key_root_ident(key) {
+                        env.invalidate_whole_var(key)
+                    } else {
+                        env.invalidate_field_path(key)
+                    }
+                }
+                None => {
+                    let root = scope_expr_root_ident(arena, arg_eid, 0)
+                    if !root.is_empty() {
+                        env.invalidate_whole_var(root)
+                    }
+                }
+            }
+            return
+        }
+        if !pf.has_writes() {
             return
         }
         let arg_is_index = match arena_get_expr(arena, arg_eid) {
