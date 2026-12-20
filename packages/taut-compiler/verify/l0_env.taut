@@ -93,6 +93,21 @@ impl L0Env {
         }
     }
 
+    pub pure fn remove_nominal_raw_var(inout self, name Text) {
+        if name.is_empty() {
+            return
+        }
+        var kept List[Text] = []
+        var i = 0
+        while i < len(self.nominal_raw_vars) {
+            if !env_key_is_or_under(self.nominal_raw_vars[i], name) {
+                kept.push(self.nominal_raw_vars[i])
+            }
+            i = v_inc(i)
+        }
+        self.nominal_raw_vars = kept
+    }
+
     pub pure fn allows_raw_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
         if !self.has_user_raw_override {
             return true

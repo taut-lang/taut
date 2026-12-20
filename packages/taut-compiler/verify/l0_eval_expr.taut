@@ -156,6 +156,8 @@ impl L0Verifier {
                 let res_iv = self.eval_binop(en.bin_op, a, b, en.span)
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
                     self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
+                } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
+                    self.check_narrow_div_overflow(arena, eid, a, b, types, en.span)
                 }
                 res_iv
             }
@@ -421,7 +423,23 @@ impl L0Verifier {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
+                if has_pos_after_named(en.arg_names) {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "positional argument after named argument is forbidden in method call `" ++ en.text ++ "`",
+                        "place all positional arguments before named arguments",
+                        en.span
+                    )
+                    self.invalidate_single_arg(arena, en.lhs, env)
+                    self.invalidate_all_call_args(arena, en.args, env)
+                    return Interval.top()
+                }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if !owner_tn.is_empty() {
+                    if !self.check_method_call_contracts(arena, en, owner_tn, recv_iv, arg_ivs, env, types) {
+                        return Interval.top()
+                    }
+                }
                 let has_user_method = !owner_tn.is_empty()
                     && (FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text).is_some()
                     || types.find_method(owner_tn, en.text).is_some())
@@ -769,6 +787,19 @@ impl L0Verifier {
                                     None => {}
                                 }
                                 if !applied_private {
+                                    self.check_callee_requires_clauses(
+                                        arena,
+                                        cn.text,
+                                        fs.clauses,
+                                        fs.param_names,
+                                        ord_args,
+                                        ord_ivs,
+                                        syntax.ExprId.none(),
+                                        Interval.top(),
+                                        env,
+                                        types,
+                                        en.span
+                                    )
                                     match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
                                         Some(fsum) => {
                                             self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
@@ -1155,10 +1186,17 @@ impl L0Verifier {
                     }
                 }
                 PreExplicit => {
-                    self.add_diag(
-                        DiagCode.E0411,
-                        "call to private helper `" ++ psum.fn_name ++ "` has unverified explicit `requires` (fail-closed)",
-                        "discharge helper precondition explicitly at call site",
+                    self.check_callee_requires_clauses(
+                        arena,
+                        psum.fn_name,
+                        [pr.expr_id],
+                        psum.param_names,
+                        mapped_args,
+                        mapped_ivs,
+                        syntax.ExprId.none(),
+                        Interval.top(),
+                        pre_env,
+                        types,
                         en.span
                     )
                 }
@@ -1262,185 +1300,6 @@ impl L0Verifier {
         while i < len(args) {
             self.invalidate_single_arg(arena, args[i], env)
             i = v_inc(i)
-        }
-    }
-
-    pure fn check_inout_places_overlap(
-        inout self,
-        places List[Text],
-        callee Text,
-        sp syntax.Span
-    ) Bool {
-        var i = 0
-        while i < len(places) {
-            var j = v_inc(i)
-            while j < len(places) {
-                if place_paths_overlap(places[i], places[j]) {
-                    self.add_diag(
-                        DiagCode.E0501,
-                        "MVS aliasing violation: overlapping `inout` arguments `" ++ places[i] ++ "` and `" ++ places[j] ++ "` passed to `" ++ callee ++ "`",
-                        "pass distinct non-overlapping places to `inout` parameters",
-                        sp
-                    )
-                    return true
-                }
-                j = v_inc(j)
-            }
-            i = v_inc(i)
-        }
-        false
-    }
-
-    pure fn check_sig_call_inout_aliasing(
-        inout self,
-        arena syntax.AstArena,
-        args List[syntax.ExprId],
-        arg_names List[Text],
-        param_names List[Text],
-        param_inout List[Bool],
-        callee Text,
-        sp syntax.Span,
-        env L0Env
-    ) Bool {
-        var places List[Text] = []
-        var ai = 0
-        while ai < len(args) {
-            let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
-            var pidx = ai
-            if !aname.is_empty() {
-                pidx = param_index_by_name(param_names, aname)
-            }
-            if pidx >= 0 && pidx < len(param_inout) && param_inout[pidx] {
-                let pl = expr_arr_key_in_env(arena, args[ai], env) ?? scope_expr_root_ident(arena, args[ai], 0)
-                if !pl.is_empty() {
-                    places.push(pl)
-                }
-            }
-            ai = v_inc(ai)
-        }
-        self.check_inout_places_overlap(places, callee, sp)
-    }
-
-    pure fn check_frame_call_inout_aliasing(
-        inout self,
-        arena syntax.AstArena,
-        args List[syntax.ExprId],
-        arg_names List[Text],
-        arg_offset Int,
-        fsum FnFrameSummary,
-        recv_eid syntax.ExprId,
-        recv_is_inout Bool,
-        callee Text,
-        sp syntax.Span,
-        env L0Env
-    ) Bool {
-        var places List[Text] = []
-        if recv_is_inout && recv_eid.is_some() {
-            let rpl = expr_arr_key_in_env(arena, recv_eid, env) ?? scope_expr_root_ident(arena, recv_eid, 0)
-            if !rpl.is_empty() {
-                places.push(rpl)
-            }
-        }
-        var ai = 0
-        while ai < len(args) {
-            let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
-            var pidx = arg_offset + ai
-            if !aname.is_empty() {
-                pidx = -1
-                var pi = if arg_offset < 0 { 0 } else { arg_offset }
-                while pi < len(fsum.params) {
-                    if fsum.params[pi].param_name == aname {
-                        pidx = pi
-                        break
-                    }
-                    pi = v_inc(pi)
-                }
-            }
-            if pidx >= 0 && pidx < len(fsum.params) && fsum.params[pidx].is_inout {
-                let pl = expr_arr_key_in_env(arena, args[ai], env) ?? scope_expr_root_ident(arena, args[ai], 0)
-                if !pl.is_empty() {
-                    places.push(pl)
-                }
-            }
-            ai = v_inc(ai)
-        }
-        self.check_inout_places_overlap(places, callee, sp)
-    }
-
-    pure fn infer_narrow_int_head(
-        self,
-        arena syntax.AstArena,
-        eid syntax.ExprId,
-        types TypeTable,
-        depth Int
-    ) Text {
-        if depth > 12 || !eid.is_some() {
-            return ""
-        }
-        let en = match arena_get_expr(arena, eid) {
-            Some(n) => n
-            None => { return "" }
-        }
-        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            return int_literal_suffix_type_head(en.text)
-        }
-        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            let vt = self.lookup_active_var_ty(en.text)
-            if vt.match("Positive" | "NonNegative" | "NonZero") {
-                let ve = self.lookup_active_var_elem(en.text)
-                return unwrap_underlying_int_head_name(arena, types, ve, 0)
-            }
-            return unwrap_underlying_int_head_name(arena, types, vt, 0)
-        }
-        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let owner = self.infer_l0_ty_name(arena, en.lhs, types, 0)
-            if !owner.is_empty() {
-                return resolve_field_path_underlying_int_head(arena, types, owner, en.text)
-            }
-            return ""
-        }
-        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
-            return self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
-        }
-        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-            let lh = self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
-            if is_narrow_int_type_head(lh) {
-                return lh
-            }
-            return self.infer_narrow_int_head(arena, en.rhs, types, v_inc(depth))
-        }
-        if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
-            return unwrap_underlying_int_head_tid(arena, types, en.ty, 0)
-        }
-        ""
-    }
-
-    pure fn check_narrow_arith_overflow(
-        inout self,
-        arena syntax.AstArena,
-        eid syntax.ExprId,
-        res_iv Interval,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        if self.in_wrapping || self.defer_helper_ovf {
-            return
-        }
-        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
-        if !is_narrow_int_type_head(nh) {
-            return
-        }
-        let nb = int_width_bounds_for_head(nh)
-        if res_iv.empty || res_iv.lo < nb.lo || res_iv.hi > nb.hi {
-            if !self.in_ghost {
-                self.active_may_trap = true
-            }
-            self.add_diag(
-                DiagCode.E0412,
-                "potential narrow integer `" ++ nh ++ "` overflow (inferred " ++ res_iv.format() ++ " exceeds " ++ nb.format() ++ ")",
-                "bound operands within `" ++ nh ++ "` range or use `wrapping { ... }`",
-                sp
-            )
         }
     }
 }

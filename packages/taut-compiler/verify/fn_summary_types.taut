@@ -868,18 +868,62 @@ pub pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
     }
 }
 
-/// Returns `true` iff `tn` is a nominal `type Name = Base` wrapper with NO user-defined `raw` method override.
+/// Returns `true` iff `tn` is a nominal `type Name = Base` wrapper (`is_distinct == true`,
+/// NEVER a transparent `alias Name = Base`) with NO user-defined `raw` method override.
 pub pure fn is_unoverridden_nominal_raw(tn Text, types TypeTable, frames List[FnFrameSummary]) Bool {
     if tn.is_empty() {
         return false
     }
-    if types.find_distinct(tn).is_none() {
-        return false
+    match types.find_distinct(tn) {
+        Some(di) => {
+            if !di.is_distinct {
+                return false
+            }
+        }
+        None => { return false }
     }
     if types.find_method(tn, "raw").is_some() {
         return false
     }
     FrameAnalyzer.find_summary(frames, tn ++ ".raw").is_none()
+}
+
+/// Returns `true` iff record `rec_name` (or any nested record field) has any narrow-integer field
+/// after unwrapping `DkTypeAlias` (`alias Tiny = Int8`) and generic refinements (`Positive[Int8]`).
+pub pure fn record_has_narrow_int_field(
+    arena syntax.AstArena,
+    types TypeTable,
+    rec_name Text,
+    depth Int
+) Bool {
+    if depth > 6 || rec_name.is_empty() {
+        return false
+    }
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name && !d.is_ghost {
+            var fi = 0
+            while fi < len(d.fields) {
+                let f = d.fields[fi]
+                if !f.is_ghost {
+                    let u = unwrap_underlying_int_head_tid(arena, types, f.ty, 0)
+                    if is_narrow_int_type_head(u) {
+                        return true
+                    }
+                    if !u.is_empty() && u != rec_name && types.find_record(u).is_some() {
+                        if record_has_narrow_int_field(arena, types, u, v_inc(depth)) {
+                            return true
+                        }
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            return false
+        }
+        di = v_inc(di)
+    }
+    false
 }
 
 /// Splits a dotted path `"a.b.c"` into `["a", "b", "c"]`.

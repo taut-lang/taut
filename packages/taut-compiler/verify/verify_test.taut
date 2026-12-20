@@ -2427,3 +2427,108 @@ pub fn test_codex_r2_6_soundness_regressions() {
         li = v_inc(li)
     }
 }
+
+@test
+pub fn test_codex_r3_5_soundness_regressions() {
+    // 1. `ensmulti` Lean 4 parenthesization: multiple clauses with `||` MUST wrap each conjunct in parens
+    let ensmulti = "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0 || s.x == 1\n    ensures s.x == 0\n{ h(s, 0) }\n"
+    match syntax.Parser.parse_source(ensmulti) {
+        Ok(ep) => {
+            var eres = Resolver.new()
+            let ehir = eres.resolve_program(ep.arena, ep.program)
+            let eframes = FrameAnalyzer.compute_program_frames(ep.arena, ep.program)
+            let esums = FnSummaryAnalyzer.compute_program_summaries(ep.arena, ep.program, ehir.types, eframes, ensmulti)
+            match LeanExporter.emit_compositional_lean_checked(ep.arena, ep.program, eframes, esums, ensmulti) {
+                Ok(code) => {
+                    testing.assert_true(code.contains("(s_post.x = 0 ∨ s_post.x = 1) ∧ (s_post.x = 0)"), "Codex R3 #1: ensmulti must parenthesize conjuncts in f_contract")
+                }
+                Err(e) => { testing.assert_true(false, "Codex R3 #1: ensmulti Lean export failed: " ++ e) }
+            }
+        }
+        Err(_) => { testing.assert_true(false, "ensmulti fixture must parse") }
+    }
+
+    // 2. `.raw()` shadowing & transparent `alias` (`rawshadow`, `rawshadow3`, `rawalias`)
+    let rawshadow = "pub type N = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a N) Int\n    ensures result == 1\n{ let a = 1; a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawshadow, false).ok, "Codex R3 #2: let a = 1 shadowing a: N must drop nominal raw identity")
+
+    let rawshadow3 = "pub type N = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a N) Int\n    ensures result == 1\n{ let a Int = 1; if a.raw() == 1 { 1 } else { 2 } }\n"
+    testing.assert_true(!PureVerifier.check_source(rawshadow3, false).ok, "Codex R3 #2: let a Int = 1 shadowing a: N in branch condition must fail closed")
+
+    let rawalias = "alias MyInt = Int\nimpl Int { pub pure fn raw(self) Int { 3 } }\npub fn f(a MyInt) Int ensures result == a { a.raw() }\n"
+    testing.assert_true(!PureVerifier.check_source(rawalias, false).ok, "Codex R3 #2: transparent alias MyInt = Int must not be treated as nominal raw")
+
+    // 3. Callee `requires`, method refinements/requires, and trait positional-after-named
+    let requiresbad = "pub fn h(a Int, b Int) Int\n    requires a > 0\n    ensures result > 0\n{ a }\npub fn f() Int\n    ensures result > 0\n{ h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(requiresbad, false).ok, "Codex R3 #3: callee requires a > 0 violated by named a = 0 must fail closed")
+
+    let requiresgood = "pub fn h(a Int, b Int) Int\n    requires a > 0\n    ensures result > 0\n{ a }\npub fn f() Int\n    ensures result > 0\n{ h(b = 0, a = 1) }\n"
+    testing.assert_true(PureVerifier.check_source(requiresgood, false).ok, "Codex R3 #3 positive: callee requires a > 0 discharged by named a = 1 must PASS")
+
+    let requiresnopost = "pub fn h(a Int, b Int) requires a > 0 {}\npub fn f() { h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(requiresnopost, false).ok, "Codex R3 #3: callee requires without ensures must still fail closed")
+
+    let methodref = "pub record R { x Int }\nimpl R { pub fn h(self, a Positive[Int], b Int) {} }\npub fn f(s R) { s.h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(methodref, false).ok, "Codex R3 #3: method param refinement a: Positive[Int] violated by a = 0 must fail closed")
+
+    let methodreq = "pub record R { x Int }\nimpl R { pub fn h(self, a Int, b Int) requires a > 0 {} }\npub fn f(s R) { s.h(b = 1, a = 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(methodreq, false).ok, "Codex R3 #3: method requires a > 0 violated by a = 0 must fail closed")
+
+    let traitpos = "pub trait T { fn h(self, a Int, b Int) }\npub fn f[A T](s A) { s.h(a = 1, 0) }\n"
+    testing.assert_true(!PureVerifier.check_source(traitpos, false).ok, "Codex R3 #3: trait positional-after-named must fail closed")
+
+    // 4. Narrow signed division MIN/-1, narrow *=, narrow call return, and record narrow field Lean refusal
+    let narrow_div = "pub fn f(a Int8) Int8\n    requires a == -128\n{ a / -1 }\n"
+    let r_nd = PureVerifier.check_source(narrow_div, false)
+    testing.assert_true(!r_nd.ok && r_nd.has_code(DiagCode.E0412), "Codex R3 #4: Int8 -128 / -1 must emit E0412")
+
+    let narrow_mul = "pub fn f(inout a Int8) requires a == 127 { a *= 2 }\n"
+    let r_nm = PureVerifier.check_source(narrow_mul, false)
+    testing.assert_true(!r_nm.ok && r_nm.has_code(DiagCode.E0412), "Codex R3 #4: Int8 127 *= 2 must emit E0412")
+
+    let narrow_call = "pub fn h() Int8 ensures result == 127 { 127i8 }\npub fn f() Int8 { h() + 1 }\n"
+    let r_nc = PureVerifier.check_source(narrow_call, false)
+    testing.assert_true(!r_nc.ok && r_nc.has_code(DiagCode.E0412), "Codex R3 #4: Int8 call return h() + 1 overflow must emit E0412")
+
+    let narrow_aliasonly = "pub alias Tiny = Int8\npub record R { x Tiny }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R)\n    ensures s.x == 0\n{ h(s, 0) }\n"
+    match syntax.Parser.parse_source(narrow_aliasonly) {
+        Ok(np) => {
+            var nres = Resolver.new()
+            let nhir = nres.resolve_program(np.arena, np.program)
+            let nframes = FrameAnalyzer.compute_program_frames(np.arena, np.program)
+            let nsums = FnSummaryAnalyzer.compute_program_summaries(
+                np.arena,
+                np.program,
+                nhir.types,
+                nframes,
+                narrow_aliasonly
+            )
+            let nl = LeanExporter.emit_compositional_lean_checked(
+                np.arena,
+                np.program,
+                nframes,
+                nsums,
+                narrow_aliasonly
+            )
+            testing.assert_true(nl.is_err(), "Codex R3 #4: record with narrow alias field Tiny = Int8 must refuse unbounded Lean export")
+        }
+        Err(_) => { testing.assert_true(false, "narrow_aliasonly fixture must parse") }
+    }
+
+    // 5. Indirect `alias Handler = fn(...)`, named indirect args, local generic copy, and supertrait `E0501`
+    let indirectaliasname = "pub record R { x Int }\nalias Handler = fn(inout R, inout R)\npub fn f(inout s R, h Handler) { h(s, s) }\n"
+    let r_ian = PureVerifier.check_source(indirectaliasname, false)
+    testing.assert_true(!r_ian.ok && r_ian.has_code(DiagCode.E0501), "Codex R3 #5: alias Handler = fn(inout R, inout R) must emit E0501")
+
+    let indirectnamed = "pub record R { x Int }\npub fn f(inout s R, h fn(inout R, inout R)) { h(x = s, y = s) }\n"
+    let r_in = PureVerifier.check_source(indirectnamed, false)
+    testing.assert_true(!r_in.ok && r_in.has_code(DiagCode.E0501), "Codex R3 #5: named indirect fn(inout R, inout R) must emit E0501")
+
+    let traitinherit = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub trait U: T {}\npub fn f[A U](a A, inout s R) { a.bump(s, s) }\n"
+    let r_ti = PureVerifier.check_source(traitinherit, false)
+    testing.assert_true(!r_ti.ok && r_ti.has_code(DiagCode.E0501), "Codex R3 #5: supertrait U: T method inout aliasing must emit E0501")
+
+    let traitlocal = "pub record R { x Int }\npub trait T { fn bump(self, inout x R, inout y R) }\npub fn f[A T](a A, inout s R) { let x = a; x.bump(s, s) }\n"
+    let r_tl = PureVerifier.check_source(traitlocal, false)
+    testing.assert_true(!r_tl.ok && r_tl.has_code(DiagCode.E0501), "Codex R3 #5: local copy of generic trait receiver must emit E0501")
+}

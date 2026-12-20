@@ -739,6 +739,7 @@ pub record DeclNode {
     pub type_params   List[Text]
     pub effect_params List[Text]
     pub effects       List[Text]
+    pub supertraits   List[Text]
     pub params        List[ParamNode]
     pub ret_ty      TypeId
     pub fields      List[FieldNode]
@@ -927,6 +928,7 @@ impl DeclNode {
             type_params = []
             effect_params = []
             effects = []
+            supertraits = []
             params = []
             ret_ty = TypeId.none()
             fields = []

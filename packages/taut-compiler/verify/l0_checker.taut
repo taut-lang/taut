@@ -482,7 +482,8 @@ impl L0Verifier {
         while tpi < len(d.type_params) {
             let tp = d.type_params[tpi]
             self.active_tparam_names.push(tp)
-            self.active_tparam_bounds.push(extract_tparam_bounds_text(self.source, d.span, tp))
+            let raw_b = extract_tparam_bounds_text(self.source, d.span, tp)
+            self.active_tparam_bounds.push(expand_trait_bounds_with_supertraits(arena, raw_b))
             tpi = v_inc(tpi)
         }
         var int_params List[Text] = []
@@ -530,12 +531,9 @@ impl L0Verifier {
                 env.add_nominal_raw_var(p.name)
             }
             if p.ty.is_some() {
-                let pt_idx = p.ty.raw() - 1
-                if pt_idx >= 0 && pt_idx < len(arena.types) {
-                    let ptn = arena.types[pt_idx]
-                    if ptn.kind.tag() == syntax.TypeKind.TyFn.tag() && len(ptn.param_inout) > 0 {
-                        self.active_fn_inouts.push(FnParamInoutEntry { name = p.name, inouts = ptn.param_inout })
-                    }
+                let p_fn_inouts = resolve_fn_type_param_inouts(arena, p.ty, 0)
+                if len(p_fn_inouts) > 0 {
+                    self.active_fn_inouts.push(FnParamInoutEntry { name = p.name, inouts = p_fn_inouts })
                 }
             }
             var piv = self.initial_interval_for_ty(pty, types)

@@ -80,6 +80,23 @@ impl L0Verifier {
                                         if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
                                             bound_ty_name = inf_ty.name
                                             self.set_active_var_ty(st.name, inf_ty.name)
+                                        } else {
+                                            // Preserve generic type-param vars (`let x = a` for `a: A`), while overwriting
+                                            // shadowed outer/param types for primitive literals (`let a = 1` != `a: N`).
+                                            let prim_ty = match arena_get_expr(arena, st.expr) {
+                                                Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExInt.tag() { "Int" }
+                                                else if ie.kind.tag() == syntax.ExprKind.ExBool.tag() { "Bool" }
+                                                else if ie.kind.tag() == syntax.ExprKind.ExFloat.tag() { "Float" }
+                                                else if ie.kind.tag() == syntax.ExprKind.ExStr.tag() { "Text" }
+                                                else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                                    let src_ty = self.lookup_active_var_ty(ie.text)
+                                                    if !src_ty.is_empty() { src_ty } else { "Any" }
+                                                }
+                                                else { "Any" }
+                                                None => "Any"
+                                            }
+                                            bound_ty_name = prim_ty
+                                            self.set_active_var_ty(st.name, prim_ty)
                                         }
                                         if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
                                             && inf_ty.elem.raw() > 0 {
@@ -90,21 +107,18 @@ impl L0Verifier {
                                         }
                                     }
                                 }
+                                env.remove_nominal_raw_var(st.name)
                                 if !bound_ty_name.is_empty()
                                     && is_unoverridden_nominal_raw(bound_ty_name, types, self.frame_summaries) {
                                     env.add_nominal_raw_var(st.name)
                                 }
                                 if st.ty.is_some() {
-                                    let st_tidx = st.ty.raw() - 1
-                                    if st_tidx >= 0 && st_tidx < len(arena.types) {
-                                        let stn = arena.types[st_tidx]
-                                        if stn.kind.tag() == syntax.TypeKind.TyFn.tag()
-                                            && len(stn.param_inout) > 0 {
-                                            self.active_fn_inouts.push(FnParamInoutEntry {
-                                                    name = st.name
-                                                    inouts = stn.param_inout
-                                            })
-                                        }
+                                    let st_fn_inouts = resolve_fn_type_param_inouts(arena, st.ty, 0)
+                                    if len(st_fn_inouts) > 0 {
+                                        self.active_fn_inouts.push(FnParamInoutEntry {
+                                                name = st.name
+                                                inouts = st_fn_inouts
+                                        })
                                     }
                                 } else if st.expr.is_some() {
                                     match arena_get_expr(arena, st.expr) {
@@ -162,6 +176,7 @@ impl L0Verifier {
                                     } else {
                                         env.reset_local_binding(bn)
                                     }
+                                    env.remove_nominal_raw_var(bn)
                                     self.mark_shadowed_if_inout(env, bn)
                                     env.set(bn, Interval.top())
                                     pbi = v_inc(pbi)
@@ -374,6 +389,37 @@ impl L0Verifier {
                                             } else {
                                                 env.clear_var_len_bounds(ln.text)
                                             }
+                                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
+                                            let r = env.get(ln.text).mul(rhs_iv)
+                                            if !self.in_wrapping && !r.overflow_ok {
+                                                if !self.in_ghost {
+                                                    self.active_may_trap = true
+                                                }
+                                                if self.strict_overflow && !self.defer_helper_ovf {
+                                                    self.add_diag(
+                                                        DiagCode.E0412,
+                                                        "potential 64-bit signed overflow in `*=`",
+                                                        "bound operands or use `wrapping { ... }`",
+                                                        st.span
+                                                    )
+                                                }
+                                            }
+                                            if !self.in_wrapping && !self.defer_helper_ovf {
+                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
+                                                if is_narrow_int_type_head(nh) {
+                                                    let nb = int_width_bounds_for_head(nh)
+                                                    if r.iv.empty || r.iv.lo < nb.lo || r.iv.hi > nb.hi {
+                                                        self.add_diag(
+                                                            DiagCode.E0412,
+                                                            "potential narrow integer `" ++ nh ++ "` overflow in `*=`",
+                                                            "bound operands or use `wrapping { ... }`",
+                                                            st.span
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            env.clear_var_len_bounds(ln.text)
+                                            env.set(ln.text, r.iv)
                                         } else {
                                             if !self.in_wrapping && !self.in_ghost {
                                                 self.active_may_trap = true
@@ -418,6 +464,8 @@ impl L0Verifier {
                                                     cur_fiv.add(rhs_iv).iv
                                                 } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
                                                     cur_fiv.sub(rhs_iv).iv
+                                                } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
+                                                    cur_fiv.mul(rhs_iv).iv
                                                 } else {
                                                     Interval.top()
                                                 }
@@ -728,6 +776,512 @@ impl L0Verifier {
             ret_join.join(last_iv)
         } else {
             last_iv
+        }
+    }
+
+    pure fn check_inout_places_overlap(
+        inout self,
+        places List[Text],
+        callee Text,
+        sp syntax.Span
+    ) Bool {
+        var i = 0
+        while i < len(places) {
+            var j = v_inc(i)
+            while j < len(places) {
+                if place_paths_overlap(places[i], places[j]) {
+                    self.add_diag(
+                        DiagCode.E0501,
+                        "MVS aliasing violation: overlapping `inout` arguments `" ++ places[i] ++ "` and `" ++ places[j] ++ "` passed to `" ++ callee ++ "`",
+                        "pass distinct non-overlapping places to `inout` parameters",
+                        sp
+                    )
+                    return true
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn check_sig_call_inout_aliasing(
+        inout self,
+        arena syntax.AstArena,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        param_names List[Text],
+        param_inout List[Bool],
+        callee Text,
+        sp syntax.Span,
+        env L0Env
+    ) Bool {
+        var inout_count = 0
+        var ci = 0
+        while ci < len(param_inout) {
+            if param_inout[ci] {
+                inout_count = v_inc(inout_count)
+            }
+            ci = v_inc(ci)
+        }
+        var places List[Text] = []
+        var ai = 0
+        while ai < len(args) {
+            let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+            var is_io = false
+            if !aname.is_empty() && len(param_names) == 0 {
+                // Anonymous `fn(inout ...)` type called with named args: conservatively check overlap
+                // across all named place args whenever >= 2 `inout` slots exist.
+                if inout_count >= 2 {
+                    is_io = true
+                }
+            } else {
+                var pidx = ai
+                if !aname.is_empty() {
+                    pidx = param_index_by_name(param_names, aname)
+                }
+                if pidx >= 0 && pidx < len(param_inout) && param_inout[pidx] {
+                    is_io = true
+                }
+            }
+            if is_io {
+                let pl = expr_arr_key_in_env(arena, args[ai], env) ?? scope_expr_root_ident(arena, args[ai], 0)
+                if !pl.is_empty() {
+                    places.push(pl)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        self.check_inout_places_overlap(places, callee, sp)
+    }
+
+    pure fn check_frame_call_inout_aliasing(
+        inout self,
+        arena syntax.AstArena,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        arg_offset Int,
+        fsum FnFrameSummary,
+        recv_eid syntax.ExprId,
+        recv_is_inout Bool,
+        callee Text,
+        sp syntax.Span,
+        env L0Env
+    ) Bool {
+        var places List[Text] = []
+        if recv_is_inout && recv_eid.is_some() {
+            let rpl = expr_arr_key_in_env(arena, recv_eid, env) ?? scope_expr_root_ident(arena, recv_eid, 0)
+            if !rpl.is_empty() {
+                places.push(rpl)
+            }
+        }
+        var ai = 0
+        while ai < len(args) {
+            let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+            var pidx = arg_offset + ai
+            if !aname.is_empty() {
+                pidx = -1
+                var pi = if arg_offset < 0 { 0 } else { arg_offset }
+                while pi < len(fsum.params) {
+                    if fsum.params[pi].param_name == aname {
+                        pidx = pi
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+            }
+            if pidx >= 0 && pidx < len(fsum.params) && fsum.params[pidx].is_inout {
+                let pl = expr_arr_key_in_env(arena, args[ai], env) ?? scope_expr_root_ident(arena, args[ai], 0)
+                if !pl.is_empty() {
+                    places.push(pl)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        self.check_inout_places_overlap(places, callee, sp)
+    }
+
+    pure fn infer_narrow_int_head(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        types TypeTable,
+        depth Int
+    ) Text {
+        if depth > 12 || !eid.is_some() {
+            return ""
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return "" }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return int_literal_suffix_type_head(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let vt = self.lookup_active_var_ty(en.text)
+            if vt.match("Positive" | "NonNegative" | "NonZero") {
+                let ve = self.lookup_active_var_elem(en.text)
+                return unwrap_underlying_int_head_name(arena, types, ve, 0)
+            }
+            return unwrap_underlying_int_head_name(arena, types, vt, 0)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let owner = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            if !owner.is_empty() {
+                return resolve_field_path_underlying_int_head(arena, types, owner, en.text)
+            }
+            return ""
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        match types.find_fn(cn.text) {
+                            Some(fs) => {
+                                match arena_get_decl(arena, fs.decl_id) {
+                                    Some(fd) => {
+                                        let u = unwrap_underlying_int_head_tid(arena, types, fd.ret_ty, 0)
+                                        if !u.is_empty() {
+                                            return u
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                return unwrap_underlying_int_head_name(arena, types, types.get(fs.ret_ty).name, 0)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            return ""
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            let owner = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            if !owner.is_empty() {
+                match types.find_method(owner, en.text) {
+                    Some(mi) => {
+                        match arena_get_decl(arena, mi.decl_id) {
+                            Some(md) => {
+                                let u = unwrap_underlying_int_head_tid(arena, types, md.ret_ty, 0)
+                                if !u.is_empty() {
+                                    return u
+                                }
+                            }
+                            None => {}
+                        }
+                        return unwrap_underlying_int_head_name(arena, types, types.get(mi.ret_ty).name, 0)
+                    }
+                    None => {}
+                }
+            }
+            return ""
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+            return self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            let lh = self.infer_narrow_int_head(arena, en.lhs, types, v_inc(depth))
+            if is_narrow_int_type_head(lh) {
+                return lh
+            }
+            return self.infer_narrow_int_head(arena, en.rhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+            return unwrap_underlying_int_head_tid(arena, types, en.ty, 0)
+        }
+        ""
+    }
+
+    pure fn check_narrow_arith_overflow(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        res_iv Interval,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.in_wrapping || self.defer_helper_ovf {
+            return
+        }
+        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+        if !is_narrow_int_type_head(nh) {
+            return
+        }
+        let nb = int_width_bounds_for_head(nh)
+        if res_iv.empty || res_iv.lo < nb.lo || res_iv.hi > nb.hi {
+            if !self.in_ghost {
+                self.active_may_trap = true
+            }
+            self.add_diag(
+                DiagCode.E0412,
+                "potential narrow integer `" ++ nh ++ "` overflow (inferred " ++ res_iv.format() ++ " exceeds " ++ nb.format() ++ ")",
+                "bound operands within `" ++ nh ++ "` range or use `wrapping { ... }`",
+                sp
+            )
+        }
+    }
+
+    pure fn check_narrow_div_overflow(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        a_iv Interval,
+        b_iv Interval,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.in_wrapping || self.defer_helper_ovf {
+            return
+        }
+        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+        if !nh.match("Int8" | "Int16" | "Int32") {
+            return
+        }
+        let nb = int_width_bounds_for_head(nh)
+        if !a_iv.empty && !b_iv.empty && a_iv.contains(nb.lo) && b_iv.contains(-1) {
+            if !self.in_ghost {
+                self.active_may_trap = true
+            }
+            self.add_diag(
+                DiagCode.E0412,
+                "potential narrow signed `" ++ nh ++ "` division overflow (`" ++ text.from_int(nb.lo) ++ " / -1`)",
+                "guard dividend away from `" ++ text.from_int(nb.lo) ++ "` or divisor away from `-1`",
+                sp
+            )
+        }
+    }
+
+    pure fn check_callee_requires_clauses(
+        inout self,
+        arena syntax.AstArena,
+        callee_name Text,
+        clauses List[syntax.ExprId],
+        pnames List[Text],
+        ord_args List[syntax.ExprId],
+        ord_ivs List[Interval],
+        self_eid syntax.ExprId,
+        self_iv Interval,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags || len(clauses) == 0 {
+            return
+        }
+        var has_req = false
+        var ci = 0
+        while ci < len(clauses) {
+            if classify_fn_clause(self.source, arena, clauses[ci]).tag() == FnClauseKind.FnRequires.tag() {
+                has_req = true
+                break
+            }
+            ci = v_inc(ci)
+        }
+        if !has_req {
+            return
+        }
+        var call_env = env.empty_preserving_raw_flags()
+        // Seed top-level const bindings so callee `requires` referencing module constants resolve.
+        var cni = 0
+        while cni < len(env.const_names) {
+            let cn = env.const_names[cni]
+            call_env.add_const_name(cn)
+            call_env.set(cn, env.get(cn))
+            cni = v_inc(cni)
+        }
+        if self_eid.is_some() {
+            call_env.set("self", self_iv)
+            match expr_arr_key_in_env(arena, self_eid, env) {
+                Some(sk) => {
+                    let s_dot = sk ++ "."
+                    let s_len = sk.len()
+                    var bi = 0
+                    while bi < len(env.bindings) {
+                        if env.bindings[bi].name.starts_with(s_dot) {
+                            call_env.set("self" ++ text_tail_from(env.bindings[bi].name, s_len), env.bindings[bi].iv)
+                        }
+                        bi = v_inc(bi)
+                    }
+                }
+                None => {}
+            }
+        }
+        var arg_keys List[Text] = []
+        var pi = 0
+        while pi < len(pnames) && pi < len(ord_ivs) {
+            let pn = pnames[pi]
+            call_env.set(pn, ord_ivs[pi])
+            var ak = ""
+            if pi < len(ord_args) && ord_args[pi].is_some() {
+                match expr_arr_key_in_env(arena, ord_args[pi], env) {
+                    Some(k) => {
+                        ak = k
+                        call_env.set_len(pn, env.get_len(k))
+                        let k_dot = k ++ "."
+                        let k_len = k.len()
+                        var bi = 0
+                        while bi < len(env.bindings) {
+                            if env.bindings[bi].name.starts_with(k_dot) {
+                                call_env.set(pn ++ text_tail_from(env.bindings[bi].name, k_len), env.bindings[bi].iv)
+                            }
+                            bi = v_inc(bi)
+                        }
+                        var ni = 0
+                        while ni < len(env.ne_consts) {
+                            if env.ne_consts[ni].name == k {
+                                call_env.add_ne_const(pn, env.ne_consts[ni].val)
+                            }
+                            ni = v_inc(ni)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            arg_keys.push(ak)
+            pi = v_inc(pi)
+        }
+        var ai = 0
+        while ai < len(arg_keys) && ai < len(pnames) {
+            if !arg_keys[ai].is_empty() {
+                var aj = 0
+                while aj < len(arg_keys) && aj < len(pnames) {
+                    if ai != aj && !arg_keys[aj].is_empty() {
+                        match env.best_diff_le(arg_keys[ai], arg_keys[aj]) {
+                            Some(d) => { call_env.add_rel_le(pnames[ai], pnames[aj], d) }
+                            None => {}
+                        }
+                    }
+                    aj = v_inc(aj)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        ci = 0
+        while ci < len(clauses) {
+            let cid = clauses[ci]
+            if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnRequires.tag() {
+                let res = self.verify_pred_expr(
+                    arena, cid, true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
+                )
+                if res.status.tag() != ClauseStatus.Proved.tag() {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "call to `" ++ callee_name ++ "` may violate precondition `requires`: " ++ res.detail,
+                        "satisfy callee `requires` before calling `" ++ callee_name ++ "`",
+                        sp
+                    )
+                }
+            }
+            ci = v_inc(ci)
+        }
+    }
+
+    pure fn check_method_call_contracts(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        owner_tn Text,
+        recv_iv Interval,
+        arg_ivs List[Interval],
+        inout env L0Env,
+        types TypeTable
+    ) Bool {
+        match types.find_method(owner_tn, en.text) {
+            Some(mi) => {
+                let off = if mi.has_self { 1 } else { 0 }
+                var ord_args List[syntax.ExprId] = en.args
+                var ord_ivs List[Interval] = arg_ivs
+                if call_has_named_args(en.arg_names) {
+                    match order_call_arg_indices(en.args, en.arg_names, mi.param_names, off) {
+                        Ok(perm) => {
+                            var na List[syntax.ExprId] = []
+                            var niv List[Interval] = []
+                            var pk = 0
+                            while pk < len(perm) {
+                                let ci_idx = perm[pk]
+                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
+                                    na.push(en.args[ci_idx])
+                                    niv.push(arg_ivs[ci_idx])
+                                } else {
+                                    na.push(syntax.ExprId.none())
+                                    niv.push(Interval.top())
+                                }
+                                pk = v_inc(pk)
+                            }
+                            ord_args = na
+                            ord_ivs = niv
+                        }
+                        Err(msg) => {
+                            self.add_diag(
+                                DiagCode.E0411,
+                                "invalid method call arguments to `" ++ owner_tn ++ "." ++ en.text ++ "`: " ++ msg,
+                                "place all positional arguments before named arguments and match declared parameter names",
+                                en.span
+                            )
+                            self.invalidate_single_arg(arena, en.lhs, env)
+                            self.invalidate_all_call_args(arena, en.args, env)
+                            return false
+                        }
+                    }
+                }
+                var pi = 0
+                while pi < len(ord_ivs) {
+                    let p_idx = wrapping { off + pi }
+                    if p_idx < 0 || p_idx >= len(mi.param_tys) {
+                        break
+                    }
+                    let pty = types.get(mi.param_tys[p_idx])
+                    let pb = self.refinement_bounds_for_ty(pty, types)
+                    if !pty.is_distinct() && !pb.is_top() && !pb.empty {
+                        let pname = if p_idx < len(mi.param_names) { mi.param_names[p_idx] } else { "arg" }
+                        self.check_interval_contract(
+                            arena,
+                            pname,
+                            ord_ivs[pi],
+                            pb.lo,
+                            pb.hi,
+                            syntax.ExprId.none(),
+                            "",
+                            Interval.top(),
+                            "argument `" ++ pname ++ "` refinement `" ++ pty.display_name() ++ "`",
+                            en.span
+                        )
+                    }
+                    pi = v_inc(pi)
+                }
+                match arena_get_decl(arena, mi.decl_id) {
+                    Some(md) => {
+                        if len(md.clauses) > 0 {
+                            var req_pnames List[Text] = []
+                            var rpi = off
+                            while rpi < len(mi.param_names) {
+                                req_pnames.push(mi.param_names[rpi])
+                                rpi = v_inc(rpi)
+                            }
+                            let se = if mi.has_self { en.lhs } else { syntax.ExprId.none() }
+                            self.check_callee_requires_clauses(
+                                arena,
+                                owner_tn ++ "." ++ en.text,
+                                md.clauses,
+                                req_pnames,
+                                ord_args,
+                                ord_ivs,
+                                se,
+                                recv_iv,
+                                env,
+                                types,
+                                en.span
+                            )
+                        }
+                    }
+                    None => {}
+                }
+                true
+            }
+            None => true
         }
     }
 }

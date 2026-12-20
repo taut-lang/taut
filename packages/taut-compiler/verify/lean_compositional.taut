@@ -578,6 +578,8 @@ pure fn lean_render_clause_expr(
             let is_arith = en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
                 || en.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
                 || en.bin_op.tag() == syntax.BinOpKind.BinMul.tag()
+            let is_logic = en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()
+                || en.bin_op.tag() == syntax.BinOpKind.BinOr.tag()
             let op_s = if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { " + " }
             else if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { " - " }
             else if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { " * " }
@@ -593,7 +595,7 @@ pure fn lean_render_clause_expr(
             if op_s.is_empty() {
                 return None
             }
-            if is_arith && depth > 0 {
+            if (is_arith || is_logic) && depth > 0 {
                 return Some("(" ++ ls ++ op_s ++ rs ++ ")")
             }
             Some(ls ++ op_s ++ rs)
@@ -703,6 +705,12 @@ pure fn emit_lean_compositional_caller(
     }
     if rec_caller_pi < 0 {
         return Err("compositional Lean export refused for `" ++ d.name ++ "`: inout record parameter mismatch")
+    }
+    if record_has_narrow_int_field(arena, types, hmeta.rec_type_name, 0) {
+        return Err(
+            "compositional Lean export refused for `" ++ d.name ++ "`: record `"
+            ++ hmeta.rec_type_name ++ "` contains narrow integer field(s) incompatible with unbounded Lean Int"
+        )
     }
 
     var call_arg_strs List[Text] = []
@@ -987,7 +995,13 @@ pure fn emit_lean_compositional_caller(
             if pi2 > 0 {
                 b.push(" ∧ ")
             }
-            b.push(emitted_props[pi2])
+            if len(emitted_props) > 1 {
+                b.push("(")
+                b.push(emitted_props[pi2])
+                b.push(")")
+            } else {
+                b.push(emitted_props[pi2])
+            }
             pi2 = v_inc(pi2)
         }
         b.push_line(" := by")

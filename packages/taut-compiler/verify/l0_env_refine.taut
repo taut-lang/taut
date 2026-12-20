@@ -395,6 +395,81 @@ pub record FnParamInoutEntry {
     pub inouts List[Bool]
 }
 
+/// Resolves `param_inout` flags for a function type `tid`, unwrapping `DkTypeAlias` (`alias Handler = fn(inout R, inout R)`).
+pub pure fn resolve_fn_type_param_inouts(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    depth Int
+) List[Bool] {
+    if depth > 8 || !tid.is_some() {
+        return []
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return []
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
+        return tn.param_inout
+    }
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == tn.name && d.ret_ty.is_some() {
+                return resolve_fn_type_param_inouts(arena, d.ret_ty, v_inc(depth))
+            }
+            di = v_inc(di)
+        }
+    }
+    []
+}
+
+/// Expands a type-parameter trait-bounds string transitively along `DkTrait.supertraits` (`trait U: T {}`).
+pub pure fn expand_trait_bounds_with_supertraits(arena syntax.AstArena, bounds Text) Text {
+    if bounds.is_empty() {
+        return bounds
+    }
+    var seen List[Text] = []
+    var pass = 0
+    while pass < 8 {
+        var changed = false
+        var di = 0
+        while di < len(arena.decls) {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkTrait.tag()
+                && (text_contains_word(bounds, d.name) || list_has_text(seen, d.name)) {
+                var si = 0
+                while si < len(d.supertraits) {
+                    let st = d.supertraits[si]
+                    if !st.is_empty() && !text_contains_word(bounds, st) && !list_has_text(seen, st) {
+                        seen.push(st)
+                        changed = true
+                    }
+                    si = v_inc(si)
+                }
+            }
+            di = v_inc(di)
+        }
+        if !changed {
+            break
+        }
+        pass = v_inc(pass)
+    }
+    if len(seen) == 0 {
+        return bounds
+    }
+    let b = text.TextBuilder.new()
+    b.push(bounds)
+    var i = 0
+    while i < len(seen) {
+        b.push(" ")
+        b.push(seen[i])
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
 /// Refines `env` on entry from a `record R ... where P(self)` clause applied to parameter path `prefix`.
 pub pure fn refine_env_from_record_where(
     arena syntax.AstArena,
