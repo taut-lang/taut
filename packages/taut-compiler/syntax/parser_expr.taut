@@ -852,6 +852,7 @@ impl Parser {
         self.no_struct_lit = false
         self.skip_newlines()
         var field_exprs List[ExprId] = []
+        var field_names List[Text] = []
         var base_expr = ExprId.none()
         while !self.at(TokKind.RBrace) && !self.at_eof() {
             if self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.Comma) {
@@ -878,6 +879,7 @@ impl Parser {
                     return Err(e)
                 }
             }
+            field_names.push(f_tok.text)
             if self.eat(TokKind.Eq) || self.eat(TokKind.Colon) {
                 self.skip_newlines()
                 match self.parse_expr() {
@@ -906,6 +908,7 @@ impl Parser {
         node.lhs = qual
         node.rhs = base_expr
         node.args = field_exprs
+        node.arg_names = field_names
         Ok(self.arena.alloc_expr(node))
     }
 

@@ -470,11 +470,83 @@ pub pure fn expand_trait_bounds_with_supertraits(arena syntax.AstArena, bounds T
     b.finish()
 }
 
-/// Refines `env` on entry from a `record R ... where P(self)` clause applied to parameter path `prefix`.
+/// Resolves a record `where` field reference — either `self.<path>` or bare `<field>[.<subpath>]`
+/// matching `rec_fields` — into the concrete environment path `<prefix>.<field>[.<subpath>]`.
+pub pure fn resolve_where_field_key(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text]
+) Option[Text] {
+    match extract_field_path_key(arena, eid) {
+        Some(fp) => {
+            if fp.root == "self" {
+                return Some(prefix ++ text_tail_from(fp.key, 4))
+            }
+            if list_has_text(rec_fields, fp.root) {
+                return Some(prefix ++ "." ++ fp.key)
+            }
+        }
+        None => {}
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(rec_fields, en.text) {
+                return Some(prefix ++ "." ++ en.text)
+            }
+        }
+        None => {}
+    }
+    None
+}
+
+/// Maps a caller `rel_le` endpoint (optionally `old(...)`-wrapped when unmutated) into the
+/// callee `requires` `call_env` namespace (`"self"`, `"old(self.f)"`, `"param"`, `"old(param.f)"`).
+/// Returns `""` fail-closed whenever an `old(...)` path has since been mutated in `env`.
+pub pure fn map_callee_rel_key(
+    raw_key Text,
+    self_key Text,
+    arg_keys List[Text],
+    pnames List[Text],
+    env L0Env
+) Text {
+    let k = strip_old_wrapper(raw_key)
+    if k != raw_key && env.is_path_mutated(key_root_ident(k), k) {
+        return ""
+    }
+    if !self_key.is_empty() {
+        if k == self_key {
+            return "self"
+        }
+        let s_dot = self_key ++ "."
+        if k.starts_with(s_dot) {
+            return "old(self" ++ text_tail_from(k, self_key.len()) ++ ")"
+        }
+    }
+    var ai = 0
+    while ai < len(arg_keys) && ai < len(pnames) {
+        let ak = arg_keys[ai]
+        if !ak.is_empty() {
+            if k == ak {
+                return pnames[ai]
+            }
+            let a_dot = ak ++ "."
+            if k.starts_with(a_dot) {
+                return "old(" ++ pnames[ai] ++ text_tail_from(k, ak.len()) ++ ")"
+            }
+        }
+        ai = v_inc(ai)
+    }
+    ""
+}
+
+/// Refines `env` on entry from a `record R { ... where P }` / `record R ... where P(self)` clause
+/// applied to parameter path `prefix`, supporting both `self.f` and bare field names `f`.
 pub pure fn refine_env_from_record_where(
     arena syntax.AstArena,
     eid syntax.ExprId,
     prefix Text,
+    rec_fields List[Text],
     inout env L0Env,
     depth Int
 ) {
@@ -489,54 +561,69 @@ pub pure fn refine_env_from_record_where(
         return
     }
     if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-        refine_env_from_record_where(arena, en.lhs, prefix, env, v_inc(depth))
-        refine_env_from_record_where(arena, en.rhs, prefix, env, v_inc(depth))
+        refine_env_from_record_where(arena, en.lhs, prefix, rec_fields, env, v_inc(depth))
+        refine_env_from_record_where(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
         return
     }
     let op_tag = en.bin_op.tag()
-    match extract_field_path_key(arena, en.lhs) {
-        Some(fp) => {
-            if fp.root == "self" {
-                let tail = text_tail_from(fp.key, 4)
-                let key = prefix ++ tail
-                match eval_const_int_in_env(arena, en.rhs, env, 0) {
-                    Some(c) => {
-                        let cur = env.get(key)
-                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_lt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_le(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_gt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_ge(c)) }
-                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                            env.set(key, cur.intersect(Interval.point(c)))
-                        }
-                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
-                        return
+    let lkey_opt = resolve_where_field_key(arena, en.lhs, prefix, rec_fields)
+    let rkey_opt = resolve_where_field_key(arena, en.rhs, prefix, rec_fields)
+    match lkey_opt {
+        Some(key) => {
+            match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get(key)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set(key, cur.intersect(Interval.point(c)))
                     }
-                    None => {}
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
+                    return
                 }
+                None => {}
+            }
+            match rkey_opt {
+                Some(rkey) => {
+                    if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.add_rel_le(key, rkey, 0)
+                    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        env.add_rel_le(key, rkey, -1)
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.add_rel_le(rkey, key, 0)
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        env.add_rel_le(rkey, key, -1)
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.add_rel_le(key, rkey, 0)
+                        env.add_rel_le(rkey, key, 0)
+                        let both = env.get(key).intersect(env.get(rkey))
+                        env.set(key, both)
+                        env.set(rkey, both)
+                    }
+                    return
+                }
+                None => {}
             }
         }
         None => {}
     }
-    match extract_field_path_key(arena, en.rhs) {
-        Some(fp) => {
-            if fp.root == "self" {
-                let tail = text_tail_from(fp.key, 4)
-                let key = prefix ++ tail
-                match eval_const_int_in_env(arena, en.lhs, env, 0) {
-                    Some(c) => {
-                        let cur = env.get(key)
-                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_gt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_ge(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_lt(c)) }
-                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_le(c)) }
-                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
-                            env.set(key, cur.intersect(Interval.point(c)))
-                        }
-                        else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
+    match rkey_opt {
+        Some(key) => {
+            match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get(key)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(key, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(key, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(key, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(key, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set(key, cur.intersect(Interval.point(c)))
                     }
-                    None => {}
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(key, c) }
                 }
+                None => {}
             }
         }
         None => {}

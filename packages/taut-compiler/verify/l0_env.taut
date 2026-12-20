@@ -46,6 +46,7 @@ pub record L0Env {
     pub defers                List[DeferEntry]
     pub has_user_raw_override Bool
     pub nominal_raw_vars      List[Text]
+    pub where_preserved       List[Text]
     pub unreachable           Bool
 }
 
@@ -72,6 +73,7 @@ impl L0Env {
             defers = []
             has_user_raw_override = false
             nominal_raw_vars = []
+            where_preserved = []
             unreachable = false
         }
     }
@@ -85,6 +87,35 @@ impl L0Env {
             i = v_inc(i)
         }
         out
+    }
+
+    pub pure fn add_where_preserved(inout self, prefix Text, rec_nm Text) {
+        if prefix.is_empty() || rec_nm.is_empty() {
+            return
+        }
+        let tag = prefix ++ ":" ++ rec_nm
+        if !list_has_text(self.where_preserved, tag) {
+            self.where_preserved.push(tag)
+        }
+    }
+
+    pub pure fn is_where_preserved(self, prefix Text, rec_nm Text) Bool {
+        list_has_text(self.where_preserved, prefix ++ ":" ++ rec_nm)
+    }
+
+    pub pure fn clear_where_preserved_for(inout self, target Text) {
+        var kept List[Text] = []
+        var i = 0
+        while i < len(self.where_preserved) {
+            let tag = self.where_preserved[i]
+            let colon = tag.find(":") ?? -1
+            let pfx = if colon > 0 { tag.slice(0, colon) } else { tag }
+            if !env_key_is_or_under(target, pfx) && !env_key_is_or_under(pfx, target) {
+                kept.push(tag)
+            }
+            i = v_inc(i)
+        }
+        self.where_preserved = kept
     }
 
     pub pure fn add_nominal_raw_var(inout self, name Text) {
@@ -133,9 +164,53 @@ impl L0Env {
     /// Projects bindings/relations under `prefix` (e.g. `"s"` or `"s.r"`) onto `"self"` so
     /// `record R ... where P(self)` clauses can be verified directly against post-state `self`.
     pub pure fn project_prefix_as_self(self, prefix Text) L0Env {
+        self.project_prefix_as_record_where(prefix, [], L0Env.new())
+    }
+
+    /// Projects bindings, mutations, symbolic linear forms, and entry-state bounds under `prefix`
+    /// onto BOTH `"self.<field>"` AND bare `"<field>"` (for every declared field in `rec_fields`)
+    /// so `record R { ... where avail >= 0 && avail + reserved == total }` checks soundly.
+    pub pure fn project_prefix_as_record_where(
+        self,
+        prefix Text,
+        rec_fields List[Text],
+        entry_env L0Env
+    ) L0Env {
         var out = self.empty_preserving_raw_flags()
         let dot_pfx = prefix ++ "."
         let pfx_len = prefix.len()
+        var mi = 0
+        while mi < len(self.mutated_vars) {
+            let mv = self.mutated_vars[mi]
+            if !list_has_text(out.mutated_vars, mv) {
+                out.mutated_vars.push(mv)
+            }
+            if mv == prefix {
+                if !list_has_text(out.mutated_vars, "self") {
+                    out.mutated_vars.push("self")
+                }
+                var rfi = 0
+                while rfi < len(rec_fields) {
+                    if !list_has_text(out.mutated_vars, rec_fields[rfi]) {
+                        out.mutated_vars.push(rec_fields[rfi])
+                    }
+                    rfi = v_inc(rfi)
+                }
+            } else if mv.starts_with(dot_pfx) {
+                let tail = text_tail_from(mv, pfx_len)
+                let sm = "self" ++ tail
+                if !list_has_text(out.mutated_vars, sm) {
+                    out.mutated_vars.push(sm)
+                }
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) && !list_has_text(out.mutated_vars, bare) {
+                        out.mutated_vars.push(bare)
+                    }
+                }
+            }
+            mi = v_inc(mi)
+        }
         var i = 0
         while i < len(self.bindings) {
             let b = self.bindings[i]
@@ -145,6 +220,12 @@ impl L0Env {
             } else if b.name.starts_with(dot_pfx) {
                 let tail = text_tail_from(b.name, pfx_len)
                 out.set("self" ++ tail, b.iv)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.set(bare, b.iv)
+                    }
+                }
             }
             i = v_inc(i)
         }
@@ -157,6 +238,12 @@ impl L0Env {
             } else if b.name.starts_with(dot_pfx) {
                 let tail = text_tail_from(b.name, pfx_len)
                 out.set_len("self" ++ tail, b.iv)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.set_len(bare, b.iv)
+                    }
+                }
             }
             j = v_inc(j)
         }
@@ -169,6 +256,12 @@ impl L0Env {
             } else if nc.name.starts_with(dot_pfx) {
                 let tail = text_tail_from(nc.name, pfx_len)
                 out.ne_consts.push(VarNeConst { name = "self" ++ tail, val = nc.val })
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.ne_consts.push(VarNeConst { name = bare, val = nc.val })
+                    }
+                }
             }
             ni = v_inc(ni)
         }
@@ -185,6 +278,17 @@ impl L0Env {
             if nl != r.lhs || nr != r.rhs {
                 out.rel_le.push(RelDiffBound { lhs = nl, rhs = nr, max_diff = r.max_diff })
             }
+            let bl = if r.lhs.starts_with(dot_pfx) {
+                let bt = text_tail_from(r.lhs, v_inc(pfx_len))
+                if list_has_text(rec_fields, key_root_ident(bt)) { bt } else { r.lhs }
+            } else { r.lhs }
+            let br = if r.rhs.starts_with(dot_pfx) {
+                let bt = text_tail_from(r.rhs, v_inc(pfx_len))
+                if list_has_text(rec_fields, key_root_ident(bt)) { bt } else { r.rhs }
+            } else { r.rhs }
+            if bl != r.lhs || br != r.rhs {
+                out.rel_le.push(RelDiffBound { lhs = bl, rhs = br, max_diff = r.max_diff })
+            }
             ri = v_inc(ri)
         }
         var si = 0
@@ -196,8 +300,30 @@ impl L0Env {
             } else if sb.name.starts_with(dot_pfx) {
                 let tail = text_tail_from(sb.name, pfx_len)
                 out.sym_lin.push(SymLinBinding { name = "self" ++ tail, lin = sb.lin })
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.sym_lin.push(SymLinBinding { name = bare, lin = sb.lin })
+                    }
+                }
             }
             si = v_inc(si)
+        }
+        // Seed canonical entry symbols `old(prefix.<field>)` for unmutated fields + entry bounds.
+        var rfi = 0
+        while rfi < len(rec_fields) {
+            let fnm = rec_fields[rfi]
+            let fk = dot_pfx ++ fnm
+            let e_iv = entry_env.get(fk)
+            if !e_iv.is_top() {
+                out.set("old(" ++ fk ++ ")", e_iv)
+            }
+            if !self.get_sym_lin(fk).is_some() && !self.is_path_mutated(key_root_ident(fk), fk) {
+                let old_lin = LinExpr.var_term("old(" ++ fk ++ ")")
+                out.sym_lin.push(SymLinBinding { name = fnm, lin = old_lin })
+                out.sym_lin.push(SymLinBinding { name = "self." ++ fnm, lin = old_lin })
+            }
+            rfi = v_inc(rfi)
         }
         var fi = 0
         while fi < len(self.finite_vars) {
@@ -206,7 +332,14 @@ impl L0Env {
             if fv == prefix {
                 out.add_finite("self")
             } else if fv.starts_with(dot_pfx) {
-                out.add_finite("self" ++ text_tail_from(fv, pfx_len))
+                let tail = text_tail_from(fv, pfx_len)
+                out.add_finite("self" ++ tail)
+                if tail.len() > 1 {
+                    let bare = text_tail_from(tail, 1)
+                    if list_has_text(rec_fields, key_root_ident(bare)) {
+                        out.add_finite(bare)
+                    }
+                }
             }
             fi = v_inc(fi)
         }
@@ -355,6 +488,12 @@ impl L0Env {
             nrvs.push(self.nominal_raw_vars[nri])
             nri = v_inc(nri)
         }
+        var wps List[Text] = []
+        var wpi = 0
+        while wpi < len(self.where_preserved) {
+            wps.push(self.where_preserved[wpi])
+            wpi = v_inc(wpi)
+        }
         L0Env {
             bindings = bs
             len_map = ls
@@ -371,6 +510,7 @@ impl L0Env {
             defers = dfs
             has_user_raw_override = self.has_user_raw_override
             nominal_raw_vars = nrvs
+            where_preserved = wps
             unreachable = self.unreachable
         }
     }
@@ -494,6 +634,7 @@ impl L0Env {
             fi = v_inc(fi)
         }
         self.finite_vars = kept_fin
+        self.clear_where_preserved_for(target)
     }
 
     /// Single canonical variable/path invalidation entry point: marks `name` mutated and
@@ -1051,6 +1192,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, other.defers)
         out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
+        out.where_preserved = intersect_text_lists(self.where_preserved, other.where_preserved)
         out.unreachable = false
         out
     }
@@ -1090,6 +1232,7 @@ impl L0Env {
         out.defers = merge_defer_entries(self.defers, next.defers)
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
+        out.where_preserved = intersect_text_lists(self.where_preserved, next.where_preserved)
         out.unreachable = self.unreachable && next.unreachable
         out
     }

@@ -654,6 +654,22 @@ impl TypeTable {
         None
     }
 
+    /// Returns all declared field names for record `rec_name` (empty if unknown).
+    pub pure fn record_field_names(self, rec_name Text) List[Text] {
+        var out List[Text] = []
+        match self.find_record(rec_name) {
+            Some(ri) => {
+                var i = 0
+                while i < len(ri.fields) {
+                    out.push(ri.fields[i].name)
+                    i = v_inc(i)
+                }
+            }
+            None => {}
+        }
+        out
+    }
+
     pub pure fn find_enum(self, name Text) Option[EnumInfo] {
         var i = 0
         while i < len(self.enums) {

@@ -936,6 +936,408 @@ impl L0Verifier {
         self.add_diag(DiagCode.E0411, msg, "add `requires` or clamp value within refinement bounds", sp)
         self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Unsupported, msg, sp)
     }
+
+    /// Checks every active `inout` record `where` invariant on exit (`allow_stmt_split = true`
+    /// enables path-sensitive branch verification for methods like `try_reserve` with `if`/`else`).
+    pub pure fn check_active_inout_record_wheres(
+        inout self,
+        arena syntax.AstArena,
+        exit_env L0Env,
+        allow_stmt_split Bool,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags || self.defer_helper_ovf {
+            return
+        }
+        var i = 0
+        while i < len(self.active_where_recs)
+            && i < len(self.active_where_prefixes)
+            && i < len(self.active_where_exprs) {
+            let pfx = self.active_where_prefixes[i]
+            if exit_env.has_any_mutation_under(pfx) {
+                let rec_nm = self.active_where_recs[i]
+                let wexpr = self.active_where_exprs[i]
+                var res = self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, exit_env, types)
+                if allow_stmt_split && res.status.tag() == ClauseStatus.Unsupported.tag()
+                    && len(self.active_body) > 0 {
+                    let act_body = self.active_body
+                    let split_res = self.verify_record_where_on_stmt_list(
+                        arena,
+                        rec_nm,
+                        pfx,
+                        wexpr,
+                        act_body,
+                        self.active_entry_env.clone_env(),
+                        types,
+                        0
+                    )
+                    if split_res.status.tag() != ClauseStatus.Unsupported.tag() {
+                        res = split_res
+                    }
+                }
+                if res.status.tag() == ClauseStatus.Proved.tag() {
+                    self.add_proof(
+                        res.tier,
+                        "record `" ++ rec_nm ++ "` `where` invariant on `inout` `" ++ pfx ++ "` (" ++ res.detail ++ ")",
+                        sp
+                    )
+                } else {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "record `" ++ rec_nm ++ "` `where` invariant on `inout` `" ++ pfx ++ "` not preserved: " ++ res.detail,
+                        "restore `" ++ rec_nm ++ "` `where` invariant before function exit",
+                        sp
+                    )
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn verify_record_where_in_env(
+        inout self,
+        arena syntax.AstArena,
+        rec_nm Text,
+        pfx Text,
+        wexpr syntax.ExprId,
+        post_env L0Env,
+        types TypeTable
+    ) AtomicCheckRes {
+        if post_env.is_unreachable() || !post_env.has_any_mutation_under(pfx)
+            || post_env.is_where_preserved(pfx, rec_nm) {
+            return AtomicCheckRes.proved(
+                ProofTier.TierL0Interval,
+                "unchanged, preserved by verified callee, or unreachable path",
+                false
+            )
+        }
+        let rec_fields = types.record_field_names(rec_nm)
+        let w_env = post_env.project_prefix_as_record_where(pfx, rec_fields, self.active_entry_env)
+        let entry_w_env = build_record_where_entry_env(pfx, rec_fields)
+        self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
+    }
+
+    pure fn verify_record_where_conjunct(
+        inout self,
+        arena syntax.AstArena,
+        prefix Text,
+        eid syntax.ExprId,
+        w_env L0Env,
+        entry_w_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if depth > 24 {
+            return AtomicCheckRes.unsupported("record where invariant exceeded depth limit")
+        }
+        if w_env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return AtomicCheckRes.unsupported("missing record where AST node") }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                let a = self.verify_record_where_conjunct(
+                    arena, prefix, en.lhs, w_env, entry_w_env, types, v_inc(depth)
+                )
+                let b = self.verify_record_where_conjunct(
+                    arena, prefix, en.rhs, w_env, entry_w_env, types, v_inc(depth)
+                )
+                return combine_conj_status(a, b)
+            }
+            let op = en.bin_op.tag()
+            if op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                || op == syntax.BinOpKind.BinLe.tag() || op == syntax.BinOpKind.BinLt.tag()
+                || op == syntax.BinOpKind.BinGe.tag() || op == syntax.BinOpKind.BinGt.tag() {
+                match expr_to_lin(arena, en.lhs, w_env, None, false, 0) {
+                    Some(pl) => match expr_to_lin(arena, en.rhs, w_env, None, false, 0) {
+                        Some(pr) => match pl.sub(pr) {
+                            Some(dp) => match expr_to_lin(arena, en.lhs, entry_w_env, None, false, 0) {
+                                Some(el) => match expr_to_lin(arena, en.rhs, entry_w_env, None, false, 0) {
+                                    Some(er) => match el.sub(er) {
+                                        Some(de) => {
+                                            if lin_terms_all_entry_fields_of(de, prefix) {
+                                                match dp.sub(de) {
+                                                    Some(delta) => {
+                                                        if delta.is_const() {
+                                                            let c = delta.const_val
+                                                            if op == syntax.BinOpKind.BinEq.tag() {
+                                                                if c == 0 {
+                                                                    return AtomicCheckRes.proved(
+                                                                        ProofTier.TierKernelFarkas,
+                                                                        "linear conservation invariant preserved (delta == 0)",
+                                                                        true
+                                                                    )
+                                                                }
+                                                                return AtomicCheckRes.refuted(
+                                                                    "linear conservation violated by constant delta " ++ text.from_int(c)
+                                                                )
+                                                            }
+                                                            if (op == syntax.BinOpKind.BinLe.tag()
+                                                                || op == syntax.BinOpKind.BinLt.tag()) && c <= 0 {
+                                                                return AtomicCheckRes.proved(
+                                                                    ProofTier.TierL0Interval,
+                                                                    "linear inequality monotonically preserved",
+                                                                    false
+                                                                )
+                                                            }
+                                                            if (op == syntax.BinOpKind.BinGe.tag()
+                                                                || op == syntax.BinOpKind.BinGt.tag()) && c >= 0 {
+                                                                return AtomicCheckRes.proved(
+                                                                    ProofTier.TierL0Interval,
+                                                                    "linear inequality monotonically preserved",
+                                                                    false
+                                                                )
+                                                            }
+                                                            if op == syntax.BinOpKind.BinNe.tag() && c == 0 {
+                                                                return AtomicCheckRes.proved(
+                                                                    ProofTier.TierL0Interval,
+                                                                    "linear disequality preserved (delta == 0)",
+                                                                    false
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        self.verify_pred_expr(arena, eid, true, w_env, syntax.ExprId.none(), Interval.top(), false, types, 0)
+    }
+
+    pure fn verify_record_where_with_defers(
+        inout self,
+        arena syntax.AstArena,
+        rec_nm Text,
+        pfx Text,
+        wexpr syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) AtomicCheckRes {
+        if len(env.defers) == 0 {
+            return self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, env, types)
+        }
+        var post_env = env.clone_env()
+        self.apply_env_defers(arena, post_env, types, false)
+        self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, post_env, types)
+    }
+
+    pure fn verify_record_where_on_stmt_list(
+        inout self,
+        arena syntax.AstArena,
+        rec_nm Text,
+        pfx Text,
+        wexpr syntax.ExprId,
+        stmts List[syntax.StmtId],
+        env L0Env,
+        types TypeTable,
+        split_depth Int
+    ) AtomicCheckRes {
+        if env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        if split_depth > 6 {
+            return AtomicCheckRes.unsupported("record where path split depth exceeded")
+        }
+        let n = len(stmts)
+        var cur_env = env.clone_env()
+        var idx = 0
+        while idx < n {
+            if cur_env.is_unreachable() {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+            }
+            let sid = stmts[idx]
+            match arena_get_stmt(arena, sid) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "checked at explicit return", false)
+                    }
+                    if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        match arena_get_expr(arena, st.expr) {
+                            Some(exn) => {
+                                if exn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                    var rest List[syntax.StmtId] = []
+                                    var ri = v_inc(idx)
+                                    while ri < n {
+                                        rest.push(stmts[ri])
+                                        ri = v_inc(ri)
+                                    }
+                                    return self.verify_record_where_on_if_stmt(
+                                        arena, rec_nm, pfx, wexpr, exn, rest, cur_env, types, split_depth
+                                    )
+                                }
+                                if exn.kind.tag() == syntax.ExprKind.ExBlock.tag() && v_inc(idx) == n {
+                                    return self.verify_record_where_on_stmt_list(
+                                        arena, rec_nm, pfx, wexpr, exn.stmts, cur_env, types, v_inc(split_depth)
+                                    )
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    let prev = self.suppress_diags
+                    self.suppress_diags = true
+                    discard self.eval_stmt_list(arena, [sid], cur_env, types, 0)
+                    self.suppress_diags = prev
+                }
+                None => {}
+            }
+            idx = v_inc(idx)
+        }
+        self.verify_record_where_with_defers(arena, rec_nm, pfx, wexpr, cur_env, types)
+    }
+
+    pure fn verify_record_where_on_if_stmt(
+        inout self,
+        arena syntax.AstArena,
+        rec_nm Text,
+        pfx Text,
+        wexpr syntax.ExprId,
+        if_ex syntax.ExprNode,
+        rest List[syntax.StmtId],
+        cur_env L0Env,
+        types TypeTable,
+        split_depth Int
+    ) AtomicCheckRes {
+        if split_depth >= 6 {
+            return AtomicCheckRes.unsupported("record where if-split depth exceeded")
+        }
+        var cond_env = cur_env.clone_env()
+        discard self.eval_expr_silent_mut(arena, if_ex.cond, cond_env, types)
+
+        var then_env = cond_env.clone_env()
+        refine_env_from_cond(arena, if_ex.cond, true, then_env, 0)
+        let s_then = if then_env.is_unreachable() {
+            AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
+        } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
+            AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path checked at explicit return", false)
+        } else if len(rest) == 0 {
+            self.verify_record_where_on_stmt_list(
+                arena, rec_nm, pfx, wexpr, if_ex.stmts, then_env, types, v_inc(split_depth)
+            )
+        } else {
+            let then_locals = collect_block_local_decls(arena, if_ex.stmts)
+            let then_writes = collect_outer_writes_stmts(arena, if_ex.stmts, [], 0)
+            var then_child = then_env.clone_env()
+            let prev = self.suppress_diags
+            self.suppress_diags = true
+            discard self.eval_stmt_list(arena, if_ex.stmts, then_child, types, 0)
+            self.suppress_diags = prev
+            if stmt_list_diverges_all_paths(arena, if_ex.stmts, 0) || then_child.is_unreachable() {
+                AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path diverged", false)
+            } else {
+                var then_out = then_env.clone_env()
+                then_out.commit_block_scope(then_child, then_locals, then_writes)
+                self.verify_record_where_on_stmt_list(
+                    arena, rec_nm, pfx, wexpr, rest, then_out, types, v_inc(split_depth)
+                )
+            }
+        }
+
+        var else_env = cond_env.clone_env()
+        refine_env_from_cond(arena, if_ex.cond, false, else_env, 0)
+        let s_else = if else_env.is_unreachable() {
+            AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable else path", false)
+        } else if !if_ex.rhs.is_some() {
+            self.verify_record_where_on_stmt_list(
+                arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
+            )
+        } else {
+            match arena_get_expr(arena, if_ex.rhs) {
+                Some(er) => {
+                    if er.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        self.verify_record_where_on_if_stmt(
+                            arena, rec_nm, pfx, wexpr, er, rest, else_env, types, v_inc(split_depth)
+                        )
+                    } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        if stmt_list_returns_all_paths(arena, er.stmts, 0) {
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "else path checked at explicit return",
+                                false
+                            )
+                        } else if len(rest) == 0 {
+                            self.verify_record_where_on_stmt_list(
+                                arena, rec_nm, pfx, wexpr, er.stmts, else_env, types, v_inc(split_depth)
+                            )
+                        } else {
+                            let el_locals = collect_block_local_decls(arena, er.stmts)
+                            let el_writes = collect_outer_writes_stmts(arena, er.stmts, [], 0)
+                            var el_child = else_env.clone_env()
+                            let prev = self.suppress_diags
+                            self.suppress_diags = true
+                            discard self.eval_stmt_list(arena, er.stmts, el_child, types, 0)
+                            self.suppress_diags = prev
+                            if stmt_list_diverges_all_paths(arena, er.stmts, 0) || el_child.is_unreachable() {
+                                AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path diverged", false)
+                            } else {
+                                var el_out = else_env.clone_env()
+                                el_out.commit_block_scope(el_child, el_locals, el_writes)
+                                self.verify_record_where_on_stmt_list(
+                                    arena, rec_nm, pfx, wexpr, rest, el_out, types, v_inc(split_depth)
+                                )
+                            }
+                        }
+                    } else {
+                        discard self.eval_expr_silent_mut(arena, if_ex.rhs, else_env, types)
+                        self.verify_record_where_on_stmt_list(
+                            arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
+                        )
+                    }
+                }
+                None => self.verify_record_where_on_stmt_list(
+                    arena, rec_nm, pfx, wexpr, rest, else_env, types, v_inc(split_depth)
+                )
+            }
+        }
+        combine_conj_status(s_then, s_else)
+    }
+}
+
+pure fn build_record_where_entry_env(prefix Text, rec_fields List[Text]) L0Env {
+    var out = L0Env.new()
+    var i = 0
+    while i < len(rec_fields) {
+        let fnm = rec_fields[i]
+        let old_lin = LinExpr.var_term("old(" ++ prefix ++ "." ++ fnm ++ ")")
+        out.sym_lin.push(SymLinBinding { name = fnm, lin = old_lin })
+        out.sym_lin.push(SymLinBinding { name = "self." ++ fnm, lin = old_lin })
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn lin_terms_all_entry_fields_of(lin LinExpr, prefix Text) Bool {
+    if len(lin.terms) == 0 {
+        return false
+    }
+    let want_pfx = "old(" ++ prefix ++ "."
+    var i = 0
+    while i < len(lin.terms) {
+        let nm = lin.terms[i].name
+        if !nm.starts_with(want_pfx) || !nm.ends_with(")") {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
 }
 
 /// Conservatively checks whether a `match` guard expression may mutate live bindings

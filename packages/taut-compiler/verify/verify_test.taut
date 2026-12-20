@@ -2532,3 +2532,152 @@ pub fn test_codex_r3_5_soundness_regressions() {
     let r_tl = PureVerifier.check_source(traitlocal, false)
     testing.assert_true(!r_tl.ok && r_tl.has_code(DiagCode.E0501), "Codex R3 #5: local copy of generic trait receiver must emit E0501")
 }
+
+@test
+pub fn test_inventory_conservation_where_and_record_lit() {
+    // Positive: playground `inventory-conservation` preset (bare-field record `where` conservation,
+    // branching `try_reserve`, record literal field seeding, and relational `if q <= inv.avail` call)
+    let ok_src = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+        ensures self.avail == old(self.avail) - qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn take_if(inout inv Inventory, q Int)
+    requires q > 0
+{
+    if q <= inv.avail {
+        inv.reserve(q)
+    }
+}
+
+pub fn main() Int {
+    var inv = Inventory { avail = 500, reserved = 0, total = 500 }
+    inv.reserve(120)
+    discard inv.try_reserve(80)
+    inv.avail + inv.reserved
+}
+"""
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "inventory-conservation preset + relational take_if must verify cleanly")
+
+    // Negative 1: conservation broken by +1 in straight-line `reserve`
+    let bad_res = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty + 1
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_res, false).ok, "reserve violating avail + reserved == total by +1 must FAIL closed")
+
+    // Negative 2: conservation broken by +1 inside `if` branch of `try_reserve`
+    let bad_try = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn try_reserve(inout self, qty Int) Bool
+        requires qty > 0
+    {
+        if qty <= self.avail {
+            self.avail -= qty
+            self.reserved += qty + 1
+            true
+        } else {
+            false
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_try, false).ok, "try_reserve violating conservation in then-branch must FAIL closed")
+
+    // Negative 3: caller passes qty exceeding seeded record literal field `avail = 500`
+    let bad_call = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+pub fn main() Int {
+    var inv = Inventory { avail = 500, reserved = 0, total = 500 }
+    inv.reserve(600)
+    0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_call, false).ok, "inv.reserve(600) exceeding avail=500 must FAIL closed")
+
+    // Negative 4: mutated `inv.avail` between guard `q <= inv.avail` and `inv.reserve(q)` must NOT reuse stale `old` relation!
+    let bad_stale_rel = """
+pub record Inventory {
+    avail    Int
+    reserved Int
+    total    Int
+    where avail >= 0 && reserved >= 0 && avail + reserved == total
+}
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty > 0 && qty <= self.avail
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}
+pub fn bad_take(inout inv Inventory, q Int)
+    requires q > 0
+{
+    if q <= inv.avail {
+        inv.avail = 0
+        inv.total = inv.reserved
+        inv.reserve(q)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_stale_rel, false).ok, "mutating inv.avail after guard must invalidate stale rel_le before inv.reserve(q)")
+}

@@ -26,6 +26,7 @@ impl L0Verifier {
                     match st.kind {
                         StLet | StVar => {
                             let iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            let pre_bind_env = env.clone_env()
                             if !st.name.is_empty() {
                                 let init_lin = if !self.in_wrapping {
                                     expr_to_lin(arena, st.expr, env, None, false, 0)
@@ -62,6 +63,7 @@ impl L0Verifier {
                                 self.mark_shadowed_if_inout(env, st.name)
                                 env.set(st.name, iv)
                                 self.seed_binding_lengths(arena, st.name, st.expr, env)
+                                self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
                                 let ann_id = self.resolve_param_ty(arena, st.ty, types)
                                 let ann_ty = types.get(ann_id)
                                 let ann_elem = self.ast_type_first_arg_name(arena, st.ty)
@@ -232,6 +234,7 @@ impl L0Verifier {
                                             }
                                         }
                                     } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let pre_assign_env = env.clone_env()
                                         let assign_rhs_finite = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
                                             && self.expr_is_known_finite(arena, st.expr, env, 0)
                                         var next_sym_lin Option[LinExpr] = None
@@ -309,6 +312,9 @@ impl L0Verifier {
                                             }
                                             env.set(ln.text, rhs_iv)
                                             self.seed_binding_lengths(arena, ln.text, st.expr, env)
+                                            self.seed_record_lit_fields(
+                                                arena, ln.text, st.expr, pre_assign_env, env, types, 0
+                                            )
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                             let cur_iv = env.get(ln.text)
                                             let r = cur_iv.add(rhs_iv)
@@ -458,16 +464,73 @@ impl L0Verifier {
                                                     }
                                                 }
                                                 let cur_fiv = env.get(fkey)
-                                                let post_fiv = if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                var post_fiv = if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                                     rhs_iv
                                                 } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
-                                                    cur_fiv.add(rhs_iv).iv
+                                                    let r = cur_fiv.add(rhs_iv)
+                                                    if !self.in_wrapping && !r.overflow_ok && !cur_fiv.empty
+                                                        && !rhs_iv.empty && cur_fiv.lo >= 0 && rhs_iv.lo >= 0 {
+                                                        let sat_lo = v_checked_add(cur_fiv.lo, rhs_iv.lo) ?? cur_fiv.lo
+                                                        Interval.range(sat_lo, VERIFY_I64_MAX)
+                                                    } else {
+                                                        r.iv
+                                                    }
                                                 } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
-                                                    cur_fiv.sub(rhs_iv).iv
+                                                    let r = cur_fiv.sub(rhs_iv)
+                                                    var sub_iv = r.iv
+                                                    if !self.in_wrapping && !cur_fiv.empty && !rhs_iv.empty {
+                                                        var rhs_le_lhs = false
+                                                        match expr_arr_key_in_env(arena, st.expr, env) {
+                                                            Some(rk) => {
+                                                                match env.best_diff_le(rk, fkey) {
+                                                                    Some(d) => { if d <= 0 { rhs_le_lhs = true } }
+                                                                    None => {}
+                                                                }
+                                                                if !rhs_le_lhs && !env.is_path_mutated(fp.root, fkey) {
+                                                                    match env.best_diff_le(rk, "old(" ++ fkey ++ ")") {
+                                                                        Some(d) => { if d <= 0 { rhs_le_lhs = true } }
+                                                                        None => {}
+                                                                    }
+                                                                }
+                                                            }
+                                                            None => {}
+                                                        }
+                                                        if rhs_le_lhs {
+                                                            sub_iv = sub_iv.refine_ge(0)
+                                                        }
+                                                        if cur_fiv.lo >= 0 && rhs_iv.lo >= 0 {
+                                                            match v_checked_sub(cur_fiv.hi, rhs_iv.lo) {
+                                                                Some(hi) => { sub_iv = sub_iv.refine_le(hi) }
+                                                                None => {}
+                                                            }
+                                                        }
+                                                    }
+                                                    sub_iv
                                                 } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
                                                     cur_fiv.mul(rhs_iv).iv
                                                 } else {
                                                     Interval.top()
+                                                }
+                                                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                                                    && !self.in_wrapping {
+                                                    match next_sym_lin {
+                                                        Some(nl) => match nl.as_diff_pair() {
+                                                            Some(dp) => {
+                                                                let lhs_p = strip_old_wrapper(dp.lhs)
+                                                                let rhs_p = strip_old_wrapper(dp.rhs)
+                                                                match env.best_diff_le(rhs_p, lhs_p) {
+                                                                    Some(act) => {
+                                                                        if act <= dp.offset {
+                                                                            post_fiv = post_fiv.refine_ge(0)
+                                                                        }
+                                                                    }
+                                                                    None => {}
+                                                                }
+                                                            }
+                                                            None => {}
+                                                        }
+                                                        None => {}
+                                                    }
                                                 }
                                                 if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
                                                     && !self.in_wrapping && !self.defer_helper_ovf {
@@ -488,7 +551,7 @@ impl L0Verifier {
                                                 env.mark_mutated(fkey)
                                                 env.clear_var_len_bounds(fkey)
                                                 env.invalidate_dotted_under(fkey)
-                                                env.set(fkey, if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_iv } else { Interval.top() })
+                                                env.set(fkey, post_fiv)
                                                 match next_sym_lin {
                                                     Some(nl) => { env.set_sym_lin(fkey, nl) }
                                                     None => {}
@@ -557,7 +620,7 @@ impl L0Verifier {
                             if !self.suppress_diags && !self.active_fn_name.is_empty() {
                                 var ret_env = env.clone_env()
                                 self.apply_env_defers(arena, ret_env, types, true)
-                                self.check_active_inout_record_wheres(arena, ret_env, types, st.span)
+                                self.check_active_inout_record_wheres(arena, ret_env, false, types, st.span)
                                 L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
                                 self.snapshot_ret_finite(arena, st.expr, env, ret_env)
                                 let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
@@ -1092,10 +1155,12 @@ impl L0Verifier {
             call_env.set(cn, env.get(cn))
             cni = v_inc(cni)
         }
+        var self_key = ""
         if self_eid.is_some() {
             call_env.set("self", self_iv)
             match expr_arr_key_in_env(arena, self_eid, env) {
                 Some(sk) => {
+                    self_key = sk
                     let s_dot = sk ++ "."
                     let s_len = sk.len()
                     var bi = 0
@@ -1158,6 +1223,16 @@ impl L0Verifier {
                 }
             }
             ai = v_inc(ai)
+        }
+        var ri = 0
+        while ri < len(env.rel_le) {
+            let r = env.rel_le[ri]
+            let nl = map_callee_rel_key(r.lhs, self_key, arg_keys, pnames, env)
+            let nr = map_callee_rel_key(r.rhs, self_key, arg_keys, pnames, env)
+            if !nl.is_empty() && !nr.is_empty() {
+                call_env.add_rel_le(nl, nr, r.max_diff)
+            }
+            ri = v_inc(ri)
         }
         ci = 0
         while ci < len(clauses) {
@@ -1282,6 +1357,48 @@ impl L0Verifier {
                 true
             }
             None => true
+        }
+    }
+
+    pure fn seed_record_lit_fields(
+        inout self,
+        arena syntax.AstArena,
+        var_name Text,
+        rhs_eid syntax.ExprId,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) {
+        if depth > 4 || var_name.is_empty() || !rhs_eid.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, rhs_eid) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExRecordLit.tag() {
+            return
+        }
+        if depth == 0 {
+            env.invalidate_dotted_under(var_name)
+        }
+        var fi = 0
+        while fi < len(en.args) && fi < len(en.arg_names) {
+            let fnm = en.arg_names[fi]
+            if !fnm.is_empty() {
+                let fkey = var_name ++ "." ++ fnm
+                let fiv = self.eval_expr_silent(arena, en.args[fi], pre_env, types)
+                env.set(fkey, fiv)
+                if !self.in_wrapping {
+                    match expr_to_lin(arena, en.args[fi], pre_env, None, false, 0) {
+                        Some(flin) => { env.set_sym_lin(fkey, flin) }
+                        None => {}
+                    }
+                }
+                self.seed_record_lit_fields(arena, fkey, en.args[fi], pre_env, env, types, v_inc(depth))
+            }
+            fi = v_inc(fi)
         }
     }
 }

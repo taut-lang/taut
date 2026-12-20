@@ -518,6 +518,26 @@ impl L0Verifier {
                                 )
                                 self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], fsum.is_public, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
+                                if fsum.params[0].is_inout && types.find_record(owner_tn).is_some()
+                                    && !self.callee_defers_checks(owner_tn ++ "." ++ en.text) {
+                                    match types.find_method(owner_tn, en.text) {
+                                        Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                                            Some(md) => {
+                                                if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_unsafe {
+                                                    self.mark_callee_where_preserved(
+                                                        arena,
+                                                        types,
+                                                        owner_tn,
+                                                        en.lhs,
+                                                        env
+                                                    )
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                }
                             } else {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, fsum.fn_name, en.span, env
@@ -815,6 +835,30 @@ impl L0Verifier {
                                                 }
                                                 ioi = v_inc(ioi)
                                             }
+                                        }
+                                    }
+                                    if !self.callee_defers_checks(cn.text) {
+                                        match arena_get_decl(arena, fs.decl_id) {
+                                            Some(fd) => {
+                                                if fd.kind.tag() == syntax.DeclKind.DkFn.tag() && !fd.is_unsafe {
+                                                    var wpi = 0
+                                                    while wpi < len(ord_args) && wpi < len(fs.param_inout)
+                                                        && wpi < len(fs.param_tys) {
+                                                        if fs.param_inout[wpi] && ord_args[wpi].is_some() {
+                                                            let p_rec = unwrap_underlying_int_head_name(
+                                                                arena, types, types.get(fs.param_tys[wpi]).name, 0
+                                                            )
+                                                            if types.find_record(p_rec).is_some() {
+                                                                self.mark_callee_where_preserved(
+                                                                    arena, types, p_rec, ord_args[wpi], env
+                                                                )
+                                                            }
+                                                        }
+                                                        wpi = v_inc(wpi)
+                                                    }
+                                                }
+                                            }
+                                            None => {}
                                         }
                                     }
                                 }
@@ -1271,6 +1315,37 @@ impl L0Verifier {
             oi = v_inc(oi)
         }
         true
+    }
+
+    pure fn callee_defers_checks(self, qname Text) Bool {
+        match FnSummaryAnalyzer.find_summary(self.private_summaries, qname) {
+            Some(ps) => ps.defers_preconds_to_callers()
+            None => false
+        }
+    }
+
+    pure fn mark_callee_where_preserved(
+        self,
+        arena syntax.AstArena,
+        types TypeTable,
+        rec_nm Text,
+        arg_eid syntax.ExprId,
+        inout env L0Env
+    ) {
+        match expr_arr_key_in_env(arena, arg_eid, env) {
+            Some(ak) => {
+                var w_recs List[Text] = []
+                var w_pfxs List[Text] = []
+                var w_exprs List[syntax.ExprId] = []
+                collect_record_where_obligations(arena, types, rec_nm, ak, w_recs, w_pfxs, w_exprs, 0)
+                var wi = 0
+                while wi < len(w_recs) && wi < len(w_pfxs) {
+                    env.add_where_preserved(w_pfxs[wi], w_recs[wi])
+                    wi = v_inc(wi)
+                }
+            }
+            None => {}
+        }
     }
 
     pure fn is_shadowed_callee(self, name Text, env L0Env) Bool {

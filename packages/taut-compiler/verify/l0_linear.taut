@@ -485,6 +485,7 @@ impl L0Env {
             k = v_inc(k)
         }
         self.ne_consts = kept_ne
+        self.clear_where_preserved_for(name)
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {

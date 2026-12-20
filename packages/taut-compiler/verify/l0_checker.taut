@@ -589,7 +589,14 @@ impl L0Verifier {
                         )
                         var wi = 0
                         while wi < len(w_recs) && wi < len(w_pfxs) && wi < len(w_exprs) {
-                            refine_env_from_record_where(arena, w_exprs[wi], w_pfxs[wi], env, 0)
+                            refine_env_from_record_where(
+                                arena,
+                                w_exprs[wi],
+                                w_pfxs[wi],
+                                types.record_field_names(w_recs[wi]),
+                                env,
+                                0
+                            )
                             if p.is_inout {
                                 self.active_where_recs.push(w_recs[wi])
                                 self.active_where_prefixes.push(w_pfxs[wi])
@@ -711,7 +718,7 @@ impl L0Verifier {
         if !stmt_list_returns_all_paths(arena, d.body, 0) && !env.is_unreachable() {
             var exit_env = env.clone_env()
             self.apply_env_defers(arena, exit_env, types, true)
-            self.check_active_inout_record_wheres(arena, exit_env, types, d.span)
+            self.check_active_inout_record_wheres(arena, exit_env, true, types, d.span)
             L0Verifier.snapshot_ret_lengths(arena, tail_eid, env, exit_env)
             self.snapshot_ret_finite(arena, tail_eid, env, exit_env)
             if !ret_bounds.is_top() {
@@ -775,41 +782,6 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
-    }
-
-    pure fn check_active_inout_record_wheres(
-        inout self,
-        arena syntax.AstArena,
-        exit_env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        if self.suppress_diags || self.defer_helper_ovf {
-            return
-        }
-        var i = 0
-        while i < len(self.active_where_recs)
-            && i < len(self.active_where_prefixes)
-            && i < len(self.active_where_exprs) {
-            let pfx = self.active_where_prefixes[i]
-            if exit_env.has_any_mutation_under(pfx) {
-                let rec_nm = self.active_where_recs[i]
-                let wexpr = self.active_where_exprs[i]
-                let w_env = exit_env.project_prefix_as_self(pfx)
-                let res = self.verify_pred_expr(
-                    arena, wexpr, true, w_env, syntax.ExprId.none(), Interval.top(), false, types, 0
-                )
-                if res.status.tag() != ClauseStatus.Proved.tag() {
-                    self.add_diag(
-                        DiagCode.E0411,
-                        "record `" ++ rec_nm ++ "` `where` invariant on `inout` `" ++ pfx ++ "` not preserved: " ++ res.detail,
-                        "restore `" ++ rec_nm ++ "` `where` invariant before function exit",
-                        sp
-                    )
-                }
-            }
-            i = v_inc(i)
-        }
     }
 
     pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {
