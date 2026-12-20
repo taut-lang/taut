@@ -167,6 +167,24 @@ impl Parser {
         }
     }
 
+    pub pure fn parse_quote_items_source(src Text) Result[ParseOutput, SyntaxError] {
+        match Lexer.tokenize(src) {
+            Err(e) => Err(e)
+            Ok(toks) => {
+                var p = Parser.new_with_source(src, toks, false)
+                p.quote_items_depth = 1
+                match p.parse_program() {
+                    Ok(prog) => Ok(ParseOutput {
+                            arena = p.arena
+                            program = prog
+                            errors = p.errors
+                    })
+                    Err(e) => Err(e)
+                }
+            }
+        }
+    }
+
     pub pure fn parse_source_with_recovery(src Text) ParseOutput {
         match Lexer.tokenize(src) {
             Err(e) => {
@@ -324,7 +342,13 @@ impl Parser {
                 }
                 i = step_inc(i)
             } else if tk.is_kind(TokKind.DocComment) {
-                lines.push(tk.text)
+                let is_trailing_same_line = i > 0
+                    && !self.tokens[i - 1].is_kind(TokKind.Newline)
+                    && !self.tokens[i - 1].is_kind(TokKind.DocComment)
+                    && tk.span.line == self.tokens[i - 1].span.line
+                if !is_trailing_same_line {
+                    lines.push(tk.text)
+                }
                 nl_run = 0
                 i = step_inc(i)
             } else {
@@ -593,20 +617,23 @@ impl Parser {
         })
     }
 
-    pub pure fn parse_attrs(inout self) Result[List[AttrNode], SyntaxError] {
+    pub pure fn parse_attrs_with_doc(inout self, inout doc_acc Text) Result[List[AttrNode], SyntaxError] {
         var out List[AttrNode] = []
         while self.at(TokKind.At) {
-            match self.parse_attr() {
-                Ok(a) => { out.push(a) }
-                Err(e) => { return Err(e) }
+            let a = self.parse_attr()?
+            out.push(a)
+            let mid = self.take_leading_doc()
+            if !mid.is_empty() {
+                doc_acc = Parser.merge_docs(doc_acc, mid)
             }
-            while self.eat(TokKind.Newline) {}
         }
-        match self.check_retired_attrs(out) {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        discard self.check_retired_attrs(out)?
         Ok(out)
+    }
+
+    pub pure fn parse_attrs(inout self) Result[List[AttrNode], SyntaxError] {
+        var ignored = ""
+        self.parse_attrs_with_doc(ignored)
     }
 
     /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`).

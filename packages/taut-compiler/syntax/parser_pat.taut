@@ -219,10 +219,12 @@ impl Parser {
         if tok.is_kind(TokKind.Ident) {
             if tok.text.match("unquote" | "unquote_ident" | "unquote_path")
                 && self.peek_offset(1).is_kind(TokKind.LParen) {
-                let uq = match self.parse_expr() {
-                    Ok(e) => e
-                    Err(e) => { return Err(e) }
-                }
+                let uq_tok = self.bump()
+                let uq_args = self.parse_call_args()?
+                let unid = self.arena.alloc_node_id()
+                var unode = ExprNode.make(unid, ExprKind.ExUnquote, uq_tok.text, uq_tok.span)
+                unode.args = uq_args
+                let uq = self.arena.alloc_expr(unode)
                 var subs List[PatId] = []
                 if self.eat(TokKind.LParen) {
                     self.paren_depth = step_inc(self.paren_depth)

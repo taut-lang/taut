@@ -674,3 +674,85 @@ pub fn caller(x unquote_path("other_pkg.MyArgs")) Int {
         }
     }
 }
+
+@test
+fn test_t3b_codex_p1_9_doc_attachment_and_fmt_regressions() {
+    let src = """
+impl R {
+    /// first impl doc
+    fn one() Int { 1 }
+    /// second impl doc
+    fn two() Int { 2 }
+}
+
+trait T {
+    /// first trait doc
+    fn alpha(self) Int
+    /// second trait doc
+    fn beta(self) Int
+}
+
+pub union U {
+    /// first union field
+    pub a Int
+    /// second union field
+    pub b Int
+}
+
+fn trailing_a() Int { 1 } /// not a leading doc
+fn trailing_b() Int { 0 }
+
+@one
+/// doc between attrs
+@three
+fn attr_doc(
+    /// param doc
+    x unquote_path("List")[Int],
+) Int {
+    match x {
+        unquote_path("V.Some")(n) => n
+    }
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 6
+            let d_impl = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert len(d_impl.methods) == 2
+            assert out.arena.decls[d_impl.methods[0].raw() - 1].doc == "first impl doc"
+            assert out.arena.decls[d_impl.methods[1].raw() - 1].doc == "second impl doc"
+
+            let d_trait = out.arena.decls[out.program.decls[1].raw() - 1]
+            assert len(d_trait.methods) == 2
+            assert out.arena.decls[d_trait.methods[0].raw() - 1].doc == "first trait doc"
+            assert out.arena.decls[d_trait.methods[1].raw() - 1].doc == "second trait doc"
+
+            let d_union = out.arena.decls[out.program.decls[2].raw() - 1]
+            assert len(d_union.fields) == 2
+            assert d_union.fields[0].doc == "first union field"
+            assert d_union.fields[0].vis.tag() == syntax.VisKind.VisPub.tag()
+            assert d_union.fields[1].doc == "second union field"
+
+            let d_tb = out.arena.decls[out.program.decls[4].raw() - 1]
+            assert d_tb.doc == ""
+
+            let d_ad = out.arena.decls[out.program.decls[5].raw() - 1]
+            assert d_ad.doc == "doc between attrs"
+            assert len(d_ad.attrs) == 2
+            assert len(d_ad.params) == 1
+            assert d_ad.params[0].doc == "param doc"
+            let pty = out.arena.types[d_ad.params[0].ty.raw() - 1]
+            assert pty.name == "unquote_path"
+            assert len(pty.args) == 1
+
+            let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
+            assert formatted.contains("/// first impl doc")
+            assert formatted.contains("/// first trait doc")
+            assert formatted.contains("/// first union field")
+            assert formatted.contains("pub a Int")
+            assert formatted.contains("/// doc between attrs")
+            assert formatted.contains("/// param doc")
+        }
+    }
+}

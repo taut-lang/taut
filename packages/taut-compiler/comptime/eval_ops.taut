@@ -1,0 +1,595 @@
+// packages/taut-compiler/comptime/eval_ops.taut
+// Single-evaluation `ResolvedPlace` addressing (P0-1), exact checked/wrapping & unsigned
+// 64-bit arithmetic/comparisons (P0-2/P0-3), and exact range-checked/wrapping casts (P0-3).
+
+import std.text
+import taut_compiler.syntax
+
+pub const MIN_COMPTIME_INT Int = -9223372036854775807 - 1
+
+pub record PlaceStep {
+    pub is_index   Bool
+    pub field_name Text
+    pub index_val  Int
+}
+
+pub record ResolvedPlace {
+    pub is_valid Bool
+    pub slot     Int
+    pub steps    List[PlaceStep]
+    pub val      CtValId
+}
+
+impl ResolvedPlace {
+    pub pure fn invalid(val CtValId) ResolvedPlace {
+        ResolvedPlace {
+            is_valid = false
+            slot = -1
+            steps = []
+            val = val
+        }
+    }
+}
+
+/// Unsigned 64-bit `<` comparison on two 64-bit integer bit patterns.
+pure fn u64_lt(a Int, b Int) Bool {
+    let ua = a.wrapping_as(UInt64)
+    let ub = b.wrapping_as(UInt64)
+    ua < ub
+}
+
+pure fn u64_le(a Int, b Int) Bool {
+    let ua = a.wrapping_as(UInt64)
+    let ub = b.wrapping_as(UInt64)
+    ua <= ub
+}
+
+/// Formats an unsigned 64-bit bit pattern as a valid Taut `u64` decimal literal.
+pub pure fn format_u64_lit(v Int) Text {
+    var u = v.wrapping_as(UInt64)
+    if u == 0u64 {
+        return "0u64"
+    }
+    var digits List[Int] = []
+    var guard = 0
+    while u > 0u64 && guard < 24 {
+        let rem = (u % 10u64).wrapping_as(Int)
+        digits.push(rem)
+        u = u / 10u64
+        guard = ct_step_inc(guard)
+    }
+    let tb = text.TextBuilder.new()
+    var i = len(digits) - 1
+    while i >= 0 {
+        tb.push_byte(48 + digits[i])
+        i -= 1
+    }
+    tb.push("u64")
+    tb.finish()
+}
+
+pure fn checked_i64_add(a Int, b Int, sp syntax.Span) Result[Int, ComptimeError] {
+    if b > 0 && a > MAX_COMPTIME_INT - b {
+        return Err(ComptimeError.eval_err("comptime integer addition overflow", sp))
+    }
+    if b < 0 && a < MIN_COMPTIME_INT - b {
+        return Err(ComptimeError.eval_err("comptime integer addition underflow", sp))
+    }
+    Ok(wrapping { a + b })
+}
+
+pure fn checked_i64_sub(a Int, b Int, sp syntax.Span) Result[Int, ComptimeError] {
+    if b < 0 && a > MAX_COMPTIME_INT + b {
+        return Err(ComptimeError.eval_err("comptime integer subtraction overflow", sp))
+    }
+    if b > 0 && a < MIN_COMPTIME_INT + b {
+        return Err(ComptimeError.eval_err("comptime integer subtraction underflow", sp))
+    }
+    Ok(wrapping { a - b })
+}
+
+pure fn checked_i64_mul(a Int, b Int, sp syntax.Span) Result[Int, ComptimeError] {
+    if a == 0 || b == 0 {
+        return Ok(0)
+    }
+    if (a == -1 && b == MIN_COMPTIME_INT) || (b == -1 && a == MIN_COMPTIME_INT) {
+        return Err(ComptimeError.eval_err("comptime integer multiplication overflow", sp))
+    }
+    let prod = wrapping { a * b }
+    if wrapping { prod / a } != b {
+        return Err(ComptimeError.eval_err("comptime integer multiplication overflow", sp))
+    }
+    Ok(prod)
+}
+
+pure fn wrap_signed_bits(v Int, bits Int) Int {
+    if bits == 8 {
+        let u = v & 255
+        if u >= 128 { u - 256 } else { u }
+    } else if bits == 16 {
+        let u = v & 65535
+        if u >= 32768 { u - 65536 } else { u }
+    } else if bits == 32 {
+        scalar_wrap_i32(v)
+    } else {
+        v
+    }
+}
+
+pure fn wrap_unsigned_bits(v Int, bits Int) Int {
+    if bits == 8 {
+        v & 255
+    } else if bits == 16 {
+        v & 65535
+    } else if bits == 32 {
+        v & 4294967295
+    } else {
+        v
+    }
+}
+
+impl ComptimeEvaluator {
+    /// Resolves a mutable place (`x`, `x.f`, `xs[idx]`, arbitrarily nested) by evaluating
+    /// every index expression **EXACTLY ONCE** and capturing the root variable's immutable
+    /// `CtEnv` slot index (immune to shadowing & double side effects, P0-1).
+    pub pure fn resolve_place(
+        inout self,
+        place_eid syntax.ExprId,
+        inout env CtEnv
+    ) Result[ResolvedPlace, ComptimeError] {
+        let pe = match self.ctx.get_expr(place_eid) {
+            Some(x) => x
+            None => { return Ok(ResolvedPlace.invalid(self.heap.alloc_unit())) }
+        }
+        match pe.kind {
+            ExIdent => {
+                match env.lookup_slot(pe.text) {
+                    Some(slot) => {
+                        let cur = env.get_slot(slot) ?? self.heap.alloc_unit()
+                        Ok(ResolvedPlace {
+                                is_valid = true
+                                slot = slot
+                                steps = []
+                                val = cur
+                        })
+                    }
+                    None => {
+                        let f = self.eval_expr(place_eid, env)
+                        if !f.is_normal() {
+                            return Err(f.err)
+                        }
+                        Ok(ResolvedPlace.invalid(f.val))
+                    }
+                }
+            }
+            ExField => {
+                // Handle `T.type` or enum/module access without forcing place resolution
+                let lhs_e = self.ctx.get_expr(pe.lhs)
+                match lhs_e {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup_slot(le.text).is_none() {
+                            let f = self.eval_expr(place_eid, env)
+                            if !f.is_normal() {
+                                return Err(f.err)
+                            }
+                            return Ok(ResolvedPlace.invalid(f.val))
+                        }
+                    }
+                    None => {}
+                }
+                var base = self.resolve_place(pe.lhs, env)?
+                match self.heap.record_get_field(base.val, pe.text) {
+                    Some(fv) => {
+                        base.steps.push(PlaceStep { is_index = false, field_name = pe.text, index_val = 0 })
+                        base.val = fv
+                        Ok(base)
+                    }
+                    None => {
+                        let bn = self.heap.get(base.val)
+                        Err(ComptimeError.eval_err("unknown field `" ++ pe.text ++ "` on `" ++ bn.type_name ++ "`", pe.span))
+                    }
+                }
+            }
+            ExIndex => {
+                var base = self.resolve_place(pe.lhs, env)?
+                let idx_f = self.eval_expr(pe.rhs, env)
+                if !idx_f.is_normal() {
+                    return Err(idx_f.err)
+                }
+                let idx = self.heap.get(idx_f.val).int_val
+                let bn = self.heap.get(base.val)
+                if bn.kind.tag() == CtValKind.CvList.tag() || bn.kind.tag() == CtValKind.CvTuple.tag() {
+                    if idx < 0 || idx >= len(bn.items) {
+                        return Err(ComptimeError.eval_err("comptime index out of bounds", pe.span))
+                    }
+                    base.steps.push(PlaceStep { is_index = true, field_name = "", index_val = idx })
+                    base.val = bn.items[idx]
+                    return Ok(base)
+                }
+                if bn.kind.tag() == CtValKind.CvBytes.tag() {
+                    if idx < 0 || idx >= len(bn.bytes_val) {
+                        return Err(ComptimeError.eval_err("comptime byte index out of bounds", pe.span))
+                    }
+                    let bv = self.heap.alloc_int(bn.bytes_val[idx])
+                    base.steps.push(PlaceStep { is_index = true, field_name = "", index_val = idx })
+                    base.val = bv
+                    return Ok(base)
+                }
+                Err(ComptimeError.eval_err("cannot index non-list value at comptime", pe.span))
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExBinary | ExUnary | ExImplies
+                | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExSlice | ExTry | ExAwait
+                | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda
+                | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall
+                | ExExists | ExBreak | ExContinue => {
+                let f = self.eval_expr(place_eid, env)
+                if !f.is_normal() {
+                    return Err(f.err)
+                }
+                Ok(ResolvedPlace.invalid(f.val))
+            }
+        }
+    }
+
+    pure fn apply_place_steps(
+        inout self,
+        cur CtValId,
+        steps List[PlaceStep],
+        step_idx Int,
+        new_val CtValId
+    ) CtValId {
+        if step_idx >= len(steps) {
+            return new_val
+        }
+        let st = steps[step_idx]
+        if !st.is_index {
+            let opt_child = self.heap.record_get_field(cur, st.field_name)
+            let child = opt_child ?? self.heap.alloc_unit()
+            let updated_child = self.apply_place_steps(child, steps, ct_step_inc(step_idx), new_val)
+            self.heap.record_set_field(cur, st.field_name, updated_child)
+        } else {
+            let cn = self.heap.get(cur)
+            let child = if cn.kind.tag() == CtValKind.CvBytes.tag() {
+                if st.index_val >= 0 && st.index_val < len(cn.bytes_val) {
+                    self.heap.alloc_int(cn.bytes_val[st.index_val])
+                } else {
+                    self.heap.alloc_unit()
+                }
+            } else if st.index_val >= 0 && st.index_val < len(cn.items) {
+                cn.items[st.index_val]
+            } else {
+                self.heap.alloc_unit()
+            }
+            let updated_child = self.apply_place_steps(child, steps, ct_step_inc(step_idx), new_val)
+            self.heap.list_set_elem(cur, st.index_val, updated_child)
+        }
+    }
+
+    /// Writes `new_val` back to an already-resolved place WITHOUT re-evaluating any expressions (P0-1)!
+    pub pure fn writeback_resolved(
+        inout self,
+        rp ResolvedPlace,
+        new_val CtValId,
+        inout env CtEnv
+    ) Bool {
+        if !rp.is_valid {
+            return false
+        }
+        let root_val = match env.get_slot(rp.slot) {
+            Some(v) => v
+            None => { return false }
+        }
+        let updated = self.apply_place_steps(root_val, rp.steps, 0, new_val)
+        env.set_slot(rp.slot, updated)
+    }
+
+    pub pure fn eval_binary_vals(
+        inout self,
+        op syntax.BinOpKind,
+        lv CtValId,
+        rv CtValId,
+        sp syntax.Span
+    ) CtFlow {
+        let a = self.heap.get(lv)
+        let b = self.heap.get(rv)
+        let is_uns = a.is_unsigned || b.is_unsigned
+        match op {
+            BinAdd => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
+                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
+                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    return CtFlow.ok(self.heap.alloc_float(fa + fb))
+                }
+                if self.in_wrapping {
+                    let sum = wrapping { a.int_val + b.int_val }
+                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(sum) } else { self.heap.alloc_int(sum) })
+                }
+                if is_uns {
+                    let ua = a.int_val.wrapping_as(UInt64)
+                    let ub = b.int_val.wrapping_as(UInt64)
+                    let usum = wrapping { ua + ub }
+                    if usum < ua {
+                        return CtFlow.fail(ComptimeError.eval_err("comptime unsigned addition overflow", sp))
+                    }
+                    return CtFlow.ok(self.heap.alloc_uint(usum.wrapping_as(Int)))
+                }
+                match checked_i64_add(a.int_val, b.int_val, sp) {
+                    Ok(v) => CtFlow.ok(self.heap.alloc_int(v))
+                    Err(e) => CtFlow.fail(e)
+                }
+            }
+            BinSub => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
+                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
+                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    return CtFlow.ok(self.heap.alloc_float(fa - fb))
+                }
+                if self.in_wrapping {
+                    let diff = wrapping { a.int_val - b.int_val }
+                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(diff) } else { self.heap.alloc_int(diff) })
+                }
+                if is_uns {
+                    let ua = a.int_val.wrapping_as(UInt64)
+                    let ub = b.int_val.wrapping_as(UInt64)
+                    if ua < ub {
+                        return CtFlow.fail(ComptimeError.eval_err("comptime unsigned subtraction underflow", sp))
+                    }
+                    let udiff = wrapping { ua - ub }
+                    return CtFlow.ok(self.heap.alloc_uint(udiff.wrapping_as(Int)))
+                }
+                match checked_i64_sub(a.int_val, b.int_val, sp) {
+                    Ok(v) => CtFlow.ok(self.heap.alloc_int(v))
+                    Err(e) => CtFlow.fail(e)
+                }
+            }
+            BinMul => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
+                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
+                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    return CtFlow.ok(self.heap.alloc_float(fa * fb))
+                }
+                if self.in_wrapping {
+                    let prod = wrapping { a.int_val * b.int_val }
+                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(prod) } else { self.heap.alloc_int(prod) })
+                }
+                match checked_i64_mul(a.int_val, b.int_val, sp) {
+                    Ok(v) => CtFlow.ok(if is_uns { self.heap.alloc_uint(v) } else { self.heap.alloc_int(v) })
+                    Err(e) => CtFlow.fail(e)
+                }
+            }
+            BinDiv => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
+                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
+                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    if fb == 0.0 {
+                        return CtFlow.fail(ComptimeError.eval_err("comptime float division by zero", sp))
+                    }
+                    return CtFlow.ok(self.heap.alloc_float(fa / fb))
+                }
+                if b.int_val == 0 {
+                    return CtFlow.fail(ComptimeError.eval_err("comptime integer division by zero", sp))
+                }
+                if is_uns {
+                    let ua = a.int_val.wrapping_as(UInt64)
+                    let ub = b.int_val.wrapping_as(UInt64)
+                    if ub == 0u64 {
+                        return CtFlow.fail(ComptimeError.eval_err("comptime unsigned division by zero", sp))
+                    }
+                    return CtFlow.ok(self.heap.alloc_uint((ua / ub).wrapping_as(Int)))
+                }
+                if !self.in_wrapping && a.int_val == MIN_COMPTIME_INT && b.int_val == -1 {
+                    return CtFlow.fail(ComptimeError.eval_err("comptime integer division overflow", sp))
+                }
+                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val / b.int_val }))
+            }
+            BinRem => {
+                if b.int_val == 0 {
+                    return CtFlow.fail(ComptimeError.eval_err("comptime integer modulo by zero", sp))
+                }
+                if is_uns {
+                    let ua = a.int_val.wrapping_as(UInt64)
+                    let ub = b.int_val.wrapping_as(UInt64)
+                    if ub == 0u64 {
+                        return CtFlow.fail(ComptimeError.eval_err("comptime unsigned modulo by zero", sp))
+                    }
+                    return CtFlow.ok(self.heap.alloc_uint((ua % ub).wrapping_as(Int)))
+                }
+                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val % b.int_val }))
+            }
+            BinConcat => {
+                let sa = if a.kind.tag() == CtValKind.CvText.tag() { a.text_val } else { self.heap.to_display(lv, 0) }
+                let sb = if b.kind.tag() == CtValKind.CvText.tag() { b.text_val } else { self.heap.to_display(rv, 0) }
+                CtFlow.ok(self.heap.alloc_text(sa ++ sb))
+            }
+            BinBitAnd => {
+                let res = a.int_val & b.int_val
+                CtFlow.ok(if is_uns { self.heap.alloc_uint(res) } else { self.heap.alloc_int(res) })
+            }
+            BinBitOr => {
+                let res = a.int_val | b.int_val
+                CtFlow.ok(if is_uns { self.heap.alloc_uint(res) } else { self.heap.alloc_int(res) })
+            }
+            BinBitXor => {
+                let res = a.int_val ^ b.int_val
+                CtFlow.ok(if is_uns { self.heap.alloc_uint(res) } else { self.heap.alloc_int(res) })
+            }
+            BinShl => {
+                if b.int_val < 0 || b.int_val >= 64 {
+                    return CtFlow.fail(ComptimeError.eval_err("comptime shift count out of range (must be in 0..63)", sp))
+                }
+                let res = wrapping { a.int_val << b.int_val }
+                CtFlow.ok(if is_uns { self.heap.alloc_uint(res) } else { self.heap.alloc_int(res) })
+            }
+            BinShr => {
+                if b.int_val < 0 || b.int_val >= 64 {
+                    return CtFlow.fail(ComptimeError.eval_err("comptime shift count out of range (must be in 0..63)", sp))
+                }
+                if is_uns {
+                    let ua = a.int_val.wrapping_as(UInt64)
+                    let ush = b.int_val.wrapping_as(UInt64)
+                    return CtFlow.ok(self.heap.alloc_uint((wrapping { ua >> ush }).wrapping_as(Int)))
+                }
+                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val >> b.int_val }))
+            }
+            BinEq => CtFlow.ok(self.heap.alloc_bool(self.heap.deep_eq(lv, rv, 0)))
+            BinNe => CtFlow.ok(self.heap.alloc_bool(!self.heap.deep_eq(lv, rv, 0)))
+            BinLt => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.float_val < b.float_val))
+                }
+                if a.kind.tag() == CtValKind.CvText.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.text_val < b.text_val))
+                }
+                if is_uns {
+                    return CtFlow.ok(self.heap.alloc_bool(u64_lt(a.int_val, b.int_val)))
+                }
+                CtFlow.ok(self.heap.alloc_bool(a.int_val < b.int_val))
+            }
+            BinLe => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.float_val <= b.float_val))
+                }
+                if a.kind.tag() == CtValKind.CvText.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.text_val <= b.text_val))
+                }
+                if is_uns {
+                    return CtFlow.ok(self.heap.alloc_bool(u64_le(a.int_val, b.int_val)))
+                }
+                CtFlow.ok(self.heap.alloc_bool(a.int_val <= b.int_val))
+            }
+            BinGt => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.float_val > b.float_val))
+                }
+                if a.kind.tag() == CtValKind.CvText.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.text_val > b.text_val))
+                }
+                if is_uns {
+                    return CtFlow.ok(self.heap.alloc_bool(u64_lt(b.int_val, a.int_val)))
+                }
+                CtFlow.ok(self.heap.alloc_bool(a.int_val > b.int_val))
+            }
+            BinGe => {
+                if a.kind.tag() == CtValKind.CvFloat.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.float_val >= b.float_val))
+                }
+                if a.kind.tag() == CtValKind.CvText.tag() {
+                    return CtFlow.ok(self.heap.alloc_bool(a.text_val >= b.text_val))
+                }
+                if is_uns {
+                    return CtFlow.ok(self.heap.alloc_bool(u64_le(b.int_val, a.int_val)))
+                }
+                CtFlow.ok(self.heap.alloc_bool(a.int_val >= b.int_val))
+            }
+            BinAnd | BinOr | BinMatMul | BinNone => CtFlow.fail(ComptimeError.eval_err("unsupported binary op in comptime", sp))
+        }
+    }
+
+    /// Evaluates `.as(T)`, `.as!(T)`, `.as?(T)`, and `.wrapping_as(T)` with exact range & wrapping
+    /// semantics matching the Taut runtime (`P0-3`: Cases 55, 56, 57).
+    pub pure fn eval_cast_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let sf = self.eval_expr(e.lhs, env)
+        if !sf.is_normal() {
+            return sf
+        }
+        let sn = self.heap.get(sf.val)
+        let tname = self.ctx.type_to_str(e.ty)
+        let is_checked_opt = e.flag || e.text == ".as?"
+        let is_wrap = self.in_wrapping || e.text == ".wrapping_as"
+        if tname.match("Float" | "Float32" | "Float64") {
+            let raw_f = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
+            let fv = if tname == "Float32" { scalar_f32_round(raw_f) } else { raw_f }
+            let out_v = self.heap.alloc_float(fv)
+            return if is_checked_opt {
+                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
+            } else {
+                CtFlow.ok(out_v)
+            }
+        }
+        let iv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val.as!(Int) } else { sn.int_val }
+        let src_is_uns = sn.is_unsigned
+        // Determine target integer signedness, bit width, and exact inclusive bounds
+        var target_known = true
+        var target_uns = false
+        var bits = 64
+        var lo = MIN_COMPTIME_INT
+        var hi = MAX_COMPTIME_INT
+        if tname == "Int8" {
+            bits = 8
+            lo = -128
+            hi = 127
+        } else if tname == "Int16" {
+            bits = 16
+            lo = -32768
+            hi = 32767
+        } else if tname == "Int32" {
+            bits = 32
+            lo = -2147483648
+            hi = 2147483647
+        } else if tname.match("Int" | "Int64" | "ISize") {
+            bits = 64
+            lo = MIN_COMPTIME_INT
+            hi = MAX_COMPTIME_INT
+        } else if tname == "UInt8" || tname == "Byte" {
+            target_uns = true
+            bits = 8
+            lo = 0
+            hi = 255
+        } else if tname == "UInt16" {
+            target_uns = true
+            bits = 16
+            lo = 0
+            hi = 65535
+        } else if tname == "UInt32" {
+            target_uns = true
+            bits = 32
+            lo = 0
+            hi = 4294967295
+        } else if tname == "UInt64" || tname == "USize" {
+            target_uns = true
+            bits = 64
+            lo = 0
+            hi = MAX_COMPTIME_INT
+        } else {
+            target_known = false
+        }
+        if !target_known {
+            return if is_checked_opt {
+                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [sf.val]))
+            } else {
+                CtFlow.ok(sf.val)
+            }
+        }
+        if is_wrap {
+            let wrapped = if target_uns { wrap_unsigned_bits(iv, bits) } else { wrap_signed_bits(iv, bits) }
+            let out_v = if target_uns { self.heap.alloc_uint(wrapped) } else { self.heap.alloc_int(wrapped) }
+            return if is_checked_opt {
+                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
+            } else {
+                CtFlow.ok(out_v)
+            }
+        }
+        // Exact range check
+        let in_range = if target_uns && bits == 64 {
+            src_is_uns || iv >= 0
+        } else if !target_uns && bits == 64 {
+            !src_is_uns || iv >= 0
+        } else if src_is_uns {
+            !u64_lt(hi, iv)
+        } else {
+            iv >= lo && iv <= hi
+        }
+        if !in_range {
+            if is_checked_opt {
+                return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+            }
+            return CtFlow.fail(ComptimeError.eval_err("comptime cast value out of range for `" ++ tname ++ "`", e.span))
+        }
+        let out_v = if target_uns { self.heap.alloc_uint(iv) } else { self.heap.alloc_int(iv) }
+        if is_checked_opt {
+            CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
+        } else {
+            CtFlow.ok(out_v)
+        }
+    }
+}

@@ -688,7 +688,6 @@ impl Parser {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
-        self.skip_newlines()
         var fields List[FieldNode] = []
         while !self.at_eof() {
             let fdoc = self.take_leading_doc()
@@ -784,14 +783,10 @@ impl Parser {
             }
         }
         self.skip_newlines()
-        match self.expect(TokKind.LBrace, "`{`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        self.skip_newlines()
+        discard self.expect(TokKind.LBrace, "`{`")?
         var methods List[DeclId] = []
         while !self.at_eof() {
-            let mdoc_pre = self.take_leading_doc()
+            var mdoc = self.take_leading_doc()
             if self.eat(TokKind.Semi) {
                 continue
             }
@@ -799,12 +794,9 @@ impl Parser {
                 break
             }
             let m_start = self.peek().span
-            let mattrs = match self.parse_attrs() {
-                Ok(a) => a
-                Err(e) => { return Err(e) }
-            }
+            let mattrs = self.parse_attrs_with_doc(mdoc)?
             let mdoc_post = self.take_leading_doc()
-            let mdoc = Parser.merge_docs(mdoc_pre, mdoc_post)
+            mdoc = Parser.merge_docs(mdoc, mdoc_post)
             let mvis = match self.parse_visibility() {
                 Ok(v) => v
                 Err(e) => { return Err(e) }
@@ -893,14 +885,10 @@ impl Parser {
             }
         }
         self.skip_newlines()
-        match self.expect(TokKind.LBrace, "`{`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        self.skip_newlines()
+        discard self.expect(TokKind.LBrace, "`{`")?
         var methods List[DeclId] = []
         while !self.at_eof() {
-            let mdoc_pre = self.take_leading_doc()
+            var mdoc = self.take_leading_doc()
             if self.eat(TokKind.Semi) {
                 continue
             }
@@ -908,12 +896,9 @@ impl Parser {
                 break
             }
             let m_start = self.peek().span
-            let mattrs = match self.parse_attrs() {
-                Ok(a) => a
-                Err(e) => { return Err(e) }
-            }
+            let mattrs = self.parse_attrs_with_doc(mdoc)?
             let mdoc_post = self.take_leading_doc()
-            let mdoc = Parser.merge_docs(mdoc_pre, mdoc_post)
+            mdoc = Parser.merge_docs(mdoc, mdoc_post)
             let mvis = match self.parse_visibility() {
                 Ok(v) => v
                 Err(e) => { return Err(e) }

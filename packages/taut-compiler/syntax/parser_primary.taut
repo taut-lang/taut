@@ -370,26 +370,30 @@ impl Parser {
     }
 
     pure fn parse_lambda(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+        var param_names List[Text] = []
+        let pb = text.TextBuilder.new()
+        var first_p = true
         if self.eat(TokKind.PipePipe) {
             // Zero-param lambda `|| body`
         } else {
-            match self.expect(TokKind.Pipe, "`|`") {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            discard self.expect(TokKind.Pipe, "`|`")?
             self.skip_newlines()
             while !self.at(TokKind.Pipe) && !self.at_eof() {
-                discard self.eat(TokKind.KwInout)
-                match self.expect_ident() {
-                    Ok(_) => {}
-                    Err(e) => { return Err(e) }
+                if !first_p {
+                    pb.push(", ")
                 }
+                first_p = false
+                if self.eat(TokKind.KwInout) {
+                    pb.push("inout ")
+                }
+                let ptok = self.expect_ident()?
+                param_names.push(ptok.text)
+                pb.push(ptok.text)
                 if !self.at(TokKind.Comma) && !self.at(TokKind.Pipe) && !self.at(TokKind.Newline) {
                     discard self.eat(TokKind.Colon)
-                    match self.parse_type_expr() {
-                        Ok(_) => {}
-                        Err(e) => { return Err(e) }
-                    }
+                    let pty = self.parse_type_expr()?
+                    pb.push(" ")
+                    SyntaxFmt.fmt_type(self.arena, pty, pb, 0)
                 }
                 self.skip_newlines()
                 if !self.eat(TokKind.Comma) {
@@ -397,23 +401,25 @@ impl Parser {
                 }
                 self.skip_newlines()
             }
-            match self.expect(TokKind.Pipe, "`|`") {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            discard self.expect(TokKind.Pipe, "`|`")?
         }
+        let params_src = pb.finish()
+        var ret_ty = TypeId.none()
         // Optional explicit return type before `{`
         if !self.at(TokKind.LBrace) && self.can_start_type() && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
-            discard self.parse_type_expr()
+            match self.parse_type_expr() {
+                Ok(rt) => { ret_ty = rt }
+                Err(_) => {}
+            }
         }
         self.skip_newlines()
-        let body = match self.parse_expr() {
-            Ok(e) => e
-            Err(e) => { return Err(e) }
-        }
+        let body = self.parse_expr()?
         let nid = self.arena.alloc_node_id()
         var node = ExprNode.make(nid, ExprKind.ExLambda, "lambda", start_sp)
         node.lhs = body
+        node.ty = ret_ty
+        node.arg_names = param_names
+        node.raw_body = params_src
         Ok(self.arena.alloc_expr(node))
     }
 
@@ -820,29 +826,27 @@ impl Parser {
         let is_forall = kw.text == "forall"
         // Parse one or more binders: `x in lo..hi` or `x Type`
         var binders List[ExprId] = []
+        var binder_names List[Text] = []
         while !self.at_eof() {
-            let var_tok = match self.expect_ident() {
-                Ok(t) => t
-                Err(e) => { return Err(e) }
-            }
+            let var_tok = self.expect_ident()?
             if self.eat(TokKind.KwIn) {
                 let prev_nsl = self.no_struct_lit
                 self.no_struct_lit = true
                 let dom_res = self.parse_expr()
                 self.no_struct_lit = prev_nsl
-                match dom_res {
-                    Ok(d) => { binders.push(d) }
-                    Err(e) => { return Err(e) }
-                }
+                let d = dom_res?
+                binder_names.push(var_tok.text ++ " in")
+                binders.push(d)
             } else {
                 discard self.eat(TokKind.Colon)
-                match self.parse_type_expr() {
-                    Ok(_) => {
-                        let bnid = self.arena.alloc_node_id()
-                        binders.push(self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExIdent, var_tok.text, var_tok.span)))
-                    }
-                    Err(e) => { return Err(e) }
-                }
+                let bty = self.parse_type_expr()?
+                let tb = text.TextBuilder.new()
+                tb.push(var_tok.text)
+                tb.push(" ")
+                SyntaxFmt.fmt_type(self.arena, bty, tb, 0)
+                binder_names.push(tb.finish())
+                let bnid = self.arena.alloc_node_id()
+                binders.push(self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExIdent, var_tok.text, var_tok.span)))
             }
             if !self.eat(TokKind.Comma) {
                 break
@@ -882,6 +886,7 @@ impl Parser {
         var node = ExprNode.make(nid, kind, kw.text, kw.span)
         node.lhs = body
         node.args = binders
+        node.arg_names = binder_names
         Ok(self.arena.alloc_expr(node))
     }
 }

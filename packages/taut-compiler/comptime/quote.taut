@@ -13,9 +13,11 @@ pub record NameRename {
 }
 
 pub record Hygienizer {
-    pub hyg_id  HygieneId
-    pub params  List[Text]
-    pub renames List[NameRename]
+    pub hyg_id      HygieneId
+    pub params      List[Text]
+    pub renames     List[NameRename]
+    pub avoid_names List[Text]
+    pub salt        Int
 }
 
 impl Hygienizer {
@@ -24,13 +26,25 @@ impl Hygienizer {
             hyg_id = hyg_id
             params = params
             renames = []
+            avoid_names = []
+            salt = 0
         }
     }
 
-    pure fn is_param(self, name Text) Bool {
+    pub pure fn new_with_avoid(hyg_id HygieneId, params List[Text], avoid List[Text]) Hygienizer {
+        Hygienizer {
+            hyg_id = hyg_id
+            params = params
+            renames = []
+            avoid_names = avoid
+            salt = 0
+        }
+    }
+
+    pure fn is_avoided(self, name Text) Bool {
         var i = 0
-        while i < len(self.params) {
-            if self.params[i] == name {
+        while i < len(self.avoid_names) {
+            if self.avoid_names[i] == name {
                 return true
             }
             i = ct_step_inc(i)
@@ -49,17 +63,108 @@ impl Hygienizer {
         None
     }
 
+    /// Generates a fresh hygienic binder name guaranteed not to collide with any caller
+    /// identifier in `self.avoid_names` (P0-4 Case 7). Also renames local binders that
+    /// shadow macro parameters (P0-4 Case 6) because RHS is hygienized BEFORE binder rename.
     pure fn rename_binder(inout self, name Text) Text {
-        if name.is_empty() || name == "_" || self.is_param(name) || name.starts_with("__unquote_ident__(") {
+        if name.is_empty() || name == "_" || name.starts_with("__unquote_ident__(") {
             return name
         }
-        let fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ name
+        var fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ name
+        while self.is_avoided(fresh) {
+            self.salt = ct_step_inc(self.salt)
+            fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ text.from_int(self.salt) ++ "_" ++ name
+        }
+        self.avoid_names.push(fresh)
         self.renames.push(NameRename { from_name = name, to_name = fresh })
         fresh
     }
 
+    /// Collects all identifier & binder names occurring in a module's AST so hygienic renames
+    /// NEVER collide with caller-spelled names like `let __hyg_1_z = 7` (P0-4 Case 7).
+    pub pure fn collect_names_decls(arena syntax.AstArena, decls List[syntax.DeclId], inout out List[Text], depth Int) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if !d.name.is_empty() {
+                        out.push(d.name)
+                    }
+                    var pi = 0
+                    while pi < len(d.params) {
+                        out.push(d.params[pi].name)
+                        pi = ct_step_inc(pi)
+                    }
+                    Hygienizer.collect_names_stmts(arena, d.body, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_expr(arena, d.expr, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_decls(arena, d.methods, out, ct_step_inc(depth))
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pub pure fn collect_names_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout out List[Text], depth Int) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    if !s.name.is_empty() {
+                        out.push(s.name)
+                    }
+                    Hygienizer.collect_names_expr(arena, s.lhs, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_expr(arena, s.expr, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_stmts(arena, s.body, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_stmts(arena, s.else_body, out, ct_step_inc(depth))
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pub pure fn collect_names_expr(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let e = arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() && !e.text.is_empty() {
+            out.push(e.text)
+        }
+        Hygienizer.collect_names_expr(arena, e.lhs, out, ct_step_inc(depth))
+        Hygienizer.collect_names_expr(arena, e.rhs, out, ct_step_inc(depth))
+        Hygienizer.collect_names_expr(arena, e.cond, out, ct_step_inc(depth))
+        var ai = 0
+        while ai < len(e.args) {
+            Hygienizer.collect_names_expr(arena, e.args[ai], out, ct_step_inc(depth))
+            ai = ct_step_inc(ai)
+        }
+        Hygienizer.collect_names_stmts(arena, e.stmts, out, ct_step_inc(depth))
+        var mi = 0
+        while mi < len(e.arms) {
+            Hygienizer.collect_names_expr(arena, e.arms[mi].guard, out, ct_step_inc(depth))
+            Hygienizer.collect_names_expr(arena, e.arms[mi].body, out, ct_step_inc(depth))
+            mi = ct_step_inc(mi)
+        }
+    }
+
     pub pure fn hygienize_pat(inout self, inout arena syntax.AstArena, pid syntax.PatId, depth Int) {
-        if !pid.is_some() || depth > 64 {
+        if !pid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = pid.raw() - 1
@@ -110,7 +215,7 @@ impl Hygienizer {
     }
 
     pub pure fn hygienize_stmt(inout self, inout arena syntax.AstArena, sid syntax.StmtId, depth Int) {
-        if !sid.is_some() || depth > 64 {
+        if !sid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = sid.raw() - 1
@@ -124,7 +229,16 @@ impl Hygienizer {
                 if s.pat.is_some() {
                     self.hygienize_pat(arena, s.pat, ct_step_inc(depth))
                 } else {
-                    s.name = self.rename_binder(s.name)
+                    match s.name.find(",") {
+                        Some(cpos) => {
+                            let n1 = self.rename_binder(s.name[0..cpos].trim())
+                            let n2 = self.rename_binder(s.name[ct_step_inc(cpos)..s.name.len()].trim())
+                            s.name = n1 ++ ", " ++ n2
+                        }
+                        None => {
+                            s.name = self.rename_binder(s.name)
+                        }
+                    }
                     arena.stmts[idx] = s
                 }
                 if len(s.else_body) > 0 {
@@ -151,7 +265,16 @@ impl Hygienizer {
                 if s.pat.is_some() {
                     self.hygienize_pat(arena, s.pat, ct_step_inc(depth))
                 } else {
-                    s.name = self.rename_binder(s.name)
+                    match s.name.find(",") {
+                        Some(cpos) => {
+                            let n1 = self.rename_binder(s.name[0..cpos].trim())
+                            let n2 = self.rename_binder(s.name[ct_step_inc(cpos)..s.name.len()].trim())
+                            s.name = n1 ++ ", " ++ n2
+                        }
+                        None => {
+                            s.name = self.rename_binder(s.name)
+                        }
+                    }
                     arena.stmts[idx] = s
                 }
                 self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
@@ -168,7 +291,7 @@ impl Hygienizer {
     }
 
     pub pure fn hygienize_expr(inout self, inout arena syntax.AstArena, eid syntax.ExprId, depth Int) {
-        if !eid.is_some() || depth > 64 {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = eid.raw() - 1
@@ -236,7 +359,7 @@ impl Hygienizer {
     /// Returns true if a macro body uses procedural `quote`/`comptime`/`unquote` constructs
     /// (as opposed to an AST-template hygienic macro like `macro add_double(x) { let tmp = x * 2; tmp + 1 }`).
     pub pure fn stmts_have_quote_or_comptime(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-        if depth > 48 {
+        if depth > MAX_AST_DEPTH {
             return false
         }
         var i = 0
@@ -260,7 +383,7 @@ impl Hygienizer {
     }
 
     pub pure fn expr_has_quote_or_comptime(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-        if !eid.is_some() || depth > 48 {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
             return false
         }
         let idx = eid.raw() - 1
@@ -309,7 +432,7 @@ impl Hygienizer {
         pargs List[syntax.ExprId],
         depth Int
     ) {
-        if depth > 64 {
+        if depth > MAX_AST_DEPTH {
             return
         }
         var i = 0
@@ -341,7 +464,7 @@ impl Hygienizer {
         pargs List[syntax.ExprId],
         depth Int
     ) syntax.ExprId {
-        if !eid.is_some() || depth > 64 {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
             return eid
         }
         let idx = eid.raw() - 1
@@ -398,14 +521,19 @@ impl ComptimeEvaluator {
         sp syntax.Span,
         depth Int
     ) Result[syntax.ExprId, ComptimeError] {
-        if depth > 48 {
+        if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("AST quotation depth limit exceeded", sp))
         }
         let n = self.heap.get(val_id)
         match n.kind {
             CvInt => {
                 let nid = self.ctx.arena.alloc_node_id()
-                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, text.from_int(n.int_val), sp)))
+                let lit_s = if n.is_unsigned && n.int_val < 0 {
+                    format_u64_lit(n.int_val)
+                } else {
+                    text.from_int(n.int_val)
+                }
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit_s, sp)))
             }
             CvFloat => {
                 let nid = self.ctx.arena.alloc_node_id()
@@ -571,13 +699,29 @@ impl ComptimeEvaluator {
         let mode = e.text
         let raw = e.raw_body
         if mode == "items" {
-            let parsed = match syntax.Parser.parse_source(raw) {
+            let parsed = match syntax.Parser.parse_quote_items_source(raw) {
                 Ok(p) => p
                 Err(se) => {
                     return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote items`: " ++ se.message, e.span))
                 }
             }
             let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
+            // Hygienize macro-originated quote item bodies BEFORE instantiating caller `unquote(...)` (P0-4)!
+            if self.active_macro_hyg_id.is_valid() {
+                var di = 0
+                while di < len(imported) {
+                    let didx = imported[di].raw() - 1
+                    if didx >= 0 && didx < len(self.ctx.arena.decls) {
+                        let bd = self.ctx.arena.decls[didx].body
+                        if len(bd) > 0 {
+                            var hyg = Hygienizer.new_with_avoid(self.active_macro_hyg_id, [], self.active_macro_avoid)
+                            hyg.hygienize_stmts(self.ctx.arena, bd, 0)
+                            self.active_macro_avoid = hyg.avoid_names
+                        }
+                    }
+                    di = ct_step_inc(di)
+                }
+            }
             match self.instantiate_decls(imported, env, 0) {
                 Err(err) => { return CtFlow.fail(err) }
                 Ok(expanded) => { return CtFlow.ok(self.heap.alloc_quote_items(expanded)) }
@@ -637,7 +781,9 @@ impl ComptimeEvaluator {
                                             var out_names List[Text] = []
                                             match self.instantiate_call_args(ce.args, ce.arg_names, out_names, env, 0) {
                                                 Err(err) => { return CtFlow.fail(err) }
-                                                Ok(aids) => { return CtFlow.ok(self.heap.alloc_quote_args(aids)) }
+                                                Ok(aids) => {
+                                                    return CtFlow.ok(self.heap.alloc_quote_args_named(aids, out_names))
+                                                }
                                             }
                                         }
                                         None => {}
@@ -664,6 +810,13 @@ impl ComptimeEvaluator {
         if len(imported) == 1 {
             match self.ctx.get_decl(imported[0]) {
                 Some(fd) => {
+                    // CRITICAL P0-4 (Case 5): Hygienize template binders BEFORE instantiating
+                    // `unquote(...)` so caller expressions are NEVER captured by macro locals!
+                    if self.active_macro_hyg_id.is_valid() {
+                        var hyg = Hygienizer.new_with_avoid(self.active_macro_hyg_id, [], self.active_macro_avoid)
+                        hyg.hygienize_stmts(self.ctx.arena, fd.body, 0)
+                        self.active_macro_avoid = hyg.avoid_names
+                    }
                     match self.instantiate_stmts(fd.body, env, 0) {
                         Err(err) => { return CtFlow.fail(err) }
                         Ok(new_stmts) => {
@@ -700,8 +853,11 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         depth Int
     ) Result[syntax.TypeId, ComptimeError] {
-        if !tid.is_some() || depth > 64 {
+        if !tid.is_some() {
             return Ok(tid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("type instantiation depth limit exceeded", syntax.Span.zero()))
         }
         let t = match self.ctx.get_type(tid) {
             Some(x) => x
@@ -793,8 +949,11 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         depth Int
     ) Result[syntax.PatId, ComptimeError] {
-        if !pid.is_some() || depth > 64 {
+        if !pid.is_some() {
             return Ok(pid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("pattern instantiation depth limit exceeded", syntax.Span.zero()))
         }
         let p = match self.ctx.get_pat(pid) {
             Some(x) => x
@@ -915,7 +1074,8 @@ impl ComptimeEvaluator {
                                 let src_copy = self.ctx.arena
                                 let cloned = AstCloner.clone_expr(src_copy, self.ctx.arena, vn.ast_exprs[qi], 0)
                                 out.push(cloned)
-                                out_names.push("")
+                                let qnm = if qi < len(vn.ast_arg_names) { vn.ast_arg_names[qi] } else { "" }
+                                out_names.push(qnm)
                                 qi = ct_step_inc(qi)
                             }
                             i = ct_step_inc(i)
@@ -972,6 +1132,38 @@ impl ComptimeEvaluator {
             i = ct_step_inc(i)
         }
         Ok(out)
+    }
+
+    /// Binds `for v in xs` or counted `for i, v in xs` (splitting `"i,v"` on `,`, P1-8 Cases 79 & 81).
+    pub pure fn define_for_loop_vars(
+        inout self,
+        inout env CtEnv,
+        pat syntax.PatId,
+        raw_name Text,
+        idx Int,
+        item CtValId
+    ) {
+        if pat.is_some() {
+            discard self.match_pattern(pat, item, env)
+            return
+        }
+        match raw_name.find(",") {
+            Some(cpos) => {
+                let kname = raw_name[0..cpos].trim()
+                let vname = raw_name[ct_step_inc(cpos)..raw_name.len()].trim()
+                if !kname.is_empty() {
+                    env.define(kname, self.heap.alloc_int(idx))
+                }
+                if !vname.is_empty() {
+                    env.define(vname, item)
+                }
+            }
+            None => {
+                if !raw_name.is_empty() {
+                    env.define(raw_name, item)
+                }
+            }
+        }
     }
 
     pure fn expand_comptime_for_exprs(
@@ -1062,13 +1254,14 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         depth Int
     ) Result[List[syntax.StmtId], ComptimeError] {
-        if depth > 64 {
+        if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime branch nesting limit exceeded", ce.span))
         }
-        if ce.text.match("comptime_if" | "comptime_if_fields" | "comptime_if_variants") {
+        if ce.text.match("comptime_if" | "comptime_if_fields" | "comptime_if_variants" | "comptime_if_params") {
             return self.select_if_chain_stmts(ce.lhs, env, ct_step_inc(depth))
         }
-        if ce.text.match("comptime_match" | "comptime_match_fields" | "comptime_match_variants") {
+        if ce.text.match("comptime_match" | "comptime_match_fields" | "comptime_match_variants" |
+            "comptime_match_params") {
             let me = match self.ctx.get_expr(ce.lhs) {
                 Some(x) => x
                 None => { return Ok([]) }
@@ -1163,7 +1356,7 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         depth Int
     ) Result[List[syntax.StmtId], ComptimeError] {
-        if !if_eid.is_some() || depth > 64 {
+        if !if_eid.is_some() || depth > MAX_AST_DEPTH {
             return Ok([])
         }
         let ie = match self.ctx.get_expr(if_eid) {

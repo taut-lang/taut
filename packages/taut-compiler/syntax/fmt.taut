@@ -335,24 +335,55 @@ impl SyntaxFmt {
                 }
                 b.push("fn ")
                 b.push(d.name)
-                b.push("(")
-                var pi = 0
-                while pi < len(d.params) {
-                    if pi > 0 {
-                        b.push(", ")
+                var any_pdoc = false
+                var pdi = 0
+                while pdi < len(d.params) {
+                    if !d.params[pdi].doc.is_empty() {
+                        any_pdoc = true
+                        break
                     }
-                    let pm = d.params[pi]
-                    if pm.is_inout {
-                        b.push("inout ")
-                    }
-                    b.push(pm.name)
-                    if pm.ty.is_some() {
-                        b.push(" ")
-                        SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
-                    }
-                    pi = step_inc(pi)
+                    pdi = step_inc(pdi)
                 }
-                b.push(")")
+                if any_pdoc {
+                    b.push("(\n")
+                    var pi = 0
+                    while pi < len(d.params) {
+                        let pm = d.params[pi]
+                        SyntaxFmt.fmt_doc_lines(pm.doc, b, step_inc(indent))
+                        SyntaxFmt.push_indent(b, step_inc(indent))
+                        if pm.is_inout {
+                            b.push("inout ")
+                        }
+                        b.push(pm.name)
+                        if pm.ty.is_some() {
+                            b.push(" ")
+                            SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+                        }
+                        b.push(",\n")
+                        pi = step_inc(pi)
+                    }
+                    SyntaxFmt.push_indent(b, indent)
+                    b.push(")")
+                } else {
+                    b.push("(")
+                    var pi = 0
+                    while pi < len(d.params) {
+                        if pi > 0 {
+                            b.push(", ")
+                        }
+                        let pm = d.params[pi]
+                        if pm.is_inout {
+                            b.push("inout ")
+                        }
+                        b.push(pm.name)
+                        if pm.ty.is_some() {
+                            b.push(" ")
+                            SyntaxFmt.fmt_type(arena, pm.ty, b, 0)
+                        }
+                        pi = step_inc(pi)
+                    }
+                    b.push(")")
+                }
                 if d.ret_ty.is_some() {
                     b.push(" ")
                     SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)
@@ -370,23 +401,105 @@ impl SyntaxFmt {
                 }
                 b.push("record ")
                 b.push(d.name)
-                b.push(" { /* ")
-                b.push_int(len(d.fields))
-                b.push(" field(s) */ }\n")
+                var has_fdoc = false
+                var fi = 0
+                while fi < len(d.fields) {
+                    if !d.fields[fi].doc.is_empty() {
+                        has_fdoc = true
+                        break
+                    }
+                    fi = step_inc(fi)
+                }
+                if has_fdoc {
+                    b.push(" {\n")
+                    var k = 0
+                    while k < len(d.fields) {
+                        let f = d.fields[k]
+                        SyntaxFmt.fmt_doc_lines(f.doc, b, step_inc(indent))
+                        SyntaxFmt.push_indent(b, step_inc(indent))
+                        b.push(SyntaxFmt.vis_prefix(f.vis))
+                        b.push(f.name)
+                        if f.ty.is_some() {
+                            b.push(" ")
+                            SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                        }
+                        b.push("\n")
+                        k = step_inc(k)
+                    }
+                    SyntaxFmt.push_indent(b, indent)
+                    b.push("}\n")
+                } else {
+                    b.push(" { /* ")
+                    b.push_int(len(d.fields))
+                    b.push(" field(s) */ }\n")
+                }
             }
             DkEnum => {
                 b.push("enum ")
                 b.push(d.name)
-                b.push(" { /* ")
-                b.push_int(len(d.variants))
-                b.push(" variant(s) */ }\n")
+                var has_vdoc = false
+                var vi = 0
+                while vi < len(d.variants) {
+                    if !d.variants[vi].doc.is_empty() {
+                        has_vdoc = true
+                        break
+                    }
+                    vi = step_inc(vi)
+                }
+                if has_vdoc {
+                    b.push(" {\n")
+                    var k = 0
+                    while k < len(d.variants) {
+                        let v = d.variants[k]
+                        SyntaxFmt.fmt_doc_lines(v.doc, b, step_inc(indent))
+                        SyntaxFmt.push_indent(b, step_inc(indent))
+                        b.push(v.name)
+                        b.push("\n")
+                        k = step_inc(k)
+                    }
+                    SyntaxFmt.push_indent(b, indent)
+                    b.push("}\n")
+                } else {
+                    b.push(" { /* ")
+                    b.push_int(len(d.variants))
+                    b.push(" variant(s) */ }\n")
+                }
             }
             DkUnion => {
                 b.push("union ")
                 b.push(d.name)
-                b.push(" { /* ")
-                b.push_int(len(d.fields))
-                b.push(" field(s) */ }\n")
+                var has_udoc = false
+                var ui = 0
+                while ui < len(d.fields) {
+                    if !d.fields[ui].doc.is_empty() {
+                        has_udoc = true
+                        break
+                    }
+                    ui = step_inc(ui)
+                }
+                if has_udoc {
+                    b.push(" {\n")
+                    var k = 0
+                    while k < len(d.fields) {
+                        let f = d.fields[k]
+                        SyntaxFmt.fmt_doc_lines(f.doc, b, step_inc(indent))
+                        SyntaxFmt.push_indent(b, step_inc(indent))
+                        b.push(SyntaxFmt.vis_prefix(f.vis))
+                        b.push(f.name)
+                        if f.ty.is_some() {
+                            b.push(" ")
+                            SyntaxFmt.fmt_type(arena, f.ty, b, 0)
+                        }
+                        b.push("\n")
+                        k = step_inc(k)
+                    }
+                    SyntaxFmt.push_indent(b, indent)
+                    b.push("}\n")
+                } else {
+                    b.push(" { /* ")
+                    b.push_int(len(d.fields))
+                    b.push(" field(s) */ }\n")
+                }
             }
             DkTrait => {
                 b.push("trait ")

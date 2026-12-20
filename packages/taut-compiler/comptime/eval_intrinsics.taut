@@ -11,13 +11,14 @@ import std.text
 import taut_compiler.syntax
 
 /// Exact scalar 16-lane byte comparison mask on `Text` (`mode`: 0=eq, 1=lt, 2=gt).
-/// Bit `k` (`0 <= k < 16`) is set iff `off + k < s.len()` and unsigned byte satisfies op.
+/// Requires a full 16-byte window (`off >= 0 && off + 16 <= s.len()`), returning `0` when
+/// fewer than 16 bytes remain (matching runtime NEON/AVX2 & C11 SIMD semantics 100%, P0-2).
 pub pure fn scalar_text_cmp_mask16(s Text, off Int, target Int, mode Int) Int
     ensures mask16_in_range(result)
 {
     let n = s.len()
     let tgt = target & 255
-    if off < 0 || off >= n {
+    if off < 0 || n < 16 || off > n - 16 {
         return 0
     }
     var mask = 0
@@ -51,12 +52,13 @@ pub pure fn scalar_text_cmp_mask16(s Text, off Int, target Int, mode Int) Int
 }
 
 /// Exact scalar 16-lane byte comparison mask on `Bytes` (`mode`: 0=eq, 1=lt, 2=gt).
+/// Requires a full 16-byte window (`off >= 0 && off + 16 <= len(bs)`), returning `0` otherwise (P0-2).
 pub pure fn scalar_bytes_cmp_mask16(bs List[Int], off Int, target Int, mode Int) Int
     ensures mask16_in_range(result)
 {
     let n = len(bs)
     let tgt = target & 255
-    if off < 0 || off >= n {
+    if off < 0 || n < 16 || off > n - 16 {
         return 0
     }
     var mask = 0
@@ -324,13 +326,32 @@ pub pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
     tb.finish()
 }
 
+/// Exact IEEE-754 `Float32` rounding for `Float32x4` / `Float32x8` scalar SIMD parity (P0-2).
+pub pure fn scalar_f32_round(v Float) Float {
+    v.as!(Float32).as(Float)
+}
+
+/// Exact signed 32-bit two's-complement wrap for `Int32x4` scalar SIMD parity (P0-2).
+pub pure fn scalar_wrap_i32(x Int) Int {
+    let u = x & 4294967295
+    if u >= 2147483648 { u - 4294967296 } else { u }
+}
+
+/// Returns true iff an integer literal token carries an unsigned suffix (`u8`..`u64`, `usize`).
+pub pure fn int_lit_is_unsigned(raw Text) Bool {
+    let s = raw.trim()
+    s.ends_with("u8") || s.ends_with("u16") || s.ends_with("u32") || s.ends_with("u64")
+        || s.ends_with("usize") || s.ends_with("U8") || s.ends_with("U16") || s.ends_with("U32")
+        || s.ends_with("U64") || s.ends_with("USize")
+}
+
 /// Scalar lane-wise float SIMD binary op (`op`: 0=add, 1=sub, 2=mul, 3=div, 4=min, 5=max).
-pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int) List[Float] {
+pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bool) List[Float] {
     var out List[Float] = []
     var i = 0
     while i < len(a) && i < len(b) {
-        let x = a[i]
-        let y = b[i]
+        let x = if is_f32 { scalar_f32_round(a[i]) } else { a[i] }
+        let y = if is_f32 { scalar_f32_round(b[i]) } else { b[i] }
         let r = if op == 0 {
             x + y
         } else if op == 1 {
@@ -344,18 +365,18 @@ pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int) List[Floa
         } else {
             if x > y { x } else { y }
         }
-        out.push(r)
+        out.push(if is_f32 { scalar_f32_round(r) } else { r })
         i = ct_step_inc(i)
     }
     out
 }
 
-pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int) List[Int] {
+pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int, is_i32 Bool) List[Int] {
     var out List[Int] = []
     var i = 0
     while i < len(a) && i < len(b) {
-        let x = a[i]
-        let y = b[i]
+        let x = if is_i32 { scalar_wrap_i32(a[i]) } else { a[i] }
+        let y = if is_i32 { scalar_wrap_i32(b[i]) } else { b[i] }
         let r = if op == 0 {
             wrapping { x + y }
         } else if op == 1 {
@@ -363,7 +384,7 @@ pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int) List[Int] {
         } else {
             wrapping { x * y }
         }
-        out.push(r)
+        out.push(if is_i32 { scalar_wrap_i32(r) } else { r })
         i = ct_step_inc(i)
     }
     out
@@ -404,17 +425,22 @@ impl CtHeap {
 
         // 2. Float32x4 / Float32x8 / Float64x4 / Int32x4 / Int64x4 / UInt8x16 scalar SIMD fallbacks
         if (fname == "simd_f32x4_new" || fname == "simd_f64x4_new") && argc == 4 {
-            let k = if fname == "simd_f32x4_new" { CtValKind.CvSimdF32x4 } else { CtValKind.CvSimdF64x4 }
-            let lanes = [
-                self.get(args[0]).float_val,
-                self.get(args[1]).float_val,
-                self.get(args[2]).float_val,
-                self.get(args[3]).float_val
-            ]
+            let is_f32 = fname == "simd_f32x4_new"
+            let k = if is_f32 { CtValKind.CvSimdF32x4 } else { CtValKind.CvSimdF64x4 }
+            let l0 = self.get(args[0]).float_val
+            let l1 = self.get(args[1]).float_val
+            let l2 = self.get(args[2]).float_val
+            let l3 = self.get(args[3]).float_val
+            let lanes = if is_f32 {
+                [scalar_f32_round(l0), scalar_f32_round(l1), scalar_f32_round(l2), scalar_f32_round(l3)]
+            } else {
+                [l0, l1, l2, l3]
+            }
             return Ok(Some(self.alloc_simd_float(k, lanes)))
         }
         if fname.match("simd_f32x4_splat" | "simd_f64x4_splat" | "simd_f32x8_splat") && argc == 1 {
-            let v = self.get(args[0]).float_val
+            let raw_v = self.get(args[0]).float_val
+            let v = if fname == "simd_f64x4_splat" { raw_v } else { scalar_f32_round(raw_v) }
             if fname == "simd_f32x8_splat" {
                 return Ok(Some(self.alloc_simd_float(CtValKind.CvSimdF32x8, [v, v, v, v, v, v, v, v])))
             }
@@ -425,14 +451,19 @@ impl CtHeap {
             let a = self.get(args[0])
             let b = self.get(args[1])
             let op = self.get(args[2]).int_val
-            return Ok(Some(self.alloc_simd_float(a.kind, scalar_float_binop_lanes(a.float_lanes, b.float_lanes, op))))
+            let is_f32 = fname != "simd_f64x4_binop"
+            return Ok(Some(self.alloc_simd_float(a.kind, scalar_float_binop_lanes(a.float_lanes, b.float_lanes, op, is_f32))))
         }
         if fname.match("simd_f32x4_reduce_sum" | "simd_f32x8_reduce_sum" | "simd_f64x4_reduce_sum") && argc == 1 {
             let a = self.get(args[0])
+            let is_f32 = fname != "simd_f64x4_reduce_sum"
             var sum = 0.0
             var i = 0
             while i < len(a.float_lanes) {
                 sum = sum + a.float_lanes[i]
+                if is_f32 {
+                    sum = scalar_f32_round(sum)
+                }
                 i = ct_step_inc(i)
             }
             return Ok(Some(self.alloc_float(sum)))
@@ -440,10 +471,15 @@ impl CtHeap {
         if fname.match("simd_f32x4_dot" | "simd_f32x8_dot" | "simd_f64x4_dot") && argc == 2 {
             let a = self.get(args[0])
             let b = self.get(args[1])
+            let is_f32 = fname != "simd_f64x4_dot"
             var sum = 0.0
             var i = 0
             while i < len(a.float_lanes) && i < len(b.float_lanes) {
-                sum = sum + a.float_lanes[i] * b.float_lanes[i]
+                let prod = a.float_lanes[i] * b.float_lanes[i]
+                sum = sum + (if is_f32 { scalar_f32_round(prod) } else { prod })
+                if is_f32 {
+                    sum = scalar_f32_round(sum)
+                }
                 i = ct_step_inc(i)
             }
             return Ok(Some(self.alloc_float(sum)))
@@ -455,32 +491,43 @@ impl CtHeap {
             return Ok(Some(self.alloc_float(v)))
         }
         if (fname == "simd_i32x4_new" || fname == "simd_i64x4_new") && argc == 4 {
-            let k = if fname == "simd_i32x4_new" { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
-            let lanes = [
-                self.get(args[0]).int_val,
-                self.get(args[1]).int_val,
-                self.get(args[2]).int_val,
-                self.get(args[3]).int_val
-            ]
+            let is_i32 = fname == "simd_i32x4_new"
+            let k = if is_i32 { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
+            let l0 = self.get(args[0]).int_val
+            let l1 = self.get(args[1]).int_val
+            let l2 = self.get(args[2]).int_val
+            let l3 = self.get(args[3]).int_val
+            let lanes = if is_i32 {
+                [scalar_wrap_i32(l0), scalar_wrap_i32(l1), scalar_wrap_i32(l2), scalar_wrap_i32(l3)]
+            } else {
+                [l0, l1, l2, l3]
+            }
             return Ok(Some(self.alloc_simd_int(k, lanes)))
         }
         if (fname == "simd_i32x4_splat" || fname == "simd_i64x4_splat") && argc == 1 {
-            let v = self.get(args[0]).int_val
-            let k = if fname == "simd_i32x4_splat" { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
+            let is_i32 = fname == "simd_i32x4_splat"
+            let raw_v = self.get(args[0]).int_val
+            let v = if is_i32 { scalar_wrap_i32(raw_v) } else { raw_v }
+            let k = if is_i32 { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
             return Ok(Some(self.alloc_simd_int(k, [v, v, v, v])))
         }
         if (fname == "simd_i32x4_binop" || fname == "simd_i64x4_binop") && argc == 3 {
             let a = self.get(args[0])
             let b = self.get(args[1])
             let op = self.get(args[2]).int_val
-            return Ok(Some(self.alloc_simd_int(a.kind, scalar_int_binop_lanes(a.int_lanes, b.int_lanes, op))))
+            let is_i32 = fname == "simd_i32x4_binop"
+            return Ok(Some(self.alloc_simd_int(a.kind, scalar_int_binop_lanes(a.int_lanes, b.int_lanes, op, is_i32))))
         }
         if (fname == "simd_i32x4_reduce_sum" || fname == "simd_i64x4_reduce_sum") && argc == 1 {
             let a = self.get(args[0])
+            let is_i32 = fname == "simd_i32x4_reduce_sum"
             var sum = 0
             var i = 0
             while i < len(a.int_lanes) {
                 sum = wrapping { sum + a.int_lanes[i] }
+                if is_i32 {
+                    sum = scalar_wrap_i32(sum)
+                }
                 i = ct_step_inc(i)
             }
             return Ok(Some(self.alloc_int(sum)))
@@ -493,6 +540,7 @@ impl CtHeap {
         }
 
         // 3. Bitwise intrinsics (`ctz`, `clz`, `popcnt`, `bswap*`, `rotl64`, `rotr64`)
+        // Unsigned-returning bitops preserve `is_unsigned = true` so `rotr64(1, 1) > 0u64` is `true` (P0-2)!
         if fname == "ctz" && argc == 1 {
             return Ok(Some(self.alloc_int(ctz64_bounded(self.get(args[0]).int_val))))
         }
@@ -503,19 +551,19 @@ impl CtHeap {
             return Ok(Some(self.alloc_int(scalar_popcnt64(self.get(args[0]).int_val))))
         }
         if fname == "bswap16" && argc == 1 {
-            return Ok(Some(self.alloc_int(scalar_bswap16(self.get(args[0]).int_val))))
+            return Ok(Some(self.alloc_uint(scalar_bswap16(self.get(args[0]).int_val))))
         }
         if fname == "bswap32" && argc == 1 {
-            return Ok(Some(self.alloc_int(scalar_bswap32(self.get(args[0]).int_val))))
+            return Ok(Some(self.alloc_uint(scalar_bswap32(self.get(args[0]).int_val))))
         }
         if fname == "bswap64" && argc == 1 {
-            return Ok(Some(self.alloc_int(scalar_bswap64(self.get(args[0]).int_val))))
+            return Ok(Some(self.alloc_uint(scalar_bswap64(self.get(args[0]).int_val))))
         }
         if fname == "rotl64" && argc == 2 {
-            return Ok(Some(self.alloc_int(scalar_rotl64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
+            return Ok(Some(self.alloc_uint(scalar_rotl64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
         }
         if fname == "rotr64" && argc == 2 {
-            return Ok(Some(self.alloc_int(scalar_rotr64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
+            return Ok(Some(self.alloc_uint(scalar_rotr64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
         }
 
         // 4. `buf_*` & `TextBuilder` low-level pure stdlib buffer intrinsics

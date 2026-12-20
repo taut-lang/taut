@@ -36,25 +36,27 @@ pub enum CtValKind {
 }
 
 pub record CtValNode {
-    pub kind         CtValKind
-    pub int_val      Int
-    pub float_val    Float
-    pub bool_val     Bool
-    pub text_val     Text
-    pub type_name    Text
-    pub variant_name Text
-    pub field_names  List[Text]
-    pub items        List[CtValId]
-    pub bytes_val    List[Int]
-    pub float_lanes  List[Float]
-    pub int_lanes    List[Int]
-    pub ast_expr     syntax.ExprId
-    pub ast_exprs    List[syntax.ExprId]
-    pub ast_decls    List[syntax.DeclId]
-    pub ast_arms     List[syntax.MatchArmNode]
-    pub ast_fields   List[syntax.FieldNode]
-    pub ast_variants List[syntax.VariantNode]
-    pub type_id      syntax.TypeId
+    pub kind          CtValKind
+    pub int_val       Int
+    pub is_unsigned   Bool
+    pub float_val     Float
+    pub bool_val      Bool
+    pub text_val      Text
+    pub type_name     Text
+    pub variant_name  Text
+    pub field_names   List[Text]
+    pub items         List[CtValId]
+    pub bytes_val     List[Int]
+    pub float_lanes   List[Float]
+    pub int_lanes     List[Int]
+    pub ast_expr      syntax.ExprId
+    pub ast_exprs     List[syntax.ExprId]
+    pub ast_arg_names List[Text]
+    pub ast_decls     List[syntax.DeclId]
+    pub ast_arms      List[syntax.MatchArmNode]
+    pub ast_fields    List[syntax.FieldNode]
+    pub ast_variants  List[syntax.VariantNode]
+    pub type_id       syntax.TypeId
 }
 
 impl CtValNode {
@@ -62,6 +64,7 @@ impl CtValNode {
         CtValNode {
             kind = kind
             int_val = 0
+            is_unsigned = false
             float_val = 0.0
             bool_val = false
             text_val = ""
@@ -74,6 +77,7 @@ impl CtValNode {
             int_lanes = []
             ast_expr = syntax.ExprId.none()
             ast_exprs = []
+            ast_arg_names = []
             ast_decls = []
             ast_arms = []
             ast_fields = []
@@ -120,6 +124,13 @@ impl CtHeap {
     pub pure fn alloc_int(inout self, v Int) CtValId {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_uint(inout self, v Int) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.is_unsigned = true
         self.alloc_node(n)
     }
 
@@ -203,6 +214,13 @@ impl CtHeap {
     pub pure fn alloc_quote_args(inout self, eids List[syntax.ExprId]) CtValId {
         var n = CtValNode.empty(CtValKind.CvQuoteArgs)
         n.ast_exprs = eids
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_args_named(inout self, eids List[syntax.ExprId], names List[Text]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteArgs)
+        n.ast_exprs = eids
+        n.ast_arg_names = names
         self.alloc_node(n)
     }
 
@@ -355,6 +373,23 @@ impl CtHeap {
 
     pub pure fn list_set_elem(inout self, id CtValId, idx Int, val CtValId) CtValId {
         let n = self.get(id)
+        if n.kind.tag() == CtValKind.CvBytes.tag() {
+            if idx < 0 || idx >= len(n.bytes_val) {
+                return id
+            }
+            let bv = self.get(val).int_val & 255
+            var bs = n.bytes_val
+            bs[idx] = bv
+            return self.alloc_bytes(bs)
+        }
+        if n.kind.tag() == CtValKind.CvTuple.tag() {
+            if idx < 0 || idx >= len(n.items) {
+                return id
+            }
+            var elems = n.items
+            elems[idx] = val
+            return self.alloc_tuple(elems)
+        }
         if n.kind.tag() != CtValKind.CvList.tag() {
             return id
         }
@@ -810,19 +845,15 @@ impl CtEnv {
     }
 
     pub pure fn define(inout self, name Text, val CtValId) {
-        // Shadow or update in current scope depth
-        var i = len(self.bindings)
-        while i > 0 {
-            i = ct_step_dec(i)
-            if self.bindings[i].depth < self.depth {
-                break
-            }
-            if self.bindings[i].name == name {
-                self.bindings[i] = CtBinding { name = name, val = val, depth = self.depth }
-                return
-            }
-        }
+        // Always push a fresh binding slot so same-scope shadowing (`var x = ...` shadowing
+        // an `inout x` parameter) NEVER mutates the shadowed parameter's binding slot (P0-1)!
         self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
+    }
+
+    pub pure fn define_slot(inout self, name Text, val CtValId) Int {
+        let slot = len(self.bindings)
+        self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
+        slot
     }
 
     pub pure fn lookup(self, name Text) Option[CtValId] {
@@ -834,6 +865,35 @@ impl CtEnv {
             }
         }
         None
+    }
+
+    pub pure fn lookup_slot(self, name Text) Option[Int] {
+        var i = len(self.bindings)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.bindings[i].name == name {
+                return Some(i)
+            }
+        }
+        None
+    }
+
+    pub pure fn get_slot(self, slot Int) Option[CtValId] {
+        if slot >= 0 && slot < len(self.bindings) {
+            Some(self.bindings[slot].val)
+        } else {
+            None
+        }
+    }
+
+    pub pure fn set_slot(inout self, slot Int, val CtValId) Bool {
+        if slot >= 0 && slot < len(self.bindings) {
+            let b = self.bindings[slot]
+            self.bindings[slot] = CtBinding { name = b.name, val = val, depth = b.depth }
+            true
+        } else {
+            false
+        }
     }
 
     /// Updates the innermost visible binding for `name` across scopes (critical for `self = Variant(...)`

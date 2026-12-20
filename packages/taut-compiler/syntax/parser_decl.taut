@@ -369,14 +369,11 @@ impl Parser {
     }
 
     pub pure fn parse_item(inout self) Result[DeclId, SyntaxError] {
-        let doc_pre = self.take_leading_doc()
+        var item_doc = self.take_leading_doc()
         let start_sp = self.peek().span
-        let attrs = match self.parse_attrs() {
-            Ok(a) => a
-            Err(e) => { return Err(e) }
-        }
+        let attrs = self.parse_attrs_with_doc(item_doc)?
         let doc_post = self.take_leading_doc()
-        let item_doc = Parser.merge_docs(doc_pre, doc_post)
+        item_doc = Parser.merge_docs(item_doc, doc_post)
         match self.check_retired_attrs(attrs) {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -855,10 +852,9 @@ impl Parser {
             abi = self.bump().text
         }
         if self.eat(TokKind.LBrace) {
-            self.skip_newlines()
             var methods List[DeclId] = []
             while !self.at_eof() {
-                let mdoc_pre = self.take_leading_doc()
+                var mdoc = self.take_leading_doc()
                 if self.eat(TokKind.Semi) {
                     continue
                 }
@@ -866,19 +862,12 @@ impl Parser {
                     break
                 }
                 let m_start = self.peek().span
-                let mattrs = match self.parse_attrs() {
-                    Ok(a) => a
-                    Err(e) => { return Err(e) }
-                }
+                let mattrs = self.parse_attrs_with_doc(mdoc)?
                 let mdoc_post = self.take_leading_doc()
-                let mvis = match self.parse_visibility() {
-                    Ok(v) => v
-                    Err(e) => { return Err(e) }
-                }
-                match self.parse_fn_decl(mvis, mattrs, true, m_start) {
-                    Ok(md) => { methods.push(self.attach_decl_doc(md, Parser.merge_docs(mdoc_pre, mdoc_post))) }
-                    Err(e) => { return Err(e) }
-                }
+                mdoc = Parser.merge_docs(mdoc, mdoc_post)
+                let mvis = self.parse_visibility()?
+                let md = self.parse_fn_decl(mvis, mattrs, true, m_start)?
+                methods.push(self.attach_decl_doc(md, mdoc))
                 while self.eat(TokKind.Semi) {}
             }
             let close = match self.expect(TokKind.RBrace, "`}`") {

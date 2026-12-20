@@ -22,6 +22,9 @@ pub record ComptimeEvaluator {
     pub call_depth                    Int
     pub macro_depth                   Int
     pub used_whole_program_reflection Bool
+    pub in_wrapping                   Bool
+    pub active_macro_hyg_id           HygieneId
+    pub active_macro_avoid            List[Text]
 }
 
 impl ComptimeEvaluator {
@@ -33,6 +36,9 @@ impl ComptimeEvaluator {
             call_depth = 0
             macro_depth = 0
             used_whole_program_reflection = false
+            in_wrapping = false
+            active_macro_hyg_id = HygieneId.none()
+            active_macro_avoid = []
         }
     }
 
@@ -42,48 +48,6 @@ impl ComptimeEvaluator {
         }
         self.steps = ct_step_inc(self.steps)
         Ok(true)
-    }
-
-    /// Writes `new_val` back to a mutable place expression (`x`, `x.f`, `xs[i]`, nested chains).
-    pub pure fn writeback_place(
-        inout self,
-        place_eid syntax.ExprId,
-        new_val CtValId,
-        inout env CtEnv
-    ) Bool {
-        let pe = match self.ctx.get_expr(place_eid) {
-            Some(x) => x
-            None => { return false }
-        }
-        match pe.kind {
-            ExIdent => env.assign(pe.text, new_val)
-            ExField => {
-                let base_flow = self.eval_expr(pe.lhs, env)
-                if !base_flow.is_normal() {
-                    return false
-                }
-                let updated = self.heap.record_set_field(base_flow.val, pe.text, new_val)
-                self.writeback_place(pe.lhs, updated, env)
-            }
-            ExIndex => {
-                let base_flow = self.eval_expr(pe.lhs, env)
-                if !base_flow.is_normal() {
-                    return false
-                }
-                let idx_flow = self.eval_expr(pe.rhs, env)
-                if !idx_flow.is_normal() {
-                    return false
-                }
-                let idx = self.heap.get(idx_flow.val).int_val
-                let updated = self.heap.list_set_elem(base_flow.val, idx, new_val)
-                self.writeback_place(pe.lhs, updated, env)
-            }
-            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExBinary | ExUnary | ExImplies
-                | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExTupleIdx | ExSlice | ExTry | ExAwait
-                | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda
-                | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall
-                | ExExists | ExBreak | ExContinue => false
-        }
     }
 
     pub pure fn eval_stmts(inout self, stmts List[syntax.StmtId], inout env CtEnv) CtFlow {
@@ -133,6 +97,10 @@ impl ComptimeEvaluator {
                 CtFlow.ok(self.heap.alloc_unit())
             }
             StAssign => {
+                let rp = match self.resolve_place(s.lhs, env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
                 let rhs_f = self.eval_expr(s.expr, env)
                 if !rhs_f.is_normal() {
                     return rhs_f
@@ -141,10 +109,6 @@ impl ComptimeEvaluator {
                     AssignEq => rhs_f.val
                     AssignAdd | AssignSub | AssignMul | AssignDiv | AssignBitAnd | AssignBitOr | AssignBitXor
                         | AssignShl | AssignShr => {
-                        let cur_f = self.eval_expr(s.lhs, env)
-                        if !cur_f.is_normal() {
-                            return cur_f
-                        }
                         let bop = match s.assign_op {
                             AssignAdd => syntax.BinOpKind.BinAdd
                             AssignSub => syntax.BinOpKind.BinSub
@@ -157,14 +121,14 @@ impl ComptimeEvaluator {
                             AssignShr => syntax.BinOpKind.BinShr
                             AssignEq => syntax.BinOpKind.BinNone
                         }
-                        let bf = self.eval_binary_vals(bop, cur_f.val, rhs_f.val, s.span)
+                        let bf = self.eval_binary_vals(bop, rp.val, rhs_f.val, s.span)
                         if !bf.is_normal() {
                             return bf
                         }
                         bf.val
                     }
                 }
-                discard self.writeback_place(s.lhs, final_val, env)
+                discard self.writeback_resolved(rp, final_val, env)
                 CtFlow.ok(self.heap.alloc_unit())
             }
             StExpr => self.eval_expr(s.expr, env)
@@ -253,12 +217,26 @@ impl ComptimeEvaluator {
             }
             StFor => self.eval_for_stmt(s, env)
             StAssert => {
+                if s.name == "assert_block" || (!s.expr.is_some() && len(s.body) > 0) {
+                    env.push_scope()
+                    let bf = self.eval_stmts(s.body, env)
+                    env.pop_scope()
+                    if !bf.is_normal() {
+                        return bf
+                    }
+                    let bn = self.heap.get(bf.val)
+                    if bn.kind.tag() != CtValKind.CvBool.tag() || !bn.bool_val {
+                        return CtFlow.fail(ComptimeError.compile_err("comptime assertion block failed", s.span))
+                    }
+                    return CtFlow.ok(self.heap.alloc_unit())
+                }
                 if s.expr.is_some() {
                     let cf = self.eval_expr(s.expr, env)
                     if !cf.is_normal() {
                         return cf
                     }
-                    if !self.heap.get(cf.val).bool_val {
+                    let cn = self.heap.get(cf.val)
+                    if cn.kind.tag() != CtValKind.CvBool.tag() || !cn.bool_val {
                         return CtFlow.fail(ComptimeError.compile_err("comptime assertion failed", s.span))
                     }
                 }
@@ -516,112 +494,6 @@ impl ComptimeEvaluator {
         }
     }
 
-    pub pure fn eval_binary_vals(
-        inout self,
-        op syntax.BinOpKind,
-        lv CtValId,
-        rv CtValId,
-        sp syntax.Span
-    ) CtFlow {
-        let a = self.heap.get(lv)
-        let b = self.heap.get(rv)
-        match op {
-            BinAdd => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
-                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
-                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
-                    return CtFlow.ok(self.heap.alloc_float(fa + fb))
-                }
-                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val + b.int_val }))
-            }
-            BinSub => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
-                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
-                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
-                    return CtFlow.ok(self.heap.alloc_float(fa - fb))
-                }
-                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val - b.int_val }))
-            }
-            BinMul => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
-                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
-                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
-                    return CtFlow.ok(self.heap.alloc_float(fa * fb))
-                }
-                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val * b.int_val }))
-            }
-            BinDiv => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
-                    let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
-                    let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
-                    if fb == 0.0 {
-                        return CtFlow.fail(ComptimeError.eval_err("comptime float division by zero", sp))
-                    }
-                    return CtFlow.ok(self.heap.alloc_float(fa / fb))
-                }
-                if b.int_val == 0 {
-                    return CtFlow.fail(ComptimeError.eval_err("comptime integer division by zero", sp))
-                }
-                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val / b.int_val }))
-            }
-            BinRem => {
-                if b.int_val == 0 {
-                    return CtFlow.fail(ComptimeError.eval_err("comptime integer modulo by zero", sp))
-                }
-                CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val % b.int_val }))
-            }
-            BinConcat => {
-                let sa = if a.kind.tag() == CtValKind.CvText.tag() { a.text_val } else { self.heap.to_display(lv, 0) }
-                let sb = if b.kind.tag() == CtValKind.CvText.tag() { b.text_val } else { self.heap.to_display(rv, 0) }
-                CtFlow.ok(self.heap.alloc_text(sa ++ sb))
-            }
-            BinBitAnd => CtFlow.ok(self.heap.alloc_int(a.int_val & b.int_val))
-            BinBitOr => CtFlow.ok(self.heap.alloc_int(a.int_val | b.int_val))
-            BinBitXor => CtFlow.ok(self.heap.alloc_int(a.int_val ^ b.int_val))
-            BinShl => CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val << (b.int_val & 63) }))
-            BinShr => CtFlow.ok(self.heap.alloc_int(wrapping { a.int_val >> (b.int_val & 63) }))
-            BinEq => CtFlow.ok(self.heap.alloc_bool(self.heap.deep_eq(lv, rv, 0)))
-            BinNe => CtFlow.ok(self.heap.alloc_bool(!self.heap.deep_eq(lv, rv, 0)))
-            BinLt => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.float_val < b.float_val))
-                }
-                if a.kind.tag() == CtValKind.CvText.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.text_val < b.text_val))
-                }
-                CtFlow.ok(self.heap.alloc_bool(a.int_val < b.int_val))
-            }
-            BinLe => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.float_val <= b.float_val))
-                }
-                if a.kind.tag() == CtValKind.CvText.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.text_val <= b.text_val))
-                }
-                CtFlow.ok(self.heap.alloc_bool(a.int_val <= b.int_val))
-            }
-            BinGt => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.float_val > b.float_val))
-                }
-                if a.kind.tag() == CtValKind.CvText.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.text_val > b.text_val))
-                }
-                CtFlow.ok(self.heap.alloc_bool(a.int_val > b.int_val))
-            }
-            BinGe => {
-                if a.kind.tag() == CtValKind.CvFloat.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.float_val >= b.float_val))
-                }
-                if a.kind.tag() == CtValKind.CvText.tag() {
-                    return CtFlow.ok(self.heap.alloc_bool(a.text_val >= b.text_val))
-                }
-                CtFlow.ok(self.heap.alloc_bool(a.int_val >= b.int_val))
-            }
-            BinAnd | BinOr | BinMatMul | BinNone => CtFlow.fail(ComptimeError.eval_err("unsupported binary op in comptime", sp))
-        }
-    }
-
     pure fn eval_fstring(inout self, raw Text, inout env CtEnv, sp syntax.Span) CtFlow {
         let tb = text.TextBuilder.new()
         let n = raw.len()
@@ -730,7 +602,14 @@ impl ComptimeEvaluator {
             Ok(_) => {}
         }
         match e.kind {
-            ExInt => CtFlow.ok(self.heap.alloc_int(parse_int_lit_text(e.text)))
+            ExInt => {
+                let iv = parse_int_lit_text(e.text)
+                if int_lit_is_unsigned(e.text) {
+                    CtFlow.ok(self.heap.alloc_uint(iv))
+                } else {
+                    CtFlow.ok(self.heap.alloc_int(iv))
+                }
+            }
             ExFloat => CtFlow.ok(self.heap.alloc_float(parse_float_lit_text(e.text)))
             ExBool => CtFlow.ok(self.heap.alloc_bool(e.text == "true"))
             ExStr | ExCStr => CtFlow.ok(self.heap.alloc_text(e.text))
@@ -764,8 +643,15 @@ impl ComptimeEvaluator {
                             }
                             None => {}
                         }
-                        // Type identifier (for `T.type`, `JsonValue.object()`, etc.)
-                        CtFlow.ok(self.heap.alloc_type(e.text, syntax.TypeId.none()))
+                        // ONLY synthesize `CvType` when `e.text` is a KNOWN type or imported package/alias (P0-3)!
+                        // Never silently fabricate `0` for runtime/unbound identifiers!
+                        if self.ctx.is_known_type_or_pkg(e.text) {
+                            return CtFlow.ok(self.heap.alloc_type(e.text, syntax.TypeId.none()))
+                        }
+                        CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate unbound or runtime identifier `" ++ e.text ++ "` at comptime",
+                                e.span
+                        ))
                     }
                 }
             }
@@ -810,6 +696,8 @@ impl ComptimeEvaluator {
                     UnNeg => {
                         if sn.kind.tag() == CtValKind.CvFloat.tag() {
                             CtFlow.ok(self.heap.alloc_float(0.0 - sn.float_val))
+                        } else if !self.in_wrapping && sn.int_val == MIN_COMPTIME_INT {
+                            CtFlow.fail(ComptimeError.eval_err("comptime integer negation overflow", e.span))
                         } else {
                             CtFlow.ok(self.heap.alloc_int(wrapping { 0 - sn.int_val }))
                         }
@@ -847,32 +735,7 @@ impl ComptimeEvaluator {
                 }
                 self.eval_expr(e.rhs, env)
             }
-            ExCast => {
-                let sf = self.eval_expr(e.lhs, env)
-                if !sf.is_normal() {
-                    return sf
-                }
-                let sn = self.heap.get(sf.val)
-                let tname = self.ctx.type_to_str(e.ty)
-                let val = if tname.match("Float" | "Float32" | "Float64") {
-                    let fv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
-                    self.heap.alloc_float(fv)
-                } else if tname == "UInt8" || tname == "Byte" {
-                    self.heap.alloc_int(sn.int_val & 255)
-                } else if tname.match(
-                    "Int" | "Int64" | "Int32" | "UInt32" | "UInt64" | "USize" | "ISize" | "Int16" | "UInt16" | "Int8"
-                ) {
-                    let iv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val.as!(Int) } else { sn.int_val }
-                    self.heap.alloc_int(iv)
-                } else {
-                    sf.val
-                }
-                if e.flag {
-                    CtFlow.ok(self.heap.alloc_enum("Option", "Some", [val]))
-                } else {
-                    CtFlow.ok(val)
-                }
-            }
+            ExCast => self.eval_cast_expr(e, env)
             ExTry => {
                 let sf = self.eval_expr(e.lhs, env)
                 if !sf.is_normal() {
@@ -980,10 +843,19 @@ impl ComptimeEvaluator {
             }
             ExIf => self.eval_if_expr(e, env)
             ExMatch => self.eval_match_expr(e, env)
-            ExBlock | ExUnsafe | ExWrapping => {
+            ExBlock | ExUnsafe => {
                 env.push_scope()
                 let bf = self.eval_stmts(e.stmts, env)
                 env.pop_scope()
+                bf
+            }
+            ExWrapping => {
+                let prev_w = self.in_wrapping
+                self.in_wrapping = true
+                env.push_scope()
+                let bf = self.eval_stmts(e.stmts, env)
+                env.pop_scope()
+                self.in_wrapping = prev_w
                 bf
             }
             ExTuple => {
@@ -1137,9 +1009,10 @@ impl ComptimeEvaluator {
                         }
                         None => {}
                     }
-                    // Module-qualified const (`pkg.CONST`)
-                    match self.ctx.lookup_const(le.text ++ "." ++ e.text) {
-                        Some(cd_ref) => {
+                    // Module-qualified const (`pkg.CONST`) with visibility & alias enforcement (P0-5)
+                    match self.ctx.lookup_const_checked(le.text ++ "." ++ e.text, e.span) {
+                        Err(err) => { return CtFlow.fail(err) }
+                        Ok(Some(cd_ref)) => {
                             match self.ctx.get_decl(cd_ref.decl_id) {
                                 Some(cd) => {
                                     var cenv = CtEnv.new()
@@ -1148,9 +1021,15 @@ impl ComptimeEvaluator {
                                 None => {}
                             }
                         }
-                        None => {}
+                        Ok(None) => {}
                     }
-                    return CtFlow.ok(self.heap.alloc_type(le.text ++ "." ++ e.text, syntax.TypeId.none()))
+                    if self.ctx.is_known_type_or_pkg(le.text) {
+                        return CtFlow.ok(self.heap.alloc_type(le.text ++ "." ++ e.text, syntax.TypeId.none()))
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot access `" ++ le.text ++ "." ++ e.text ++ "` at comptime",
+                            e.span
+                    ))
                 }
             }
             None => {}

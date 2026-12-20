@@ -592,12 +592,21 @@ impl Parser {
             // 5. Generic type args (`foo[T](x)`, `List[Int].new()`) or Index / Slice (`arr[i]`, `arr[a..b]`)
             if self.at(TokKind.LBracket) {
                 let recv_is_type = self.expr_is_upper_name(expr_id)
+                let gen_start = self.peek().span.start.raw()
                 if self.try_consume_generic_args_for_postfix(recv_is_type) {
-                    if !self.no_struct_lit && recv_is_type && self.at(TokKind.LBrace) {
-                        let rec_lit = match self.parse_record_lit("", expr_id, self.peek().span) {
-                            Ok(e) => e
-                            Err(e) => { return Err(e) }
+                    let prev_idx = step_dec(self.pos.raw())
+                    if prev_idx >= 0 && prev_idx < len(self.tokens) {
+                        let gen_end = self.tokens[prev_idx].span.end.raw()
+                        let eidx = expr_id.raw() - 1
+                        if eidx >= 0 && eidx < len(self.arena.exprs) && gen_start >= 0 && gen_end >= gen_start
+                            && gen_end <= self.src.len() {
+                            var en = self.arena.exprs[eidx]
+                            en.raw_body = self.src[gen_start..gen_end]
+                            self.arena.exprs[eidx] = en
                         }
+                    }
+                    if !self.no_struct_lit && recv_is_type && self.at(TokKind.LBrace) {
+                        let rec_lit = self.parse_record_lit("", expr_id, self.peek().span)?
                         expr_id = rec_lit
                     }
                     continue

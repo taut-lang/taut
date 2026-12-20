@@ -11,7 +11,7 @@ pub record AstCloner {
 
 impl AstCloner {
     pub pure fn new() AstCloner {
-        AstCloner { max_depth = 128 }
+        AstCloner { max_depth = MAX_AST_DEPTH }
     }
 
     pub pure fn clone_attr(
@@ -56,7 +56,7 @@ impl AstCloner {
         tid syntax.TypeId,
         depth Int
     ) syntax.TypeId {
-        if !tid.is_some() || depth > 96 {
+        if !tid.is_some() || depth > MAX_AST_DEPTH {
             return syntax.TypeId.none()
         }
         let idx = tid.raw() - 1
@@ -87,7 +87,7 @@ impl AstCloner {
         pid syntax.PatId,
         depth Int
     ) syntax.PatId {
-        if !pid.is_some() || depth > 96 {
+        if !pid.is_some() || depth > MAX_AST_DEPTH {
             return syntax.PatId.none()
         }
         let idx = pid.raw() - 1
@@ -117,7 +117,7 @@ impl AstCloner {
         eid syntax.ExprId,
         depth Int
     ) syntax.ExprId {
-        if !eid.is_some() || depth > 96 {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
             return syntax.ExprId.none()
         }
         let idx = eid.raw() - 1
@@ -177,7 +177,7 @@ impl AstCloner {
         sid syntax.StmtId,
         depth Int
     ) syntax.StmtId {
-        if !sid.is_some() || depth > 96 {
+        if !sid.is_some() || depth > MAX_AST_DEPTH {
             return syntax.StmtId.none()
         }
         let idx = sid.raw() - 1
@@ -292,7 +292,7 @@ impl AstCloner {
         did syntax.DeclId,
         depth Int
     ) syntax.DeclId {
-        if !did.is_some() || depth > 96 {
+        if !did.is_some() || depth > MAX_AST_DEPTH {
             return syntax.DeclId.none()
         }
         let idx = did.raw() - 1

@@ -1,0 +1,663 @@
+// packages/taut-compiler/comptime/comptime_codex_regression_test.taut
+// Permanent FTDD regression suite locking all 9 Codex 93-probe review findings
+// (P0-1..P0-6 + P1-7..P1-9) with both positive runtime-parity assertions and
+// fail-closed negative controls.
+
+import std.simd
+import std.text
+import taut_compiler.syntax
+
+pure fn assert_reparse_ok(src Text) {
+    match syntax.Parser.parse_source(src) {
+        Ok(p) => {
+            assert len(p.errors) == 0
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+}
+
+pure fn assert_expand_ok(src Text) Text {
+    match expand_program_to_source(src) {
+        Ok(out) => {
+            assert_reparse_ok(out)
+            out
+        }
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+}
+
+pure fn assert_expand_err_code(src Text, code Text) {
+    match expand_program_to_source(src) {
+        Ok(_) => {
+            assert false
+        }
+        Err(e) => {
+            assert e.format("test").contains(code)
+        }
+    }
+}
+
+pure fn assert_modules_err_code(sources List[ModuleSource], code Text) {
+    match expand_modules_to_sources(sources, ExpandFormatOptions.default()) {
+        Ok(_) => {
+            assert false
+        }
+        Err(e) => {
+            assert e.format("test").contains(code)
+        }
+    }
+}
+
+// ============================================================================
+// P0-1: Single-Evaluation `inout` Writeback & Shadow-Safe Parameter Slots
+// ============================================================================
+
+@test
+fn test_codex_p0_1_inout_single_eval_and_shadowing() {
+    // Case 1: Record receiver `xs[pick(i)].bump()` evaluates `pick(i)` ONCE
+    let out1 = assert_expand_ok("""
+record C { n Int }
+impl C { fn bump(inout self) { self.n += 1 } }
+fn pick(inout i Int) Int {
+    let n = i
+    i += 1
+    n
+}
+comptime {
+    var xs = [C { n = 1 }, C { n = 10 }]
+    var i = 0
+    xs[pick(i)].bump()
+    quote items {
+        const I Int = unquote(i)
+        const X Int = unquote(xs[0].n)
+        const Y Int = unquote(xs[1].n)
+    }
+}
+""")
+        assert out1.contains("const I Int = 1")
+        assert out1.contains("const X Int = 2")
+        assert out1.contains("const Y Int = 10")
+
+        // Case 2: Enum receiver `list[pick(i)].change()` evaluates `pick(i)` ONCE
+        let out2 = assert_expand_ok("""
+enum E { A, B }
+impl E { fn change(inout self) { self = E.B } }
+fn pick(inout i Int) Int {
+    let x = i
+    i = wrapping { i + 1 }
+    x
+}
+comptime {
+    var list = [E.A, E.A]
+    var i = 0
+    list[pick(i)].change()
+    quote items {
+        const I Int = unquote(i)
+        const X Text = unquote(list[0].name())
+        const Y Text = unquote(list[1].name())
+    }
+}
+""")
+            assert out2.contains("const I Int = 1")
+            assert out2.contains("const X Text = \"B\"")
+            assert out2.contains("const Y Text = \"A\"")
+
+            // Case 3: Local `var x` shadowing `inout x` does NOT clobber caller binding
+            let out3 = assert_expand_ok("""
+record C { n Int }
+impl C { fn bump(inout self) { self.n += 1 } }
+fn shadow(inout x C) {
+    x.bump()
+    var x = C { n = 100 }
+    x.bump()
+}
+comptime {
+    var x = C { n = 1 }
+    shadow(x)
+    quote items { const N Int = unquote(x.n) }
+}
+""")
+                assert out3.contains("const N Int = 2")
+
+                // Compound assignment on indexed list also evaluates index ONCE + Bytes index assignment works
+                let out4 = assert_expand_ok("""
+fn pick(inout i Int) Int {
+    let cur = i
+    i += 1
+    cur
+}
+comptime {
+    var xs = [10, 20]
+    var i = 0
+    xs[pick(i)] += 5
+    var bs = Bytes.filled(16, 0)
+    bs[0] = 65
+    bs[0] += 1
+    quote items {
+        const I Int = unquote(i)
+        const A Int = unquote(xs[0])
+        const B Int = unquote(xs[1])
+        const BYTE0 Int = unquote(bs[0])
+    }
+}
+""")
+                    assert out4.contains("const I Int = 1")
+                    assert out4.contains("const A Int = 15")
+                    assert out4.contains("const B Int = 20")
+                    assert out4.contains("const BYTE0 Int = 66")
+                }
+
+                // ============================================================================
+                // P0-2: SIMD Full 16-Byte Window, Int32/Float32 Lane Parity, Unsigned & Bit Methods
+                // ============================================================================
+
+                @test
+                fn test_codex_p0_2_simd_window_lane_and_unsigned_parity() {
+                    // Runtime parity check: partial windows (< 16 remaining bytes) MUST return 0
+                    let txt = "ABCDEFGHIJKLMNOP"
+                    var bs = Bytes.filled(16, 128)
+                    bs[0] = 10
+                    bs[15] = 254
+                    let vals = [10, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 254]
+                    assert txt.cmplt_mask16(1, 100) == 0
+                    assert scalar_text_cmp_mask16(txt, 1, 100, 1) == 0
+                    assert bs.cmpgt_mask16(1, 100) == 0
+                    assert scalar_bytes_cmp_mask16(vals, 1, 100, 2) == 0
+
+                    let out = assert_expand_ok("""
+pub fn short_eq() Int { comptime { simd_bytes_cmpeq_mask16("A", 0, 65) } }
+pub fn short_lt() Int { comptime { simd_bytes_cmplt_mask16("A", 0, 99) } }
+pub fn short_gt() Int { comptime { simd_bytes_cmpgt_mask16("A", 0, 1) } }
+pub fn short_bytes() Int { comptime { let s = b"AAAAAAAAAAAAAAAA"
+s.cmpeq_mask16(1, 65) } }
+pub fn full_bytes() Int { comptime { let s = b"AAAAAAAAAAAAAAAA"
+s.cmpeq_mask16(0, 65) } }
+pub fn i32_wrap() Int32 { comptime {
+    let a = simd_i32x4_splat(2147483647i32)
+    let b = simd_i32x4_splat(1i32)
+    simd_i32x4_lane(simd_i32x4_binop(a, b, 0), 0)
+} }
+pub fn f32_round() Int { comptime {
+    let a = simd_f32x4_splat(16777216.0f32)
+    let b = simd_f32x4_splat(1.0f32)
+    simd_f32x4_lane(simd_f32x4_binop(a, b, 0), 0).as!(Int)
+} }
+pub fn u64_rotr_gt() Bool { comptime { rotr64(1, 1) > 0u64 } }
+pub fn u64_bswap_gt() Bool { comptime { bswap64(128) > 0u64 } }
+pub fn bit_ctz() Int { comptime { let m = "abcdefghijklmnop".cmpeq_mask16(0, 97)
+m.ctz() } }
+pub fn bit_clz() Int { comptime { let n = 8
+n.clz() } }
+pub fn bit_popcnt() Int { comptime { let n = 8
+n.popcnt() } }
+""")
+                        assert out.contains("pub fn short_eq() Int {\n    0\n}")
+                        assert out.contains("pub fn short_lt() Int {\n    0\n}")
+                        assert out.contains("pub fn short_gt() Int {\n    0\n}")
+                        assert out.contains("pub fn short_bytes() Int {\n    0\n}")
+                        assert out.contains("pub fn full_bytes() Int {\n    65535\n}")
+                        assert out.contains("-2147483648")
+                        assert out.contains("16777216")
+                        assert out.contains("pub fn u64_rotr_gt() Bool {\n    true\n}")
+                        assert out.contains("pub fn u64_bswap_gt() Bool {\n    true\n}")
+                        assert out.contains("pub fn bit_ctz() Int {\n    0\n}")
+                        assert out.contains("pub fn bit_clz() Int {\n    60\n}")
+                        assert out.contains("pub fn bit_popcnt() Int {\n    1\n}")
+                    }
+
+                    // ============================================================================
+                    // P0-3: Fail-Closed Evaluator (Unbound Idents, Overflow, Shifts, Casts, Assert Blocks)
+                    // ============================================================================
+
+                    @test
+                    fn test_codex_p0_3_fail_closed_eval_overflow_shifts_casts_assert() {
+                        assert_expand_err_code("pub fn f(x Int) Int { let y = comptime { x + 1 }\ny }", "E0900")
+                        assert_expand_err_code("fn f(x Int) Int { comptime { missing + 1 } }", "E0900")
+                        assert_expand_err_code("fn f() Int { comptime { let n = 9223372036854775807\nn + 1 } }", "E0900")
+                        assert_expand_err_code("fn f() Int { comptime { 1 << 64 } }", "E0900")
+                        assert_expand_err_code("fn f() UInt8 { comptime { let n = 256\nn.as!(UInt8) } }", "E0900")
+                        assert_expand_err_code("comptime { assert { false }\nquote items { pub const X Int = 42 } }", "E0901")
+
+                        let out = assert_expand_ok("""
+pub fn checked_opt() Bool { comptime { let n = 300
+n.as?(UInt8).is_some() } }
+pub fn wrap_i8() Int8 { comptime { let n = 256
+n.wrapping_as(Int8) } }
+pub fn wrap_add() Int { comptime { wrapping { 9223372036854775807 + 1 } } }
+""")
+                            assert out.contains("pub fn checked_opt() Bool {\n    false\n}")
+                            assert out.contains("pub fn wrap_i8() Int8 {\n    0\n}")
+                            assert out.contains("-9223372036854775808")
+                        }
+
+                        // ============================================================================
+                        // P0-4: Macro Hygiene, Shadowing, Collision Avoidance, Arity, Multi-Glob & Arms
+                        // ============================================================================
+
+                        @test
+                        fn test_codex_p0_4_macro_hygiene_arity_and_resolution() {
+                            // Case 5: Procedural macro template hygienized BEFORE unquote substitution
+                            let out5 = assert_expand_ok("""
+macro m(x) { quote expr { let tmp = 9
+unquote(x) + tmp } }
+fn f(tmp Int) Int { m!(tmp) }
+""")
+                                assert out5.contains("let __hyg_1_tmp = 9")
+                                assert out5.contains("(tmp + __hyg_1_tmp)")
+
+                                // Case 6: Template macro local binder shadows macro parameter
+                                let out6 = assert_expand_ok("""
+macro m(x) { let x = 9
+x }
+fn f() Int { m!(1) }
+""")
+                                    assert out6.contains("let __hyg_1_x = 9")
+                                    assert !out6.contains("\n    1\n")
+
+                                    // Case 7: Collision with caller identifier spelled `__hyg_1_z` avoided via salt
+                                    let m7 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new("a", "a.taut", "pub macro m(x) { let z = 10\nx + z }"),
+                                            ModuleSource.new(
+                                                "b",
+                                                "b.taut",
+                                                "import a\nfn f() Int { let __hyg_1_z = 7\na.m!(__hyg_1_z) }"
+                                            ),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m7 {
+                                        Ok(mods) => {
+                                            assert len(mods) == 2
+                                            assert_reparse_ok(mods[1].source)
+                                            assert mods[1].source.contains("let __hyg_1_1_z = 10")
+                                            assert mods[1].source.contains("(__hyg_1_z + __hyg_1_1_z)")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Case 8: Procedural top-level macro keeps comptime locals un-hygienized for unquote_ident
+                                    let m8 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new(
+                                                "a",
+                                                "a.taut",
+                                                "pub macro emit(x Text) { let name = x\nquote items { pub fn unquote_ident(name)() Int { 1 } } }"
+                                            ),
+                                            ModuleSource.new("b", "b.taut", "import a\na.emit!(\"ok\")"),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m8 {
+                                        Ok(mods) => {
+                                            assert mods[1].source.contains("pub fn ok() Int")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Cases 10 & 11: Strict macro arity enforcement (both extra and missing arguments fail closed)
+                                    assert_expand_err_code("macro m(x) { x }\nfn f() Int { m!(42, 3) }", "E0900")
+                                    assert_expand_err_code("macro m(x) { x + x }\nfn f() Int { m!() }", "E0900")
+
+                                    // Case 12: Qualified macro returning `quote match_arms`
+                                    let m12 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new("a", "a.taut", "pub macro arms() { quote match_arms { 0 => 1 } }"),
+                                            ModuleSource.new("b", "b.taut", "import a\nfn f(x Int) Int { match x { a.arms!() _ => 0 } }"),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m12 {
+                                        Ok(mods) => {
+                                            assert_reparse_ok(mods[1].source)
+                                            assert mods[1].source.contains("0 => 1")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Case 13: Multiple glob imports search all packages in order
+                                    let m13 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new("a", "a.taut", "pub macro m(x) { x }"),
+                                            ModuleSource.new("b", "b.taut", "pub macro n(x) { x + 1 }"),
+                                            ModuleSource.new(
+                                                "c",
+                                                "c.taut",
+                                                "import a.*\nimport b.*\nfn f() Int { n!(4) }"
+                                            ),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m13 {
+                                        Ok(mods) => {
+                                            assert_reparse_ok(mods[2].source)
+                                            assert mods[2].source.contains("(4 + 1)")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+                                }
+
+                                // ============================================================================
+                                // P0-5: Stage-2 Visibility, Alias Precedence, Scoped Attr IDs, Fixed-Point & Pre-Reflect Splices
+                                // ============================================================================
+
+                                @test
+                                fn test_codex_p0_5_stage2_visibility_alias_attrs_and_fixedpoint() {
+                                    // Case 15: Private generated fn rejected inside comptime evaluation (`E0105`)
+                                    assert_modules_err_code(
+                                        [
+                                            ModuleSource.new(
+                                                "a",
+                                                "a.taut",
+                                                "comptime { let n = len(all_fns())\nquote items { fn priv() Int { 17 } } }"
+                                            ),
+                                            ModuleSource.new(
+                                                "b",
+                                                "b.taut",
+                                                "import a\nfn f() Int { comptime { a.priv() } }"
+                                            ),
+                                        ],
+                                        "E0105"
+                                    )
+
+                                    // Case 18: `pub(pkg)` rejected across unrelated package roots (`E0105`)
+                                    assert_modules_err_code(
+                                        [
+                                            ModuleSource.new(
+                                                "a",
+                                                "a.taut",
+                                                "comptime { let n = len(all_fns())\nquote items { pub(pkg) fn priv() Int { 17 } } }"
+                                            ),
+                                            ModuleSource.new("b", "b.taut", "import a\nfn f() Int { a.priv() }"),
+                                        ],
+                                        "E0105"
+                                    )
+
+                                    // Case 19: `import a as b` beats loaded package literally named `b`
+                                    let m19 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new("a", "a.taut", "pub fn f() Int { 1 }"),
+                                            ModuleSource.new("b", "b.taut", "pub fn f() Int { 2 }"),
+                                            ModuleSource.new(
+                                                "c",
+                                                "c.taut",
+                                                "import a as b\ncomptime { let n = len(all_fns())\nlet k = b.f()\nquote items { const K Int = unquote(k) } }"
+                                            ),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m19 {
+                                        Ok(mods) => {
+                                            assert mods[2].source.contains("const K Int = 1")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Case 20: Scoped `attr_id(tool)` selects only imported package's `@tool`
+                                    let m20 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new(
+                                                "a",
+                                                "a.taut",
+                                                "pub attr tool(name Text)\n@tool(\"a\")\npub fn fa() Int { 1 }"
+                                            ),
+                                            ModuleSource.new(
+                                                "b",
+                                                "b.taut",
+                                                "pub attr tool(name Text)\n@tool(\"b\")\npub fn fb() Int { 1 }"
+                                            ),
+                                            ModuleSource.new(
+                                                "c",
+                                                "c.taut",
+                                                "import a\ncomptime { let n = len(fns_with_attr(attr_id(tool)))\nquote items { pub const N Int = unquote(n) } }"
+                                            ),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m20 {
+                                        Ok(mods) => {
+                                            assert mods[2].source.contains("pub const N Int = 1")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Case 21: Local parameter `a` shadows `import a` without false `E0904`
+                                    let m21 = expand_modules_to_sources(
+                                        [
+                                            ModuleSource.new("a", "a.taut", "pub fn go() Int { 3 }"),
+                                            ModuleSource.new(
+                                                "b",
+                                                "b.taut",
+                                                "import a\nrecord R { x Int }\nfn f(a R) Int { a.x }"
+                                            ),
+                                        ],
+                                        ExpandFormatOptions.default()
+                                    )
+                                    match m21 {
+                                        Ok(mods) => {
+                                            assert mods[1].source.contains("a.x")
+                                        }
+                                        Err(_) => { assert false }
+                                    }
+
+                                    // Case 22: Forward Stage-2 dependency succeeds via fixed-point iteration
+                                    let out22 = assert_expand_ok("""
+comptime {
+    let n = one()
+    quote items { pub const N Int = unquote(n) }
+}
+comptime {
+    let n = len(all_fns())
+    quote items { pub fn one() Int { 1 } }
+}
+""")
+                                        assert out22.contains("pub const N Int = 1")
+                                        assert out22.contains("pub fn one() Int")
+
+                                        // Case 24: Record field `comptime for` expands BEFORE Stage-2 reflection reads `R.type.fields`
+                                        let out24 = assert_expand_ok("""
+pub record R {
+    comptime for k in ["a", "b"] {
+        pub unquote_ident(k) Int
+    }
+}
+comptime {
+    let fs = all_fns()
+    let n = len(R.type.fields)
+    quote items { const N Int = unquote(n) }
+}
+""")
+                                            assert out24.contains("const N Int = 2")
+                                        }
+
+                                        // ============================================================================
+                                        // P0-6: Complete Erasure, Package-Scoped Comptime Records & Fail-Closed Closure Audit
+                                        // ============================================================================
+
+                                        @test
+                                        fn test_codex_p0_6_erasure_and_closure_auditing() {
+                                            // Cases 25, 26, 27: Enum tuple/named payloads and static calls leak `comptime record` -> E0905
+                                            assert_expand_err_code("comptime record T { n Int }\nenum E { A(T) }", "E0905")
+                                            assert_expand_err_code("comptime record Tmp { n Int }\nenum Leaked { Shown { v Tmp } }", "E0905")
+                                            assert_expand_err_code(
+                                                "comptime record T { n Int }\nimpl T { fn make() T { T { n = 1 } } }\nfn h() Int { T.make().n }",
+                                                "E0905"
+                                            )
+
+                                            // Cases 28 & 29: Unrelated package `b`'s runtime `record T` & `impl T` NOT erased or rejected
+                                            let m28 = expand_modules_to_sources(
+                                                [
+                                                    ModuleSource.new("a", "a.taut", "comptime record T { n Int }"),
+                                                    ModuleSource.new(
+                                                        "b",
+                                                        "b.taut",
+                                                        "record T { n Int }\nimpl T { fn read(self) Int { self.n } }\nfn f(t T) Int { t.read() }"
+                                                    ),
+                                                ],
+                                                ExpandFormatOptions.default()
+                                            )
+                                            match m28 {
+                                                Ok(mods) => {
+                                                    assert_reparse_ok(mods[1].source)
+                                                    assert mods[1].source.contains("impl T")
+                                                    assert mods[1].source.contains("fn read(self) Int")
+                                                }
+                                                Err(_) => { assert false }
+                                            }
+
+                                            // Case 30: Nested `comptime fn` method inside `impl` is caught pre-expansion and erased post-expansion
+                                            let src30 = "record T { n Int }\nimpl T { comptime fn read(self) Int { self.n } }\nfn f(t T) Int { t.read() }"
+                                            match syntax.Parser.parse_source(src30) {
+                                                Ok(p30) => {
+                                                    match assert_post_expansion_closed(p30.arena, p30.program.decls) {
+                                                        Ok(_) => { assert false }
+                                                        Err(_) => {}
+                                                    }
+                                                }
+                                                Err(_) => { assert false }
+                                            }
+                                            let out30 = assert_expand_ok(src30)
+                                            assert !out30.contains("comptime fn")
+
+                                            // Cases 32, 33, 34, 35: Defaults, contracts, and attribute operands are audited and expanded
+                                            let out32 = assert_expand_ok("""
+pub fn f(x Int = id!(1)) Int requires id!(true) { x }
+macro id(x) { x }
+""")
+                                                assert out32.contains("x Int = 1")
+                                                assert out32.contains("requires true")
+
+                                                let src34 = "fn f(x Int) Int requires comptime { true } { x }"
+                                                match syntax.Parser.parse_source(src34) {
+                                                    Ok(p34) => {
+                                                        match assert_post_expansion_closed(p34.arena, p34.program.decls) {
+                                                            Ok(_) => { assert false }
+                                                            Err(_) => {}
+                                                        }
+                                                    }
+                                                    Err(_) => { assert false }
+                                                }
+                                                let out34 = assert_expand_ok(src34)
+                                                assert out34.contains("requires true")
+
+                                                let out35 = assert_expand_ok("""
+comptime {
+    let x = 3
+    quote items {
+        @tag(unquote(x))
+        pub fn f() Int { 9 }
+    }
+}
+""")
+                                                    assert out35.contains("@tag(3)")
+
+                                                    // Cases 36 & 37: Deep 70-term chains do NOT hide unresolved macros or comptime record leaks
+                                                    let chain = " + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1"
+                                                    assert_expand_err_code("fn f() Int { m!()" ++ chain ++ " }", "E0904")
+                                                    assert_expand_err_code("comptime record T { x Int }\nfn f() Int { T { x = 0 }.x" ++ chain ++ " }", "E0905")
+                                                }
+
+                                                // ============================================================================
+                                                // P1-7 & P1-8: Patterns, Type Paths, Comptime Match, Splices, Named Args & Formatting
+                                                // ============================================================================
+
+                                                @test
+                                                fn test_codex_p1_7_p1_8_patterns_types_splices_and_formatting() {
+                                                    // Cases 60, 61, 62: Pattern `unquote_path` / `unquote` preserve `=>` and payload subpatterns
+                                                    let out61 = assert_expand_ok("""
+enum V { Some(Int) }
+fn get(v V) Int {
+    match v {
+        unquote_path("V.Some")(n) => n
+    }
+}
+fn nums(x Int) Int {
+    match x {
+        comptime for i in [1, 2] {
+            quote match_arms { unquote(i) => unquote(i) }
+        }
+        _ => 0
+    }
+}
+""")
+                                                        assert out61.contains("V.Some(n) => n")
+                                                        assert out61.contains("1 => 1")
+                                                        assert out61.contains("2 => 2")
+
+                                                        // Case 64 & 65: Outer generic args preserved & trailing `where` rejected fail-closed
+                                                        let out64 = assert_expand_ok("fn f(x unquote_path(\"List\")[Int]) Int { 1 }")
+                                                        assert out64.contains("fn f(x List[Int]) Int")
+                                                        assert_expand_err_code("comptime { quote items { fn f(x unquote_path(\"List[Int] where false\")) Int { 1 } } }", "E0903")
+
+                                                        // Cases 68, 69, 70, 71: Comptime match arm binder `k`, `quote items` inside arm, and `{ compile_error(...) }`
+                                                        let out68 = assert_expand_ok("""
+comptime match 7 {
+    k if k == 7 => { pub const N Int = unquote(k + 1) }
+    _ => { pub const N Int = 0 }
+}
+record R {
+    comptime match "hi" {
+        k => { unquote_ident(k) Int }
+    }
+}
+comptime match 7 {
+    x => { quote items { pub const F Int = unquote(x) } }
+}
+""")
+                                                            assert out68.contains("pub const N Int = 8")
+                                                            assert out68.contains("hi Int")
+                                                            assert out68.contains("pub const F Int = 7")
+                                                            assert_expand_err_code("fn f() Int { comptime match 1 { 1 => { compile_error(\"bad\") } _ => 2 } }", "E0901")
+
+                                                            // Cases 73, 74, 77, 78, 79, 80, 81, 82, 83: Const arg splices, named args, counted/if splices, nested quote items
+                                                            let out73 = assert_expand_ok("""
+const X Int = g(unquote_args([1, 2]))
+const Y Int = g(comptime for n in [1, 2] { unquote(n) })
+fn sub(a Int, b Int) Int { a - b }
+fn named_quote() Int {
+    comptime {
+        let xs = quote args { b = 2, a = 9 }
+        quote expr { sub(unquote_args(xs)) }
+    }
+}
+fn named_eval() Int { comptime { sub(b = 2, a = 9) } }
+record T { comptime for n in ["a", "b"] { unquote_ident(n) Int } }
+fn mk_rec() T { T { comptime for i, n in ["a", "b"] { unquote_ident(n) = unquote(i) } } }
+fn mk_cond() T { T { comptime if true { a = 4 } } }
+fn counted_params(comptime for i, n in ["x", "y"] { unquote_ident(n) Int }) Int { x }
+fn cond_params(comptime if true { x Int }) Int { x }
+comptime {
+    let xs = quote items { pub fn foo() Int { 42 } }
+    quote items { unquote(xs) }
+}
+""")
+                                                                assert out73.contains("const X Int = g(1, 2)")
+                                                                assert out73.contains("const Y Int = g(1, 2)")
+                                                                assert out73.contains("sub(b = 2, a = 9)")
+                                                                assert out73.contains("fn named_eval() Int {\n    7\n}")
+                                                                assert out73.contains("T { a = 0, b = 1 }")
+                                                                assert out73.contains("T { a = 4 }")
+                                                                assert out73.contains("fn counted_params(x Int, y Int) Int")
+                                                                assert out73.contains("fn cond_params(x Int) Int")
+                                                                assert out73.contains("pub fn foo() Int")
+
+                                                                // Cases 90, 91, 92, 93: Expanded formatter preserves lambdas, explicit generics, assert-by proofs, and quantifiers
+                                                                let out90 = assert_expand_ok("""
+fn f[T](x T) T { x }
+fn g(x Int) Int {
+    let add = |k Int| k + 1
+    assert x == x by { reveal(test) }
+    assert forall i in 0..x { i < x }
+    add(f[Int](1))
+}
+""")
+                                                                    assert out90.contains("|k Int|")
+                                                                    assert out90.contains("f[Int](1)")
+                                                                    assert out90.contains("by {")
+                                                                    assert out90.contains("forall i in 0..x")
+                                                                }

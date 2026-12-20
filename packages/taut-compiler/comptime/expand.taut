@@ -121,7 +121,9 @@ impl ComptimeExpander {
         // Populate each module's exact attribute scope from its own `attr` decls + `imports`
         var asi = 0
         while asi < len(modules) {
-            modules[asi].attr_scope = ComptimeExpander.compute_module_attr_scope(ctx, modules[asi])
+            let ascope = ComptimeExpander.compute_module_attr_scope(ctx, modules[asi])
+            modules[asi].attr_scope = ascope
+            ctx.set_pkg_attr_scope(modules[asi].pkg_name, ascope)
             asi = ct_step_inc(asi)
         }
 
@@ -228,14 +230,91 @@ impl ComptimeExpander {
         // Re-index all Stage-1 outputs + collect Stage-1 ModuleExportTable
         ComptimeExpander.rebuild_index(ctx, modules, false)
 
+        // Pre-Stage-2: expand `comptime for`/`if`/`match` splices inside `record` fields &
+        // `enum` variants so Stage-2 reflection (`R.type.fields`) sees real fields (P0-5 Case 24)!
+        var mr = 0
+        while mr < len(modules) {
+            ctx.active_pkg = modules[mr].pkg_name
+            ctx.active_file = modules[mr].file_path
+            ctx.active_imports = modules[mr].imports
+            ctx.active_attr_scope = modules[mr].attr_scope
+            var di = 0
+            while di < len(modules[mr].decls) {
+                let did = modules[mr].decls[di]
+                match ctx.get_decl(did) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_comptime {
+                            var has_splice = false
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                if d.fields[fi].comptime_expr.is_some() {
+                                    has_splice = true
+                                    break
+                                }
+                                fi = ct_step_inc(fi)
+                            }
+                            if has_splice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_fields(d.fields, env, 0) {
+                                    Ok(nf) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.fields = nf
+                                            ctx.arena.decls[idx] = nd
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                            var has_vsplice = false
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                if d.variants[vi].comptime_expr.is_some() {
+                                    has_vsplice = true
+                                    break
+                                }
+                                vi = ct_step_inc(vi)
+                            }
+                            if has_vsplice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_variants(d.variants, env, 0) {
+                                    Ok(nv) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.variants = nv
+                                            ctx.arena.decls[idx] = nd
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                di = ct_step_inc(di)
+            }
+            mr = ct_step_inc(mr)
+        }
+        ComptimeExpander.rebuild_index(ctx, modules, false)
+
         // ====================================================================
-        // STAGE 2: Whole-program reflection & cross-package macro expansion (P0 #2, P1 #6)
-        // Runs up to 4 fixed-point rounds, preserving originating imports/attrs
-        // and immediately registering generated `pub` symbols into `ctx.exports`!
+        // STAGE 2: Whole-program reflection & cross-package macro expansion (P0 #2, P0-5, P1 #6)
+        // Iterative fixed-point rounds (up to 8): forward-dependent deferred blocks wait for
+        // sibling Stage-2 items to expand in the same round and retry in the next round!
         // ====================================================================
         var round = 0
-        while round < 4 {
+        while round < 8 {
             var expanded_any = false
+            var pending_count = 0
+            var first_pending_err Option[ComptimeError] = None
             var m2 = 0
             while m2 < len(modules) {
                 ctx.active_pkg = modules[m2].pkg_name
@@ -263,46 +342,78 @@ impl ComptimeExpander {
                                 }
                                 var ev = ComptimeEvaluator.new(ctx)
                                 var env = CtEnv.new()
-                                let gen = ev.expand_comptime_decl_expr(d.expr, env, 0)?
-                                ctx = ev.ctx
-                                var gi = 0
-                                while gi < len(gen) {
-                                    let gdid = gen[gi]
-                                    match ctx.get_decl(gdid) {
-                                        Some(gd) => {
-                                            ctx.record_origin(
-                                                gd.id,
-                                                "comptime_stage2",
-                                                "comptime",
-                                                modules[m2].pkg_name,
-                                                modules[m2].file_path,
-                                                d.span
-                                            )
+                                match ev.expand_comptime_decl_expr(d.expr, env, 0) {
+                                    Ok(gen) => {
+                                        ctx = ev.ctx
+                                        var gi = 0
+                                        while gi < len(gen) {
+                                            let gdid = gen[gi]
+                                            match ctx.get_decl(gdid) {
+                                                Some(gd) => {
+                                                    ctx.record_origin(
+                                                        gd.id,
+                                                        "comptime_stage2",
+                                                        "comptime",
+                                                        modules[m2].pkg_name,
+                                                        modules[m2].file_path,
+                                                        d.span
+                                                    )
+                                                }
+                                                None => {}
+                                            }
+                                            // Immediately register generated `pub` items in `ctx.exports` (P0 #2)!
+                                            ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
+                                            next_decls.push(gdid)
+                                            modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
+                                            gi = ct_step_inc(gi)
                                         }
-                                        None => {}
+                                        modules[m2].erased_comptime_decls.push(did)
+                                        expanded_any = true
                                     }
-                                    // Immediately register generated `pub` items in `ctx.exports` (P0 #2)!
-                                    ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
-                                    next_decls.push(gdid)
-                                    modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
-                                    gi = ct_step_inc(gi)
+                                    Err(err) => {
+                                        // Hard semantic errors (`E0105`, `E0901`-`E0908`) fail immediately unless
+                                        // another deferred block could still define a missing symbol (`E0900`/`E0904`)!
+                                        let retryable = err.kind.tag() == ComptimeErrKind.ErrEval.tag()
+                                            || err.kind.tag() == ComptimeErrKind.ErrUnresolvedMacro.tag()
+                                        if !retryable {
+                                            return Err(err)
+                                        }
+                                        pending_count = ct_step_inc(pending_count)
+                                        if first_pending_err.is_none() {
+                                            first_pending_err = Some(err)
+                                        }
+                                        next_decls.push(did)
+                                    }
                                 }
-                                modules[m2].erased_comptime_decls.push(did)
-                                expanded_any = true
                             } else if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() {
                                 var ev = ComptimeEvaluator.new(ctx)
-                                let gen = ComptimeExpander.expand_top_level_macro(ev, modules[m2], d)?
-                                ctx = ev.ctx
-                                var gi = 0
-                                while gi < len(gen) {
-                                    let gdid = gen[gi]
-                                    ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
-                                    next_decls.push(gdid)
-                                    modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
-                                    gi = ct_step_inc(gi)
+                                match ComptimeExpander.expand_top_level_macro(ev, modules[m2], d) {
+                                    Ok(gen) => {
+                                        ctx = ev.ctx
+                                        var gi = 0
+                                        while gi < len(gen) {
+                                            let gdid = gen[gi]
+                                            ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
+                                            next_decls.push(gdid)
+                                            modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
+                                            gi = ct_step_inc(gi)
+                                        }
+                                        modules[m2].erased_comptime_decls.push(did)
+                                        expanded_any = true
+                                    }
+                                    Err(err) => {
+                                        let retryable = err.kind.tag() == ComptimeErrKind.ErrEval.tag()
+                                            || err.kind.tag() == ComptimeErrKind.ErrUnresolvedMacro.tag()
+                                        if !retryable {
+                                            return Err(err)
+                                        }
+                                        pending_count = ct_step_inc(pending_count)
+                                        if first_pending_err.is_none() {
+                                            first_pending_err = Some(err)
+                                        }
+                                        next_decls.push(did)
+                                    }
                                 }
-                                modules[m2].erased_comptime_decls.push(did)
-                                expanded_any = true
                             } else {
                                 next_decls.push(did)
                             }
@@ -315,6 +426,12 @@ impl ComptimeExpander {
                 m2 = ct_step_inc(m2)
             }
             if !expanded_any {
+                if pending_count > 0 {
+                    match first_pending_err {
+                        Some(e) => { return Err(e) }
+                        None => {}
+                    }
+                }
                 break
             }
             ComptimeExpander.rebuild_index(ctx, modules, true)
@@ -477,8 +594,8 @@ impl ComptimeExpander {
         }
 
         // ====================================================================
-        // PASS 5: Complete `comptime record` / `macro` / `comptime fn` erasure (P2 #7)
-        //         + Runtime reference rejection (`E0905`)
+        // PASS 5: Package-scoped `comptime record` / `macro` / `comptime fn` erasure (P2 #7, P0-6)
+        //         + Nested `comptime fn` method erasure + Runtime reference rejection (`E0905`)
         // ====================================================================
         var m5 = 0
         while m5 < len(modules) {
@@ -493,10 +610,36 @@ impl ComptimeExpander {
                             || d.kind.tag() == syntax.DeclKind.DkMacroCall.tag()
                             || (d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.is_comptime)
                             || (d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_comptime)
-                            || (d.kind.tag() == syntax.DeclKind.DkImpl.tag() && ctx.is_comptime_record(d.name))
+                            || (d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                            && ctx.is_comptime_record_exact(modules[m5].pkg_name, d.name))
                         if is_erased {
                             modules[m5].erased_comptime_decls.push(did)
                         } else {
+                            // Erase nested `comptime fn` methods inside ordinary `impl` blocks (P0-6 Case 30)!
+                            if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && len(d.methods) > 0 {
+                                var kept_m List[syntax.DeclId] = []
+                                var mi = 0
+                                while mi < len(d.methods) {
+                                    let mdid = d.methods[mi]
+                                    match ctx.get_decl(mdid) {
+                                        Some(md) => {
+                                            if md.is_comptime {
+                                                modules[m5].erased_comptime_decls.push(mdid)
+                                            } else {
+                                                kept_m.push(mdid)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    mi = ct_step_inc(mi)
+                                }
+                                let idx = did.raw() - 1
+                                if idx >= 0 && idx < len(ctx.arena.decls) {
+                                    var nd = ctx.arena.decls[idx]
+                                    nd.methods = kept_m
+                                    ctx.arena.decls[idx] = nd
+                                }
+                            }
                             kept.push(did)
                         }
                     }
@@ -508,13 +651,13 @@ impl ComptimeExpander {
             m5 = ct_step_inc(m5)
         }
 
-        // Reject runtime uses of erased `comptime record` types (`E0905`)
-        if len(ctx.comptime_record_names) > 0 {
+        // Reject runtime uses of erased `comptime record` types (`E0905`, strictly package-scoped!)
+        if len(ctx.comptime_records) > 0 {
             var mc = 0
             while mc < len(modules) {
                 var di = 0
                 while di < len(modules[mc].decls) {
-                    ComptimeExpander.check_no_comptime_record_in_decl(ctx, modules[mc].decls[di])?
+                    ComptimeExpander.check_no_comptime_record_in_decl(ctx, modules[mc], modules[mc].decls[di], 0)?
                     di = ct_step_inc(di)
                 }
                 mc = ct_step_inc(mc)
@@ -587,7 +730,7 @@ impl ComptimeExpander {
         ctx.impl_decls = []
         ctx.attr_decls = []
         ctx.derive_impls = []
-        ctx.comptime_record_names = []
+        ctx.comptime_records = []
         if !preserve_stage2 {
             ctx.exports = ModuleExportTable.new()
         } else {
@@ -601,13 +744,13 @@ impl ComptimeExpander {
                 ctx.index_decl(m.pkg_name, m.file_path, m.decls[di], false)
                 di = ct_step_inc(di)
             }
-            // Keep erased `comptime record` names indexed so `E0905` stays active
+            // Keep erased `comptime record` keys indexed per package so `E0905` stays active
             var ei = 0
             while ei < len(m.erased_comptime_decls) {
                 match ctx.get_decl(m.erased_comptime_decls[ei]) {
                     Some(ed) => {
                         if ed.kind.tag() == syntax.DeclKind.DkRecord.tag() && ed.is_comptime {
-                            ctx.comptime_record_names.push(ed.name)
+                            ctx.comptime_records.push(ComptimeRecordKey { pkg_name = m.pkg_name, name = ed.name })
                         }
                     }
                     None => {}
@@ -636,32 +779,34 @@ impl ComptimeExpander {
             Some(x) => x
             None => { return Err(ComptimeError.eval_err("missing macro call expression", call_decl.span)) }
         }
+        // Strict macro arity check (P0-4 Cases 10 & 11)!
+        if len(call_expr.args) != len(mdecl.params) {
+            return Err(ComptimeError.eval_err(
+                    "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(len(mdecl.params)) ++ " argument(s), got "
+                    ++ text.from_int(len(call_expr.args)),
+                    call_decl.span
+            ))
+        }
         ev.macro_depth = ct_step_inc(ev.macro_depth)
         var menv = CtEnv.new()
-        var param_names List[Text] = []
         var pi = 0
         while pi < len(mdecl.params) {
-            param_names.push(mdecl.params[pi].name)
-            let arg_val = if pi < len(call_expr.args) {
-                let src_copy = ev.ctx.arena
-                let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, call_expr.args[pi], 0)
-                // If caller passed a literal/const, evaluate when param is typed Text/Int/Bool, else pass quoted expr
-                let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-                if pty.match("Text" | "Int" | "Bool" | "Float") {
-                    var arg_env = CtEnv.new()
-                    let af = ev.eval_expr(cloned_arg, arg_env)
-                    if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
-                } else {
-                    ev.heap.alloc_quote_expr(cloned_arg)
-                }
+            let src_copy = ev.ctx.arena
+            let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, call_expr.args[pi], 0)
+            let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
+            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+                var arg_env = CtEnv.new()
+                let af = ev.eval_expr(cloned_arg, arg_env)
+                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
             } else {
-                ev.heap.alloc_unit()
+                ev.heap.alloc_quote_expr(cloned_arg)
             }
             menv.define(mdecl.params[pi].name, arg_val)
             pi = ct_step_inc(pi)
         }
-        // Clone macro body & apply hygienic alpha-renaming to macro-local binders
         let hyg_id = ev.ctx.fresh_hygiene_id()
+        var avoid List[Text] = []
+        Hygienizer.collect_names_decls(ev.ctx.arena, m.decls, avoid, 0)
         var cloned_body List[syntax.StmtId] = []
         var bi = 0
         while bi < len(mdecl.body) {
@@ -669,9 +814,17 @@ impl ComptimeExpander {
             cloned_body.push(AstCloner.clone_stmt(src_copy, ev.ctx.arena, mdecl.body[bi], 0))
             bi = ct_step_inc(bi)
         }
-        var hyg = Hygienizer.new(hyg_id, param_names)
-        hyg.hygienize_stmts(ev.ctx.arena, cloned_body, 0)
-        let generated = ev.extract_decls_from_comptime_stmts(cloned_body, menv, 0)?
+        // Never rename comptime local variables inside a procedural macro's control-flow body (Case 8)!
+        // Instead pass `active_macro_hyg_id` + `avoid` so `quote` hygienizes generated templates BEFORE `unquote`.
+        let prev_hyg = ev.active_macro_hyg_id
+        let prev_avoid = ev.active_macro_avoid
+        ev.active_macro_hyg_id = hyg_id
+        ev.active_macro_avoid = avoid
+        let gen_res = ev.extract_decls_from_comptime_stmts(cloned_body, menv, 0)
+        ev.active_macro_hyg_id = prev_hyg
+        ev.active_macro_avoid = prev_avoid
+        ev.macro_depth = ct_step_dec(ev.macro_depth)
+        let generated = gen_res?
         var gi = 0
         while gi < len(generated) {
             match ev.ctx.get_decl(generated[gi]) {
@@ -689,11 +842,10 @@ impl ComptimeExpander {
             }
             gi = ct_step_inc(gi)
         }
-        ev.macro_depth = ct_step_dec(ev.macro_depth)
         Ok(generated)
     }
 
-    /// Expands expression-level macro calls (`my_macro!(...)`, `pkg.my_macro!(...)`) hygienically (`P1 #6`).
+    /// Expands expression-level macro calls (`my_macro!(...)`, `pkg.my_macro!(...)`) hygienically (`P0-4`, `P1 #6`).
     pure fn expand_expr_macro_call(
         inout ev ComptimeEvaluator,
         m ExpandedModule,
@@ -708,6 +860,14 @@ impl ComptimeExpander {
             Some(x) => x
             None => { return Err(ComptimeError.unresolved_macro("missing macro `" ++ mpath ++ "`", mc.span)) }
         }
+        // Strict macro arity check (P0-4 Cases 10 & 11)!
+        if len(mc.args) != len(mdecl.params) {
+            return Err(ComptimeError.eval_err(
+                    "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(len(mdecl.params)) ++ " argument(s), got "
+                    ++ text.from_int(len(mc.args)),
+                    mc.span
+            ))
+        }
         ev.macro_depth = ct_step_inc(ev.macro_depth)
         var menv = CtEnv.new()
         var param_names List[Text] = []
@@ -715,26 +875,28 @@ impl ComptimeExpander {
         var pi = 0
         while pi < len(mdecl.params) {
             param_names.push(mdecl.params[pi].name)
-            if pi < len(mc.args) {
-                let src_copy = ev.ctx.arena
-                let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, mc.args[pi], 0)
-                cloned_arg_exprs.push(cloned_arg)
-                let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-                let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
-                    var arg_env = CtEnv.new()
-                    let af = ev.eval_expr(cloned_arg, arg_env)
-                    if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
-                } else {
-                    ev.heap.alloc_quote_expr(cloned_arg)
-                }
-                menv.define(mdecl.params[pi].name, arg_val)
+            let src_copy = ev.ctx.arena
+            let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, mc.args[pi], 0)
+            cloned_arg_exprs.push(cloned_arg)
+            let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
+            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+                var arg_env = CtEnv.new()
+                let af = ev.eval_expr(cloned_arg, arg_env)
+                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
             } else {
-                cloned_arg_exprs.push(syntax.ExprId.none())
-                menv.define(mdecl.params[pi].name, ev.heap.alloc_unit())
+                ev.heap.alloc_quote_expr(cloned_arg)
             }
+            menv.define(mdecl.params[pi].name, arg_val)
             pi = ct_step_inc(pi)
         }
         let hyg_id = ev.ctx.fresh_hygiene_id()
+        var avoid List[Text] = []
+        Hygienizer.collect_names_decls(ev.ctx.arena, m.decls, avoid, 0)
+        var cai = 0
+        while cai < len(cloned_arg_exprs) {
+            Hygienizer.collect_names_expr(ev.ctx.arena, cloned_arg_exprs[cai], avoid, 0)
+            cai = ct_step_inc(cai)
+        }
         var cloned_body List[syntax.StmtId] = []
         var bi = 0
         while bi < len(mdecl.body) {
@@ -744,8 +906,14 @@ impl ComptimeExpander {
         }
         var res_eid = syntax.ExprId.none()
         if Hygienizer.stmts_have_quote_or_comptime(ev.ctx.arena, cloned_body, 0) {
-            // Procedural macro: evaluate body to obtain quoted AST value
+            // Procedural macro: `quote` hygienizes its template BEFORE substituting caller `unquote(x)` (P0-4 Case 5)!
+            let prev_hyg = ev.active_macro_hyg_id
+            let prev_avoid = ev.active_macro_avoid
+            ev.active_macro_hyg_id = hyg_id
+            ev.active_macro_avoid = avoid
             let bf = ev.eval_stmts(cloned_body, menv)
+            ev.active_macro_hyg_id = prev_hyg
+            ev.active_macro_avoid = prev_avoid
             let out_val = match bf.kind {
                 FlowNormal | FlowReturn => bf.val
                 FlowErr => {
@@ -765,11 +933,10 @@ impl ComptimeExpander {
                     return Err(e)
                 }
             }
-            var hyg = Hygienizer.new(hyg_id, param_names)
-            hyg.hygienize_expr(ev.ctx.arena, res_eid, 0)
         } else {
-            // Hygienic AST-template macro: alpha-rename macro-local binders FIRST, then substitute args!
-            var hyg = Hygienizer.new(hyg_id, param_names)
+            // Hygienic AST-template macro: alpha-rename ALL macro-local binders (including parameter-shadowing
+            // `let x = 9`, avoiding caller-spelled names!), THEN substitute free param references with args!
+            var hyg = Hygienizer.new_with_avoid(hyg_id, param_names, avoid)
             hyg.hygienize_stmts(ev.ctx.arena, cloned_body, 0)
             Hygienizer.subst_params_stmts(ev.ctx.arena, cloned_body, param_names, cloned_arg_exprs, 0)
             if len(cloned_body) == 1 {
@@ -808,18 +975,68 @@ impl ComptimeExpander {
         did syntax.DeclId,
         depth Int
     ) Result[Bool, ComptimeError] {
-        if !did.is_some() || depth > 32 {
+        if !did.is_some() {
             return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("declaration expansion depth exceeded", syntax.Span.zero()))
         }
         let d = match ev.ctx.get_decl(did) {
             Some(x) => x
             None => { return Ok(true) }
         }
         var env = CtEnv.new()
-        let nparams = ev.instantiate_params(d.params, env, 0)?
+        let raw_params = ev.instantiate_params(d.params, env, 0)?
+        // Expand macros/comptime inside parameter default expressions (P0-6 Case 32)!
+        var nparams List[syntax.ParamNode] = []
+        var pi = 0
+        while pi < len(raw_params) {
+            var pm = raw_params[pi]
+            if pm.def_expr.is_some() {
+                pm.def_expr = ComptimeExpander.expand_in_expr(ev, m, pm.def_expr, ct_step_inc(depth))?
+            }
+            nparams.push(pm)
+            pi = ct_step_inc(pi)
+        }
         let nret = ev.instantiate_type(d.ret_ty, env, 0)?
-        let nfields = ev.instantiate_fields(d.fields, env, 0)?
+        let raw_fields = ev.instantiate_fields(d.fields, env, 0)?
+        var nfields List[syntax.FieldNode] = []
+        var fi = 0
+        while fi < len(raw_fields) {
+            var fld = raw_fields[fi]
+            if fld.def_expr.is_some() {
+                fld.def_expr = ComptimeExpander.expand_in_expr(ev, m, fld.def_expr, ct_step_inc(depth))?
+            }
+            nfields.push(fld)
+            fi = ct_step_inc(fi)
+        }
         let nvars = ev.instantiate_variants(d.variants, env, 0)?
+        // Expand contracts (`requires`/`ensures`/`where`, Cases 33-34) & attribute args (Case 35)!
+        var nclauses List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            nclauses.push(ComptimeExpander.expand_in_expr(ev, m, d.clauses[ci], ct_step_inc(depth))?)
+            ci = ct_step_inc(ci)
+        }
+        var nattrs List[syntax.AttrNode] = []
+        var ai = 0
+        while ai < len(d.attrs) {
+            let a = d.attrs[ai]
+            var a_args List[syntax.ExprId] = []
+            var aj = 0
+            while aj < len(a.args) {
+                a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
+                aj = ct_step_inc(aj)
+            }
+            nattrs.push(syntax.AttrNode {
+                    id = a.id
+                    path = a.path
+                    args = a_args
+                    arg_names = a.arg_names
+                    span = a.span
+            })
+            ai = ct_step_inc(ai)
+        }
         let nbody = ComptimeExpander.expand_in_stmts(ev, m, d.body, ct_step_inc(depth))?
         let nexpr = ComptimeExpander.expand_in_expr(ev, m, d.expr, ct_step_inc(depth))?
         var nmeths List[syntax.DeclId] = []
@@ -844,8 +1061,10 @@ impl ComptimeExpander {
                             nmeths.push(gen[gi])
                             gi = ct_step_inc(gi)
                         }
-                    } else {
+                    } else if !md.is_comptime {
                         ComptimeExpander.expand_in_decl(ev, m, mdid, ct_step_inc(depth))?
+                        nmeths.push(mdid)
+                    } else {
                         nmeths.push(mdid)
                     }
                 }
@@ -856,10 +1075,12 @@ impl ComptimeExpander {
         let idx = did.raw() - 1
         if idx >= 0 && idx < len(ev.ctx.arena.decls) {
             var nd = ev.ctx.arena.decls[idx]
+            nd.attrs = nattrs
             nd.params = nparams
             nd.ret_ty = nret
             nd.fields = nfields
             nd.variants = nvars
+            nd.clauses = nclauses
             nd.methods = nmeths
             nd.body = nbody
             nd.expr = nexpr
@@ -874,6 +1095,9 @@ impl ComptimeExpander {
         stmts List[syntax.StmtId],
         depth Int
     ) Result[List[syntax.StmtId], ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("statement expansion depth exceeded", syntax.Span.zero()))
+        }
         var env = CtEnv.new()
         let inst = ev.instantiate_stmts(stmts, env, 0)?
         var out List[syntax.StmtId] = []
@@ -910,8 +1134,11 @@ impl ComptimeExpander {
         eid syntax.ExprId,
         depth Int
     ) Result[syntax.ExprId, ComptimeError] {
-        if !eid.is_some() || depth > 64 {
+        if !eid.is_some() {
             return Ok(eid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("expression expansion depth exceeded", syntax.Span.zero()))
         }
         let e = match ev.ctx.get_expr(eid) {
             Some(x) => x
@@ -925,6 +1152,69 @@ impl ComptimeExpander {
             var env = CtEnv.new()
             let inst = ev.instantiate_expr(eid, env, 0)?
             return ComptimeExpander.expand_in_expr(ev, m, inst, ct_step_inc(depth))
+        }
+        // Handle call-arg splices (`unquote_args`, `comptime for`/`if`/`match`) in ANY expression
+        // position including `const` initializers & default args (P1-8 Cases 73 & 74)!
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() || e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            var env = CtEnv.new()
+            var new_names List[Text] = []
+            let spliced_args = ev.instantiate_call_args(e.args, e.arg_names, new_names, env, 0)?
+            let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
+            var nargs List[syntax.ExprId] = []
+            var ai = 0
+            while ai < len(spliced_args) {
+                nargs.push(ComptimeExpander.expand_in_expr(ev, m, spliced_args[ai], ct_step_inc(depth))?)
+                ai = ct_step_inc(ai)
+            }
+            let idx = eid.raw() - 1
+            if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
+                var ne = ev.ctx.arena.exprs[idx]
+                ne.lhs = nlhs
+                ne.args = nargs
+                ne.arg_names = new_names
+                ev.ctx.arena.exprs[idx] = ne
+            }
+            return Ok(eid)
+        }
+        // Handle `comptime` splices inside record literals in any expression position (Cases 79-80)
+        if e.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            var has_rec_splice = e.text == "__unquote_path"
+            var rfi = 0
+            while rfi < len(e.arg_names) {
+                if e.arg_names[rfi] == "__comptime_splice" || e.arg_names[rfi].starts_with("__unquote_ident__(") {
+                    has_rec_splice = true
+                    break
+                }
+                rfi = ct_step_inc(rfi)
+            }
+            if has_rec_splice {
+                var env = CtEnv.new()
+                let inst_rec = ev.instantiate_expr(eid, env, 0)?
+                return ComptimeExpander.expand_in_expr(ev, m, inst_rec, ct_step_inc(depth))
+            }
+        }
+        // Handle match-arm producers (`a.arms!()`, `comptime for` arms, `unquote_path` pats, Cases 12 & 60-62)
+        if e.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            var env = CtEnv.new()
+            let inst_arms = ev.instantiate_match_arms(e.arms, env, 0)?
+            let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
+            var narms List[syntax.MatchArmNode] = []
+            var mi = 0
+            while mi < len(inst_arms) {
+                let a = inst_arms[mi]
+                let ng = ComptimeExpander.expand_in_expr(ev, m, a.guard, ct_step_inc(depth))?
+                let nb = ComptimeExpander.expand_in_expr(ev, m, a.body, ct_step_inc(depth))?
+                narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
+                mi = ct_step_inc(mi)
+            }
+            let idx = eid.raw() - 1
+            if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
+                var ne = ev.ctx.arena.exprs[idx]
+                ne.lhs = nlhs
+                ne.arms = narms
+                ev.ctx.arena.exprs[idx] = ne
+            }
+            return Ok(eid)
         }
         let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
         let nrhs = ComptimeExpander.expand_in_expr(ev, m, e.rhs, ct_step_inc(depth))?
@@ -958,426 +1248,4 @@ impl ComptimeExpander {
         }
         Ok(eid)
     }
-
-    // ---- Pass 5: Runtime `comptime record` leak checker (`E0905`) ----
-
-    pure fn check_no_comptime_record_in_type(ctx ComptimeContext, tid syntax.TypeId) Result[Bool, ComptimeError] {
-        let t = match ctx.get_type(tid) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        if ctx.is_comptime_record(t.name) {
-            return Err(ComptimeError.comptime_only_runtime(
-                    "`comptime record` type `" ++ t.name ++ "` cannot appear in runtime code",
-                    t.span
-            ))
-        }
-        var i = 0
-        while i < len(t.args) {
-            ComptimeExpander.check_no_comptime_record_in_type(ctx, t.args[i])?
-            i = ct_step_inc(i)
-        }
-        ComptimeExpander.check_no_comptime_record_in_type(ctx, t.ret_ty)
-    }
-
-    pure fn check_no_comptime_record_in_expr(
-        ctx ComptimeContext,
-        eid syntax.ExprId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
-        if !eid.is_some() || depth > 64 {
-            return Ok(true)
-        }
-        let e = match ctx.get_expr(eid) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        if e.kind.tag() == syntax.ExprKind.ExRecordLit.tag() && ctx.is_comptime_record(e.text) {
-            return Err(ComptimeError.comptime_only_runtime(
-                    "`comptime record` constructor `" ++ e.text ++ "` cannot be used in runtime code",
-                    e.span
-            ))
-        }
-        ComptimeExpander.check_no_comptime_record_in_type(ctx, e.ty)?
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.lhs, ct_step_inc(depth))?
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.rhs, ct_step_inc(depth))?
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.cond, ct_step_inc(depth))?
-        var ai = 0
-        while ai < len(e.args) {
-            ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.args[ai], ct_step_inc(depth))?
-            ai = ct_step_inc(ai)
-        }
-        var si = 0
-        while si < len(e.stmts) {
-            ComptimeExpander.check_no_comptime_record_in_stmt(ctx, e.stmts[si], ct_step_inc(depth))?
-            si = ct_step_inc(si)
-        }
-        var mi = 0
-        while mi < len(e.arms) {
-            ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.arms[mi].guard, ct_step_inc(depth))?
-            ComptimeExpander.check_no_comptime_record_in_expr(ctx, e.arms[mi].body, ct_step_inc(depth))?
-            mi = ct_step_inc(mi)
-        }
-        Ok(true)
-    }
-
-    pure fn check_no_comptime_record_in_stmt(
-        ctx ComptimeContext,
-        sid syntax.StmtId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
-        if !sid.is_some() || depth > 64 {
-            return Ok(true)
-        }
-        let s = match ctx.get_stmt(sid) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        ComptimeExpander.check_no_comptime_record_in_type(ctx, s.ty)?
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, s.lhs, ct_step_inc(depth))?
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, s.expr, ct_step_inc(depth))?
-        var bi = 0
-        while bi < len(s.body) {
-            ComptimeExpander.check_no_comptime_record_in_stmt(ctx, s.body[bi], ct_step_inc(depth))?
-            bi = ct_step_inc(bi)
-        }
-        var ei = 0
-        while ei < len(s.else_body) {
-            ComptimeExpander.check_no_comptime_record_in_stmt(ctx, s.else_body[ei], ct_step_inc(depth))?
-            ei = ct_step_inc(ei)
-        }
-        Ok(true)
-    }
-
-    pure fn check_no_comptime_record_in_decl(ctx ComptimeContext, did syntax.DeclId) Result[Bool, ComptimeError] {
-        let d = match ctx.get_decl(did) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        var pi = 0
-        while pi < len(d.params) {
-            ComptimeExpander.check_no_comptime_record_in_type(ctx, d.params[pi].ty)?
-            pi = ct_step_inc(pi)
-        }
-        ComptimeExpander.check_no_comptime_record_in_type(ctx, d.ret_ty)?
-        var fi = 0
-        while fi < len(d.fields) {
-            ComptimeExpander.check_no_comptime_record_in_type(ctx, d.fields[fi].ty)?
-            fi = ct_step_inc(fi)
-        }
-        var mi = 0
-        while mi < len(d.methods) {
-            ComptimeExpander.check_no_comptime_record_in_decl(ctx, d.methods[mi])?
-            mi = ct_step_inc(mi)
-        }
-        var si = 0
-        while si < len(d.body) {
-            ComptimeExpander.check_no_comptime_record_in_stmt(ctx, d.body[si], 0)?
-            si = ct_step_inc(si)
-        }
-        ComptimeExpander.check_no_comptime_record_in_expr(ctx, d.expr, 0)
-    }
-
-    // ---- Pass 6: Cross-package visibility verification for Stage-2 exports (`P0 #2`) ----
-
-    pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) Bool {
-        var i = 0
-        while i < len(modules) {
-            if modules[i].pkg_name == pkg {
-                return true
-            }
-            i = ct_step_inc(i)
-        }
-        false
-    }
-
-    pure fn verify_module_cross_pkg_refs(
-        ctx ComptimeContext,
-        modules List[ExpandedModule],
-        m ExpandedModule
-    ) Result[Bool, ComptimeError] {
-        var di = 0
-        while di < len(m.decls) {
-            ComptimeExpander.verify_cross_pkg_in_decl(ctx, modules, m, m.decls[di])?
-            di = ct_step_inc(di)
-        }
-        Ok(true)
-    }
-
-    pure fn verify_cross_pkg_in_decl(
-        ctx ComptimeContext,
-        modules List[ExpandedModule],
-        m ExpandedModule,
-        did syntax.DeclId
-    ) Result[Bool, ComptimeError] {
-        let d = match ctx.get_decl(did) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        var si = 0
-        while si < len(d.body) {
-            ComptimeExpander.verify_cross_pkg_in_stmt(ctx, modules, m, d.body[si], 0)?
-            si = ct_step_inc(si)
-        }
-        var mi = 0
-        while mi < len(d.methods) {
-            ComptimeExpander.verify_cross_pkg_in_decl(ctx, modules, m, d.methods[mi])?
-            mi = ct_step_inc(mi)
-        }
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, d.expr, 0)
-    }
-
-    pure fn verify_cross_pkg_in_stmt(
-        ctx ComptimeContext,
-        modules List[ExpandedModule],
-        m ExpandedModule,
-        sid syntax.StmtId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
-        if !sid.is_some() || depth > 64 {
-            return Ok(true)
-        }
-        let s = match ctx.get_stmt(sid) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, s.lhs, ct_step_inc(depth))?
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, s.expr, ct_step_inc(depth))?
-        var bi = 0
-        while bi < len(s.body) {
-            ComptimeExpander.verify_cross_pkg_in_stmt(ctx, modules, m, s.body[bi], ct_step_inc(depth))?
-            bi = ct_step_inc(bi)
-        }
-        var ei = 0
-        while ei < len(s.else_body) {
-            ComptimeExpander.verify_cross_pkg_in_stmt(ctx, modules, m, s.else_body[ei], ct_step_inc(depth))?
-            ei = ct_step_inc(ei)
-        }
-        Ok(true)
-    }
-
-    pure fn verify_cross_pkg_in_expr(
-        ctx ComptimeContext,
-        modules List[ExpandedModule],
-        m ExpandedModule,
-        eid syntax.ExprId,
-        depth Int
-    ) Result[Bool, ComptimeError] {
-        if !eid.is_some() || depth > 64 {
-            return Ok(true)
-        }
-        let e = match ctx.get_expr(eid) {
-            Some(x) => x
-            None => { return Ok(true) }
-        }
-        if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || e.kind.tag() == syntax.ExprKind.ExField.tag() {
-            match ctx.get_expr(e.lhs) {
-                Some(le) => {
-                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        var ii = 0
-                        while ii < len(m.imports) {
-                            let imp = m.imports[ii]
-                            if imp.alias_name == le.text && ComptimeExpander.is_loaded_pkg(modules, imp.pkg_path) {
-                                discard ctx.exports.resolve_from_caller(m.pkg_name, imp.pkg_path, e.text, e.span)?
-                                break
-                            }
-                            ii = ct_step_inc(ii)
-                        }
-                    }
-                }
-                None => {}
-            }
-        }
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.lhs, ct_step_inc(depth))?
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.rhs, ct_step_inc(depth))?
-        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.cond, ct_step_inc(depth))?
-        var ai = 0
-        while ai < len(e.args) {
-            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.args[ai], ct_step_inc(depth))?
-            ai = ct_step_inc(ai)
-        }
-        var si = 0
-        while si < len(e.stmts) {
-            ComptimeExpander.verify_cross_pkg_in_stmt(ctx, modules, m, e.stmts[si], ct_step_inc(depth))?
-            si = ct_step_inc(si)
-        }
-        var mi = 0
-        while mi < len(e.arms) {
-            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.arms[mi].guard, ct_step_inc(depth))?
-            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.arms[mi].body, ct_step_inc(depth))?
-            mi = ct_step_inc(mi)
-        }
-        Ok(true)
-    }
-}
-
-// ============================================================================
-// Fail-Closed Post-Expansion AST Closure Verifier (`D-03`)
-// ============================================================================
-
-/// Enforces `D-03` post-expansion AST closure fail-closed:
-/// ZERO `DkMacro`, `DkMacroCall`, `DkComptime`, `comptime record`, `ExComptime`, `ExQuote`,
-/// `ExUnquote`, `ExMacroCall`, unexpanded `__unquote_ident__(...)` names, or unexpanded
-/// `FieldNode`/`VariantNode`/`ParamNode` comptime splices may remain after expansion!
-pub pure fn assert_post_expansion_closed(
-    arena syntax.AstArena,
-    decls List[syntax.DeclId]
-) Result[Bool, ComptimeError] {
-    var i = 0
-    while i < len(decls) {
-        check_decl_closed(arena, decls[i], 0)?
-        i = ct_step_inc(i)
-    }
-    Ok(true)
-}
-
-pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) Result[Bool, ComptimeError] {
-    if !did.is_some() || depth > 48 {
-        return Ok(true)
-    }
-    let idx = did.raw() - 1
-    if idx < 0 || idx >= len(arena.decls) {
-        return Ok(true)
-    }
-    let d = arena.decls[idx]
-    match d.kind {
-        DkMacro | DkMacroCall | DkComptime => {
-            return Err(ComptimeError.closure_err("unexpanded `" ++ d.kind.name() ++ "` remained after expansion", d.span))
-        }
-        DkRecord => {
-            if d.is_comptime {
-                return Err(ComptimeError.closure_err("un-erased `comptime record " ++ d.name ++ "` remained after expansion", d.span))
-            }
-        }
-        DkFn | DkEnum | DkUnion | DkTrait | DkImpl | DkTypeAlias | DkConst | DkStaticVar | DkExtern | DkImport
-            | DkAttr => {}
-    }
-    if d.name.starts_with("__unquote_ident__(") || d.name == "unquote_ident" || d.name == "unquote_path" {
-        return Err(ComptimeError.closure_err("unexpanded `unquote_ident`/`unquote_path` in declaration name", d.span))
-    }
-    var pi = 0
-    while pi < len(d.params) {
-        if d.params[pi].comptime_expr.is_some() || d.params[pi].name.starts_with("__unquote_ident__(") {
-            return Err(ComptimeError.closure_err("unexpanded comptime parameter in `" ++ d.name ++ "`", d.params[pi].span))
-        }
-        check_type_closed(arena, d.params[pi].ty, ct_step_inc(depth))?
-        pi = ct_step_inc(pi)
-    }
-    check_type_closed(arena, d.ret_ty, ct_step_inc(depth))?
-    var fi = 0
-    while fi < len(d.fields) {
-        if d.fields[fi].comptime_expr.is_some() || d.fields[fi].name.starts_with("__unquote_ident__(") {
-            return Err(ComptimeError.closure_err("unexpanded comptime field in `" ++ d.name ++ "`", d.fields[fi].span))
-        }
-        check_type_closed(arena, d.fields[fi].ty, ct_step_inc(depth))?
-        fi = ct_step_inc(fi)
-    }
-    var vi = 0
-    while vi < len(d.variants) {
-        if d.variants[vi].comptime_expr.is_some() || d.variants[vi].name.starts_with("__unquote_ident__(") {
-            return Err(ComptimeError.closure_err("unexpanded comptime variant in `" ++ d.name ++ "`", d.variants[vi].span))
-        }
-        vi = ct_step_inc(vi)
-    }
-    var mi = 0
-    while mi < len(d.methods) {
-        check_decl_closed(arena, d.methods[mi], ct_step_inc(depth))?
-        mi = ct_step_inc(mi)
-    }
-    var si = 0
-    while si < len(d.body) {
-        check_stmt_closed(arena, d.body[si], ct_step_inc(depth))?
-        si = ct_step_inc(si)
-    }
-    check_expr_closed(arena, d.expr, ct_step_inc(depth))
-}
-
-pure fn check_type_closed(arena syntax.AstArena, tid syntax.TypeId, depth Int) Result[Bool, ComptimeError] {
-    if !tid.is_some() || depth > 48 {
-        return Ok(true)
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
-        return Ok(true)
-    }
-    let t = arena.types[idx]
-    if t.name == "unquote_ident" || t.name == "unquote_path" {
-        return Err(ComptimeError.closure_err("unexpanded `" ++ t.name ++ "` remained in type position", t.span))
-    }
-    var i = 0
-    while i < len(t.args) {
-        check_type_closed(arena, t.args[i], ct_step_inc(depth))?
-        i = ct_step_inc(i)
-    }
-    check_type_closed(arena, t.ret_ty, ct_step_inc(depth))
-}
-
-pure fn check_stmt_closed(arena syntax.AstArena, sid syntax.StmtId, depth Int) Result[Bool, ComptimeError] {
-    if !sid.is_some() || depth > 64 {
-        return Ok(true)
-    }
-    let idx = sid.raw() - 1
-    if idx < 0 || idx >= len(arena.stmts) {
-        return Ok(true)
-    }
-    let s = arena.stmts[idx]
-    check_type_closed(arena, s.ty, ct_step_inc(depth))?
-    check_expr_closed(arena, s.lhs, ct_step_inc(depth))?
-    check_expr_closed(arena, s.expr, ct_step_inc(depth))?
-    var bi = 0
-    while bi < len(s.body) {
-        check_stmt_closed(arena, s.body[bi], ct_step_inc(depth))?
-        bi = ct_step_inc(bi)
-    }
-    var ei = 0
-    while ei < len(s.else_body) {
-        check_stmt_closed(arena, s.else_body[ei], ct_step_inc(depth))?
-        ei = ct_step_inc(ei)
-    }
-    Ok(true)
-}
-
-pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) Result[Bool, ComptimeError] {
-    if !eid.is_some() || depth > 64 {
-        return Ok(true)
-    }
-    let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
-        return Ok(true)
-    }
-    let e = arena.exprs[idx]
-    match e.kind {
-        ExComptime | ExQuote | ExUnquote | ExMacroCall => {
-            return Err(ComptimeError.closure_err("unexpanded `" ++ e.kind.name() ++ "` remained after expansion", e.span))
-        }
-        ExMethodCall => {
-            if e.text == "unquote_ident" || e.text == "unquote_path" {
-                return Err(ComptimeError.closure_err("unexpanded `" ++ e.text ++ "` remained in member access", e.span))
-            }
-        }
-        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExIdent | ExBinary | ExUnary | ExImplies
-            | ExRange | ExCoalesce | ExCast | ExCall | ExField | ExTupleIdx | ExIndex | ExSlice | ExTry
-            | ExAwait | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExUnsafe
-            | ExWrapping | ExOld | ExPackBits | ExForall | ExExists | ExBreak | ExContinue => {}
-    }
-    check_expr_closed(arena, e.lhs, ct_step_inc(depth))?
-    check_expr_closed(arena, e.rhs, ct_step_inc(depth))?
-    check_expr_closed(arena, e.cond, ct_step_inc(depth))?
-    var ai = 0
-    while ai < len(e.args) {
-        check_expr_closed(arena, e.args[ai], ct_step_inc(depth))?
-        ai = ct_step_inc(ai)
-    }
-    var si = 0
-    while si < len(e.stmts) {
-        check_stmt_closed(arena, e.stmts[si], ct_step_inc(depth))?
-        si = ct_step_inc(si)
-    }
-    var mi = 0
-    while mi < len(e.arms) {
-        check_expr_closed(arena, e.arms[mi].guard, ct_step_inc(depth))?
-        check_expr_closed(arena, e.arms[mi].body, ct_step_inc(depth))?
-        mi = ct_step_inc(mi)
-    }
-    Ok(true)
 }

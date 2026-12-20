@@ -369,7 +369,7 @@ impl ExpandFmt {
     }
 
     pure fn fmt_expr(arena syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, indent Int, depth Int) {
-        if !eid.is_some() || depth > 64 {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = eid.raw() - 1
@@ -378,8 +378,14 @@ impl ExpandFmt {
         }
         let e = arena.exprs[idx]
         match e.kind {
-            ExInt | ExFloat | ExBool | ExIdent => {
+            ExInt | ExFloat | ExBool => {
                 b.push(e.text)
+            }
+            ExIdent => {
+                b.push(e.text)
+                if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                }
             }
             ExStr => { ExpandFmt.push_escaped_str(b, e.text) }
             ExCStr => {
@@ -481,6 +487,9 @@ impl ExpandFmt {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
+                if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                }
             }
             ExIndex => {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
@@ -682,12 +691,38 @@ impl ExpandFmt {
                 }
             }
             ExLambda => {
-                b.push("|| ")
+                b.push("|")
+                b.push(e.raw_body)
+                b.push("| ")
+                if e.ty.is_some() {
+                    ExpandFmt.fmt_type(arena, e.ty, b, ct_step_inc(depth))
+                    b.push(" ")
+                }
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
             }
             ExForall | ExExists => {
                 b.push(e.text)
                 b.push(" ")
+                var bi = 0
+                while bi < len(e.args) {
+                    if bi > 0 {
+                        b.push(", ")
+                    }
+                    let bname = if bi < len(e.arg_names) { e.arg_names[bi] } else { "" }
+                    if bname.ends_with(" in") {
+                        b.push(bname)
+                        b.push(" ")
+                        ExpandFmt.fmt_expr(arena, e.args[bi], b, indent, ct_step_inc(depth))
+                    } else if !bname.is_empty() {
+                        b.push(bname)
+                    } else {
+                        ExpandFmt.fmt_expr(arena, e.args[bi], b, indent, ct_step_inc(depth))
+                    }
+                    bi = ct_step_inc(bi)
+                }
+                if len(e.args) > 0 {
+                    b.push(" ")
+                }
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
             }
             ExMacroCall | ExComptime | ExQuote | ExUnquote => {
@@ -711,7 +746,7 @@ impl ExpandFmt {
     }
 
     pure fn fmt_stmt(arena syntax.AstArena, sid syntax.StmtId, b text.TextBuilder, indent Int, depth Int) {
-        if !sid.is_some() || depth > 64 {
+        if !sid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = sid.raw() - 1
@@ -828,6 +863,17 @@ impl ExpandFmt {
                 } else {
                     b.push("assert ")
                     ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                    if len(s.body) > 0 {
+                        let bidx = s.body[0].raw() - 1
+                        if bidx >= 0 && bidx < len(arena.stmts) {
+                            let bs = arena.stmts[bidx]
+                            if bs.kind.tag() == syntax.StmtKind.StProof.tag() {
+                                b.push(" by { ")
+                                b.push(bs.name.trim())
+                                b.push(" }")
+                            }
+                        }
+                    }
                     b.push("\n")
                 }
             }
@@ -1143,10 +1189,13 @@ impl ExpandFmt {
                 b.push(" {\n")
                 var fi = 0
                 while fi < len(d.fields) {
+                    let f = d.fields[fi]
+                    ExpandFmt.push_doc(f.doc, b, ct_step_inc(indent))
                     ExpandFmt.push_indent(b, ct_step_inc(indent))
-                    b.push(d.fields[fi].name)
+                    b.push(ExpandFmt.vis_str(f.vis))
+                    b.push(f.name)
                     b.push(" ")
-                    ExpandFmt.fmt_type(arena, d.fields[fi].ty, b, 0)
+                    ExpandFmt.fmt_type(arena, f.ty, b, 0)
                     b.push("\n")
                     fi = ct_step_inc(fi)
                 }

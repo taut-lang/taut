@@ -23,6 +23,7 @@ impl ComptimeEvaluator {
         }
         self.call_depth = ct_step_inc(self.call_depth)
         var callee_env = CtEnv.new()
+        var param_slots List[Int] = []
         var pi = 0
         while pi < len(fn_decl.params) {
             let pm = fn_decl.params[pi]
@@ -34,15 +35,15 @@ impl ComptimeEvaluator {
             } else {
                 self.heap.alloc_unit()
             }
-            callee_env.define(pm.name, val)
+            param_slots.push(callee_env.define_slot(pm.name, val))
             pi = ct_step_inc(pi)
         }
         let body_flow = self.eval_stmts(fn_decl.body, callee_env)
-        // Snapshot final bindings for ALL params (including mutated `inout self` / `inout param`)!
+        // Snapshot final bindings from exact parameter slots (immune to inner `var x` shadowing, P0-1)!
         var wbs List[CtValId] = []
         var wi = 0
-        while wi < len(fn_decl.params) {
-            let final_v = callee_env.lookup(fn_decl.params[wi].name) ?? self.heap.alloc_unit()
+        while wi < len(param_slots) {
+            let final_v = callee_env.get_slot(param_slots[wi]) ?? self.heap.alloc_unit()
             wbs.push(final_v)
             wi = ct_step_inc(wi)
         }
@@ -55,6 +56,115 @@ impl ComptimeEvaluator {
             flow = out_flow
             writebacks = wbs
         }
+    }
+
+    /// Reorders evaluated call arguments & their resolved places into parameter order when
+    /// named arguments (`sub(b = 2, a = 9)`) are used (P1-8 Case 78), preserving exact
+    /// place mapping for `inout` writebacks (P0-1).
+    pure fn map_named_call_args(
+        self,
+        params List[syntax.ParamNode],
+        param_offset Int,
+        arg_names List[Text],
+        raw_vals List[CtValId],
+        raw_places List[ResolvedPlace],
+        inout out_vals List[CtValId],
+        inout out_places List[ResolvedPlace]
+    ) {
+        let param_slots = if len(params) > param_offset { len(params) - param_offset } else { 0 }
+        var has_named = false
+        var ni = 0
+        while ni < len(arg_names) {
+            if !arg_names[ni].is_empty() {
+                has_named = true
+                break
+            }
+            ni = ct_step_inc(ni)
+        }
+        if !has_named {
+            out_vals = raw_vals
+            out_places = raw_places
+            return
+        }
+        var pi = 0
+        while pi < param_slots {
+            let pname = params[param_offset + pi].name
+            var found_idx = -1
+            var ai = 0
+            while ai < len(raw_vals) {
+                let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+                if aname == pname {
+                    found_idx = ai
+                    break
+                }
+                ai = ct_step_inc(ai)
+            }
+            if found_idx < 0 && pi < len(raw_vals) {
+                let aname = if pi < len(arg_names) { arg_names[pi] } else { "" }
+                if aname.is_empty() {
+                    found_idx = pi
+                }
+            }
+            if found_idx >= 0 && found_idx < len(raw_vals) {
+                out_vals.push(raw_vals[found_idx])
+                out_places.push(raw_places[found_idx])
+            } else {
+                out_vals.push(CtValId.none())
+                out_places.push(ResolvedPlace.invalid(CtValId.none()))
+            }
+            pi = ct_step_inc(pi)
+        }
+    }
+
+    pure fn invoke_with_resolved_args(
+        inout self,
+        fd syntax.DeclNode,
+        has_self Bool,
+        recv_place ResolvedPlace,
+        arg_names List[Text],
+        raw_vals List[CtValId],
+        raw_places List[ResolvedPlace],
+        sp syntax.Span,
+        inout env CtEnv
+    ) CtFlow {
+        let offset = if has_self { 1 } else { 0 }
+        var ordered_vals List[CtValId] = []
+        var ordered_places List[ResolvedPlace] = []
+        self.map_named_call_args(fd.params, offset, arg_names, raw_vals, raw_places, ordered_vals, ordered_places)
+        var full_args List[CtValId] = []
+        if has_self {
+            full_args.push(recv_place.val)
+        }
+        var vi = 0
+        while vi < len(ordered_vals) {
+            if ordered_vals[vi].is_some() {
+                full_args.push(ordered_vals[vi])
+            } else if offset + vi < len(fd.params) && fd.params[offset + vi].has_def {
+                var def_env = CtEnv.new()
+                let df = self.eval_expr(fd.params[offset + vi].def_expr, def_env)
+                if df.is_normal() {
+                    full_args.push(df.val)
+                } else {
+                    return df
+                }
+            } else {
+                full_args.push(self.heap.alloc_unit())
+            }
+            vi = ct_step_inc(vi)
+        }
+        let outcome = self.invoke_fn_with_writebacks(fd, full_args, sp)
+        if has_self && len(fd.params) > 0 && fd.params[0].is_inout && len(outcome.writebacks) > 0 {
+            discard self.writeback_resolved(recv_place, outcome.writebacks[0], env)
+        }
+        var wi = offset
+        while wi < len(fd.params) && wi < len(outcome.writebacks) {
+            let p_idx = wi - offset
+            if fd.params[wi].is_inout && p_idx < len(ordered_places) {
+                discard self.writeback_resolved(ordered_places[p_idx], outcome.writebacks[wi], env)
+            }
+            wi = ct_step_inc(wi)
+        }
+        outcome.flow
     }
 
     pure fn eval_reflection_builtin(
@@ -267,21 +377,31 @@ impl ComptimeEvaluator {
         }
         // Evaluate arguments
         var vals List[CtValId] = []
-        var i = 0
-        while i < len(e.args) {
-            let af = self.eval_expr(e.args[i], env)
-            if !af.is_normal() {
-                return af
-            }
-            vals.push(af.val)
-            i = ct_step_inc(i)
-        }
         let fname = if callee.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             callee.text
         } else if callee.kind.tag() == syntax.ExprKind.ExField.tag() {
             self.ctx.expr_to_str(e.lhs)
         } else {
             return CtFlow.fail(ComptimeError.eval_err("unsupported callee expression in comptime", e.span))
+        }
+        // `attr_id(tool)` / `attr_id(pkg.tool)` resolves against `active_attr_scope` BEFORE evaluating operand (P0-5 Case 20)!
+        if fname == "attr_id" && len(e.args) == 1 {
+            let raw_attr = self.ctx.expr_to_str(e.args[0])
+            let resolved_attr = self.ctx.resolve_attr_target(raw_attr)
+            return CtFlow.ok(self.heap.alloc_text(resolved_attr))
+        }
+        // Evaluate arguments ONCE while capturing resolved places for any `inout` parameters (P0-1)!
+        var vals List[CtValId] = []
+        var arg_places List[ResolvedPlace] = []
+        var i = 0
+        while i < len(e.args) {
+            let rp = match self.resolve_place(e.args[i], env) {
+                Ok(p) => p
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            vals.push(rp.val)
+            arg_places.push(rp)
+            i = ct_step_inc(i)
         }
         // 1. Scalar & SIMD pure stdlib intrinsics
         match self.heap.eval_scalar_intrinsic(fname, vals, e.span) {
@@ -295,25 +415,27 @@ impl ComptimeEvaluator {
             Ok(Some(v)) => { return CtFlow.ok(v) }
             Ok(None) => {}
         }
-        // 3. User / stdlib function call (WITH `inout` parameter writebacks!)
-        match self.ctx.lookup_fn(fname) {
-            Some(fn_ref) => {
+        // 3. User / stdlib function call (visibility-checked, named-arg-reordered, single-eval `inout` writebacks!)
+        match self.ctx.lookup_fn_checked(fname, e.span) {
+            Err(err) => { return CtFlow.fail(err) }
+            Ok(Some(fn_ref)) => {
                 match self.ctx.get_decl(fn_ref.decl_id) {
                     Some(fd) => {
-                        let outcome = self.invoke_fn_with_writebacks(fd, vals, e.span)
-                        var wi = 0
-                        while wi < len(fd.params) && wi < len(e.args) && wi < len(outcome.writebacks) {
-                            if fd.params[wi].is_inout {
-                                discard self.writeback_place(e.args[wi], outcome.writebacks[wi], env)
-                            }
-                            wi = ct_step_inc(wi)
-                        }
-                        return outcome.flow
+                        return self.invoke_with_resolved_args(
+                            fd,
+                            false,
+                            ResolvedPlace.invalid(CtValId.none()),
+                            e.arg_names,
+                            vals,
+                            arg_places,
+                            e.span,
+                            env
+                        )
                     }
                     None => {}
                 }
             }
-            None => {}
+            Ok(None) => {}
         }
         // 4. Enum tuple-variant constructor (`JStr(s)`, `JObj(xs)`, `JArr(xs)`, etc.)
         let vleaf = match fname.rfind(".") {
@@ -331,19 +453,10 @@ impl ComptimeEvaluator {
 
     pure fn eval_method_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
         let method = e.text
-        // Evaluate method arguments first
-        var vals List[CtValId] = []
-        var ai = 0
-        while ai < len(e.args) {
-            let af = self.eval_expr(e.args[ai], env)
-            if !af.is_normal() {
-                return af
-            }
-            vals.push(af.val)
-            ai = ct_step_inc(ai)
-        }
-        // Check static type / module calls (`TextBuilder.new()`, `Text.from_int(x)`, `JsonValue.object()`, `pkg.fn(...)`)
+        // Check static type / module calls FIRST (`TextBuilder.new()`, `Text.from_int(x)`, `JsonValue.object()`, `pkg.fn(...)`)
         let recv_node_opt = self.ctx.get_expr(e.lhs)
+        var is_static_recv = false
+        var static_tname = ""
         match recv_node_opt {
             Some(rn) => {
                 let is_unbound_ident = rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none()
@@ -351,109 +464,174 @@ impl ComptimeEvaluator {
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
                     || self.ctx.lookup_record(rn.text).is_some())
                 if is_unbound_ident || is_mod_type {
-                    let tname = if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { rn.text }
-                    if tname == "TextBuilder" && method == "new" && len(vals) == 0 {
-                        return CtFlow.ok(self.heap.make_text_builder_val())
+                    is_static_recv = true
+                    static_tname = rn.text
+                }
+            }
+            None => {}
+        }
+        if is_static_recv {
+            var vals List[CtValId] = []
+            var arg_places List[ResolvedPlace] = []
+            var ai = 0
+            while ai < len(e.args) {
+                let rp = match self.resolve_place(e.args[ai], env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                vals.push(rp.val)
+                arg_places.push(rp)
+                ai = ct_step_inc(ai)
+            }
+            let tname = static_tname
+            if tname == "TextBuilder" && method == "new" && len(vals) == 0 {
+                return CtFlow.ok(self.heap.make_text_builder_val())
+            }
+            if tname == "Text" && len(vals) == 1 {
+                if method == "from_int" {
+                    return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
+                }
+                if method == "from_float" || method == "from_f32" {
+                    return CtFlow.ok(self.heap.alloc_text(Text.from_float(self.heap.get(vals[0]).float_val)))
+                }
+                if method == "from_byte" {
+                    let bv = self.heap.get(vals[0]).int_val & 255
+                    let tb = text.TextBuilder.new()
+                    tb.push_byte(bv)
+                    return CtFlow.ok(self.heap.alloc_text(tb.finish()))
+                }
+            }
+            if tname == "Bytes" {
+                if method == "with_capacity" || method == "new" {
+                    return CtFlow.ok(self.heap.alloc_bytes([]))
+                }
+                if method == "zeroed" && len(vals) == 1 {
+                    let cnt = self.heap.get(vals[0]).int_val
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < cnt && bi < 65536 {
+                        bs.push(0)
+                        bi = ct_step_inc(bi)
                     }
-                    if tname == "Text" && len(vals) == 1 {
-                        if method == "from_int" {
-                            return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
-                        }
-                        if method == "from_float" || method == "from_f32" {
-                            return CtFlow.ok(self.heap.alloc_text(Text.from_float(self.heap.get(vals[0]).float_val)))
-                        }
-                        if method == "from_byte" {
-                            let bv = self.heap.get(vals[0]).int_val & 255
-                            let tb = text.TextBuilder.new()
-                            tb.push_byte(bv)
-                            return CtFlow.ok(self.heap.alloc_text(tb.finish()))
-                        }
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+                if method == "filled" && len(vals) == 2 {
+                    let cnt = self.heap.get(vals[0]).int_val
+                    let fill_b = self.heap.get(vals[1]).int_val & 255
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < cnt && bi < 65536 {
+                        bs.push(fill_b)
+                        bi = ct_step_inc(bi)
                     }
-                    if tname == "Bytes" && method == "with_capacity" {
-                        return CtFlow.ok(self.heap.alloc_bytes([]))
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+                if method == "from_text" && len(vals) == 1 {
+                    let s = self.heap.get(vals[0]).text_val
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < s.len() {
+                        bs.push(s.byte_at(bi))
+                        bi = ct_step_inc(bi)
                     }
-                    // Module-qualified std/user function (`types.hex_nibble(x)`, `text.from_int(n)`, `pkg.helper(a)`)
-                    let full_q = self.ctx.expr_to_str(e.lhs) ++ "." ++ method
-                    match self.ctx.lookup_fn(full_q) {
-                        Some(fn_ref) => {
-                            match self.ctx.get_decl(fn_ref.decl_id) {
-                                Some(fd) => {
-                                    let outcome = self.invoke_fn_with_writebacks(fd, vals, e.span)
-                                    var wi = 0
-                                    while wi < len(fd.params) && wi < len(e.args) && wi < len(outcome.writebacks) {
-                                        if fd.params[wi].is_inout {
-                                            discard self.writeback_place(e.args[wi], outcome.writebacks[wi], env)
-                                        }
-                                        wi = ct_step_inc(wi)
-                                    }
-                                    return outcome.flow
-                                }
-                                None => {}
-                            }
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+            }
+            // Module-qualified std/user function (`types.hex_nibble(x)`, `text.from_int(n)`, `pkg.helper(a)`)
+            // Strictly enforces cross-package visibility (`E0105`) and `import a as b` alias precedence (P0-5)!
+            let full_q = self.ctx.expr_to_str(e.lhs) ++ "." ++ method
+            match self.ctx.lookup_fn_checked(full_q, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(fn_ref)) => {
+                    match self.ctx.get_decl(fn_ref.decl_id) {
+                        Some(fd) => {
+                            return self.invoke_with_resolved_args(
+                                fd,
+                                false,
+                                ResolvedPlace.invalid(CtValId.none()),
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
                         }
                         None => {}
                     }
-                    if (tname == "text" || tname == "builder") && method == "from_int" && len(vals) == 1 {
-                        return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
-                    }
-                    if (tname == "types" || tname == "core") && method == "hex_nibble" && len(vals) == 1 {
-                        let v = self.heap.get(vals[0]).int_val & 15
-                        let hex = "0123456789abcdef"
-                        return CtFlow.ok(self.heap.alloc_text(hex[v..(v + 1)]))
-                    }
-                    if (tname == "types" || tname == "core") && method == "clamp_non_neg" && len(vals) == 1 {
-                        let v = self.heap.get(vals[0]).int_val
-                        return CtFlow.ok(self.heap.alloc_int(if v < 0 { 0 } else { v }))
-                    }
-                    // Enum variant constructor `MyEnum.Var(x)`
-                    match self.ctx.lookup_enum(tname) {
-                        Some(ed) => {
-                            match self.ctx.get_decl(ed.decl_id) {
-                                Some(edecl) => {
-                                    var vi = 0
-                                    while vi < len(edecl.variants) {
-                                        if edecl.variants[vi].name == method {
-                                            return CtFlow.ok(self.heap.alloc_enum(ed.name, method, vals))
-                                        }
-                                        vi = ct_step_inc(vi)
-                                    }
+                }
+                Ok(None) => {}
+            }
+            if (tname == "text" || tname == "builder") && method == "from_int" && len(vals) == 1 {
+                return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
+            }
+            if (tname == "types" || tname == "core") && method == "hex_nibble" && len(vals) == 1 {
+                let v = self.heap.get(vals[0]).int_val & 15
+                let hex = "0123456789abcdef"
+                return CtFlow.ok(self.heap.alloc_text(hex[v..(v + 1)]))
+            }
+            if (tname == "types" || tname == "core") && method == "clamp_non_neg" && len(vals) == 1 {
+                let v = self.heap.get(vals[0]).int_val
+                return CtFlow.ok(self.heap.alloc_int(if v < 0 { 0 } else { v }))
+            }
+            // Enum variant constructor `MyEnum.Var(x)`
+            match self.ctx.lookup_enum(tname) {
+                Some(ed) => {
+                    match self.ctx.get_decl(ed.decl_id) {
+                        Some(edecl) => {
+                            var vi = 0
+                            while vi < len(edecl.variants) {
+                                if edecl.variants[vi].name == method {
+                                    return CtFlow.ok(self.heap.alloc_enum(ed.name, method, vals))
                                 }
-                                None => {}
-                            }
-                        }
-                        None => {}
-                    }
-                    // Static associated method on Record/Enum (`JsonValue.object()`, `JsonValue.array()`, ...)
-                    match self.ctx.lookup_method(tname, method, false) {
-                        Some(mref) => {
-                            match self.ctx.get_decl(mref.decl_id) {
-                                Some(md) => {
-                                    let outcome = self.invoke_fn_with_writebacks(md, vals, e.span)
-                                    var wi = 0
-                                    while wi < len(md.params) && wi < len(e.args) && wi < len(outcome.writebacks) {
-                                        if md.params[wi].is_inout {
-                                            discard self.writeback_place(e.args[wi], outcome.writebacks[wi], env)
-                                        }
-                                        wi = ct_step_inc(wi)
-                                    }
-                                    return outcome.flow
-                                }
-                                None => {}
+                                vi = ct_step_inc(vi)
                             }
                         }
                         None => {}
                     }
                 }
+                None => {}
             }
-            None => {}
+            // Static associated method on Record/Enum (`JsonValue.object()`, `JsonValue.array()`, ...)
+            match self.ctx.lookup_method(tname, method, false) {
+                Some(mref) => {
+                    match self.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return self.invoke_with_resolved_args(
+                                md,
+                                false,
+                                ResolvedPlace.invalid(CtValId.none()),
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
         }
 
-        // Instance method call: evaluate receiver
-        let rf = self.eval_expr(e.lhs, env)
-        if !rf.is_normal() {
-            return rf
+        // Instance method call: resolve receiver place ONCE BEFORE arguments (P0-1)!
+        let recv_place = match self.resolve_place(e.lhs, env) {
+            Ok(p) => p
+            Err(err) => { return CtFlow.fail(err) }
         }
-        let recv_id = rf.val
+        var vals List[CtValId] = []
+        var arg_places List[ResolvedPlace] = []
+        var ai = 0
+        while ai < len(e.args) {
+            let rp = match self.resolve_place(e.args[ai], env) {
+                Ok(p) => p
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            vals.push(rp.val)
+            arg_places.push(rp)
+            ai = ct_step_inc(ai)
+        }
+        let recv_id = recv_place.val
         let recv = self.heap.get(recv_id)
 
         // Built-in `Text` / `List` / `Bytes` / `TextBuilder` / `Option` / `Result` / `TypeInfo` methods
@@ -538,7 +716,7 @@ impl ComptimeEvaluator {
                     var xs = recv.items
                     xs.push(vals[0])
                     let updated = self.heap.alloc_list(xs)
-                    discard self.writeback_place(e.lhs, updated, env)
+                    discard self.writeback_resolved(recv_place, updated, env)
                     return CtFlow.ok(self.heap.alloc_unit())
                 }
                 if method == "pop" && len(vals) == 0 {
@@ -554,7 +732,7 @@ impl ComptimeEvaluator {
                         ti = ct_step_inc(ti)
                     }
                     let updated = self.heap.alloc_list(trimmed)
-                    discard self.writeback_place(e.lhs, updated, env)
+                    discard self.writeback_resolved(recv_place, updated, env)
                     return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [last]))
                 }
             }
@@ -587,7 +765,39 @@ impl ComptimeEvaluator {
                     )))
                 }
             }
-            CvInt | CvFloat | CvBool => {
+            CvInt => {
+                if method == "ctz" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(ctz64_bounded(recv.int_val)))
+                }
+                if method == "clz" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_clz64(recv.int_val)))
+                }
+                if method == "popcnt" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_popcnt64(recv.int_val)))
+                }
+                if method == "bswap16" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap16(recv.int_val)))
+                }
+                if method == "bswap32" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap32(recv.int_val)))
+                }
+                if method == "bswap64" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap64(recv.int_val)))
+                }
+                if method == "rotl" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_rotl64(recv.int_val, self.heap.get(vals[0]).int_val)))
+                }
+                if method == "rotr" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_rotr64(recv.int_val, self.heap.get(vals[0]).int_val)))
+                }
+                if method == "to_text" || method == "display" {
+                    return CtFlow.ok(self.heap.alloc_text(self.heap.to_display(recv_id, 0)))
+                }
+                if method == "raw" {
+                    return CtFlow.ok(recv_id)
+                }
+            }
+            CvFloat | CvBool => {
                 if method == "to_text" || method == "display" {
                     return CtFlow.ok(self.heap.alloc_text(self.heap.to_display(recv_id, 0)))
                 }
@@ -841,31 +1051,22 @@ impl ComptimeEvaluator {
                 | CvSimdU8x16 => {}
         }
 
-        // User / stdlib instance method dispatch on `Record` or `Enum` WITH FULL `inout self` WRITEBACK (P0 #3)!
+        // User / stdlib instance method dispatch on `Record` or `Enum` WITH FULL single-eval `inout self` WRITEBACK (P0-1 & P0 #3)!
         if recv.kind.tag() == CtValKind.CvRecord.tag() || recv.kind.tag() == CtValKind.CvEnum.tag() {
             match self.ctx.lookup_method(recv.type_name, method, true) {
                 Some(mref) => {
                     match self.ctx.get_decl(mref.decl_id) {
                         Some(md) => {
-                            var full_args List[CtValId] = [recv_id]
-                            var vi = 0
-                            while vi < len(vals) {
-                                full_args.push(vals[vi])
-                                vi = ct_step_inc(vi)
-                            }
-                            let outcome = self.invoke_fn_with_writebacks(md, full_args, e.span)
-                            // CRITICAL P0 #3: Write back mutated `inout self` for BOTH Enum & Record receivers!
-                            if len(md.params) > 0 && md.params[0].is_inout && len(outcome.writebacks) > 0 {
-                                discard self.writeback_place(e.lhs, outcome.writebacks[0], env)
-                            }
-                            var wi = 1
-                            while wi < len(md.params) && (wi - 1) < len(e.args) && wi < len(outcome.writebacks) {
-                                if md.params[wi].is_inout {
-                                    discard self.writeback_place(e.args[wi - 1], outcome.writebacks[wi], env)
-                                }
-                                wi = ct_step_inc(wi)
-                            }
-                            return outcome.flow
+                            return self.invoke_with_resolved_args(
+                                md,
+                                true,
+                                recv_place,
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
                         }
                         None => {}
                     }

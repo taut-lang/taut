@@ -1,0 +1,792 @@
+// packages/taut-compiler/comptime/audit.taut
+// Fail-closed post-expansion auditors for `ComptimeExpander`:
+//   - Pass 5: Package-scoped `comptime record` runtime-leak checker (`E0905`, P0-6 Cases 25-29, 37)
+//   - Pass 6: Lexical-shadow-aware cross-package export verifier (P0-5 Cases 16-21)
+//   - D-03: Complete Post-Expansion AST Closure auditor (`assert_post_expansion_closed`,
+//           covering defaults, contracts, attributes, nested comptime methods, and fail-closed depth guards!)
+
+import std.text
+import taut_compiler.syntax
+
+pure fn list_contains_name(xs List[Text], name Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == name {
+            return true
+        }
+        i = ct_step_inc(i)
+    }
+    false
+}
+
+pure fn collect_pat_binders(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth Int) {
+    if !pid.is_some() || depth > MAX_AST_DEPTH {
+        return
+    }
+    let idx = pid.raw() - 1
+    if idx < 0 || idx >= len(arena.pats) {
+        return
+    }
+    let p = arena.pats[idx]
+    match p.kind {
+        PatIdent => {
+            if !p.name.is_empty() && p.name != "_" {
+                out.push(p.name)
+            }
+        }
+        PatBind => {
+            if !p.name.is_empty() && p.name != "_" {
+                out.push(p.name)
+            }
+            var i = 0
+            while i < len(p.sub_pats) {
+                collect_pat_binders(arena, p.sub_pats[i], out, ct_step_inc(depth))
+                i = ct_step_inc(i)
+            }
+        }
+        PatTuple | PatVariant | PatRecord | PatOr => {
+            var i = 0
+            while i < len(p.sub_pats) {
+                collect_pat_binders(arena, p.sub_pats[i], out, ct_step_inc(depth))
+                i = ct_step_inc(i)
+            }
+        }
+        PatWild | PatInt | PatBool | PatStr | PatRange | PatUnquote => {}
+    }
+}
+
+pure fn collect_for_binders(raw_name Text, inout out List[Text]) {
+    match raw_name.find(",") {
+        Some(cpos) => {
+            let a = raw_name[0..cpos].trim()
+            let b = raw_name[ct_step_inc(cpos)..raw_name.len()].trim()
+            if !a.is_empty() {
+                out.push(a)
+            }
+            if !b.is_empty() {
+                out.push(b)
+            }
+        }
+        None => {
+            if !raw_name.is_empty() {
+                out.push(raw_name)
+            }
+        }
+    }
+}
+
+pure fn trim_locals_to(locals List[Text], target_len Int) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < target_len && i < len(locals) {
+        out.push(locals[i])
+        i = ct_step_inc(i)
+    }
+    out
+}
+
+impl ComptimeExpander {
+    // ========================================================================
+    // Pass 5: Package-Scoped `comptime record` Runtime-Leak Checker (`E0905`)
+    // ========================================================================
+
+    pub pure fn check_no_comptime_record_in_type(
+        ctx ComptimeContext,
+        m ExpandedModule,
+        tid syntax.TypeId,
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if !tid.is_some() {
+            return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("type audit depth exceeded", syntax.Span.zero()))
+        }
+        let t = match ctx.get_type(tid) {
+            Some(x) => x
+            None => { return Ok(true) }
+        }
+        if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, t.name) {
+            return Err(ComptimeError.comptime_only_runtime(
+                    "`comptime record` type `" ++ t.name ++ "` cannot appear in runtime code",
+                    t.span
+            ))
+        }
+        var i = 0
+        while i < len(t.args) {
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, t.args[i], ct_step_inc(depth))?
+            i = ct_step_inc(i)
+        }
+        ComptimeExpander.check_no_comptime_record_in_type(ctx, m, t.ret_ty, ct_step_inc(depth))
+    }
+
+    pub pure fn check_no_comptime_record_in_expr(
+        ctx ComptimeContext,
+        m ExpandedModule,
+        eid syntax.ExprId,
+        locals List[Text],
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if !eid.is_some() {
+            return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("comptime-record audit depth exceeded", syntax.Span.zero()))
+        }
+        let e = match ctx.get_expr(eid) {
+            Some(x) => x
+            None => { return Ok(true) }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            let full_name = if e.lhs.is_some() {
+                ctx.expr_to_str(e.lhs) ++ "." ++ e.text
+            } else {
+                e.text
+            }
+            if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, full_name) {
+                return Err(ComptimeError.comptime_only_runtime(
+                        "`comptime record` constructor `" ++ full_name ++ "` cannot be used in runtime code",
+                        e.span
+                ))
+            }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_contains_name(locals, e.text) {
+            if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, e.text) {
+                return Err(ComptimeError.comptime_only_runtime(
+                        "`comptime record` type `" ++ e.text ++ "` cannot be referenced in runtime code",
+                        e.span
+                ))
+            }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let qname = ctx.expr_to_str(eid)
+            if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, qname) {
+                return Err(ComptimeError.comptime_only_runtime(
+                        "`comptime record` type `" ++ qname ++ "` cannot be referenced in runtime code",
+                        e.span
+                ))
+            }
+        }
+        ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.ty, ct_step_inc(depth))?
+        var inner_locals = locals
+        if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var li = 0
+            while li < len(e.arg_names) {
+                inner_locals.push(e.arg_names[li])
+                li = ct_step_inc(li)
+            }
+        }
+        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.lhs, inner_locals, ct_step_inc(depth))?
+        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.rhs, inner_locals, ct_step_inc(depth))?
+        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.cond, inner_locals, ct_step_inc(depth))?
+        var ai = 0
+        while ai < len(e.args) {
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.args[ai], inner_locals, ct_step_inc(depth))?
+            ai = ct_step_inc(ai)
+        }
+        ComptimeExpander.check_no_comptime_record_in_stmts(ctx, m, e.stmts, inner_locals, ct_step_inc(depth))?
+        var mi = 0
+        while mi < len(e.arms) {
+            var arm_locals = inner_locals
+            collect_pat_binders(ctx.arena, e.arms[mi].pat, arm_locals, 0)
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.arms[mi].guard, arm_locals, ct_step_inc(depth))?
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, e.arms[mi].body, arm_locals, ct_step_inc(depth))?
+            mi = ct_step_inc(mi)
+        }
+        Ok(true)
+    }
+
+    pub pure fn check_no_comptime_record_in_stmts(
+        ctx ComptimeContext,
+        m ExpandedModule,
+        stmts List[syntax.StmtId],
+        base_locals List[Text],
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        var locals = base_locals
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                if depth > MAX_AST_DEPTH {
+                    return Err(ComptimeError.budget_exceeded("comptime-record stmt audit depth exceeded", syntax.Span.zero()))
+                }
+                match ctx.get_stmt(sid) {
+                    Some(s) => {
+                        ComptimeExpander.check_no_comptime_record_in_type(ctx, m, s.ty, ct_step_inc(depth))?
+                        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, s.lhs, locals, ct_step_inc(depth))?
+                        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, s.expr, locals, ct_step_inc(depth))?
+                        let saved_len = len(locals)
+                        if s.kind.tag() == syntax.StmtKind.StFor.tag() {
+                            if s.pat.is_some() {
+                                collect_pat_binders(ctx.arena, s.pat, locals, 0)
+                            } else {
+                                collect_for_binders(s.name, locals)
+                            }
+                        }
+                        ComptimeExpander.check_no_comptime_record_in_stmts(ctx, m, s.body, locals, ct_step_inc(depth))?
+                        locals = trim_locals_to(locals, saved_len)
+                        ComptimeExpander.check_no_comptime_record_in_stmts(
+                            ctx,
+                            m,
+                            s.else_body,
+                            locals,
+                            ct_step_inc(depth)
+                        )?
+                        if s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag() {
+                            if s.pat.is_some() {
+                                collect_pat_binders(ctx.arena, s.pat, locals, 0)
+                            } else if !s.name.is_empty() {
+                                locals.push(s.name)
+                            }
+                        }
+                        if s.kind.tag() == syntax.StmtKind.StDecl.tag() && s.decl_id.is_some() {
+                            ComptimeExpander.check_no_comptime_record_in_decl(ctx, m, s.decl_id, ct_step_inc(depth))?
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(true)
+    }
+
+    pub pure fn check_no_comptime_record_in_decl(
+        ctx ComptimeContext,
+        m ExpandedModule,
+        did syntax.DeclId,
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if !did.is_some() {
+            return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("comptime-record decl audit depth exceeded", syntax.Span.zero()))
+        }
+        let d = match ctx.get_decl(did) {
+            Some(x) => x
+            None => { return Ok(true) }
+        }
+        var locals List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.params[pi].ty, ct_step_inc(depth))?
+            ComptimeExpander.check_no_comptime_record_in_expr(
+                ctx,
+                m,
+                d.params[pi].def_expr,
+                locals,
+                ct_step_inc(depth)
+            )?
+            locals.push(d.params[pi].name)
+            pi = ct_step_inc(pi)
+        }
+        ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.ret_ty, ct_step_inc(depth))?
+        var fi = 0
+        while fi < len(d.fields) {
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.fields[fi].ty, ct_step_inc(depth))?
+            ComptimeExpander.check_no_comptime_record_in_expr(
+                ctx,
+                m,
+                d.fields[fi].def_expr,
+                locals,
+                ct_step_inc(depth)
+            )?
+            fi = ct_step_inc(fi)
+        }
+        // Check enum variant tuple payloads (`enum E { A(T) }`) AND named struct fields (`Shown { v Tmp }`, Cases 25-26)!
+        var vi = 0
+        while vi < len(d.variants) {
+            let v = d.variants[vi]
+            var vpi = 0
+            while vpi < len(v.payload) {
+                ComptimeExpander.check_no_comptime_record_in_type(ctx, m, v.payload[vpi], ct_step_inc(depth))?
+                vpi = ct_step_inc(vpi)
+            }
+            var vfi = 0
+            while vfi < len(v.fields) {
+                ComptimeExpander.check_no_comptime_record_in_type(ctx, m, v.fields[vfi].ty, ct_step_inc(depth))?
+                vfi = ct_step_inc(vfi)
+            }
+            vi = ct_step_inc(vi)
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, d.clauses[ci], locals, ct_step_inc(depth))?
+            ci = ct_step_inc(ci)
+        }
+        var ai = 0
+        while ai < len(d.attrs) {
+            var aj = 0
+            while aj < len(d.attrs[ai].args) {
+                ComptimeExpander.check_no_comptime_record_in_expr(
+                    ctx,
+                    m,
+                    d.attrs[ai].args[aj],
+                    locals,
+                    ct_step_inc(depth)
+                )?
+                aj = ct_step_inc(aj)
+            }
+            ai = ct_step_inc(ai)
+        }
+        var mi = 0
+        while mi < len(d.methods) {
+            ComptimeExpander.check_no_comptime_record_in_decl(ctx, m, d.methods[mi], ct_step_inc(depth))?
+            mi = ct_step_inc(mi)
+        }
+        ComptimeExpander.check_no_comptime_record_in_stmts(ctx, m, d.body, locals, ct_step_inc(depth))?
+        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, d.expr, locals, ct_step_inc(depth))
+    }
+
+    // ========================================================================
+    // Pass 6: Shadow-Aware Cross-Package Export Verifier (`P0 #2`, `P0-5`)
+    // ========================================================================
+
+    pub pure fn is_loaded_pkg(modules List[ExpandedModule], pkg Text) Bool {
+        var i = 0
+        while i < len(modules) {
+            if modules[i].pkg_name == pkg {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pub pure fn verify_module_cross_pkg_refs(
+        ctx ComptimeContext,
+        modules List[ExpandedModule],
+        m ExpandedModule
+    ) Result[Bool, ComptimeError] {
+        var di = 0
+        while di < len(m.decls) {
+            ComptimeExpander.verify_cross_pkg_in_decl(ctx, modules, m, m.decls[di], 0)?
+            di = ct_step_inc(di)
+        }
+        Ok(true)
+    }
+
+    pure fn verify_cross_pkg_in_decl(
+        ctx ComptimeContext,
+        modules List[ExpandedModule],
+        m ExpandedModule,
+        did syntax.DeclId,
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if !did.is_some() {
+            return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("cross-pkg decl audit depth exceeded", syntax.Span.zero()))
+        }
+        let d = match ctx.get_decl(did) {
+            Some(x) => x
+            None => { return Ok(true) }
+        }
+        var locals List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            ComptimeExpander.verify_cross_pkg_in_expr(
+                ctx,
+                modules,
+                m,
+                d.params[pi].def_expr,
+                locals,
+                ct_step_inc(depth)
+            )?
+            locals.push(d.params[pi].name)
+            pi = ct_step_inc(pi)
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, d.clauses[ci], locals, ct_step_inc(depth))?
+            ci = ct_step_inc(ci)
+        }
+        ComptimeExpander.verify_cross_pkg_in_stmts(ctx, modules, m, d.body, locals, ct_step_inc(depth))?
+        var mi = 0
+        while mi < len(d.methods) {
+            ComptimeExpander.verify_cross_pkg_in_decl(ctx, modules, m, d.methods[mi], ct_step_inc(depth))?
+            mi = ct_step_inc(mi)
+        }
+        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, d.expr, locals, ct_step_inc(depth))
+    }
+
+    pure fn verify_cross_pkg_in_stmts(
+        ctx ComptimeContext,
+        modules List[ExpandedModule],
+        m ExpandedModule,
+        stmts List[syntax.StmtId],
+        base_locals List[Text],
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        var locals = base_locals
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                if depth > MAX_AST_DEPTH {
+                    return Err(ComptimeError.budget_exceeded("cross-pkg stmt audit depth exceeded", syntax.Span.zero()))
+                }
+                match ctx.get_stmt(sid) {
+                    Some(s) => {
+                        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, s.lhs, locals, ct_step_inc(depth))?
+                        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, s.expr, locals, ct_step_inc(depth))?
+                        let saved_len = len(locals)
+                        if s.kind.tag() == syntax.StmtKind.StFor.tag() {
+                            if s.pat.is_some() {
+                                collect_pat_binders(ctx.arena, s.pat, locals, 0)
+                            } else {
+                                collect_for_binders(s.name, locals)
+                            }
+                        }
+                        ComptimeExpander.verify_cross_pkg_in_stmts(ctx, modules, m, s.body, locals, ct_step_inc(depth))?
+                        locals = trim_locals_to(locals, saved_len)
+                        ComptimeExpander.verify_cross_pkg_in_stmts(
+                            ctx,
+                            modules,
+                            m,
+                            s.else_body,
+                            locals,
+                            ct_step_inc(depth)
+                        )?
+                        if s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag() {
+                            if s.pat.is_some() {
+                                collect_pat_binders(ctx.arena, s.pat, locals, 0)
+                            } else if !s.name.is_empty() {
+                                locals.push(s.name)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(true)
+    }
+
+    pure fn verify_cross_pkg_in_expr(
+        ctx ComptimeContext,
+        modules List[ExpandedModule],
+        m ExpandedModule,
+        eid syntax.ExprId,
+        locals List[Text],
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if !eid.is_some() {
+            return Ok(true)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("cross-pkg expr audit depth exceeded", syntax.Span.zero()))
+        }
+        let e = match ctx.get_expr(eid) {
+            Some(x) => x
+            None => { return Ok(true) }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || e.kind.tag() == syntax.ExprKind.ExField.tag() {
+            match ctx.get_expr(e.lhs) {
+                Some(le) => {
+                    // Never misdiagnose a local/parameter `a` that shadows `import a` (P0-5 Case 21)!
+                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_contains_name(locals, le.text) {
+                        var ii = 0
+                        while ii < len(m.imports) {
+                            let imp = m.imports[ii]
+                            if imp.alias_name == le.text && ComptimeExpander.is_loaded_pkg(modules, imp.pkg_path) {
+                                discard ctx.exports.resolve_from_caller(m.pkg_name, imp.pkg_path, e.text, e.span)?
+                                break
+                            }
+                            ii = ct_step_inc(ii)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        var inner_locals = locals
+        if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var li = 0
+            while li < len(e.arg_names) {
+                inner_locals.push(e.arg_names[li])
+                li = ct_step_inc(li)
+            }
+        }
+        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.lhs, inner_locals, ct_step_inc(depth))?
+        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.rhs, inner_locals, ct_step_inc(depth))?
+        ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.cond, inner_locals, ct_step_inc(depth))?
+        var ai = 0
+        while ai < len(e.args) {
+            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.args[ai], inner_locals, ct_step_inc(depth))?
+            ai = ct_step_inc(ai)
+        }
+        ComptimeExpander.verify_cross_pkg_in_stmts(ctx, modules, m, e.stmts, inner_locals, ct_step_inc(depth))?
+        var mi = 0
+        while mi < len(e.arms) {
+            var arm_locals = inner_locals
+            collect_pat_binders(ctx.arena, e.arms[mi].pat, arm_locals, 0)
+            ComptimeExpander.verify_cross_pkg_in_expr(
+                ctx,
+                modules,
+                m,
+                e.arms[mi].guard,
+                arm_locals,
+                ct_step_inc(depth)
+            )?
+            ComptimeExpander.verify_cross_pkg_in_expr(ctx, modules, m, e.arms[mi].body, arm_locals, ct_step_inc(depth))?
+            mi = ct_step_inc(mi)
+        }
+        Ok(true)
+    }
+}
+
+// ============================================================================
+// Fail-Closed Post-Expansion AST Closure Verifier (`D-03`, P0-6)
+// ============================================================================
+
+/// Enforces `D-03` post-expansion AST closure fail-closed across ALL AST positions:
+/// declarations, nested methods, default arguments, contracts (`requires`/`ensures`/`where`),
+/// attributes, types, patterns, statements, and expressions — failing closed on depth overflow!
+pub pure fn assert_post_expansion_closed(
+    arena syntax.AstArena,
+    decls List[syntax.DeclId]
+) Result[Bool, ComptimeError] {
+    var i = 0
+    while i < len(decls) {
+        check_decl_closed(arena, decls[i], 0)?
+        i = ct_step_inc(i)
+    }
+    Ok(true)
+}
+
+pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) Result[Bool, ComptimeError] {
+    if !did.is_some() {
+        return Ok(true)
+    }
+    if depth > MAX_AST_DEPTH {
+        return Err(ComptimeError.budget_exceeded("post-expansion closure decl audit depth exceeded", syntax.Span.zero()))
+    }
+    let idx = did.raw() - 1
+    if idx < 0 || idx >= len(arena.decls) {
+        return Ok(true)
+    }
+    let d = arena.decls[idx]
+    match d.kind {
+        DkMacro | DkMacroCall | DkComptime => {
+            return Err(ComptimeError.closure_err("unexpanded `" ++ d.kind.name() ++ "` remained after expansion", d.span))
+        }
+        DkRecord => {
+            if d.is_comptime {
+                return Err(ComptimeError.closure_err("un-erased `comptime record " ++ d.name ++ "` remained after expansion", d.span))
+            }
+        }
+        DkFn => {
+            if d.is_comptime {
+                return Err(ComptimeError.closure_err("un-erased `comptime fn " ++ d.name ++ "` remained after expansion", d.span))
+            }
+        }
+        DkEnum | DkUnion | DkTrait | DkImpl | DkTypeAlias | DkConst | DkStaticVar | DkExtern | DkImport | DkAttr => {}
+    }
+    if d.name.starts_with("__unquote_ident__(") || d.name == "unquote_ident" || d.name == "unquote_path" {
+        return Err(ComptimeError.closure_err("unexpanded `unquote_ident`/`unquote_path` in declaration name", d.span))
+    }
+    // Audit attributes (Case 35)
+    var ai = 0
+    while ai < len(d.attrs) {
+        var aj = 0
+        while aj < len(d.attrs[ai].args) {
+            check_expr_closed(arena, d.attrs[ai].args[aj], ct_step_inc(depth))?
+            aj = ct_step_inc(aj)
+        }
+        ai = ct_step_inc(ai)
+    }
+    // Audit params + default argument expressions (Case 32)
+    var pi = 0
+    while pi < len(d.params) {
+        if d.params[pi].comptime_expr.is_some() || d.params[pi].name.starts_with("__unquote_ident__(") {
+            return Err(ComptimeError.closure_err("unexpanded comptime parameter in `" ++ d.name ++ "`", d.params[pi].span))
+        }
+        check_type_closed(arena, d.params[pi].ty, ct_step_inc(depth))?
+        check_expr_closed(arena, d.params[pi].def_expr, ct_step_inc(depth))?
+        pi = ct_step_inc(pi)
+    }
+    check_type_closed(arena, d.ret_ty, ct_step_inc(depth))?
+    // Audit fields + default expressions
+    var fi = 0
+    while fi < len(d.fields) {
+        if d.fields[fi].comptime_expr.is_some() || d.fields[fi].name.starts_with("__unquote_ident__(") {
+            return Err(ComptimeError.closure_err("unexpanded comptime field in `" ++ d.name ++ "`", d.fields[fi].span))
+        }
+        check_type_closed(arena, d.fields[fi].ty, ct_step_inc(depth))?
+        check_expr_closed(arena, d.fields[fi].def_expr, ct_step_inc(depth))?
+        fi = ct_step_inc(fi)
+    }
+    // Audit enum variants + payload types + named fields
+    var vi = 0
+    while vi < len(d.variants) {
+        let v = d.variants[vi]
+        if v.comptime_expr.is_some() || v.name.starts_with("__unquote_ident__(") {
+            return Err(ComptimeError.closure_err("unexpanded comptime variant in `" ++ d.name ++ "`", v.span))
+        }
+        var vpi = 0
+        while vpi < len(v.payload) {
+            check_type_closed(arena, v.payload[vpi], ct_step_inc(depth))?
+            vpi = ct_step_inc(vpi)
+        }
+        var vfi = 0
+        while vfi < len(v.fields) {
+            check_type_closed(arena, v.fields[vfi].ty, ct_step_inc(depth))?
+            vfi = ct_step_inc(vfi)
+        }
+        check_expr_closed(arena, v.discr, ct_step_inc(depth))?
+        vi = ct_step_inc(vi)
+    }
+    // Audit contracts (`requires`/`ensures`/`where`, Cases 33-34)
+    var ci = 0
+    while ci < len(d.clauses) {
+        check_expr_closed(arena, d.clauses[ci], ct_step_inc(depth))?
+        ci = ct_step_inc(ci)
+    }
+    var mi = 0
+    while mi < len(d.methods) {
+        check_decl_closed(arena, d.methods[mi], ct_step_inc(depth))?
+        mi = ct_step_inc(mi)
+    }
+    var si = 0
+    while si < len(d.body) {
+        check_stmt_closed(arena, d.body[si], ct_step_inc(depth))?
+        si = ct_step_inc(si)
+    }
+    check_expr_closed(arena, d.expr, ct_step_inc(depth))
+}
+
+pure fn check_type_closed(arena syntax.AstArena, tid syntax.TypeId, depth Int) Result[Bool, ComptimeError] {
+    if !tid.is_some() {
+        return Ok(true)
+    }
+    if depth > MAX_AST_DEPTH {
+        return Err(ComptimeError.budget_exceeded("post-expansion closure type audit depth exceeded", syntax.Span.zero()))
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return Ok(true)
+    }
+    let t = arena.types[idx]
+    if t.name == "unquote_ident" || t.name == "unquote_path" {
+        return Err(ComptimeError.closure_err("unexpanded `" ++ t.name ++ "` remained in type position", t.span))
+    }
+    var i = 0
+    while i < len(t.args) {
+        check_type_closed(arena, t.args[i], ct_step_inc(depth))?
+        i = ct_step_inc(i)
+    }
+    check_expr_closed(arena, t.arr_len, ct_step_inc(depth))?
+    check_type_closed(arena, t.ret_ty, ct_step_inc(depth))
+}
+
+pure fn check_pat_closed(arena syntax.AstArena, pid syntax.PatId, depth Int) Result[Bool, ComptimeError] {
+    if !pid.is_some() {
+        return Ok(true)
+    }
+    if depth > MAX_AST_DEPTH {
+        return Err(ComptimeError.budget_exceeded("post-expansion closure pat audit depth exceeded", syntax.Span.zero()))
+    }
+    let idx = pid.raw() - 1
+    if idx < 0 || idx >= len(arena.pats) {
+        return Ok(true)
+    }
+    let p = arena.pats[idx]
+    if p.kind.tag() == syntax.PatKind.PatUnquote.tag() {
+        return Err(ComptimeError.closure_err("unexpanded `PatUnquote` remained after expansion", p.span))
+    }
+    var i = 0
+    while i < len(p.sub_pats) {
+        check_pat_closed(arena, p.sub_pats[i], ct_step_inc(depth))?
+        i = ct_step_inc(i)
+    }
+    check_expr_closed(arena, p.bound_lo, ct_step_inc(depth))?
+    check_expr_closed(arena, p.bound_hi, ct_step_inc(depth))
+}
+
+pure fn check_stmt_closed(arena syntax.AstArena, sid syntax.StmtId, depth Int) Result[Bool, ComptimeError] {
+    if !sid.is_some() {
+        return Ok(true)
+    }
+    if depth > MAX_AST_DEPTH {
+        return Err(ComptimeError.budget_exceeded("post-expansion closure stmt audit depth exceeded", syntax.Span.zero()))
+    }
+    let idx = sid.raw() - 1
+    if idx < 0 || idx >= len(arena.stmts) {
+        return Ok(true)
+    }
+    let s = arena.stmts[idx]
+    check_type_closed(arena, s.ty, ct_step_inc(depth))?
+    check_pat_closed(arena, s.pat, ct_step_inc(depth))?
+    check_expr_closed(arena, s.lhs, ct_step_inc(depth))?
+    check_expr_closed(arena, s.expr, ct_step_inc(depth))?
+    if s.kind.tag() == syntax.StmtKind.StDecl.tag() && s.decl_id.is_some() {
+        check_decl_closed(arena, s.decl_id, ct_step_inc(depth))?
+    }
+    var bi = 0
+    while bi < len(s.body) {
+        check_stmt_closed(arena, s.body[bi], ct_step_inc(depth))?
+        bi = ct_step_inc(bi)
+    }
+    var ei = 0
+    while ei < len(s.else_body) {
+        check_stmt_closed(arena, s.else_body[ei], ct_step_inc(depth))?
+        ei = ct_step_inc(ei)
+    }
+    Ok(true)
+}
+
+pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) Result[Bool, ComptimeError] {
+    if !eid.is_some() {
+        return Ok(true)
+    }
+    if depth > MAX_AST_DEPTH {
+        return Err(ComptimeError.budget_exceeded("post-expansion closure expr audit depth exceeded", syntax.Span.zero()))
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return Ok(true)
+    }
+    let e = arena.exprs[idx]
+    match e.kind {
+        ExComptime | ExQuote | ExUnquote | ExMacroCall => {
+            return Err(ComptimeError.closure_err("unexpanded `" ++ e.kind.name() ++ "` remained after expansion", e.span))
+        }
+        ExMethodCall => {
+            if e.text == "unquote_ident" || e.text == "unquote_path" {
+                return Err(ComptimeError.closure_err("unexpanded `" ++ e.text ++ "` remained in member access", e.span))
+            }
+        }
+        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExIdent | ExBinary | ExUnary | ExImplies
+            | ExRange | ExCoalesce | ExCast | ExCall | ExField | ExTupleIdx | ExIndex | ExSlice | ExTry
+            | ExAwait | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExUnsafe
+            | ExWrapping | ExOld | ExPackBits | ExForall | ExExists | ExBreak | ExContinue => {}
+    }
+    check_type_closed(arena, e.ty, ct_step_inc(depth))?
+    check_pat_closed(arena, e.pat, ct_step_inc(depth))?
+    check_expr_closed(arena, e.lhs, ct_step_inc(depth))?
+    check_expr_closed(arena, e.rhs, ct_step_inc(depth))?
+    check_expr_closed(arena, e.cond, ct_step_inc(depth))?
+    var ai = 0
+    while ai < len(e.args) {
+        check_expr_closed(arena, e.args[ai], ct_step_inc(depth))?
+        ai = ct_step_inc(ai)
+    }
+    var si = 0
+    while si < len(e.stmts) {
+        check_stmt_closed(arena, e.stmts[si], ct_step_inc(depth))?
+        si = ct_step_inc(si)
+    }
+    var mi = 0
+    while mi < len(e.arms) {
+        check_pat_closed(arena, e.arms[mi].pat, ct_step_inc(depth))?
+        check_expr_closed(arena, e.arms[mi].guard, ct_step_inc(depth))?
+        check_expr_closed(arena, e.arms[mi].body, ct_step_inc(depth))?
+        mi = ct_step_inc(mi)
+    }
+    Ok(true)
+}

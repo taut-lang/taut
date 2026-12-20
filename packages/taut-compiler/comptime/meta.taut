@@ -11,6 +11,15 @@ pub const MAX_COMPTIME_INT Int = 9223372036854775807
 pub const MAX_EVAL_STEPS Int = 200000
 pub const MAX_CALL_DEPTH Int = 64
 pub const MAX_MACRO_DEPTH Int = 32
+pub const MAX_AST_DEPTH Int = 512
+
+/// Returns the root package segment of a dotted package path (`"foo.bar.baz"` -> `"foo"`).
+pub pure fn pkg_root_name(pkg Text) Text {
+    match pkg.find(".") {
+        Some(dot) => pkg[0..dot]
+        None => pkg
+    }
+}
 
 /// Checked saturating non-negative increment for loop counters under unified checked arithmetic.
 pub pure fn ct_step_inc(i Int) Int
@@ -321,6 +330,12 @@ pub pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.Pa
             if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() || !d.ret_ty.is_some() {
                 return Err(ComptimeError.invalid_path("expected type expression in `unquote_path(\"" ++ raw ++ "\")`", sp))
             }
+            if len(d.clauses) > 0 {
+                return Err(ComptimeError.invalid_path(
+                        "trailing `where` refinement is not allowed in `unquote_path(\"" ++ raw ++ "\")`",
+                        sp
+                ))
+            }
             Ok(out)
         }
     }
@@ -571,14 +586,14 @@ pub record AliasInfo {
 
 impl AttrInfo {
     pub pure fn matches_name(self, target Text) Bool {
+        if target.contains(".") {
+            // Canonical/qualified attribute identity MUST match exact defining module (P0-5, Case 20)!
+            return self.name == target
+        }
         if self.name == target || self.display_name == target {
             return true
         }
-        // Match short name against canonical qualified name (e.g. `tool` matches `my_app.tool_attr.tool`)
         if self.name.ends_with("." ++ target) {
-            return true
-        }
-        if target.ends_with("." ++ self.name) {
             return true
         }
         false
@@ -780,7 +795,16 @@ impl ModuleExportTable {
                 }
                 match entry.vis {
                     VisPub => Ok(entry)
-                    VisPubPkg => Ok(entry)
+                    VisPubPkg => {
+                        if pkg_root_name(caller_pkg) == pkg_root_name(entry.pkg_name) {
+                            Ok(entry)
+                        } else {
+                            Err(ComptimeError.private_sym(
+                                    "symbol `" ++ symbol_name ++ "` in package `" ++ entry.pkg_name ++ "` is `pub(pkg)` and not visible from `" ++ caller_pkg ++ "`",
+                                    sp
+                            ))
+                        }
+                    }
                     VisPrivate => Err(ComptimeError.private_sym(
                             "symbol `" ++ symbol_name ++ "` in package `" ++ entry.pkg_name ++ "` is private",
                             sp
