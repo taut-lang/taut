@@ -1884,4 +1884,11 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(r_og_ok.ok && r_og_ok.clauses_proved == 1, "Codex-425 R7d: old(x) >= 7 with requires x >= 7 must pass even after x = 0")
+
+    // Codex R8: parameter literally named `result` must never alias return-value symbol `"result"` in `rel_le`
+    let r_rp = PureVerifier.check_source(
+        "pub fn probe(inout x Int, result Int) Int requires x == 7 requires result == 7 ensures old(x) == result { x = 0; x + 1 }\n",
+        false
+    )
+    testing.assert_true(!r_rp.ok && r_rp.clauses_proved == 0, "Codex-425 R8: param named result must not satisfy ensures old(x) == result")
 }

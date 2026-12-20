@@ -457,7 +457,6 @@ impl L0Verifier {
         // post-mutation `ne_consts`) for any parameter shadowed/mutated in the function body (`DEF-228`).
         var ens_eval_env = env.clone_env()
         if allow_result {
-            ens_eval_env.set("result", ret_iv)
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
@@ -480,6 +479,8 @@ impl L0Verifier {
                 }
                 ipi = v_inc(ipi)
             }
+            ens_eval_env.set("result", ret_iv)
+            ens_eval_env.clear_ne_consts("result")
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
@@ -565,15 +566,17 @@ impl L0Verifier {
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
-                                let rel_env = if allow_result
-                                    && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
-                                    self.active_entry_env
-                                } else {
-                                    lin_env
-                                }
-                                match check_rel_diff_pair(rel_env, dp, op_tag) {
-                                    Some(res) => { return res }
-                                    None => {}
+                                if !(allow_result && (dp.lhs == "result" || dp.rhs == "result")) {
+                                    let rel_env = if allow_result
+                                        && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
+                                        self.active_entry_env
+                                    } else {
+                                        lin_env
+                                    }
+                                    match check_rel_diff_pair(rel_env, dp, op_tag) {
+                                        Some(res) => { return res }
+                                        None => {}
+                                    }
                                 }
                             }
                             None => {}
@@ -653,7 +656,6 @@ impl L0Verifier {
         // 5. General read-only interval evaluation fallback (for non-linear expressions with sound bounds)
         var eval_env = env.clone_env()
         if allow_result {
-            eval_env.set("result", ret_iv)
             // Restore entry intervals for any shadowed/mutated parameters so `ensures` always refers
             // to parameter entry domains rather than shadowed local bindings (`DEF-228`).
             var pi = 0
@@ -675,6 +677,7 @@ impl L0Verifier {
                 }
                 ipi = v_inc(ipi)
             }
+            eval_env.set("result", ret_iv)
         }
         let liv = self.eval_expr_silent(arena, en.lhs, eval_env, types)
         let riv = self.eval_expr_silent(arena, en.rhs, eval_env, types)
