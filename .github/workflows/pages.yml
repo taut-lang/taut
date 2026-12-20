@@ -44,39 +44,37 @@ jobs:
   verify-site-and-wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute Stage-0 compile-time input hash
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Compute Stage-0 compile-time & toolchain fingerprint + export `TAUT_CACHE_DIR`
         id: stage0
         shell: bash
         run: |
           set -euo pipefail
-          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --short 16)
+          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked --short 16)
           echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/taut-cache" "${RUNNER_TEMP}/stage0-bin-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
           echo "Stage-0 bin_hash=${BIN_HASH}"
 
-      - name: Restore cached Stage-0 release `taut` binary (shared with ci.yml & nightly-bin.yml)
+      - name: Restore cached Stage-0 release `taut` binary (outside `target/`, shared with ci.yml & nightly-bin.yml)
         id: stage0_bin
         uses: actions/cache@v4
         with:
-          path: target/release/taut
-          key: stage0-taut-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+          path: ${{ runner.temp }}/stage0-bin-cache
+          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
 
-      - name: Cache `TAUT_CACHE_DIR` (verification & Wasm32 CGU cache)
+      - name: Cache `TAUT_CACHE_DIR` (verification & Wasm32 CGU cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
+          key: taut-cache-v3-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-
-            taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install Rust stable (on Stage-0 cache miss)
-        if: steps.stage0_bin.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
+            taut-cache-v3-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-
 
       - uses: Swatinem/rust-cache@v2
         if: steps.stage0_bin.outputs.cache-hit != 'true'
@@ -96,11 +94,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x target/release/taut 2>/dev/null || true
-          if [ -x target/release/taut ] && ./target/release/taut --version >/dev/null 2>&1; then
+          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
+          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache"
+          if [ -f "$CACHE_BIN" ]; then
+            chmod +x "$CACHE_BIN"
+          fi
+          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
+            cp "$CACHE_BIN" target/release/taut
+            chmod +x target/release/taut
             echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
           else
-            cargo build --release --bin taut
+            cargo build --release --locked --bin taut
+            cp target/release/taut "$CACHE_BIN"
+            chmod +x "$CACHE_BIN"
           fi
           bash scripts/build_site_ai_demo.sh
 

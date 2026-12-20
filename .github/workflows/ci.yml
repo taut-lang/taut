@@ -20,15 +20,11 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
-  # Fast path-aware change classifier + exact Stage-0 compile-time input hashes:
+  # Fast path-aware change classifier:
   # - On `schedule` (nightly) and `workflow_dispatch`: enables EVERY tier unconditionally.
   # - On `pull_request` and `push` (main): computes changed files (falling back to all-true if
   #   `before` is all-zeros or `git diff` fails) so docs/workflow-only merges to `main` skip
   #   untouched platform/app/ROCm/macOS tiers while nightly preserves 100% full coverage.
-  # - Always computes `stage0_bin_hash` and `stage0_test_hash` over `Cargo.toml`, `Cargo.lock`,
-  #   `crates/**`, and every `include_str!`/`include_bytes!`/`build.rs` compile-time input so
-  #   Pure-Taut PRs reuse the exact Stage-0 release binary & nextest archive while any Rust or
-  #   embedded-source change misses cleanly and triggers full recompilation.
   changes:
     name: Classify Changed Subsystems
     runs-on: ubuntu-latest
@@ -40,27 +36,22 @@ jobs:
       macos_native: ${{ steps.filter.outputs.macos_native }}
       windows_native: ${{ steps.filter.outputs.windows_native }}
       docs_or_site: ${{ steps.filter.outputs.docs_or_site }}
-      stage0_bin_hash: ${{ steps.filter.outputs.stage0_bin_hash }}
-      stage0_test_hash: ${{ steps.filter.outputs.stage0_test_hash }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 0 || 1 }}
-      - name: Compute affected tiers & Stage-0 compile-time input hashes
+          fetch-depth: 0
+      - name: Compute affected tiers
         id: filter
         shell: bash
         run: |
           set -euo pipefail
-          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --short 16)
-          TEST_HASH=$(python3 scripts/stage0_input_hash.py --mode test --short 16)
-          echo "stage0_bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
-          echo "stage0_test_hash=${TEST_HASH}" >> "$GITHUB_OUTPUT"
-          echo "Stage-0 hashes => bin=${BIN_HASH} test=${TEST_HASH}"
-
           enable_all() {
-            for k in compiler gpu_rocm apps_and_demo macos_native windows_native docs_or_site; do
-              echo "${k}=true" >> "$GITHUB_OUTPUT"
-            done
+            {
+              for k in compiler gpu_rocm apps_and_demo macos_native windows_native docs_or_site; do
+                echo "${k}=true"
+              done
+            } >> "$GITHUB_OUTPUT"
             echo "$1"
             exit 0
           }
@@ -98,12 +89,14 @@ jobs:
           WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-codegen|taut-cli|taut-pkg|taut-lower|taut-mir)/|packages/(taut-polyglot|taut-evolve|taut-wasm|taut-pkg|taut-gpu)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
 
-          echo "compiler=${COMPILER}" >> "$GITHUB_OUTPUT"
-          echo "gpu_rocm=${GPU_ROCM}" >> "$GITHUB_OUTPUT"
-          echo "apps_and_demo=${APPS_DEMO}" >> "$GITHUB_OUTPUT"
-          echo "macos_native=${MACOS_NATIVE}" >> "$GITHUB_OUTPUT"
-          echo "windows_native=${WINDOWS_NATIVE}" >> "$GITHUB_OUTPUT"
-          echo "docs_or_site=${DOCS_SITE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "compiler=${COMPILER}"
+            echo "gpu_rocm=${GPU_ROCM}"
+            echo "apps_and_demo=${APPS_DEMO}"
+            echo "macos_native=${MACOS_NATIVE}"
+            echo "windows_native=${WINDOWS_NATIVE}"
+            echo "docs_or_site=${DOCS_SITE}"
+          } >> "$GITHUB_OUTPUT"
           echo "Tiers => compiler=${COMPILER} gpu_rocm=${GPU_ROCM} apps_and_demo=${APPS_DEMO} macos_native=${MACOS_NATIVE} windows_native=${WINDOWS_NATIVE} docs_or_site=${DOCS_SITE}"
 
   docs-and-hygiene:
@@ -114,9 +107,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Verify site sync, JS syntax & static hygiene
+        with:
+          fetch-depth: 0
+      - name: Verify site sync, JS syntax & static hygiene (with full history for H23)
+        shell: bash
         run: |
           set -euo pipefail
+          git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          python3 scripts/stage0_input_hash.py --self-test
           python3 scripts/sync_site.py --check
           python3 scripts/audit_hygiene.py
           for js in $(find site -name '*.js' | sort); do
@@ -134,15 +132,24 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@v4
-      - name: Restore cached Stage-0 nextest archive (exact compile-time closure)
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compute Stage-0 test archive fingerprint (sources + toolchain + env)
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/stage0_input_hash.py --self-test
+          TEST_HASH=$(python3 scripts/stage0_input_hash.py --mode test --with-env --profile test --features default --locked --short 16)
+          echo "test_hash=${TEST_HASH}" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/stage0-nextest-cache"
+          echo "Stage-0 test_hash=${TEST_HASH}"
+      - name: Restore cached Stage-0 nextest archive (outside `target/`)
         id: nextest_cache
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/nextest-archive.tar.zst
-          key: stage0-nextest-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_test_hash }}
-      - name: Install Rust stable (on Stage-0 test archive miss)
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
+          path: ${{ runner.temp }}/stage0-nextest-cache
+          key: stage0-nextest-archive-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.test_hash }}
       - name: Install cargo-nextest (on Stage-0 test archive miss)
         if: steps.nextest_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@nextest
@@ -150,19 +157,46 @@ jobs:
         if: steps.nextest_cache.outputs.cache-hit != 'true'
         with:
           key: rust-tests-ubuntu-latest-opt1
-      - name: Install build deps (on Stage-0 test archive miss)
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
-      - name: Build Stage-0 nextest archive once for all 4 shards
-        if: steps.nextest_cache.outputs.cache-hit != 'true'
+      - name: Install build & zstd deps (Linux)
         shell: bash
         run: |
           set -euo pipefail
-          cargo nextest archive --workspace --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
-          ls -lh "$RUNNER_TEMP/nextest-archive.tar.zst"
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update -qq
+          if [ "${{ steps.nextest_cache.outputs.cache-hit }}" = "true" ]; then
+            sudo apt-get install -y -qq --no-install-recommends zstd
+          else
+            sudo apt-get install -y -qq --no-install-recommends zstd libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+          fi
+      - name: Ensure Stage-0 nextest archive & verify `target/debug/taut` layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="${RUNNER_TEMP}/stage0-nextest-cache/nextest-archive.tar.zst"
+          if [ "${{ steps.nextest_cache.outputs.cache-hit }}" = "true" ]; then
+            if [ ! -s "$ARCHIVE" ]; then
+              echo "ERROR: nextest archive cache hit but $ARCHIVE is missing or empty" >&2
+              exit 1
+            fi
+            echo "Reusing cached Stage-0 nextest archive for test_hash=${{ steps.stage0.outputs.test_hash }}"
+          else
+            cargo nextest archive --locked --workspace --archive-file "$ARCHIVE"
+          fi
+          ls -lh "$ARCHIVE"
+          LISTING_FILE="${RUNNER_TEMP}/nextest-archive-listing.txt"
+          tar --zstd -tf "$ARCHIVE" > "$LISTING_FILE"
+          grep -Eq '^(\./)?target/debug/taut$' "$LISTING_FILE"
+          grep -Eq '^(\./)?target/nextest/cargo-metadata\.json$' "$LISTING_FILE"
+          grep -Eq '^(\./)?target/nextest/binaries-metadata\.json$' "$LISTING_FILE"
+          rm -f "$LISTING_FILE"
+          echo "Verified nextest archive contains target/debug/taut + nextest metadata!"
+      - name: Upload same-run nextest archive artifact for all 4 shards
+        uses: actions/upload-artifact@v4
+        with:
+          name: taut-nextest-archive-ubuntu-latest
+          path: ${{ runner.temp }}/stage0-nextest-cache/nextest-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
 
   rust-tests-linux:
     name: Cargo Workspace & Doc Tests (ubuntu-latest, ${{ matrix.shard }}/4)
@@ -184,29 +218,32 @@ jobs:
         with:
           name: taut-release-ubuntu-latest
           path: target/release
-      - name: Mark binary executable
+      - name: Download same-run Stage-0 nextest archive
+        uses: actions/download-artifact@v4
+        with:
+          name: taut-nextest-archive-ubuntu-latest
+          path: ${{ runner.temp }}/nextest-archive
+      - name: Mark release binary executable
         run: chmod +x target/release/taut
+      - name: Install Rust stable (for shard 1 doctests)
+        if: matrix.shard == 1
+        uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-nextest (parallel test binary execution)
         uses: taiki-e/install-action@nextest
-      - name: Restore cached Stage-0 nextest archive
-        id: nextest_archive
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/nextest-archive.tar.zst
-          key: stage0-nextest-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_test_hash }}
-      - name: Install Rust stable (for shard 1 doctests or archive fallback)
-        if: matrix.shard == 1 || steps.nextest_archive.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        if: steps.nextest_archive.outputs.cache-hit != 'true'
-        with:
-          key: rust-tests-ubuntu-latest-opt1
-          save-if: false
-      - name: Install Z3 & LLVM/Clang (Linux)
+      - name: Install Z3, zstd & LLVM/Clang (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+          sudo apt-get install -y -qq --no-install-recommends zstd z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+      - name: Extract nextest archive into workspace `target/` & verify `target/debug/taut`
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar --zstd -xf "${RUNNER_TEMP}/nextest-archive/nextest-archive.tar.zst" -C "$GITHUB_WORKSPACE"
+          test -x "$GITHUB_WORKSPACE/target/debug/taut"
+          test -f "$GITHUB_WORKSPACE/target/nextest/cargo-metadata.json"
+          test -f "$GITHUB_WORKSPACE/target/nextest/binaries-metadata.json"
+          "$GITHUB_WORKSPACE/target/debug/taut" --version
       - name: Install prebuilt taut-lean nightly (Linux x86_64, SHA-256 verified)
         shell: bash
         run: |
@@ -240,29 +277,26 @@ jobs:
           set -euo pipefail
           # Exclude the 9 Python formal-eval suite wrappers from test nextest — `formal-eval-fuzz-linux`
           # & `formal-eval-audits-linux` run all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
-          if [ -f "$RUNNER_TEMP/nextest-archive.tar.zst" ]; then
-            cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-              --no-fail-fast --status-level fail --final-status-level slow \
-              --partition "hash:${{ matrix.shard }}/4" \
-              -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
-          else
-            cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
-              --partition "hash:${{ matrix.shard }}/4" \
-              -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
-          fi
+          cargo-nextest nextest run \
+            --cargo-metadata "$GITHUB_WORKSPACE/target/nextest/cargo-metadata.json" \
+            --binaries-metadata "$GITHUB_WORKSPACE/target/nextest/binaries-metadata.json" \
+            --target-dir-remap "$GITHUB_WORKSPACE/target" \
+            --workspace-remap "$GITHUB_WORKSPACE" \
+            --no-fail-fast --status-level fail --final-status-level slow \
+            --partition "hash:${{ matrix.shard }}/4" \
+            -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
       - name: Run cold-cache verification & doc tests (shard 1 only)
         if: matrix.shard == 1
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f "$RUNNER_TEMP/nextest-archive.tar.zst" ]; then
-            TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-              --no-fail-fast --status-level fail \
-              -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
-          else
-            TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --workspace --no-fail-fast --status-level fail \
-              -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
-          fi
+          TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo-nextest nextest run \
+            --cargo-metadata "$GITHUB_WORKSPACE/target/nextest/cargo-metadata.json" \
+            --binaries-metadata "$GITHUB_WORKSPACE/target/nextest/binaries-metadata.json" \
+            --target-dir-remap "$GITHUB_WORKSPACE/target" \
+            --workspace-remap "$GITHUB_WORKSPACE" \
+            --no-fail-fast --status-level fail \
+            -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
           cargo test --doc -p taut-rt
 
   guard-mutation-linux:
@@ -275,6 +309,8 @@ jobs:
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -285,8 +321,11 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
+      - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16 / H23)
+        shell: bash
         run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           python3 scripts/audit_hygiene.py
           python3 scripts/audit_guard_mutation.py
 
@@ -296,23 +335,39 @@ jobs:
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      stage0_bin_key: ${{ steps.stage0.outputs.bin_hash_short }}
     steps:
       - uses: actions/checkout@v4
-      - name: Restore cached Stage-0 release `taut` binary (exact compile-time closure)
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compute Stage-0 compile-time & toolchain fingerprints
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_FULL=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked)
+          NODEFAULT_FULL=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features no-default-features --locked)
+          {
+            echo "bin_hash_full=${BIN_FULL}"
+            echo "bin_hash_short=${BIN_FULL:0:16}"
+            echo "nodefault_hash_full=${NODEFAULT_FULL}"
+            echo "nodefault_hash_short=${NODEFAULT_FULL:0:16}"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache" "${RUNNER_TEMP}/stage0-nodefault-cache"
+          echo "Stage-0 fingerprints => bin=${BIN_FULL:0:16} nodefault=${NODEFAULT_FULL:0:16}"
+      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
         id: stage0_bin
         uses: actions/cache@v4
         with:
-          path: target/release/taut
-          key: stage0-taut-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_bin_hash }}
-      - name: Restore cached `--no-default-features` check marker
+          path: ${{ runner.temp }}/stage0-bin-cache
+          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash_short }}
+      - name: Restore cached `--no-default-features` check marker (outside `target/`)
         id: stage0_nodefault
         uses: actions/cache@v4
         with:
-          path: target/release/.stage0-no-default-features-ok
-          key: stage0-taut-nodefault-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_bin_hash }}
-      - name: Install Rust stable (on Stage-0 cache miss)
-        if: steps.stage0_bin.outputs.cache-hit != 'true' || steps.stage0_nodefault.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
+          path: ${{ runner.temp }}/stage0-nodefault-cache
+          key: stage0-taut-nodefault-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.nodefault_hash_short }}
       - uses: Swatinem/rust-cache@v2
         if: steps.stage0_bin.outputs.cache-hit != 'true' || steps.stage0_nodefault.outputs.cache-hit != 'true'
         with:
@@ -327,18 +382,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x target/release/taut 2>/dev/null || true
-          if [ -x target/release/taut ] && ./target/release/taut --version >/dev/null 2>&1; then
-            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ needs.changes.outputs.stage0_bin_hash }}"
-          else
-            cargo build --release --bin taut
+          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
+          MARKER_FILE="${RUNNER_TEMP}/stage0-nodefault-cache/.stage0-no-default-features-ok"
+          EXPECTED_NODEFAULT="${{ steps.stage0.outputs.nodefault_hash_full }}"
+          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache" "${RUNNER_TEMP}/stage0-nodefault-cache"
+          if [ -f "$CACHE_BIN" ]; then
+            chmod +x "$CACHE_BIN"
           fi
-          if [ -f target/release/.stage0-no-default-features-ok ]; then
-            echo "Reusing verified --no-default-features check for bin_hash=${{ needs.changes.outputs.stage0_bin_hash }}"
+          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
+            cp "$CACHE_BIN" target/release/taut
+            chmod +x target/release/taut
+            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash_short }}"
           else
-            cargo check --release -p taut-cli --no-default-features
-            mkdir -p target/release
-            printf '%s\n' "${{ needs.changes.outputs.stage0_bin_hash }}" > target/release/.stage0-no-default-features-ok
+            cargo build --release --locked --bin taut
+            cp target/release/taut "$CACHE_BIN"
+            chmod +x "$CACHE_BIN"
+          fi
+          if [ -f "$MARKER_FILE" ] && [ "$(cat "$MARKER_FILE")" = "$EXPECTED_NODEFAULT" ]; then
+            echo "Reusing verified --no-default-features check for nodefault_hash=${{ steps.stage0.outputs.nodefault_hash_short }}"
+          else
+            cargo check --release --locked -p taut-cli --no-default-features
+            printf '%s\n' "$EXPECTED_NODEFAULT" > "$MARKER_FILE"
           fi
       - name: Upload release binary
         uses: actions/upload-artifact@v4
@@ -353,10 +417,13 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Configure `TAUT_CACHE_DIR`
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
@@ -364,14 +431,13 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-linux-gpu-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/taut-gpu/**/*.taut', 'tests/gpu/**/*.taut', 'tests/targets/**/*.taut') }}
+          key: taut-cache-v3-linux-gpu-${{ needs.build-release-linux.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-gpu/**/*.taut', 'tests/gpu/**/*.taut', 'tests/targets/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-linux-gpu-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-linux-gpu-
+            taut-cache-v3-linux-gpu-${{ needs.build-release-linux.outputs.stage0_bin_key }}-
       - name: Cache IREE Python virtualenv (3.14.0)
         uses: actions/cache@v4
         with:
@@ -409,7 +475,8 @@ jobs:
         run: |
           drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${drivers[0]}"
-          export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR="$(mktemp -d)"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR
           python3 tests/gpu/differential.py --webgpu
           ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-webgpu "$RUNNER_TEMP/bounded.mjs"
           sed -e 's/BFloat16/Float16/g' -e 's/i < 4/i < 9/' tests/gpu/bfloat_layout.taut > "$RUNNER_TEMP/half.taut"
@@ -428,7 +495,8 @@ jobs:
           fi
           export PATH="$RUNNER_TEMP/iree/bin:$PATH"
           drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR="$(mktemp -d)"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export VK_DRIVER_FILES="${drivers[0]}" XDG_RUNTIME_DIR
           python3 tests/gpu/dense_stages.py --iree
           bash tests/gpu/check_cross_target.sh
           bash tests/targets/check_riscv64.sh
@@ -581,10 +649,13 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Configure `TAUT_CACHE_DIR`
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
@@ -592,14 +663,13 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-linux-stdlib-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/stdlib/**/*.taut', 'benchmarks/taut/**/*.taut') }}
+          key: taut-cache-v3-linux-stdlib-${{ needs.build-release-linux.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/stdlib/**/*.taut', 'benchmarks/taut/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-linux-stdlib-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-linux-stdlib-
+            taut-cache-v3-linux-stdlib-${{ needs.build-release-linux.outputs.stage0_bin_key }}-
       - name: Install Z3 & LLVM/Clang (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -701,10 +771,13 @@ jobs:
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Configure `TAUT_CACHE_DIR`
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Install Rust stable (for Polyglot Rust FFI verification)
         if: github.event_name != 'pull_request' || needs.changes.outputs.apps_and_demo == 'true'
         uses: dtolnay/rust-toolchain@stable
@@ -715,20 +788,19 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-linux-ecosystem-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'examples/**/*.taut') }}
+          key: taut-cache-v3-linux-ecosystem-${{ needs.build-release-linux.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'examples/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-linux-ecosystem-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-linux-ecosystem-
-      - name: Cache compiled `lint_style` binary
+            taut-cache-v3-linux-ecosystem-${{ needs.build-release-linux.outputs.stage0_bin_key }}-
+      - name: Cache compiled `lint_style` binary (pinned `taut-kit` + Stage-0 + `std/`)
         if: github.event_name == 'pull_request'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/lint-style-bin
-          key: lint-style-v1-${{ runner.os }}-${{ runner.arch }}-5aa97b80ccbb-${{ needs.changes.outputs.stage0_bin_hash }}
+          key: lint-style-v2-${{ runner.os }}-${{ runner.arch }}-5aa97b80ccbb-${{ needs.build-release-linux.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut') }}
       - name: Install Z3, LLVM, LLD & Python dev (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -857,10 +929,17 @@ jobs:
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Configure `TAUT_CACHE_DIR` & ensure base ref for H23 audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+          git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
@@ -868,14 +947,13 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (apps, Wasm32 playground & site cache)
+      - name: Restore `TAUT_CACHE_DIR` (apps, Wasm32 playground & site cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-linux-apps-site-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
+          key: taut-cache-v3-linux-apps-site-${{ needs.build-release-linux.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-linux-apps-site-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-linux-apps-site-
+            taut-cache-v3-linux-apps-site-${{ needs.build-release-linux.outputs.stage0_bin_key }}-
       - name: Install Z3, LLVM & LLD (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -920,6 +998,7 @@ jobs:
   # On pull_request, run a focused macOS-15 job covering strictly macOS/ARM64/Metal-exclusive paths
   # (skipping platform-independent checks already verified by ubuntu-latest & windows-latest, and
   # gating heavy desktop/AI app builds to PRs touching apps/site/packages).
+  # Preserves the exact debug build profile (debug assertions enabled) as baseline.
   # Push to `main`, nightly `schedule`, and `workflow_dispatch` still run the full 4-job macOS mirror.
   macos-metal-pr:
     needs: [changes]
@@ -927,16 +1006,8 @@ jobs:
     name: macOS Metal, Runtime & Native Apps (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
-      - name: Restore cached Stage-0 release `taut` binary (exact compile-time closure)
-        id: stage0_bin
-        uses: actions/cache/restore@v4
-        with:
-          path: target/release/taut
-          key: stage0-taut-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_bin_hash }}
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -944,33 +1015,34 @@ jobs:
           # Share main's warm `rust-tests-macos-latest` dev cache so PRs avoid cold-rebuilding 150+ deps
           # and share one profile between `taut` and `taut-rt --lib` (with opt-level=2 hot-path deps).
           key: rust-tests-macos-latest
+      - name: Compute Stage-0 dev fingerprint & configure `TAUT_CACHE_DIR`
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEV_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile dev --features default --short 16)
+          echo "dev_hash=${DEV_HASH}" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
-      - name: Ensure `taut` binary & run macOS-exclusive runtime tests
-        shell: bash
+      - name: Build taut (debug profile) & run macOS-exclusive runtime tests
         run: |
-          set -euo pipefail
-          chmod +x target/release/taut 2>/dev/null || true
-          if [ -x target/release/taut ] && ./target/release/taut --version >/dev/null 2>&1; then
-            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ needs.changes.outputs.stage0_bin_hash }}"
-          else
-            cargo build --bin taut
-            mkdir -p target/release
-            cp target/debug/taut target/release/taut
-          fi
+          cargo build --bin taut
+          mkdir -p target/release
+          cp target/debug/taut target/release/taut
           cargo test -p taut-rt --lib
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-macos-pr-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
+          key: taut-cache-v3-macos-pr-${{ steps.stage0.outputs.dev_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'tests/gpu/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-macos-pr-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-macos-pr-
+            taut-cache-v3-macos-pr-${{ steps.stage0.outputs.dev_hash }}-
       - name: Verify macOS Metal shaders & Objective-C shims
         shell: bash
         run: |
@@ -1037,6 +1109,8 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-nextest (parallel test binary execution)
@@ -1062,8 +1136,11 @@ jobs:
           TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --workspace --no-fail-fast --status-level fail \
             -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
           cargo test --doc -p taut-rt
-      - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
+      - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16 / H23)
+        shell: bash
         run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           python3 scripts/audit_hygiene.py
 
   build-release-macos:
@@ -1072,23 +1149,39 @@ jobs:
     name: Build Release Binaries (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 20
+    outputs:
+      stage0_bin_key: ${{ steps.stage0.outputs.bin_hash_short }}
     steps:
       - uses: actions/checkout@v4
-      - name: Restore cached Stage-0 release `taut` binary (exact compile-time closure)
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compute Stage-0 compile-time & toolchain fingerprints
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_FULL=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked)
+          NODEFAULT_FULL=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features no-default-features --locked)
+          {
+            echo "bin_hash_full=${BIN_FULL}"
+            echo "bin_hash_short=${BIN_FULL:0:16}"
+            echo "nodefault_hash_full=${NODEFAULT_FULL}"
+            echo "nodefault_hash_short=${NODEFAULT_FULL:0:16}"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache" "${RUNNER_TEMP}/stage0-nodefault-cache"
+          echo "Stage-0 fingerprints => bin=${BIN_FULL:0:16} nodefault=${NODEFAULT_FULL:0:16}"
+      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
         id: stage0_bin
         uses: actions/cache@v4
         with:
-          path: target/release/taut
-          key: stage0-taut-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_bin_hash }}
-      - name: Restore cached `--no-default-features` check marker
+          path: ${{ runner.temp }}/stage0-bin-cache
+          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash_short }}
+      - name: Restore cached `--no-default-features` check marker (outside `target/`)
         id: stage0_nodefault
         uses: actions/cache@v4
         with:
-          path: target/release/.stage0-no-default-features-ok
-          key: stage0-taut-nodefault-v1-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.stage0_bin_hash }}
-      - name: Install Rust stable (on Stage-0 cache miss)
-        if: steps.stage0_bin.outputs.cache-hit != 'true' || steps.stage0_nodefault.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
+          path: ${{ runner.temp }}/stage0-nodefault-cache
+          key: stage0-taut-nodefault-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.nodefault_hash_short }}
       - uses: Swatinem/rust-cache@v2
         if: steps.stage0_bin.outputs.cache-hit != 'true' || steps.stage0_nodefault.outputs.cache-hit != 'true'
         with:
@@ -1097,18 +1190,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x target/release/taut 2>/dev/null || true
-          if [ -x target/release/taut ] && ./target/release/taut --version >/dev/null 2>&1; then
-            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ needs.changes.outputs.stage0_bin_hash }}"
-          else
-            cargo build --release --bin taut
+          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
+          MARKER_FILE="${RUNNER_TEMP}/stage0-nodefault-cache/.stage0-no-default-features-ok"
+          EXPECTED_NODEFAULT="${{ steps.stage0.outputs.nodefault_hash_full }}"
+          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache" "${RUNNER_TEMP}/stage0-nodefault-cache"
+          if [ -f "$CACHE_BIN" ]; then
+            chmod +x "$CACHE_BIN"
           fi
-          if [ -f target/release/.stage0-no-default-features-ok ]; then
-            echo "Reusing verified --no-default-features check for bin_hash=${{ needs.changes.outputs.stage0_bin_hash }}"
+          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
+            cp "$CACHE_BIN" target/release/taut
+            chmod +x target/release/taut
+            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash_short }}"
           else
-            cargo check --release -p taut-cli --no-default-features
-            mkdir -p target/release
-            printf '%s\n' "${{ needs.changes.outputs.stage0_bin_hash }}" > target/release/.stage0-no-default-features-ok
+            cargo build --release --locked --bin taut
+            cp target/release/taut "$CACHE_BIN"
+            chmod +x "$CACHE_BIN"
+          fi
+          if [ -f "$MARKER_FILE" ] && [ "$(cat "$MARKER_FILE")" = "$EXPECTED_NODEFAULT" ]; then
+            echo "Reusing verified --no-default-features check for nodefault_hash=${{ steps.stage0.outputs.nodefault_hash_short }}"
+          else
+            cargo check --release --locked -p taut-cli --no-default-features
+            printf '%s\n' "$EXPECTED_NODEFAULT" > "$MARKER_FILE"
           fi
       - name: Upload release binary
         uses: actions/upload-artifact@v4
@@ -1123,10 +1225,13 @@ jobs:
     needs: [changes, build-release-macos]
     runs-on: macos-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Configure `TAUT_CACHE_DIR`
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
@@ -1134,14 +1239,13 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-macos-metal-stdlib-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
+          key: taut-cache-v3-macos-metal-stdlib-${{ needs.build-release-macos.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'tests/gpu/**/*.taut', 'tests/stdlib/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-macos-metal-stdlib-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-macos-metal-stdlib-
+            taut-cache-v3-macos-metal-stdlib-${{ needs.build-release-macos.outputs.stage0_bin_key }}-
       - name: Install missing Z3, LLVM & LLD (macOS)
         run: |
           missing=()
@@ -1272,10 +1376,17 @@ jobs:
     needs: [changes, build-release-macos]
     runs-on: macos-latest
     timeout-minutes: 25
-    env:
-      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Configure `TAUT_CACHE_DIR` & ensure base ref for H23 audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+          git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
       - name: Install Rust stable (for Polyglot Rust FFI verification)
         uses: dtolnay/rust-toolchain@stable
       - name: Download release binaries
@@ -1285,14 +1396,13 @@ jobs:
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
-      - name: Restore `TAUT_CACHE_DIR` (verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-macos-ecosystem-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
+          key: taut-cache-v3-macos-ecosystem-${{ needs.build-release-macos.outputs.stage0_bin_key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-macos-ecosystem-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-macos-ecosystem-
+            taut-cache-v3-macos-ecosystem-${{ needs.build-release-macos.outputs.stage0_bin_key }}-
       - name: Install missing Z3, LLVM & LLD (macOS)
         run: |
           missing=()
@@ -1436,6 +1546,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+      - name: Compute Stage-0 dev fingerprint (Windows)
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY="python3"
+          if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
+          DEV_HASH=$("$PY" scripts/stage0_input_hash.py --mode bin --with-env --profile dev --features default --locked --short 16)
+          echo "dev_hash=${DEV_HASH}" >> "$GITHUB_OUTPUT"
       - name: Install cargo-nextest (parallel Windows test execution)
         uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
@@ -1447,14 +1566,13 @@ jobs:
         with:
           path: C:\taut-ci-z3
           key: windows-z3-bin-v1
-      - name: Restore `TAUT_CACHE_DIR` (Windows verification & build cache)
+      - name: Restore `TAUT_CACHE_DIR` (Windows verification & build cache, Stage-0 scoped)
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}\taut-cache
-          key: taut-cache-v2-windows-native-${{ needs.changes.outputs.stage0_bin_hash }}-${{ hashFiles('std/**/*.taut', 'tests/stdlib/**/*.taut', 'tests/targets/**/*.taut') }}
+          key: taut-cache-v3-windows-native-${{ steps.stage0.outputs.dev_hash }}-${{ hashFiles('std/**/*.taut', 'tests/stdlib/**/*.taut', 'tests/targets/**/*.taut') }}
           restore-keys: |
-            taut-cache-v2-windows-native-${{ needs.changes.outputs.stage0_bin_hash }}-
-            taut-cache-v2-windows-native-
+            taut-cache-v3-windows-native-${{ steps.stage0.outputs.dev_hash }}-
       - name: Ensure LLVM/Clang & Install Z3 on Windows
         shell: pwsh
         run: |
