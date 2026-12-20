@@ -229,21 +229,87 @@ impl AstLowerer {
         col_tys List[MirType],
         depth Int
     ) Result[Bool, Text] {
-        if depth <= 0 {
-            return Err("pattern recursion depth limit exceeded")
-        }
         if len(rows) == 0 {
             return Ok(false)
         }
         if len(col_tys) == 0 {
             return Ok(true)
         }
-        let n_cols = len(col_tys)
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        // Fast path: any row irrefutable across every column immediately covers the entire domain!
+        let init_cols = len(col_tys)
+        var fast_ri = 0
+        while fast_ri < len(rows) {
+            let fr = rows[fast_ri]
+            if len(fr) == init_cols {
+                var all_ir = true
+                var fc = 0
+                while fc < len(fr) {
+                    let ir = self.pat_is_irrefutable(fr[fc], depth)?
+                    if !ir {
+                        all_ir = false
+                        break
+                    }
+                    fc = mir_inc(fc)
+                }
+                if all_ir {
+                    return Ok(true)
+                }
+            }
+            fast_ri = mir_inc(fast_ri)
+        }
+        // Iteratively drop leading all-irrefutable columns without burning recursion depth!
+        var cur_rows = rows
+        var cur_tys = col_tys
+        while len(cur_tys) > 0 {
+            let nc = len(cur_tys)
+            var all_col0_irref = true
+            var ci_chk = 0
+            while ci_chk < len(cur_rows) {
+                let cr = cur_rows[ci_chk]
+                if len(cr) == nc && len(cr) > 0 {
+                    let ir0 = self.pat_is_irrefutable(cr[0], depth)?
+                    if !ir0 {
+                        all_col0_irref = false
+                        break
+                    }
+                }
+                ci_chk = mir_inc(ci_chk)
+            }
+            if !all_col0_irref {
+                break
+            }
+            var next_rows List[List[syntax.PatId]] = []
+            var si = 0
+            while si < len(cur_rows) {
+                if len(cur_rows[si]) == nc {
+                    next_rows.push(AstLowerer.build_specialized_row([], cur_rows[si]))
+                }
+                si = mir_inc(si)
+            }
+            var next_tys List[MirType] = []
+            var sti = 1
+            while sti < len(cur_tys) {
+                next_tys.push(cur_tys[sti])
+                sti = mir_inc(sti)
+            }
+            cur_rows = next_rows
+            cur_tys = next_tys
+        }
+        if len(cur_rows) == 0 {
+            return Ok(false)
+        }
+        if len(cur_tys) == 0 {
+            return Ok(true)
+        }
+        let n_cols = len(cur_tys)
         // Normalize column 0: split top-level `PatOr` and unwrap `PatBind`
         var norm_rows List[List[syntax.PatId]] = []
         var ri = 0
-        while ri < len(rows) {
-            let r = rows[ri]
+        while ri < len(cur_rows) {
+            let r = cur_rows[ri]
             if len(r) == n_cols && len(r) > 0 {
                 var alts List[syntax.PatId] = []
                 discard self.flatten_coverage_pat(r[0], depth - 1, alts)?
@@ -258,11 +324,11 @@ impl AstLowerer {
         if len(norm_rows) == 0 {
             return Ok(false)
         }
-        let ty0 = col_tys[0]
+        let ty0 = cur_tys[0]
         var rest_tys List[MirType] = []
         var ti = 1
-        while ti < len(col_tys) {
-            rest_tys.push(col_tys[ti])
+        while ti < len(cur_tys) {
+            rest_tys.push(cur_tys[ti])
             ti = mir_inc(ti)
         }
         // Case 1: Tuple column (single constructor of arity `word_len`)

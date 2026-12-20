@@ -1042,6 +1042,24 @@ pub pure fn diverging_enum_pair_in_if(flag Int, bp BoolPair) Int {
     lbl.len()
 }
 
+pub enum WidePayload {
+    Wide34(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool)
+    WideAll(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+}
+
+pub pure fn diverging_wide34_in_if(flag Int, w WidePayload) Int {
+    let lbl = if flag == 0 {
+        match w {
+            Wide34(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true) => { return 61 }
+            Wide34(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, false) => { return 62 }
+            WideAll(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 63 }
+        }
+    } else {
+        "wideok"
+    }
+    lbl.len()
+}
+
 pub pure fn nested_merge_len(flag Int) Int {
     let nested = if flag == 1 {
         Some(Ok(1))
@@ -1075,6 +1093,10 @@ pub fn main() Int {
     let de1 = diverging_enum_pair_in_if(0, BPair(false, true))
     let de2 = diverging_enum_pair_in_if(0, BEmpty)
     let de3 = diverging_enum_pair_in_if(1, BEmpty)
+    let dw1 = diverging_wide34_in_if(0, Wide34(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true))
+    let dw2 = diverging_wide34_in_if(0, Wide34(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false))
+    let dw3 = diverging_wide34_in_if(0, WideAll(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    let dw4 = diverging_wide34_in_if(1, WideAll(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     let g1 = nested_merge_len(1)
     let g2 = nested_merge_len(0)
     let met = Metric { base = 4, bonus = 2 }
@@ -1097,7 +1119,7 @@ pub fn main() Int {
     println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
     println("DIV=" ++ Text.from_int(d1) ++ "," ++ Text.from_int(d2) ++ "," ++ Text.from_int(d3))
     println("DIVB=" ++ Text.from_int(db1) ++ "," ++ Text.from_int(db2) ++ "," ++ Text.from_int(db3) ++ "," ++ Text.from_int(db4))
-    println("DIVM=" ++ Text.from_int(dt1) ++ "," ++ Text.from_int(dt2) ++ "," ++ Text.from_int(dt3) ++ "," ++ Text.from_int(de1) ++ "," ++ Text.from_int(de2) ++ "," ++ Text.from_int(de3))
+    println("DIVM=" ++ Text.from_int(dt1) ++ "," ++ Text.from_int(dt2) ++ "," ++ Text.from_int(dt3) ++ "," ++ Text.from_int(de1) ++ "," ++ Text.from_int(de2) ++ "," ++ Text.from_int(de3) ++ "," ++ Text.from_int(dw1) ++ "," ++ Text.from_int(dw2) ++ "," ++ Text.from_int(dw3) ++ "," ++ Text.from_int(dw4))
     println("MERGE=" ++ Text.from_int(g1) ++ "," ++ Text.from_int(g2) ++ " TRAIT=" ++ Text.from_int(tr))
     println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6 ++ "," ++ f7)
     println("F32=" ++ Text.from_int(f32_b) ++ "," ++ Text.from_int(f32_nb) ++ "," ++ Text.from_int(f32_snan) ++ "," ++ Text.from_int(f64_b))
@@ -1132,7 +1154,7 @@ pub fn main() Int {
     }
     let (rc, out) = run_kbc_native_for_test("mir_codex_exec", kbc)
     assert rc == 0
-    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nDIVM=2,3,7,30,50,7\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5,3.75\nF32=1069547520,3217031168,2139095041,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
+    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nDIVM=2,3,7,30,50,7,61,62,63,6\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5,3.75\nF32=1069547520,3217031168,2139095041,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
     if out != expected {
         io.println("EXPECTED:\n" ++ expected ++ "ACTUAL:\n" ++ out)
     }
