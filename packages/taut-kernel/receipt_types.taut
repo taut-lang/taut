@@ -1,0 +1,809 @@
+// packages/taut-kernel/receipt_types.taut
+// Nominal Domain Counts, Closed `@ffi.repr(UInt8)` Enums, Canonical Layer Registry,
+// and Formally Proved Non-Vacuity Coverage Classifiers (`D-54`, `D-60`, `D-81`).
+
+import std.encoding.json
+import std.ffi
+import std.text
+
+// =========================================================================
+// 1. Nominal Domain Counts (`D-54`, `D-64`)
+// =========================================================================
+
+/// Non-negative obligation count inside a verification layer (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type ObligationCount = Int where self >= 0
+
+/// Non-negative count of skipped obligations inside a verification layer (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type SkippedCount = Int where self >= 0
+
+/// Non-negative count of public functions lacking `ensures` postconditions (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type UnspecFnCount = Int where self >= 0
+
+/// Zero-cost nominal byte offset into raw JSON text (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type JsonByteOff = Int where self >= 0
+
+// =========================================================================
+// 2. Closed `@ffi.repr(UInt8)` Enums (Exhaustive `@deny(wildcard_match)`)
+// =========================================================================
+
+/// Closed audit outcome enum for fail-closed certificate & receipt verification.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum AuditStatus {
+    Verified = 0
+    Rejected = 1
+    Tampered = 2
+}
+
+impl AuditStatus {
+    @deny(wildcard_match)
+    pub pure fn from_result(res CheckResult) AuditStatus {
+        match VerdictTag.from_tag(res.verdict.raw()) {
+            Some(tag) => {
+                match tag {
+                    VerdictTag.Verified => AuditStatus.Verified
+                    VerdictTag.Rejected => AuditStatus.Rejected
+                    VerdictTag.Tampered => AuditStatus.Tampered
+                }
+            }
+            None => AuditStatus.Rejected
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            AuditStatus.Verified => "VERIFIED"
+            AuditStatus.Rejected => "REJECTED"
+            AuditStatus.Tampered => "TAMPERED"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_verified(self) Bool
+        ensures result == (self.tag() == AuditStatus.Verified.tag())
+    {
+        self.tag() == AuditStatus.Verified.tag()
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_tampered(self) Bool
+        ensures result == (self.tag() == AuditStatus.Tampered.tag())
+    {
+        self.tag() == AuditStatus.Tampered.tag()
+    }
+
+    @deny(wildcard_match)
+    pub pure fn exit_code(self) Int
+        ensures result >= 0 && result <= 2
+        ensures (self.tag() == AuditStatus.Verified.tag()) => result == 0
+        ensures (self.tag() != AuditStatus.Verified.tag()) => result > 0
+    {
+        if self.tag() == AuditStatus.Verified.tag() {
+            0
+        } else if self.tag() == AuditStatus.Rejected.tag() {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// Proof endpoint reached by a verification layer (mirrors `taut-receipt-v1`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ProofEndpoint {
+    Hir         = 0
+    Mir         = 1
+    Kir         = 2
+    Object      = 3
+    LinkedImage = 4
+    Process     = 5
+}
+
+impl ProofEndpoint {
+    pub pure fn parse(s Text) Option[ProofEndpoint] {
+        match s {
+            "hir" => Some(ProofEndpoint.Hir)
+            "mir" => Some(ProofEndpoint.Mir)
+            "kir" => Some(ProofEndpoint.Kir)
+            "object" | "obj" => Some(ProofEndpoint.Object)
+            "linked_image" | "linked-image" | "image" => Some(ProofEndpoint.LinkedImage)
+            "process" => Some(ProofEndpoint.Process)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            ProofEndpoint.Hir => "hir"
+            ProofEndpoint.Mir => "mir"
+            ProofEndpoint.Kir => "kir"
+            ProofEndpoint.Object => "object"
+            ProofEndpoint.LinkedImage => "linked_image"
+            ProofEndpoint.Process => "process"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn rank(self) Int
+        ensures result >= 0 && result <= 5
+        ensures result == self.tag().as(Int)
+    {
+        match self {
+            ProofEndpoint.Hir => 0
+            ProofEndpoint.Mir => 1
+            ProofEndpoint.Kir => 2
+            ProofEndpoint.Object => 3
+            ProofEndpoint.LinkedImage => 4
+            ProofEndpoint.Process => 5
+        }
+    }
+}
+
+/// Non-generic closed optional endpoint enum (`@ffi.repr(UInt8)`) so `EndpointCoverageSummary`
+/// record `where` invariants are 100% statically SMT-verified by Z3 (binding endpoint presence
+/// directly to verdicts and coverage flags so inconsistent summaries cannot typecheck).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum OptionalEndpoint {
+    None        = 0
+    Hir         = 1
+    Mir         = 2
+    Kir         = 3
+    Object      = 4
+    LinkedImage = 5
+    Process     = 6
+}
+
+impl OptionalEndpoint {
+    @deny(wildcard_match)
+    pub pure fn from_option(opt Option[ProofEndpoint]) OptionalEndpoint {
+        match opt {
+            None => OptionalEndpoint.None
+            Some(ep) => {
+                match ep {
+                    ProofEndpoint.Hir => OptionalEndpoint.Hir
+                    ProofEndpoint.Mir => OptionalEndpoint.Mir
+                    ProofEndpoint.Kir => OptionalEndpoint.Kir
+                    ProofEndpoint.Object => OptionalEndpoint.Object
+                    ProofEndpoint.LinkedImage => OptionalEndpoint.LinkedImage
+                    ProofEndpoint.Process => OptionalEndpoint.Process
+                }
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn to_option(self) Option[ProofEndpoint] {
+        match self {
+            OptionalEndpoint.None => None
+            OptionalEndpoint.Hir => Some(ProofEndpoint.Hir)
+            OptionalEndpoint.Mir => Some(ProofEndpoint.Mir)
+            OptionalEndpoint.Kir => Some(ProofEndpoint.Kir)
+            OptionalEndpoint.Object => Some(ProofEndpoint.Object)
+            OptionalEndpoint.LinkedImage => Some(ProofEndpoint.LinkedImage)
+            OptionalEndpoint.Process => Some(ProofEndpoint.Process)
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_some(self) Bool {
+        match self {
+            OptionalEndpoint.None => false
+            OptionalEndpoint.Hir
+                | OptionalEndpoint.Mir
+                | OptionalEndpoint.Kir
+                | OptionalEndpoint.Object
+                | OptionalEndpoint.LinkedImage
+                | OptionalEndpoint.Process => true
+        }
+    }
+}
+
+/// Closed 5-state Lean 4 receipt status enum matching Rust `taut_prove::LeanReceiptState`.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LeanReceiptStateKind {
+    NotGenerated        = 0
+    Unsupported         = 1
+    Pending             = 2
+    Verified            = 3
+    ExternalAssumptions = 4
+}
+
+impl LeanReceiptStateKind {
+    pub pure fn parse(s Text) Option[LeanReceiptStateKind] {
+        match s {
+            "not_generated" => Some(LeanReceiptStateKind.NotGenerated)
+            "unsupported" => Some(LeanReceiptStateKind.Unsupported)
+            "pending" => Some(LeanReceiptStateKind.Pending)
+            "verified" => Some(LeanReceiptStateKind.Verified)
+            "external_assumptions" => Some(LeanReceiptStateKind.ExternalAssumptions)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            LeanReceiptStateKind.NotGenerated => "not_generated"
+            LeanReceiptStateKind.Unsupported => "unsupported"
+            LeanReceiptStateKind.Pending => "pending"
+            LeanReceiptStateKind.Verified => "verified"
+            LeanReceiptStateKind.ExternalAssumptions => "external_assumptions"
+        }
+    }
+}
+
+/// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CoverageVerdict {
+    Covered         = 0
+    NoObligations   = 1
+    Uncovered       = 2
+    BudgetExhausted = 3
+    Failed          = 4
+}
+
+impl CoverageVerdict {
+    pub pure fn parse(s Text) Option[CoverageVerdict] {
+        match s {
+            "COVERED" => Some(CoverageVerdict.Covered)
+            "NO_OBLIGATIONS" => Some(CoverageVerdict.NoObligations)
+            "UNCOVERED" => Some(CoverageVerdict.Uncovered)
+            "BUDGET_EXHAUSTED" => Some(CoverageVerdict.BudgetExhausted)
+            "FAILED" => Some(CoverageVerdict.Failed)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            CoverageVerdict.Covered => "COVERED"
+            CoverageVerdict.NoObligations => "NO_OBLIGATIONS"
+            CoverageVerdict.Uncovered => "UNCOVERED"
+            CoverageVerdict.BudgetExhausted => "BUDGET_EXHAUSTED"
+            CoverageVerdict.Failed => "FAILED"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_covered(self) Bool
+        ensures result == (self.tag() == CoverageVerdict.Covered.tag())
+    {
+        match self {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_no_obligations(self) Bool
+        ensures result == (self.tag() == CoverageVerdict.NoObligations.tag())
+    {
+        match self {
+            CoverageVerdict.NoObligations => true
+            CoverageVerdict.Covered
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn blocks_strict_gate(self) Bool
+        ensures result == (self.tag() != CoverageVerdict.Covered.tag())
+    {
+        match self {
+            CoverageVerdict.Covered => false
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => true
+        }
+    }
+}
+
+/// Closed top-level verdict enum for `taut-receipt-v1`.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ReceiptVerdict {
+    ProvedClean           = 0
+    ProvedWithAssumptions = 1
+    Tainted               = 2
+    Failed                = 3
+}
+
+impl ReceiptVerdict {
+    pub pure fn parse(s Text) Option[ReceiptVerdict] {
+        match s {
+            "PROVED_CLEAN" => Some(ReceiptVerdict.ProvedClean)
+            "PROVED_WITH_ASSUMPTIONS" => Some(ReceiptVerdict.ProvedWithAssumptions)
+            "TAINTED" => Some(ReceiptVerdict.Tainted)
+            "FAILED" => Some(ReceiptVerdict.Failed)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_failed(self) Bool
+        ensures result == (self.tag() == ReceiptVerdict.Failed.tag())
+    {
+        self.tag() == ReceiptVerdict.Failed.tag()
+    }
+
+    @deny(wildcard_match)
+    pub pure fn claims_proved(self) Bool
+        ensures result == (self.tag() == ReceiptVerdict.ProvedClean.tag()
+        || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag())
+    {
+        self.tag() == ReceiptVerdict.ProvedClean.tag()
+            || self.tag() == ReceiptVerdict.ProvedWithAssumptions.tag()
+    }
+}
+
+/// Orthogonal axiom policy status for formal/Lean layers.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum AxiomPolicyStatus {
+    Compliant       = 0
+    DisallowedAxiom = 1
+    Unchecked       = 2
+}
+
+impl AxiomPolicyStatus {
+    pub pure fn parse(s Text) Option[AxiomPolicyStatus] {
+        match s {
+            "COMPLIANT" => Some(AxiomPolicyStatus.Compliant)
+            "DISALLOWED_AXIOM" => Some(AxiomPolicyStatus.DisallowedAxiom)
+            "UNCHECKED" => Some(AxiomPolicyStatus.Unchecked)
+            _ => None
+        }
+    }
+}
+
+/// Closed semantic role classifying every canonical verification layer.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LayerRole {
+    FunctionalSpec = 0
+    LoweringTv     = 1
+    ExportOnly     = 2
+    Unknown        = 3
+}
+
+impl LayerRole {
+    pub pure fn parse(s Text) Option[LayerRole] {
+        match s {
+            "functional_spec" => Some(LayerRole.FunctionalSpec)
+            "lowering_tv" => Some(LayerRole.LoweringTv)
+            "export_only" => Some(LayerRole.ExportOnly)
+            _ => None
+        }
+    }
+
+    pub pure fn from_layer_name(layer Text) LayerRole {
+        match CanonicalLayer.parse(layer) {
+            Some(canon) => canon.role()
+            None => LayerRole.Unknown
+        }
+    }
+}
+
+/// Closed registry of canonical verification layers & their allowed endpoint ceilings.
+/// Unknown, non-canonical-cased, or whitespace-padded names NEVER parse (fail closed).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CanonicalLayer {
+    FrontendSmt       = 0
+    Lean4Replay       = 1
+    TautLeanReplay    = 2
+    DepKernelReplay   = 3
+    Lean4Export       = 4
+    KovaMirKirTv      = 5
+    LlvmMirIrTv       = 6
+    MachineCodeLeafTv = 7
+}
+
+impl CanonicalLayer {
+    pub pure fn parse(s Text) Option[CanonicalLayer] {
+        match s {
+            "frontend_smt" => Some(CanonicalLayer.FrontendSmt)
+            "lean4_replay" => Some(CanonicalLayer.Lean4Replay)
+            "taut_lean_replay" => Some(CanonicalLayer.TautLeanReplay)
+            "dep_kernel_replay" => Some(CanonicalLayer.DepKernelReplay)
+            "lean4_export" => Some(CanonicalLayer.Lean4Export)
+            "kova_mir_kir_tv" => Some(CanonicalLayer.KovaMirKirTv)
+            "llvm_mir_ir_tv" => Some(CanonicalLayer.LlvmMirIrTv)
+            "machine_code_leaf_tv" => Some(CanonicalLayer.MachineCodeLeafTv)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn role(self) LayerRole {
+        match self {
+            CanonicalLayer.FrontendSmt
+                | CanonicalLayer.Lean4Replay
+                | CanonicalLayer.TautLeanReplay
+                | CanonicalLayer.DepKernelReplay => LayerRole.FunctionalSpec
+            CanonicalLayer.Lean4Export => LayerRole.ExportOnly
+            CanonicalLayer.KovaMirKirTv
+                | CanonicalLayer.LlvmMirIrTv
+                | CanonicalLayer.MachineCodeLeafTv => LayerRole.LoweringTv
+        }
+    }
+
+    /// Formally proves every canonical layer's allowed `ProofEndpoint` range.
+    /// No static verification layer may fabricate `ProofEndpoint.Process`.
+    @deny(wildcard_match)
+    pub pure fn allows_endpoint(self, ep ProofEndpoint) Bool
+        ensures ep.tag() == ProofEndpoint.Process.tag() => !result
+    {
+        let r = ep.rank()
+        match self {
+            CanonicalLayer.FrontendSmt => r <= ProofEndpoint.Mir.rank()
+            CanonicalLayer.Lean4Replay
+                | CanonicalLayer.TautLeanReplay
+                | CanonicalLayer.DepKernelReplay
+                | CanonicalLayer.Lean4Export => r == ProofEndpoint.Hir.rank()
+            CanonicalLayer.KovaMirKirTv => r >= ProofEndpoint.Mir.rank() && r <= ProofEndpoint.Kir.rank()
+            CanonicalLayer.LlvmMirIrTv => r >= ProofEndpoint.Mir.rank() && r <= ProofEndpoint.Object.rank()
+            CanonicalLayer.MachineCodeLeafTv => r >= ProofEndpoint.Object.rank()
+                && r <= ProofEndpoint.LinkedImage.rank()
+        }
+    }
+}
+
+// =========================================================================
+// 3. Formally Proved Non-Vacuity Coverage Classifiers (`L0`/`L1-Z3`)
+// =========================================================================
+
+/// Pure fail-closed coverage classifier proving:
+///   - `expected == 0 && skipped == 0` -> `NoObligations` (NEVER `Covered`),
+///   - `skipped > 0` -> `Uncovered` (NEVER `Covered`),
+///   - `proved < expected` -> `Uncovered` (NEVER `Covered`),
+///   - `Covered` iff `expected > 0 && skipped == 0 && proved >= expected`.
+pub pure fn classify_coverage_verdict(
+    expected Int,
+    proved Int,
+    skipped Int
+) CoverageVerdict
+    requires expected >= 0 && proved >= 0 && skipped >= 0
+    ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
+    ensures (expected == 0 && skipped == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
+    ensures expected == 0 => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (skipped > 0 || proved < expected) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (expected == 0 || skipped > 0 || proved < expected) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (expected > 0 && skipped == 0 && proved >= expected) => result.tag() == CoverageVerdict.Covered.tag()
+{
+    if skipped > 0 {
+        return CoverageVerdict.Uncovered
+    }
+    if expected == 0 {
+        return CoverageVerdict.NoObligations
+    }
+    if proved < expected {
+        return CoverageVerdict.Uncovered
+    }
+    CoverageVerdict.Covered
+}
+
+/// Pure fail-closed functional-specification coverage classifier proving:
+///   - `unspec_pub_fns > 0` NEVER yields `Covered`,
+///   - `expected == 0` NEVER yields `Covered` (`NoObligations` when `skipped == 0`),
+///   - `skipped > 0 || proved < expected` NEVER yields `Covered`.
+pub pure fn classify_functional_spec_verdict(
+    expected Int,
+    proved Int,
+    skipped Int,
+    unspec_pub_fns Int
+) CoverageVerdict
+    requires expected >= 0 && proved >= 0 && skipped >= 0 && unspec_pub_fns >= 0
+    ensures skipped > 0 => result.tag() == CoverageVerdict.Uncovered.tag()
+    ensures (expected == 0 && skipped == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
+    ensures expected == 0 => result.tag() != CoverageVerdict.Covered.tag()
+    ensures unspec_pub_fns > 0 => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (skipped > 0 || proved < expected || unspec_pub_fns > 0) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (expected == 0 || skipped > 0 || proved < expected || unspec_pub_fns > 0) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (expected > 0 && skipped == 0 && proved >= expected && unspec_pub_fns == 0) => result.tag() == CoverageVerdict.Covered.tag()
+{
+    if skipped > 0 {
+        return CoverageVerdict.Uncovered
+    }
+    if expected == 0 {
+        return CoverageVerdict.NoObligations
+    }
+    if unspec_pub_fns > 0 || proved < expected {
+        return CoverageVerdict.Uncovered
+    }
+    CoverageVerdict.Covered
+}
+
+/// Pure fail-closed aggregate functional-specification verdict decision.
+pub pure fn classify_aggregate_functional_verdict(
+    receipt_failed Bool,
+    has_failed_layer Bool,
+    has_budget_layer Bool,
+    has_uncovered_layer Bool,
+    has_any_expected Bool,
+    has_any_unspec Bool,
+    has_covered_ep Bool
+) CoverageVerdict
+    ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
+    ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
+    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && !has_any_expected) => result.tag() == CoverageVerdict.NoObligations.tag()
+    ensures !has_any_expected => result.tag() != CoverageVerdict.Covered.tag()
+    ensures has_any_unspec => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (receipt_failed || has_failed_layer || has_budget_layer || has_uncovered_layer || !has_any_expected || has_any_unspec || !has_covered_ep) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && has_any_expected && !has_any_unspec && has_covered_ep) => result.tag() == CoverageVerdict.Covered.tag()
+{
+    if receipt_failed || has_failed_layer {
+        return CoverageVerdict.Failed
+    }
+    if has_budget_layer {
+        return CoverageVerdict.BudgetExhausted
+    }
+    if has_uncovered_layer {
+        return CoverageVerdict.Uncovered
+    }
+    if !has_any_expected {
+        return CoverageVerdict.NoObligations
+    }
+    if has_any_unspec || !has_covered_ep {
+        return CoverageVerdict.Uncovered
+    }
+    CoverageVerdict.Covered
+}
+
+/// Pure fail-closed aggregate safety/lowering verdict decision proving
+/// `Covered` can NEVER be returned without an achieved safety/lowering endpoint.
+pub pure fn classify_aggregate_safety_verdict(
+    receipt_failed Bool,
+    has_failed_layer Bool,
+    has_budget_layer Bool,
+    has_uncovered_layer Bool,
+    has_covered_ep Bool,
+    has_no_obl_layer Bool
+) CoverageVerdict
+    ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
+    ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
+    ensures !has_covered_ep => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (receipt_failed || has_failed_layer || has_budget_layer || has_uncovered_layer || !has_covered_ep) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && has_covered_ep) => result.tag() == CoverageVerdict.Covered.tag()
+{
+    if receipt_failed || has_failed_layer {
+        return CoverageVerdict.Failed
+    }
+    if has_budget_layer {
+        return CoverageVerdict.BudgetExhausted
+    }
+    if has_uncovered_layer {
+        return CoverageVerdict.Uncovered
+    }
+    if has_covered_ep {
+        return CoverageVerdict.Covered
+    }
+    if has_no_obl_layer {
+        return CoverageVerdict.NoObligations
+    }
+    CoverageVerdict.NoObligations
+}
+
+// =========================================================================
+// 4. Strict JSON Field Extraction Helpers
+// =========================================================================
+
+pure fn parse_nonblank_text_list(v json.JsonValue, field Text, forbid_dups Bool) Result[List[Text], KernelErr] {
+    let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`" ++ field ++ "` must be a JSON array"))
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        let s = arr[i].as_str() ?? return Err(KernelErr.new(InvalidFormat, "non-string element in `" ++ field ++ "`"))
+        if is_blank_text(s) || has_outer_whitespace(s) {
+            return Err(KernelErr.new(InvalidFormat, "blank or padded element in `" ++ field ++ "`"))
+        }
+        if forbid_dups && text_list_contains(out, s) {
+            return Err(KernelErr.new(InvalidFormat, "duplicate element `" ++ s ++ "` in `" ++ field ++ "`"))
+        }
+        out.push(s)
+        i = step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn get_req_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, KernelErr] {
+    let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required integer field `" ++ key ++ "`"))
+    let n = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
+    let cnt = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
+    Ok(cnt)
+}
+
+pure fn get_opt_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, KernelErr] {
+    match obj.get(key) {
+        None => Ok(ObligationCount.from(0))
+        Some(v) => {
+            let n = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
+            let cnt = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
+            Ok(cnt)
+        }
+    }
+}
+
+pure fn get_req_nonblank_str(obj json.JsonValue, key Text, ctx Text) Result[Text, KernelErr] {
+    let s = obj.get_str(key) ?? return Err(KernelErr.new(InvalidFormat, ctx ++ " missing string `" ++ key ++ "`"))
+    if is_blank_text(s) || has_outer_whitespace(s) {
+        return Err(KernelErr.new(InvalidFormat, ctx ++ " has blank or padded `" ++ key ++ "`"))
+    }
+    Ok(s)
+}
+
+pure fn append_unique_texts(inout dst List[Text], src List[Text])
+    ensures dst.len() >= old(dst.len())
+{
+    var i = 0
+    while i < src.len()
+        invariant dst.len() >= old(dst.len())
+    {
+        if !text_list_contains(dst, src[i]) {
+            dst.push(src[i])
+        }
+        i = step_inc(i)
+    }
+}
+
+pure fn text_list_has_blank_or_dup(xs List[Text]) Bool {
+    var seen List[Text] = []
+    var i = 0
+    while i < xs.len() {
+        let s = xs[i]
+        if is_blank_text(s) || has_outer_whitespace(s) || text_list_contains(seen, s) {
+            return true
+        }
+        seen.push(s)
+        i = step_inc(i)
+    }
+    false
+}
+
+// =========================================================================
+// 5. `EndpointCoverageSummary` (Statically Z3-Locked via `OptionalEndpoint`)
+// =========================================================================
+
+/// Separated safety/lowering vs functional-spec endpoint and verdict summary (`D-63`).
+/// All fields are package-private and statically locked by Z3 `where` invariants binding
+/// `OptionalEndpoint` presence directly to verdicts & coverage booleans so inconsistent
+/// summaries (`safety_lowering_endpoint=None` with `Covered`, or `functional_covered=true`
+/// without `functional_spec_endpoint` / with `unspec_pub_fns`) cannot typecheck (`E0414`/`E0415`).
+pub record EndpointCoverageSummary {
+    safety_lowering_ep        OptionalEndpoint
+    safety_lowering_verdict   CoverageVerdict
+    functional_spec_ep        OptionalEndpoint
+    functional_spec_verdict   CoverageVerdict
+    unspec_pub_fns            List[Text]
+    has_safety_lowering_flag  Bool
+    has_functional_spec_flag  Bool
+    functional_covered_flag   Bool
+    where match safety_lowering_ep {
+        OptionalEndpoint.None => !has_safety_lowering_flag
+        OptionalEndpoint.Hir
+            | OptionalEndpoint.Mir
+            | OptionalEndpoint.Kir
+            | OptionalEndpoint.Object
+            | OptionalEndpoint.LinkedImage
+            | OptionalEndpoint.Process => has_safety_lowering_flag
+    }
+    where match functional_spec_ep {
+        OptionalEndpoint.None => !has_functional_spec_flag
+        OptionalEndpoint.Hir
+            | OptionalEndpoint.Mir
+            | OptionalEndpoint.Kir
+            | OptionalEndpoint.Object
+            | OptionalEndpoint.LinkedImage
+            | OptionalEndpoint.Process => has_functional_spec_flag
+    }
+    where match safety_lowering_verdict {
+        CoverageVerdict.Covered => has_safety_lowering_flag
+        CoverageVerdict.NoObligations
+            | CoverageVerdict.Uncovered
+            | CoverageVerdict.BudgetExhausted
+            | CoverageVerdict.Failed => true
+    }
+    where !functional_covered_flag || (
+        has_functional_spec_flag
+        && unspec_pub_fns.len() == 0
+        && (match functional_spec_verdict {
+                CoverageVerdict.Covered => true
+                CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        })
+    )
+    where match functional_spec_verdict {
+        CoverageVerdict.Covered => functional_covered_flag
+        CoverageVerdict.NoObligations
+            | CoverageVerdict.Uncovered
+            | CoverageVerdict.BudgetExhausted
+            | CoverageVerdict.Failed => !functional_covered_flag
+    }
+}
+
+impl EndpointCoverageSummary {
+    pub pure fn safety_lowering_endpoint(self) Option[ProofEndpoint] {
+        self.safety_lowering_ep.to_option()
+    }
+
+    pub pure fn safety_lowering_verdict(self) CoverageVerdict {
+        self.safety_lowering_verdict
+    }
+
+    pub pure fn functional_spec_endpoint(self) Option[ProofEndpoint] {
+        self.functional_spec_ep.to_option()
+    }
+
+    pub pure fn functional_spec_verdict(self) CoverageVerdict {
+        self.functional_spec_verdict
+    }
+
+    pub pure fn unspec_pub_fns(self) List[Text] {
+        self.unspec_pub_fns
+    }
+
+    pub pure fn has_safety_lowering(self) Bool {
+        self.has_safety_lowering_flag
+    }
+
+    pub pure fn has_functional_spec(self) Bool {
+        self.has_functional_spec_flag
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_functional_spec_covered(self) Bool
+        ensures self.unspec_pub_fns.len() > 0 => !result
+        ensures !self.has_functional_spec_flag => !result
+        ensures !self.functional_covered_flag => !result
+    {
+        if self.unspec_pub_fns.len() > 0 || !self.has_functional_spec_flag || !self.functional_covered_flag {
+            return false
+        }
+        let has_ep = self.functional_spec_ep.is_some()
+        let v_ok = match self.functional_spec_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_safety_lowering_covered(self) Bool
+        ensures !self.has_safety_lowering_flag => !result
+    {
+        if !self.has_safety_lowering_flag {
+            return false
+        }
+        let has_ep = self.safety_lowering_ep.is_some()
+        let v_ok = match self.safety_lowering_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
+    }
+}

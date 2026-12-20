@@ -1,0 +1,607 @@
+// packages/taut-kernel/receipt_seal.taut
+// Strict RFC-8259 JSON Syntax Validator (No Duplicate Keys, No Leading Zeros,
+// No `-0` Integers, No Unpaired UTF-16 Surrogates) and Canonical SHA-256 Seal Verifier
+// for `taut-receipt-v1` (matching Rust `taut receipt inspect` byte-for-byte).
+
+import std.crypto
+import std.encoding.json
+import std.text
+
+// =========================================================================
+// 1. Exhaustive `@deny(wildcard_match)` `json.JsonValue` Helpers
+// =========================================================================
+
+@deny(wildcard_match)
+pub pure fn json_is_object(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => false
+    }
+}
+
+@deny(wildcard_match)
+pub pure fn json_as_array_strict(v json.JsonValue) Option[List[json.JsonValue]] {
+    match v {
+        json.JArr(items) => Some(items)
+        json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => None
+    }
+}
+
+pub pure fn is_ascii_ws(b Int) Bool {
+    b.match(32 | 9 | 10 | 13)
+}
+
+pub pure fn is_blank_text(s Text) Bool {
+    let n = s.len()
+    var i = 0
+    while i < n {
+        if !is_ascii_ws(s.byte_at(i)) {
+            return false
+        }
+        i = step_inc(i)
+    }
+    true
+}
+
+pub pure fn has_outer_whitespace(s Text) Bool {
+    let n = s.len()
+    if n == 0 {
+        return false
+    }
+    let last = wrapping { n - 1 }
+    if last < 0 || last >= n {
+        return false
+    }
+    is_ascii_ws(s.byte_at(0)) || is_ascii_ws(s.byte_at(last))
+}
+
+pub pure fn ascii_trim_lower(s Text) Text {
+    let n = s.len()
+    var lo = 0
+    while lo < n && is_ascii_ws(s.byte_at(lo))
+        invariant lo >= 0 && lo <= n
+    {
+        lo += 1
+    }
+    var hi = n
+    while hi > lo && hi > 0
+        invariant hi >= lo && lo >= 0
+    {
+        let prev = hi - 1
+        if prev < n && is_ascii_ws(s.byte_at(prev)) {
+            hi = prev
+        } else {
+            break
+        }
+    }
+    var tb = text.TextBuilder.new()
+    var i = lo
+    while i < hi && i < n {
+        let b = s.byte_at(i)
+        if b >= 65 && b <= 90 {
+            let low = wrapping { b + 32 }
+            if low >= 0 && low <= 255 {
+                tb.push_byte(low)
+            }
+        } else if b >= 0 && b <= 255 {
+            tb.push_byte(b)
+        }
+        i = step_inc(i)
+    }
+    tb.finish()
+}
+
+// =========================================================================
+// 2. Strict RFC-8259 JSON Syntax Validator (`JsonByteOff` Cursor)
+// =========================================================================
+
+pure fn strict_hex_val(b Int) Option[Int] {
+    if b >= 48 && b <= 57 {
+        Some(b - 48)
+    } else if b >= 65 && b <= 70 {
+        Some(10 + (b - 65))
+    } else if b >= 97 && b <= 102 {
+        Some(10 + (b - 97))
+    } else {
+        None
+    }
+}
+
+pure fn strict_parse_hex4(s Text, pos JsonByteOff) Option[Int] {
+    let n = s.len()
+    let p0 = pos.raw()
+    let p1 = step_inc(p0)
+    let p2 = step_inc(p1)
+    let p3 = step_inc(p2)
+    if p3 >= n {
+        return None
+    }
+    let h0 = strict_hex_val(s.byte_at(p0)) ?? return None
+    let h1 = strict_hex_val(s.byte_at(p1)) ?? return None
+    let h2 = strict_hex_val(s.byte_at(p2)) ?? return None
+    let h3 = strict_hex_val(s.byte_at(p3)) ?? return None
+    Some(wrapping { (h0 * 4096) + (h1 * 256) + (h2 * 16) + h3 })
+}
+
+pure fn strict_skip_ws(s Text, pos JsonByteOff) JsonByteOff
+    ensures result.raw() >= pos.raw()
+{
+    let n = s.len()
+    var p = pos.raw()
+    while p < n && is_ascii_ws(s.byte_at(p))
+        invariant p >= pos.raw()
+    {
+        p = step_inc(p)
+    }
+    JsonByteOff.from(p)
+}
+
+/// Validates a JSON string starting at opening `"`, rejecting control chars, invalid escapes,
+/// and unpaired UTF-16 surrogates, returning `(decoded_str, next_offset)`.
+pure fn strict_scan_string(s Text, pos JsonByteOff) Result[(Text, JsonByteOff), KernelErr] {
+    let n = s.len()
+    let start = pos.raw()
+    if start >= n || s.byte_at(start) != 34 {
+        return Err(KernelErr.new(InvalidFormat, "expected JSON string"))
+    }
+    var p = step_inc(start)
+    while p < n
+        invariant p >= 0
+    {
+        let b = s.byte_at(p)
+        if b == 34 {
+            let end = step_inc(p)
+            let raw_lit = s[start..end]
+            let decoded = match json.JsonValue.parse(raw_lit) {
+                Ok(v) => v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "invalid JSON string literal"))
+                Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON string literal")) }
+            }
+            return Ok((decoded, JsonByteOff.from(end)))
+        }
+        if b < 32 {
+            return Err(KernelErr.new(InvalidFormat, "unescaped control character in JSON string"))
+        }
+        if b == 92 {
+            p = step_inc(p)
+            if p >= n {
+                return Err(KernelErr.new(InvalidFormat, "unterminated escape in JSON string"))
+            }
+            let esc = s.byte_at(p)
+            if esc.match(34 | 92 | 47 | 98 | 102 | 110 | 114 | 116) {
+                p = step_inc(p)
+            } else if esc == 117 {
+                p = step_inc(p)
+                let cp = strict_parse_hex4(s, JsonByteOff.from(p)) ?? return Err(
+                    KernelErr.new(InvalidFormat, "invalid \\uXXXX escape in JSON string")
+                )
+                p = step_inc(step_inc(step_inc(step_inc(p))))
+                if cp >= 55296 && cp <= 56319 {
+                    // High UTF-16 surrogate (`0xD800..0xDBFF`): MUST be paired with `\uDC00..\uDFFF`!
+                    let p_u = step_inc(p)
+                    if p_u >= n || s.byte_at(p) != 92 || s.byte_at(p_u) != 117 {
+                        return Err(KernelErr.new(InvalidFormat, "unpaired high UTF-16 surrogate in JSON string"))
+                    }
+                    let lo_pos = step_inc(p_u)
+                    let lo_cp = strict_parse_hex4(s, JsonByteOff.from(lo_pos)) ?? return Err(
+                        KernelErr.new(InvalidFormat, "invalid low UTF-16 surrogate escape in JSON string")
+                    )
+                    if lo_cp < 56320 || lo_cp > 57343 {
+                        return Err(KernelErr.new(InvalidFormat, "unpaired high UTF-16 surrogate in JSON string"))
+                    }
+                    p = step_inc(step_inc(step_inc(step_inc(lo_pos))))
+                } else if cp >= 56320 && cp <= 57343 {
+                    // Lone low UTF-16 surrogate (`0xDC00..0xDFFF`) is invalid RFC-8259 / serde_json!
+                    return Err(KernelErr.new(InvalidFormat, "unpaired low UTF-16 surrogate in JSON string"))
+                }
+            } else {
+                return Err(KernelErr.new(InvalidFormat, "invalid escape sequence in JSON string"))
+            }
+        } else {
+            p = step_inc(p)
+        }
+    }
+    Err(KernelErr.new(InvalidFormat, "unterminated JSON string"))
+}
+
+/// Validates an RFC-8259 JSON number starting at `pos` (rejects leading zeros `01`/`-00`
+/// and negative-zero integer `-0` which Rust `serde_json` rejects for `usize`).
+pure fn strict_scan_number(s Text, pos JsonByteOff) Result[JsonByteOff, KernelErr] {
+    let n = s.len()
+    var p = pos.raw()
+    var is_neg = false
+    if p < n && s.byte_at(p) == 45 {
+        is_neg = true
+        p = step_inc(p)
+    }
+    if p >= n {
+        return Err(KernelErr.new(InvalidFormat, "invalid JSON number"))
+    }
+    let first = s.byte_at(p)
+    var is_zero_int = false
+    if first == 48 {
+        is_zero_int = true
+        p = step_inc(p)
+        if p < n {
+            let next_b = s.byte_at(p)
+            if next_b >= 48 && next_b <= 57 {
+                return Err(KernelErr.new(InvalidFormat, "invalid JSON number with leading zero"))
+            }
+        }
+    } else if first >= 49 && first <= 57 {
+        p = step_inc(p)
+        while p < n
+            invariant p >= 0
+        {
+            let d = s.byte_at(p)
+            if d >= 48 && d <= 57 {
+                p = step_inc(p)
+            } else {
+                break
+            }
+        }
+    } else {
+        return Err(KernelErr.new(InvalidFormat, "invalid JSON number"))
+    }
+    var has_frac_or_exp = false
+    if p < n && s.byte_at(p) == 46 {
+        has_frac_or_exp = true
+        p = step_inc(p)
+        if p >= n || s.byte_at(p) < 48 || s.byte_at(p) > 57 {
+            return Err(KernelErr.new(InvalidFormat, "invalid JSON fractional number"))
+        }
+        while p < n && s.byte_at(p) >= 48 && s.byte_at(p) <= 57
+            invariant p >= 0
+        {
+            p = step_inc(p)
+        }
+    }
+    if p < n && (s.byte_at(p) == 101 || s.byte_at(p) == 69) {
+        has_frac_or_exp = true
+        p = step_inc(p)
+        if p < n && (s.byte_at(p) == 43 || s.byte_at(p) == 45) {
+            p = step_inc(p)
+        }
+        if p >= n || s.byte_at(p) < 48 || s.byte_at(p) > 57 {
+            return Err(KernelErr.new(InvalidFormat, "invalid JSON exponent"))
+        }
+        while p < n && s.byte_at(p) >= 48 && s.byte_at(p) <= 57
+            invariant p >= 0
+        {
+            p = step_inc(p)
+        }
+    }
+    if is_neg && is_zero_int && !has_frac_or_exp {
+        return Err(KernelErr.new(InvalidFormat, "negative zero `-0` is not a valid integer"))
+    }
+    let out = JsonByteOff.try_from(p) ?? return Err(KernelErr.new(InvalidFormat, "invalid JSON number position"))
+    Ok(out)
+}
+
+pure fn strict_match_lit(s Text, pos JsonByteOff, lit Text) Result[JsonByteOff, KernelErr] {
+    let n = s.len()
+    let p = pos.raw()
+    let ln = lit.len()
+    let end = wrapping { p + ln }
+    if end < p || end > n {
+        return Err(KernelErr.new(InvalidFormat, "unexpected JSON literal"))
+    }
+    if s[p..end] != lit {
+        return Err(KernelErr.new(InvalidFormat, "unexpected JSON literal"))
+    }
+    Ok(JsonByteOff.from(end))
+}
+
+pure fn strict_scan_value(s Text, pos JsonByteOff, depth Int) Result[JsonByteOff, KernelErr]
+    requires depth >= 0
+{
+    if depth > 64 {
+        return Err(KernelErr.new(InvalidFormat, "JSON nesting depth exceeded"))
+    }
+    let n = s.len()
+    let p0 = strict_skip_ws(s, pos)
+    if p0.raw() >= n {
+        return Err(KernelErr.new(InvalidFormat, "unexpected end of JSON input"))
+    }
+    let ch = s.byte_at(p0.raw())
+    if ch == 34 {
+        let (_, end) = strict_scan_string(s, p0)?
+        return Ok(end)
+    }
+    if ch == 116 {
+        return strict_match_lit(s, p0, "true")
+    }
+    if ch == 102 {
+        return strict_match_lit(s, p0, "false")
+    }
+    if ch == 110 {
+        return strict_match_lit(s, p0, "null")
+    }
+    if ch == 45 || (ch >= 48 && ch <= 57) {
+        return strict_scan_number(s, p0)
+    }
+    if ch == 91 {
+        var p = strict_skip_ws(s, JsonByteOff.from(step_inc(p0.raw())))
+        if p.raw() < n && s.byte_at(p.raw()) == 93 {
+            return Ok(JsonByteOff.from(step_inc(p.raw())))
+        }
+        while true {
+            let np = strict_scan_value(s, p, step_inc(depth))?
+            p = strict_skip_ws(s, np)
+            if p.raw() < n && s.byte_at(p.raw()) == 44 {
+                p = strict_skip_ws(s, JsonByteOff.from(step_inc(p.raw())))
+            } else if p.raw() < n && s.byte_at(p.raw()) == 93 {
+                return Ok(JsonByteOff.from(step_inc(p.raw())))
+            } else {
+                return Err(KernelErr.new(InvalidFormat, "malformed JSON array"))
+            }
+        }
+    }
+    if ch == 123 {
+        var p = strict_skip_ws(s, JsonByteOff.from(step_inc(p0.raw())))
+        if p.raw() < n && s.byte_at(p.raw()) == 125 {
+            return Ok(JsonByteOff.from(step_inc(p.raw())))
+        }
+        var keys List[Text] = []
+        while true {
+            let (k, kend) = strict_scan_string(s, p)?
+            if text_list_contains(keys, k) {
+                return Err(KernelErr.new(InvalidFormat, "duplicate JSON object key `" ++ k ++ "`"))
+            }
+            keys.push(k)
+            p = strict_skip_ws(s, kend)
+            if p.raw() >= n || s.byte_at(p.raw()) != 58 {
+                return Err(KernelErr.new(InvalidFormat, "expected `:` after JSON object key"))
+            }
+            let np = strict_scan_value(s, JsonByteOff.from(step_inc(p.raw())), step_inc(depth))?
+            p = strict_skip_ws(s, np)
+            if p.raw() < n && s.byte_at(p.raw()) == 44 {
+                p = strict_skip_ws(s, JsonByteOff.from(step_inc(p.raw())))
+            } else if p.raw() < n && s.byte_at(p.raw()) == 125 {
+                return Ok(JsonByteOff.from(step_inc(p.raw())))
+            } else {
+                return Err(KernelErr.new(InvalidFormat, "malformed JSON object"))
+            }
+        }
+    }
+    Err(KernelErr.new(InvalidFormat, "unexpected token in JSON"))
+}
+
+/// Validates strict RFC-8259 JSON syntax (forbidding duplicate keys, leading-zero numbers,
+/// negative-zero integers `-0`, and unpaired UTF-16 surrogates).
+pub pure fn validate_strict_json_syntax(raw Text) Result[Bool, KernelErr] {
+    let end = strict_scan_value(raw, JsonByteOff.from(0), 0)?
+    let tail = strict_skip_ws(raw, end)
+    if tail.raw() != raw.len() {
+        return Err(KernelErr.new(InvalidFormat, "trailing characters after JSON value"))
+    }
+    Ok(true)
+}
+
+// =========================================================================
+// 3. `ReceiptSealVerifier` (Canonical `serde_json` SHA-256 Seals)
+// =========================================================================
+
+pub record ReceiptSealVerifier {
+    pub strict Bool
+}
+
+impl ReceiptSealVerifier {
+    pub pure fn new() ReceiptSealVerifier {
+        ReceiptSealVerifier { strict = true }
+    }
+
+    /// Computes canonical `serde_json` SHA-256 of any receipt section array
+    /// (`layer_coverage`, `spec_surface`, `assumptions`), falling back to `serde_json`-escaped
+    /// stringify for arbitrary JSON values.
+    pub pure fn compute_section_sha256(val json.JsonValue) Text {
+        match ReceiptCanonicalizer.canon_layer_coverage(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
+        match ReceiptCanonicalizer.canon_spec_surface(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
+        match ReceiptCanonicalizer.canon_assumptions(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
+        crypto.crypto_sha256_hex(serde_rewrite_fallback_str(val.stringify()))
+    }
+
+    /// Computes canonical outer `receipt_sha256` matching Rust `compute_receipt_sha256`:
+    /// re-serializes in exact Rust struct declaration order with Serde defaults and
+    /// `receipt_sha256` cleared to `""`, then hashes compact UTF-8 bytes.
+    pub pure fn compute_outer_sha256(root json.JsonValue) Text {
+        match ReceiptCanonicalizer.canon_outer_receipt(root) {
+            Ok(payload) => crypto.crypto_sha256_hex(payload)
+            Err(_) => {
+                let unsealed = root.set("receipt_sha256", json.JStr(""))
+                crypto.crypto_sha256_hex(serde_rewrite_fallback_str(unsealed.stringify()))
+            }
+        }
+    }
+
+    /// Cryptographically seals a `taut-receipt-v1` JSON object in canonical Rust `serde_json`
+    /// form (`spec_surface_sha256`, `assumptions_sha256`, `layer_coverage_sha256`, `receipt_sha256`).
+    pub pure fn seal_verification_receipt(root json.JsonValue) json.JsonValue {
+        var cur = root
+        match cur.get("spec_surface") {
+            Some(sv) => {
+                let s_str = match ReceiptCanonicalizer.canon_spec_surface(sv) {
+                    Ok(c) => c
+                    Err(_) => serde_rewrite_fallback_str(sv.stringify())
+                }
+                cur = cur.set("spec_surface_sha256", json.JStr(crypto.crypto_sha256_hex(s_str)))
+            }
+            None => {}
+        }
+        match cur.get("assumptions") {
+            Some(av) => {
+                let a_str = match ReceiptCanonicalizer.canon_assumptions(av) {
+                    Ok(c) => c
+                    Err(_) => serde_rewrite_fallback_str(av.stringify())
+                }
+                cur = cur.set("assumptions_sha256", json.JStr(crypto.crypto_sha256_hex(a_str)))
+            }
+            None => {}
+        }
+        match cur.get("layer_coverage") {
+            Some(lv) => {
+                let has_items = match json_as_array_strict(lv) {
+                    Some(arr) => arr.len() > 0
+                    None => false
+                }
+                if has_items {
+                    let lc_str = match ReceiptCanonicalizer.canon_layer_coverage(lv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(lv.stringify())
+                    }
+                    cur = cur.set("layer_coverage_sha256", json.JStr(crypto.crypto_sha256_hex(lc_str)))
+                }
+            }
+            None => {}
+        }
+        let outer = ReceiptSealVerifier.compute_outer_sha256(cur)
+        cur.set("receipt_sha256", json.JStr(outer))
+    }
+
+    pub pure fn verify_seals(root json.JsonValue) CheckResult {
+        ReceiptSealVerifier.verify_seals_with_mode(root, false)
+    }
+
+    /// Verifies canonical `serde_json`-equivalent SHA-256 seals (`receipt_sha256`,
+    /// `layer_coverage_sha256`, `spec_surface_sha256`, `assumptions_sha256`) fail-closed.
+    /// Full compiler receipts and `--strict` mode require both `spec_surface` + digest
+    /// and `assumptions` + digest.
+    pub pure fn verify_seals_with_mode(root json.JsonValue, strict Bool) CheckResult {
+        let sha = root.get_str("receipt_sha256") ?? return CheckResult.rejected(
+            InvalidFormat,
+            "missing `receipt_sha256`"
+        )
+        if !is_lower_hex_digest(sha) {
+            return CheckResult.tampered("malformed `receipt_sha256` digest")
+        }
+        let require_sections = strict || ReceiptCanonicalizer.is_full_compiler_receipt(root)
+
+        // Verify `spec_surface_sha256` <-> `spec_surface` symmetrically (mandatory for full/strict)
+        match root.get("spec_surface_sha256") {
+            None => {
+                if root.get("spec_surface").is_some() {
+                    return CheckResult.tampered("`spec_surface` present without `spec_surface_sha256` seal")
+                }
+                if require_sections {
+                    return CheckResult.rejected(InvalidFormat, "missing required `spec_surface` / `spec_surface_sha256`")
+                }
+            }
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`spec_surface_sha256` must be string")
+                if !is_lower_hex_digest(s) {
+                    return CheckResult.tampered("malformed `spec_surface_sha256` digest")
+                }
+                let sec = root.get("spec_surface") ?? return CheckResult.tampered(
+                    "`spec_surface_sha256` present without `spec_surface`"
+                )
+                let canon_s = match ReceiptCanonicalizer.canon_spec_surface(sec) {
+                    Ok(c) => c
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+                if !crypto.ct_eq(s, crypto.crypto_sha256_hex(canon_s)) {
+                    return CheckResult.tampered("`spec_surface_sha256` does not match canonical `spec_surface`")
+                }
+            }
+        }
+
+        // Verify `assumptions_sha256` <-> `assumptions` symmetrically (mandatory for full/strict)
+        match root.get("assumptions_sha256") {
+            None => {
+                if root.get("assumptions").is_some() {
+                    return CheckResult.tampered("`assumptions` present without `assumptions_sha256` seal")
+                }
+                if require_sections {
+                    return CheckResult.rejected(InvalidFormat, "missing required `assumptions` / `assumptions_sha256`")
+                }
+            }
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`assumptions_sha256` must be string")
+                if !is_lower_hex_digest(s) {
+                    return CheckResult.tampered("malformed `assumptions_sha256` digest")
+                }
+                let sec = root.get("assumptions") ?? return CheckResult.tampered(
+                    "`assumptions_sha256` present without `assumptions`"
+                )
+                let canon_a = match ReceiptCanonicalizer.canon_assumptions(sec) {
+                    Ok(c) => c
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+                if !crypto.ct_eq(s, crypto.crypto_sha256_hex(canon_a)) {
+                    return CheckResult.tampered("`assumptions_sha256` does not match canonical `assumptions`")
+                }
+            }
+        }
+
+        // Verify `layer_coverage_sha256` against canonical `layer_coverage`
+        var lc_sha_opt Option[Text] = None
+        match root.get("layer_coverage_sha256") {
+            None => {}
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`layer_coverage_sha256` must be a string"
+                )
+                if s.len() > 0 {
+                    if !is_lower_hex_digest(s) {
+                        return CheckResult.tampered("malformed `layer_coverage_sha256` digest")
+                    }
+                    lc_sha_opt = Some(s)
+                }
+            }
+        }
+        match root.get("layer_coverage") {
+            None => {
+                if lc_sha_opt.is_some() {
+                    return CheckResult.tampered("non-empty `layer_coverage_sha256` without `layer_coverage`")
+                }
+            }
+            Some(lv) => {
+                let arr = json_as_array_strict(lv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`layer_coverage` is not an array"
+                )
+                if arr.len() == 0 {
+                    if lc_sha_opt.is_some() {
+                        return CheckResult.tampered("non-empty `layer_coverage_sha256` with empty `layer_coverage`")
+                    }
+                } else {
+                    let lc_sha = lc_sha_opt ?? return CheckResult.tampered(
+                        "non-empty `layer_coverage` missing `layer_coverage_sha256` seal"
+                    )
+                    let canon_lc = match ReceiptCanonicalizer.canon_layer_coverage(lv) {
+                        Ok(c) => c
+                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                    }
+                    if !crypto.ct_eq(lc_sha, crypto.crypto_sha256_hex(canon_lc)) {
+                        return CheckResult.tampered("`layer_coverage_sha256` does not match canonical `layer_coverage`")
+                    }
+                }
+            }
+        }
+
+        // Verify canonical outer `receipt_sha256`
+        let canon_outer = match ReceiptCanonicalizer.canon_outer_receipt(root) {
+            Ok(c) => c
+            Err(e) => {
+                if e.code == DigestMismatch {
+                    return CheckResult.tampered(e.detail)
+                }
+                return CheckResult.rejected(e.code, e.detail)
+            }
+        }
+        let expected_outer = crypto.crypto_sha256_hex(canon_outer)
+        if !crypto.ct_eq(sha, expected_outer) {
+            return CheckResult.tampered("`receipt_sha256` digest mismatch (tampered)")
+        }
+
+        CheckResult.verified(1)
+    }
+}

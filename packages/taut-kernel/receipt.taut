@@ -7,6 +7,8 @@
 //      `InductionTermination`, `EqualSubst`, `ResolutionUnsat`, `SmtCertIntegrity`).
 //   2. `taut-dep-kernel-cert-v1` (`dep_kernel_proofs.json`): domain-separated SHA-256 +
 //      full zero-Z3 De Bruijn dependent type replay of every inductive/def/axiom decl.
+//   3. `taut-receipt-v1` (`receipt.json`): non-vacuous per-layer coverage & split
+//      `safety_lowering_endpoint` vs `functional_spec_endpoint` auditing (`receipt_coverage.taut`).
 
 import std.collections
 import std.crypto
@@ -15,8 +17,9 @@ import std.math.bigint as bi
 import std.text
 import std.verify
 
-pub const KERNEL_PROOF_FORMAT     Text = "taut-kernel-proof-cert-v1"
-pub const DEP_KERNEL_CERT_FORMAT  Text = "taut-dep-kernel-cert-v1"
+pub const KERNEL_PROOF_FORMAT          Text = "taut-kernel-proof-cert-v1"
+pub const DEP_KERNEL_CERT_FORMAT       Text = "taut-dep-kernel-cert-v1"
+pub const VERIFICATION_RECEIPT_FORMAT  Text = "taut-receipt-v1"
 
 // =========================================================================
 // 1. Pinned Pure Verification Helper & Canonical SHA-256 Commitments
@@ -358,9 +361,14 @@ impl AuditReport {
         }
     }
 
+    pub pure fn status(self) AuditStatus {
+        AuditStatus.from_result(self.result)
+    }
+
     pub pure fn to_json(self) Text {
         json.JsonValue.object()
         .set("format", json.JStr(self.format))
+        .set("status", json.JStr(self.status().label()))
         .set("ok", json.JBool(self.result.is_verified()))
         .set("tampered", json.JBool(self.result.is_tampered()))
         .set("total", json.JInt(self.total))
@@ -448,6 +456,21 @@ impl ReceiptAuditor {
 
     /// Auto-detects bundle format and audits a JSON proof bundle fail-closed.
     pub pure fn audit_json(self, raw_json Text) AuditReport {
+        self.audit_json_with_mode(raw_json, false)
+    }
+
+    /// Strict-gate fail-closed JSON audit (rejects `NO_OBLIGATIONS` / `unspec_pub_fns` on receipts).
+    pub pure fn audit_json_strict(self, raw_json Text) AuditReport {
+        self.audit_json_with_mode(raw_json, true)
+    }
+
+    pure fn audit_json_with_mode(self, raw_json Text, strict Bool) AuditReport {
+        match validate_strict_json_syntax(raw_json) {
+            Err(e) => {
+                return AuditReport.fail("unknown", 0, 0, CheckResult.rejected(e.code, e.detail))
+            }
+            Ok(_) => {}
+        }
         let root = match json.JsonValue.parse(raw_json) {
             Err(e) => {
                 return AuditReport.fail(
@@ -459,22 +482,23 @@ impl ReceiptAuditor {
             }
             Ok(v) => v
         }
-        let fmt = match root.get_str("format") {
-            None => {
-                return AuditReport.fail(
-                    "unknown",
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "missing `format` field in proof bundle")
-                )
-            }
-            Some(s) => s
-        }
+        let fmt = root.get_str("format") ?? return AuditReport.fail(
+            "unknown",
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "missing `format` field in proof bundle")
+        )
         if fmt == KERNEL_PROOF_FORMAT {
             return self.audit_kernel_bundle(root)
         }
         if fmt == DEP_KERNEL_CERT_FORMAT {
             return DepBundleCodec.audit_bundle(root)
+        }
+        if fmt == VERIFICATION_RECEIPT_FORMAT {
+            if strict {
+                return self.audit_verification_receipt_strict(root)
+            }
+            return self.audit_verification_receipt(root)
         }
         AuditReport.fail(
             fmt,
@@ -1056,4 +1080,17 @@ impl ReceiptAuditor {
         CheckResult.verified(1)
     }
 
+    // ---------------------------------------------------------------------
+    // Format 3: `taut-receipt-v1` Layer Coverage & Split Endpoint Auditor
+    // ---------------------------------------------------------------------
+
+    /// Audits a `taut-receipt-v1` JSON object fail-closed (`receipt_coverage.taut`).
+    pub pure fn audit_verification_receipt(self, root json.JsonValue) AuditReport {
+        ReceiptCoverageAuditor.audit_receipt(root)
+    }
+
+    /// Strict-gate fail-closed `taut-receipt-v1` audit (`blocks_strict_gate` enforced).
+    pub pure fn audit_verification_receipt_strict(self, root json.JsonValue) AuditReport {
+        ReceiptCoverageAuditor.audit_receipt_strict(root)
+    }
 }
