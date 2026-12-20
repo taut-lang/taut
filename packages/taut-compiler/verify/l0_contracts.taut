@@ -317,6 +317,12 @@ impl L0Verifier {
         list_has_text(self.active_params, name)
     }
 
+    pure fn mark_shadowed_if_inout(self, inout env L0Env, name Text) {
+        if !name.is_empty() && list_has_text(self.active_inout_params, name) {
+            env.mark_shadowed_inout(name)
+        }
+    }
+
     pure fn eval_expr_silent(
         inout self,
         arena syntax.AstArena,
@@ -455,17 +461,23 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_shadowed_inout(pname) {
-                    // An `inout` parameter shadowed by a local `let`/`var` MUST fail closed in `ensures`
-                    // (the local binding's value is NOT the caller's `inout` post-state!).
-                    ens_eval_env.set(pname, Interval.top())
-                    ens_eval_env.clear_ne_consts(pname)
-                    ens_eval_env.clear_sym_lin(pname)
-                } else if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
                     ens_eval_env.clear_ne_consts(pname)
                 }
                 pi = v_inc(pi)
+            }
+            var ipi = 0
+            while ipi < len(self.active_inout_params) {
+                let ip = self.active_inout_params[ipi]
+                if env.is_shadowed_inout(ip) {
+                    // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
+                    ens_eval_env.set(ip, Interval.top())
+                    ens_eval_env.clear_ne_consts(ip)
+                    ens_eval_env.clear_sym_lin(ip)
+                    ens_eval_env.invalidate_dotted_under(ip)
+                }
+                ipi = v_inc(ipi)
             }
         }
 
@@ -566,6 +578,7 @@ impl L0Verifier {
                                 let ip = self.active_inout_params[spi]
                                 if env.is_shadowed_inout(ip) {
                                     env_with_res.set(ip, Interval.top())
+                                    env_with_res.invalidate_dotted_under(ip)
                                 }
                                 spi = v_inc(spi)
                             }
@@ -627,14 +640,21 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_shadowed_inout(pname) {
-                    eval_env.set(pname, Interval.top())
-                    eval_env.clear_ne_consts(pname)
-                    eval_env.clear_sym_lin(pname)
-                } else if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
                 }
                 pi = v_inc(pi)
+            }
+            var ipi = 0
+            while ipi < len(self.active_inout_params) {
+                let ip = self.active_inout_params[ipi]
+                if env.is_shadowed_inout(ip) {
+                    eval_env.set(ip, Interval.top())
+                    eval_env.clear_ne_consts(ip)
+                    eval_env.clear_sym_lin(ip)
+                    eval_env.invalidate_dotted_under(ip)
+                }
+                ipi = v_inc(ipi)
             }
         }
         let liv = self.eval_expr_silent(arena, en.lhs, eval_env, types)
@@ -1045,6 +1065,7 @@ impl L0Verifier {
                         } else {
                             arm_env.reset_local_binding(pn.name)
                         }
+                        self.mark_shadowed_if_inout(arm_env, pn.name)
                         arm_env.set(pn.name, scrut_iv)
                         match scrut_name_opt {
                             Some(sn) => {
@@ -1066,6 +1087,7 @@ impl L0Verifier {
                             } else {
                                 arm_env.reset_local_binding(pat_binds[bi])
                             }
+                            self.mark_shadowed_if_inout(arm_env, pat_binds[bi])
                             bi = v_inc(bi)
                         }
                     }
@@ -1236,6 +1258,7 @@ impl L0Verifier {
                                                 var t_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, true, t_env, 0)
                                                 let t_iv = self.eval_expr_silent(arena, ts.expr, t_env, types)
+                                                self.mark_shadowed_if_inout(t_env, st.name)
                                                 t_env.set(st.name, t_iv)
                                                 match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
                                                     Some(tl) => { t_env.set_sym_lin(st.name, tl) }
@@ -1252,6 +1275,7 @@ impl L0Verifier {
                                                 var e_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, false, e_env, 0)
                                                 let e_iv = self.eval_expr_silent(arena, else_expr, e_env, types)
+                                                self.mark_shadowed_if_inout(e_env, st.name)
                                                 e_env.set(st.name, e_iv)
                                                 match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
                                                     Some(el) => { e_env.set_sym_lin(st.name, el) }

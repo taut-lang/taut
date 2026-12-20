@@ -1833,4 +1833,17 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_lt.ok && r_lt.has_code(DiagCode.E0622), "Codex-425 R4 #3b: lambda alias reassignment must fail @verify.checkfree")
+
+    // Codex R5: `match` arm pattern & `for` loop variable shadowing an `inout` param MUST fail closed
+    let r_rms = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x == 0 ensures x >= 7 { return if x == 0 { x = 1; match 7 { x => x } } else { 0 } }\n",
+        false
+    )
+    testing.assert_true(!r_rms.ok && r_rms.clauses_proved == 0, "Codex-425 R5a: match arm pattern shadowing inout x must fail ensures x >= 7")
+
+    let r_fsh = PureVerifier.check_source(
+        "pub fn probe(inout x Int) requires x == 0 ensures x >= 7 { for x in 7..8 { return } }\n",
+        false
+    )
+    testing.assert_true(!r_fsh.ok && r_fsh.clauses_proved == 0, "Codex-425 R5b: for loop var shadowing inout x must fail ensures x >= 7")
 }

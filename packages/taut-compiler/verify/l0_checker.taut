@@ -836,9 +836,6 @@ impl L0Verifier {
                             }
                             if self.is_active_param(st.name) {
                                 env.mark_mutated(st.name)
-                                if list_has_text(self.active_inout_params, st.name) {
-                                    env.mark_shadowed_inout(st.name)
-                                }
                             } else {
                                 if env.is_mutated(st.name) || env.has_binding(st.name) {
                                     env.mark_mutated(st.name)
@@ -851,6 +848,7 @@ impl L0Verifier {
                                     None => {}
                                 }
                             }
+                            self.mark_shadowed_if_inout(env, st.name)
                             env.set(st.name, iv)
                             self.seed_binding_lengths(arena, st.name, st.expr, env)
                             // Check explicit refined type annotation on let/var
@@ -892,6 +890,20 @@ impl L0Verifier {
                                     "binding `" ++ st.name ++ "` refinement `" ++ ann_ty.display_name() ++ "`",
                                     st.span
                                 )
+                            }
+                        } else if st.pat.is_some() {
+                            let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
+                            var pbi = 0
+                            while pbi < len(pat_binds) {
+                                let bn = pat_binds[pbi]
+                                if self.is_active_param(bn) {
+                                    env.mark_mutated(bn)
+                                } else {
+                                    env.reset_local_binding(bn)
+                                }
+                                self.mark_shadowed_if_inout(env, bn)
+                                env.set(bn, Interval.top())
+                                pbi = v_inc(pbi)
                             }
                         }
                         if len(st.else_body) > 0 {

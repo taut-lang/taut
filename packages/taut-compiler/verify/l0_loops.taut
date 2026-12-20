@@ -549,11 +549,13 @@ impl L0Verifier {
             var body_env = loop_env.clone_env()
             if !idx_name.is_empty() {
                 body_env.reset_local_binding(idx_name)
+                self.mark_shadowed_if_inout(body_env, idx_name)
                 body_env.set(idx_name, idx_iv)
                 if !idx_lt_arr.is_empty() { body_env.add_lt_len(idx_name, idx_lt_arr) }
             }
             if !elem_name.is_empty() {
                 body_env.reset_local_binding(elem_name)
+                self.mark_shadowed_if_inout(body_env, elem_name)
                 body_env.set(elem_name, Interval.top())
             }
             discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
@@ -580,11 +582,13 @@ impl L0Verifier {
         var verify_env = loop_env.clone_env()
         if !idx_name.is_empty() {
             verify_env.reset_local_binding(idx_name)
+            self.mark_shadowed_if_inout(verify_env, idx_name)
             verify_env.set(idx_name, idx_iv)
             if !idx_lt_arr.is_empty() { verify_env.add_lt_len(idx_name, idx_lt_arr) }
         }
         if !elem_name.is_empty() {
             verify_env.reset_local_binding(elem_name)
+            self.mark_shadowed_if_inout(verify_env, elem_name)
             verify_env.set(elem_name, Interval.top())
         }
         discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
@@ -675,6 +679,7 @@ impl L0Verifier {
                 var pi = 0
                 while pi < len(pat_binds) {
                     arm_env.reset_local_binding(pat_binds[pi])
+                    self.mark_shadowed_if_inout(arm_env, pat_binds[pi])
                     pi = v_inc(pi)
                 }
                 // Seed Option/Result `Some(v)` / `Ok(v)` payload binding type & initial interval
@@ -834,6 +839,7 @@ impl L0Verifier {
                                 var eval_e = base_env.clone_env()
                                 let tiv = self.eval_expr(arena, el.args[ti], eval_e, types, v_inc(depth))
                                 row_env.reset_local_binding(bind_names[ti])
+                                self.mark_shadowed_if_inout(row_env, bind_names[ti])
                                 row_env.set(bind_names[ti], tiv)
                             }
                             ti = v_inc(ti)
@@ -842,6 +848,7 @@ impl L0Verifier {
                         var eval_e = base_env.clone_env()
                         let eiv = self.eval_expr(arena, le.args[ri], eval_e, types, v_inc(depth))
                         row_env.reset_local_binding(bind_names[0])
+                        self.mark_shadowed_if_inout(row_env, bind_names[0])
                         row_env.set(bind_names[0], eiv)
                     }
                 }
