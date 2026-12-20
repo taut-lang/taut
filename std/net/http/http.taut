@@ -522,9 +522,8 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
     }
 
     var headers List[HttpHeader] = []
-    var content_len = 0
-    var has_cl = false
-    var is_chunked = false
+    var cl_state = ClNone
+    var te_state = TeNone
     var keep_alive = true
     var pos = line0_end + 2
     while pos >= 0 && pos < hend {
@@ -538,12 +537,9 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
             let hname = trim_ascii(hdr_text[pos..colon])
             let hval = trim_ascii(hdr_text[colon + 1..lend])
             if ascii_eq_ignore_case(hname, "content-length") {
-                content_len = parse_decimal_int(hval)
-                has_cl = true
+                cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
-                if http_text_has_chunked_token(hval) {
-                    is_chunked = true
-                }
+                te_state = http_text_fold_transfer_encoding(hval, te_state)
             } else if ascii_eq_ignore_case(hname, "connection") {
                 if ascii_eq_ignore_case(hval, "close") {
                     keep_alive = false
@@ -554,8 +550,8 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
         pos = lend + 2
     }
 
-    // RFC 9112 §6.3: HEAD responses and 1xx / 204 / 304 responses never carry a message body.
-    if is_head || (status >= 100 && status < 200) || status == 204 || status == 304 {
+    // RFC 9112 §6.3 Rule 1: HEAD responses and 1xx / 204 / 304 responses never carry a message body.
+    if is_head || http_is_bodyless_status(status) {
         return Some((HttpResponse {
                     status
                     reason
@@ -565,43 +561,52 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
                     body_bytes = Some(Bytes.new(0))
                 }, body_start))
     }
-    if is_chunked {
-        return match decode_chunked_bytes_strict(raw, body_start) {
-            ChunkBytesComplete(body_raw, consumed) => {
-                Some((HttpResponse {
-                            status
-                            reason
-                            headers
-                            body = bytes_to_text(body_raw)
-                            keep_alive
-                            body_bytes = Some(body_raw)
-                        }, consumed))
+    match te_state {
+        TeChunked => {
+            return match decode_chunked_bytes_strict(raw, body_start) {
+                ChunkBytesComplete(body_raw, consumed) => {
+                    Some((HttpResponse {
+                                status
+                                reason
+                                headers
+                                body = bytes_to_text(body_raw)
+                                keep_alive
+                                body_bytes = Some(body_raw)
+                            }, consumed))
+                }
+                ChunkBytesIncomplete => None
+                ChunkBytesBad(_) => None
             }
-            ChunkBytesIncomplete => None
-            ChunkBytesBad(_) => None
+        }
+        TeOther => {}
+        TeNone => {
+            match cl_state {
+                ClInvalid => { return None }
+                ClValid(content_len) => {
+                    if content_len < 0 || raw_len - body_start < content_len {
+                        return None
+                    }
+                    let total = body_start + content_len
+                    let body_raw = if content_len > 0 {
+                        raw[body_start..total]
+                    } else {
+                        Bytes.new(0)
+                    }
+                    let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
+                    return Some((HttpResponse {
+                                status
+                                reason
+                                headers
+                                body = body_txt
+                                keep_alive
+                                body_bytes = Some(body_raw)
+                            }, total))
+                }
+                ClNone => {}
+            }
         }
     }
-    if has_cl {
-        if content_len < 0 || raw_len - body_start < content_len {
-            return None
-        }
-        let total = body_start + content_len
-        let body_raw = if content_len > 0 {
-            raw[body_start..total]
-        } else {
-            Bytes.new(0)
-        }
-        let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
-        return Some((HttpResponse {
-                    status
-                    reason
-                    headers
-                    body = body_txt
-                    keep_alive
-                    body_bytes = Some(body_raw)
-                }, total))
-    }
-    // RFC 9112 §6.3: Close-delimited HTTP/1.x response (neither chunked nor Content-Length):
+    // RFC 9112 §6.3: Close-delimited HTTP/1.x response (non-final TE or neither TE nor Content-Length):
     // MUST wait for peer EOF before completing so multi-packet bodies are never truncated.
     if !at_eof {
         return None
@@ -693,9 +698,8 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
     }
 
     var headers List[HttpHeader] = []
-    var content_len = 0
-    var has_cl = false
-    var is_chunked = false
+    var cl_state = ClNone
+    var te_state = TeNone
     var keep_alive = true
     var pos = line0_end + 2
     while pos >= 0 && pos < hend {
@@ -709,12 +713,9 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
             let hname = trim_ascii(raw[pos..colon])
             let hval = trim_ascii(raw[colon + 1..lend])
             if ascii_eq_ignore_case(hname, "content-length") {
-                content_len = parse_decimal_int(hval)
-                has_cl = true
+                cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
-                if http_text_has_chunked_token(hval) {
-                    is_chunked = true
-                }
+                te_state = http_text_fold_transfer_encoding(hval, te_state)
             } else if ascii_eq_ignore_case(hname, "connection") {
                 if ascii_eq_ignore_case(hval, "close") {
                     keep_alive = false
@@ -726,37 +727,56 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
     }
 
     let body_start = hend + 4
-    if is_chunked {
-        match decode_chunked_body(raw, body_start) {
-            Some((body, consumed)) => {
-                return Some((HttpResponse {
-                            status
-                            reason
-                            headers
-                            body
-                            keep_alive
-                        }, consumed))
-            }
-            None => { return None }
-        }
-    }
-    if has_cl {
-        if content_len < 0 || raw_len - body_start < content_len {
-            return None
-        }
-        let total = body_start + content_len
-        let body = if content_len > 0 {
-            raw[body_start..total]
-        } else {
-            ""
-        }
+    // RFC 9112 §6.3 Rule 1: 1xx / 204 / 304 responses never carry a message body.
+    if http_is_bodyless_status(status) {
         return Some((HttpResponse {
                     status
                     reason
                     headers
-                    body
+                    body = ""
                     keep_alive
-                }, total))
+                }, body_start))
+    }
+    match te_state {
+        TeChunked => {
+            return match decode_chunked_body(raw, body_start) {
+                Some((body, consumed)) => {
+                    Some((HttpResponse {
+                                status
+                                reason
+                                headers
+                                body
+                                keep_alive
+                            }, consumed))
+                }
+                None => None
+            }
+        }
+        TeOther => {}
+        TeNone => {
+            match cl_state {
+                ClInvalid => { return None }
+                ClValid(content_len) => {
+                    if content_len < 0 || raw_len - body_start < content_len {
+                        return None
+                    }
+                    let total = body_start + content_len
+                    let body = if content_len > 0 {
+                        raw[body_start..total]
+                    } else {
+                        ""
+                    }
+                    return Some((HttpResponse {
+                                status
+                                reason
+                                headers
+                                body
+                                keep_alive
+                            }, total))
+                }
+                ClNone => {}
+            }
+        }
     }
     let body = raw[body_start..]
     Some((HttpResponse {
@@ -771,6 +791,57 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
 // =========================================================================
 // High-Performance Keep-Alive HTTP/1.1 Connection & Multi-Worker Server
 // =========================================================================
+
+enum HttpTransferEncodingFinal {
+    TeNone
+    TeChunked
+    TeOther
+}
+
+enum HttpContentLengthState {
+    ClNone
+    ClValid(Int)
+    ClInvalid
+}
+
+@verify.checkfree
+pure fn http_is_bodyless_status(status Int) Bool {
+    (status >= 100 && status < 200) || status.match(204 | 304)
+}
+
+@verify.checkfree
+pure fn http_bytes_is_bodyless_response(b Bytes, line0_end Int) Bool
+    requires line0_end >= 0 && line0_end <= b.len()
+{
+    // HTTP status line: `HTTP/<ver> <3*DIGIT>[ <reason>]`
+    if line0_end < 12 {
+        return false
+    }
+    if b[0] != b'H' || b[1] != b'T' || b[2] != b'T' || b[3] != b'P' || b[4] != b'/' {
+        return false
+    }
+    var sp1 = 5
+    while sp1 < line0_end && b[sp1] != b' '
+        invariant sp1 >= 5 && sp1 <= line0_end
+        decreases line0_end - sp1
+    {
+        sp1 += 1
+    }
+    if line0_end - sp1 < 4 {
+        return false
+    }
+    if line0_end - sp1 > 4 && b[sp1 + 4] != b' ' {
+        return false
+    }
+    let d0 = b[sp1 + 1].as(Int)
+    let d1 = b[sp1 + 2].as(Int)
+    let d2 = b[sp1 + 3].as(Int)
+    if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' || d2 < b'0' || d2 > b'9' {
+        return false
+    }
+    let status = (d0 - b'0') * 100 + (d1 - b'0') * 10 + (d2 - b'0')
+    http_is_bodyless_status(status)
+}
 
 @verify.checkfree
 pure fn http_ascii_lower_byte(c Int) Int
@@ -807,13 +878,109 @@ pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool
     true
 }
 
-/// Checks whether a comma-separated `Transfer-Encoding` header value (`b[start..end]`)
-/// contains the RFC 9112 `chunked` coding token (ASCII case-insensitive, ignoring OWS).
+/// Folds one `Transfer-Encoding` header value (`b[start..end]`) in order across all
+/// `Transfer-Encoding` headers per RFC 9112 §6.3 and RFC 9110 §5.6.1 / §5.6.4:
+/// - Respects quoted-string parameters (`\"`, `\\`) so commas inside `"a,chunked,b"` never split.
+/// - Tracks ONLY whether `chunked` is the **final** non-empty transfer-coding across all headers.
 @verify.checkfree
-pure fn http_bytes_has_chunked_token(b Bytes, start Int, end Int) Bool
+pure fn http_bytes_fold_transfer_encoding(
+    b Bytes,
+    start Int,
+    end Int,
+    prev HttpTransferEncodingFinal
+) HttpTransferEncodingFinal
     requires start >= 0 && end >= start && end <= b.len()
 {
+    var state = prev
     var p = start
+    while p < end
+        invariant p >= start && p <= end
+        decreases end - p
+    {
+        var seg_end = p
+        var in_quote = false
+        var escaped = false
+        while seg_end < end
+            invariant seg_end >= p && seg_end <= end
+            decreases end - seg_end
+        {
+            let ch = b[seg_end].as(Int)
+            if in_quote {
+                if escaped {
+                    escaped = false
+                } else if ch == b'\\' {
+                    escaped = true
+                } else if ch == b'"' {
+                    in_quote = false
+                }
+            } else if ch == b'"' {
+                in_quote = true
+            } else if ch == b',' {
+                break
+            }
+            seg_end += 1
+        }
+        if in_quote {
+            return TeOther
+        }
+        var a = p
+        while a < seg_end && b[a].match(b' ' | b'\t' | b'\r')
+            invariant a >= p && a <= seg_end
+            decreases seg_end - a
+        {
+            a += 1
+        }
+        var z = seg_end
+        while z > a && b[z - 1].match(b' ' | b'\t' | b'\r')
+            invariant z >= a && z <= seg_end
+            decreases z - a
+        {
+            z -= 1
+        }
+        if z > a {
+            if z - a == 7 && http_bytes_match_prefix_ci(b, a, z, "chunked") {
+                state = TeChunked
+            } else {
+                state = TeOther
+            }
+        }
+        if seg_end < end {
+            p = seg_end + 1
+        } else {
+            p = end
+        }
+    }
+    state
+}
+
+pure fn http_text_fold_transfer_encoding(
+    s Text,
+    prev HttpTransferEncodingFinal
+) HttpTransferEncodingFinal {
+    let sb = text_to_bytes(s)
+    http_bytes_fold_transfer_encoding(sb, 0, sb.len(), prev)
+}
+
+/// Folds one `Content-Length` header value (`b[start..end]`) per RFC 9112 §6.3:
+/// - Accepts identical repeated/comma-separated decimal values (`5` + `5`, `5, 5`).
+/// - Rejects conflicting values (`1` + `0`, `5, 4`), empty/malformed values, or values > 1 GiB.
+@verify.checkfree
+pure fn http_bytes_fold_content_length(
+    b Bytes,
+    start Int,
+    end Int,
+    prev HttpContentLengthState
+) HttpContentLengthState
+    requires start >= 0 && end >= start && end <= b.len()
+{
+    var state = prev
+    match state {
+        ClInvalid => { return ClInvalid }
+        ClNone => {}
+        ClValid(_) => {}
+    }
+    var p = start
+    var saw_any = false
     while p < end
         invariant p >= start && p <= end
         decreases end - p
@@ -826,194 +993,90 @@ pure fn http_bytes_has_chunked_token(b Bytes, start Int, end Int) Bool
             seg_end += 1
         }
         var a = p
-        while a < seg_end && (b[a] == b' ' || b[a] == b'\t' || b[a] == b'\r')
+        while a < seg_end && b[a].match(b' ' | b'\t' | b'\r')
             invariant a >= p && a <= seg_end
             decreases seg_end - a
         {
             a += 1
         }
         var z = seg_end
-        while z > a && (b[z - 1] == b' ' || b[z - 1] == b'\t' || b[z - 1] == b'\r')
+        while z > a && b[z - 1].match(b' ' | b'\t' | b'\r')
             invariant z >= a && z <= seg_end
             decreases z - a
         {
             z -= 1
         }
-        if z - a == 7 && http_bytes_match_prefix_ci(b, a, z, "chunked") {
-            return true
+        if z <= a {
+            return ClInvalid
+        }
+        var val = 0
+        var q = a
+        while q < z
+            invariant q >= a && q <= z
+            invariant val >= 0 && val <= HTTP_MAX_CONTENT_LEN
+            decreases z - q
+        {
+            let c = b[q].as(Int)
+            if c < b'0' || c > b'9' {
+                return ClInvalid
+            }
+            let d = c - b'0'
+            if val > (HTTP_MAX_CONTENT_LEN - d) / 10 {
+                return ClInvalid
+            }
+            val = val * 10 + d
+            q += 1
+        }
+        saw_any = true
+        state = match state {
+            ClNone => ClValid(val)
+            ClValid(prev_val) => if prev_val == val { ClValid(val) } else { ClInvalid }
+            ClInvalid => ClInvalid
+        }
+        match state {
+            ClInvalid => { return ClInvalid }
+            ClNone => {}
+            ClValid(_) => {}
         }
         if seg_end < end {
+            // Trailing comma with nothing after it (`5,`) is invalid!
+            if seg_end + 1 == end {
+                return ClInvalid
+            }
             p = seg_end + 1
         } else {
             p = end
         }
     }
-    false
+    if !saw_any {
+        return ClInvalid
+    }
+    state
 }
 
-/// Checks whether a comma-separated `Transfer-Encoding` header value string
-/// contains the RFC 9112 `chunked` coding token (ASCII case-insensitive, ignoring OWS).
-pure fn http_text_has_chunked_token(s Text) Bool {
-    let n = len(s)
-    var p = 0
-    while p < n
-        invariant p >= 0 && p <= n
-        decreases n - p
-    {
-        var seg_end = p
-        while seg_end < n && byte_at(s, seg_end) != b','
-            invariant seg_end >= p && seg_end <= n
-            decreases n - seg_end
-        {
-            seg_end += 1
-        }
-        if ascii_eq_ignore_case(trim_slice(s, p, seg_end), "chunked") {
-            return true
-        }
-        if seg_end < n {
-            p = seg_end + 1
-        } else {
-            p = n
-        }
-    }
-    false
+pure fn http_text_fold_content_length(
+    s Text,
+    prev HttpContentLengthState
+) HttpContentLengthState {
+    let sb = text_to_bytes(s)
+    http_bytes_fold_content_length(sb, 0, sb.len(), prev)
 }
 
 /// Formally verified RFC 9112 §7.1 chunked transfer-coding completion check.
-/// Walks chunk-size headers, chunk payloads + trailing CRLF, and optional trailer lines
-/// starting at `body_start`. Returns `true` ONLY when a structurally complete chunked body
-/// ending in a `0`-sized terminal chunk and terminating `\r\n` is present in `b`; returns
-/// `false` on any truncated, malformed, or overflowing framing without OOB or infinite loops.
+/// Delegates directly to the single shared validator `http_scan_chunked_bytes_strict`,
+/// guaranteeing 100% parity with `decode_chunked_bytes_strict` and `decode_chunked_body_strict`.
 @verify.checkfree
 pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool
     requires body_start >= 0 && body_start <= b.len()
     ensures !result || b.len() - body_start >= 5
 {
-    let n = b.len()
-    var pos = body_start
-    var total_body = 0
-    while pos < n
-        invariant pos >= body_start && pos <= n
-        invariant total_body >= 0 && total_body <= HTTP_MAX_CONTENT_LEN
-        decreases n - pos
-    {
-        var line_end = -1
-        var scan = pos
-        while n - scan > 1
-            invariant scan >= pos && scan <= n
-            decreases n - scan
-        {
-            if b[scan] == b'\r' && b[scan + 1] == b'\n' {
-                line_end = scan
-                break
-            }
-            scan += 1
-        }
-        if line_end < pos || n - line_end < 2 {
-            return false
-        }
-        var chunk_sz = 0
-        var digits = 0
-        var p = pos
-        var malformed = false
-        while p < line_end
-            invariant p >= pos && p <= line_end
-            invariant chunk_sz >= 0 && chunk_sz <= HTTP_MAX_CONTENT_LEN
-            invariant digits >= 0 && digits <= p - pos
-            decreases line_end - p
-        {
-            let c = b[p].as(Int)
-            if c == b';' {
-                break
-            }
-            if c == b' ' || c == b'\t' {
-                var ws = p
-                while ws < line_end && (b[ws] == b' ' || b[ws] == b'\t')
-                    invariant ws >= p && ws <= line_end
-                    decreases line_end - ws
-                {
-                    ws += 1
-                }
-                if ws < line_end && b[ws] == b';' {
-                    break
-                }
-                malformed = true
-                break
-            }
-            let d = if c >= b'0' && c <= b'9' {
-                c - b'0'
-            } else if c >= b'A' && c <= b'F' {
-                c - b'A' + 10
-            } else if c >= b'a' && c <= b'f' {
-                c - b'a' + 10
-            } else {
-                -1
-            }
-            if d < 0 || d > 15 {
-                malformed = true
-                break
-            }
-            if chunk_sz > (HTTP_MAX_CONTENT_LEN - d) / 16 {
-                return false
-            }
-            chunk_sz = chunk_sz * 16 + d
-            digits += 1
-            p += 1
-        }
-        if malformed || digits == 0 {
-            return false
-        }
-        let data_start = line_end + 2
-        if chunk_sz == 0 {
-            var tpos = data_start
-            while tpos < n
-                invariant tpos >= data_start && tpos <= n
-                decreases n - tpos
-            {
-                if n - tpos < 2 {
-                    return false
-                }
-                if b[tpos] == b'\r' && b[tpos + 1] == b'\n' {
-                    return true
-                }
-                var tline_end = -1
-                var tscan = tpos
-                while n - tscan > 1
-                    invariant tscan >= tpos && tscan <= n
-                    decreases n - tscan
-                {
-                    if b[tscan] == b'\r' && b[tscan + 1] == b'\n' {
-                        tline_end = tscan
-                        break
-                    }
-                    tscan += 1
-                }
-                if tline_end < tpos || n - tline_end < 2 {
-                    return false
-                }
-                tpos = tline_end + 2
-            }
-            return false
-        }
-        if total_body > HTTP_MAX_CONTENT_LEN - chunk_sz {
-            return false
-        }
-        if n - data_start < chunk_sz + 2 {
-            return false
-        }
-        let data_end = data_start + chunk_sz
-        if b[data_end] != b'\r' || b[data_end + 1] != b'\n' {
-            return false
-        }
-        total_body += chunk_sz
-        pos = data_end + 2
-    }
-    false
+    http_scan_chunked_bytes_strict(b, body_start).complete
 }
 
 /// Fast check whether an accumulating HTTP/1.1 `Bytes` buffer has received `\r\n\r\n`
-/// and a complete body per RFC 9112 §6.3/§7.1 (`Transfer-Encoding: chunked` takes precedence
-/// over `Content-Length`), avoiding O(N^2) conversions/reparses.
+/// and a complete body per RFC 9112 §6.1/§6.3/§7.1 (1xx/204/304 bodyless precedence,
+/// final `Transfer-Encoding: chunked` precedence, and conflicting `Content-Length` fail-closed),
+/// sharing the exact same validators as `parse_http_response` / `parse_http_response_bytes`.
 @verify.checkfree
 pub pure fn http_message_ready(b Bytes) Bool
     ensures !result || b.len() >= 4
@@ -1035,13 +1098,26 @@ pub pure fn http_message_ready(b Bytes) Bool
         i += 1
     }
     if hdr_end < 0 || n - hdr_end < 4 { return false }
-    // Scan ALL header lines up to `hdr_end` for `transfer-encoding:` and `content-length:`.
-    // Per RFC 9112 §6.3, `Transfer-Encoding: ... chunked` takes precedence over `Content-Length`.
-    var has_chunked = false
-    var has_cl = false
-    var cl = 0
-    var cl_overflow = false
-    var pos = 0
+    // Scan start line first: RFC 9112 §6.3 Rule 1 — 1xx / 204 / 304 responses have NO body!
+    var line0_end = 0
+    while line0_end < hdr_end && b[line0_end] != b'\n'
+        invariant line0_end >= 0 && line0_end <= hdr_end
+        decreases hdr_end - line0_end
+    {
+        line0_end += 1
+    }
+    let val0_end = if line0_end > 0 && b[line0_end - 1] == b'\r' {
+        line0_end - 1
+    } else {
+        line0_end
+    }
+    if http_bytes_is_bodyless_response(b, val0_end) {
+        return true
+    }
+    // Scan ALL header lines up to `hdr_end` in order for `transfer-encoding:` and `content-length:`.
+    var te_state = TeNone
+    var cl_state = ClNone
+    var pos = if line0_end < hdr_end { line0_end + 1 } else { hdr_end }
     while pos < hdr_end
         invariant pos >= 0 && pos <= hdr_end
         decreases hdr_end - pos
@@ -1059,46 +1135,9 @@ pub pure fn http_message_ready(b Bytes) Bool
             line_end
         }
         if val_end - pos >= 18 && http_bytes_match_prefix_ci(b, pos, val_end, "transfer-encoding:") {
-            if http_bytes_has_chunked_token(b, pos + 18, val_end) {
-                has_chunked = true
-            }
+            te_state = http_bytes_fold_transfer_encoding(b, pos + 18, val_end, te_state)
         } else if val_end - pos >= 15 && http_bytes_match_prefix_ci(b, pos, val_end, "content-length:") {
-            var p = pos + 15
-            while p < val_end && (b[p] == b' ' || b[p] == b'\t')
-                invariant p >= pos + 15 && p <= val_end
-                decreases val_end - p
-            {
-                p += 1
-            }
-            var parsed = 0
-            var saw = false
-            var ovf = false
-            while p < val_end
-                invariant p >= pos + 15 && p <= val_end
-                invariant parsed >= 0 && parsed <= HTTP_MAX_CONTENT_LEN
-                decreases val_end - p
-            {
-                let c = b[p].as(Int)
-                if c >= b'0' && c <= b'9' {
-                    let d = c - b'0'
-                    if parsed > (HTTP_MAX_CONTENT_LEN - d) / 10 {
-                        ovf = true
-                        break
-                    }
-                    parsed = parsed * 10 + d
-                    saw = true
-                    p += 1
-                } else {
-                    break
-                }
-            }
-            if ovf {
-                has_cl = true
-                cl_overflow = true
-            } else if saw {
-                has_cl = true
-                cl = parsed
-            }
+            cl_state = http_bytes_fold_content_length(b, pos + 15, val_end, cl_state)
         }
         if line_end < hdr_end {
             pos = line_end + 1
@@ -1106,16 +1145,15 @@ pub pure fn http_message_ready(b Bytes) Bool
             pos = hdr_end
         }
     }
-    if has_chunked {
-        return http_chunked_body_ready(b, hdr_end + 4)
-    }
-    if has_cl {
-        if cl_overflow {
-            return true
+    match te_state {
+        TeChunked => http_chunked_body_ready(b, hdr_end + 4)
+        TeOther => true
+        TeNone => match cl_state {
+            ClInvalid => false
+            ClValid(cl) => (n - hdr_end - 4) >= cl
+            ClNone => true
         }
-        return (n - hdr_end - 4) >= cl
     }
-    true
 }
 
 /// Bounded socket write loop so a stalled/backpressured peer can never hang a worker
