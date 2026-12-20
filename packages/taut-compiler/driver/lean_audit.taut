@@ -254,10 +254,32 @@ impl LeanStaticAuditor {
                 continue
             }
             // Two-char punctuation tokens (`:=`, `->`, `<=`, `>=`, `==`, `!=`, `&&`, `||`)
-            if b == b':' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'=' {
-                toks.push(LeanLexTok { is_ident = false, text = ":=" })
-                i = d_add(i, 2)
-                continue
+            if d_inc(i) < n {
+                let nb = src.byte_at(d_inc(i))
+                let two = if b == b':' && nb == b'=' {
+                    ":="
+                } else if b == b'-' && nb == b'>' {
+                    "->"
+                } else if b == b'<' && nb == b'=' {
+                    "<="
+                } else if b == b'>' && nb == b'=' {
+                    ">="
+                } else if b == b'=' && nb == b'=' {
+                    "=="
+                } else if b == b'!' && nb == b'=' {
+                    "!="
+                } else if b == b'&' && nb == b'&' {
+                    "&&"
+                } else if b == b'|' && nb == b'|' {
+                    "||"
+                } else {
+                    ""
+                }
+                if !two.is_empty() {
+                    toks.push(LeanLexTok { is_ident = false, text = two })
+                    i = d_add(i, 2)
+                    continue
+                }
             }
             let end_p = d_add(i, cplen)
             if end_p <= n {
@@ -293,7 +315,9 @@ impl LeanStaticAuditor {
     }
 
     /// Extracts the canonical normalized proposition tokens between `theorem|lemma <thm_name>`
-    /// and `:=`. Fails closed if missing, empty, or declared more than once!
+    /// and the top-level proof delimiter `:=` (tracking nested brackets and `let ... :=` /
+    /// `have ... :=` binders so `let result := ...` NEVER truncates the proposition!).
+    /// Fails closed if missing, empty, unbalanced, or declared more than once!
     pub pure fn extract_theorem_prop_from_tokens(
         toks List[LeanLexTok],
         thm_name Text
@@ -311,19 +335,34 @@ impl LeanStaticAuditor {
                     let b = text.TextBuilder.new()
                     var j = d_inc(ni)
                     var saw_assign = false
+                    var depth = 0
+                    var pending_let = 0
                     while j < len(toks) {
-                        if !toks[j].is_ident && toks[j].text == ":=" {
-                            saw_assign = true
-                            break
+                        let tj = toks[j]
+                        if !tj.is_ident && tj.text.match("(" | "[" | "{") {
+                            depth = d_inc(depth)
+                        } else if !tj.is_ident && tj.text.match(")" | "]" | "}") {
+                            if depth > 0 {
+                                depth = d_dec(depth)
+                            }
+                        } else if depth == 0 && tj.is_ident && (tj.text == "let" || tj.text == "have") {
+                            pending_let = d_inc(pending_let)
+                        } else if depth == 0 && !tj.is_ident && tj.text == ":=" {
+                            if pending_let > 0 {
+                                pending_let = d_dec(pending_let)
+                            } else {
+                                saw_assign = true
+                                break
+                            }
                         }
                         if j > d_inc(ni) {
                             b.push(" ")
                         }
-                        b.push(toks[j].text)
+                        b.push(tj.text)
                         j = d_inc(j)
                     }
-                    if !saw_assign {
-                        return Err("theorem `" ++ thm_name ++ "` missing `:=` proof delimiter")
+                    if !saw_assign || depth != 0 || pending_let != 0 {
+                        return Err("theorem `" ++ thm_name ++ "` missing or unbalanced `:=` proof delimiter")
                     }
                     let prop = b.finish()
                     if prop.is_empty() {
@@ -344,6 +383,61 @@ impl LeanStaticAuditor {
             return Err("duplicate declaration of theorem `" ++ thm_name ++ "`")
         }
         Ok(found_prop)
+    }
+
+    /// Collects all top-level `theorem` / `lemma` names declared in a Lean 4 token stream.
+    pub pure fn collect_declared_theorem_names(toks List[LeanLexTok]) List[Text] {
+        var out List[Text] = []
+        var depth = 0
+        var i = 0
+        while i < len(toks) {
+            let ti = toks[i]
+            if !ti.is_ident && ti.text.match("(" | "[" | "{") {
+                depth = d_inc(depth)
+            } else if !ti.is_ident && ti.text.match(")" | "]" | "}") {
+                if depth > 0 {
+                    depth = d_dec(depth)
+                }
+            } else if depth == 0 && ti.is_ident && (ti.text == "theorem" || ti.text == "lemma") {
+                let ni = d_inc(i)
+                if ni < len(toks) && toks[ni].is_ident {
+                    out.push(toks[ni].text)
+                }
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Verifies that `toks` declares the EXACT set of theorem names `expected`
+    /// (zero missing, zero surplus, zero duplicate declarations).
+    pub pure fn verify_exact_declared_theorems(
+        toks List[LeanLexTok],
+        expected List[Text],
+        file_label Text
+    ) Result[Bool, Text] {
+        let decls = LeanStaticAuditor.collect_declared_theorem_names(toks)
+        if len(decls) != len(expected) {
+            return Err(
+                file_label ++ ": declared theorem root count mismatch (expected "
+                ++ text.from_int(len(expected)) ++ ", found " ++ text.from_int(len(decls)) ++ ")"
+            )
+        }
+        var di = 0
+        while di < len(decls) {
+            if !lean_text_list_contains(expected, decls[di]) {
+                return Err(file_label ++ ": unexpected surplus theorem root `" ++ decls[di] ++ "`")
+            }
+            di = d_inc(di)
+        }
+        var ei = 0
+        while ei < len(expected) {
+            if !lean_text_list_contains(decls, expected[ei]) {
+                return Err(file_label ++ ": missing expected theorem root `" ++ expected[ei] ++ "`")
+            }
+            ei = d_inc(ei)
+        }
+        Ok(true)
     }
 
     /// Convenience wrapper checking theorem declaration via the unified tokenizer.
@@ -459,31 +553,54 @@ pure fn is_real_math_kernel_rule(step json.JsonValue) Bool {
 
 /// Builds a cryptographically signed `taut-kernel-proof-cert-v1` bundle embedding REAL
 /// verifier-produced mathematical proof steps (`FarkasUnsat`/`EqualSubst`/`EufUnsat`/`ResolutionUnsat`)
-/// PLUS `SmtCertIntegrity` binding every obligation theorem to its `.lean` file SHA-256.
+/// PLUS `SmtCertIntegrity` binding every obligation's `obligation_id`, `proposition_sha256`,
+/// `smt_file`, and `sha256`. Fails closed (`Err`) if ANY obligation has 0 real math steps or
+/// malformed step JSON (NEVER silently discards steps or emits integrity-only certificates!).
 pure fn build_signed_kernel_cert_bundle(
     obls List[taut_verify_pure.LeanExportObligation],
-    obl_shas List[Text]
-) Text {
+    obl_shas List[Text],
+    obl_prop_shas List[Text]
+) Result[Text, Text] {
+    if len(obls) != len(obl_shas) || len(obls) != len(obl_prop_shas) {
+        return Err("FAIL-CLOSED: obligation/digest vector length mismatch building kernel_certs.json")
+    }
     var certs List[json.JsonValue] = []
     var i = 0
-    while i < len(obls) && i < len(obl_shas) {
+    while i < len(obls) {
         var steps List[json.JsonValue] = []
         match json.JsonValue.parse(obls[i].kernel_steps_json) {
             Ok(json.JArr(ms)) => {
+                if len(ms) == 0 {
+                    return Err(
+                        "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                        ++ "` produced 0 mathematical kernel proof steps"
+                    )
+                }
                 var mi = 0
                 while mi < len(ms) {
-                    if is_real_math_kernel_rule(ms[mi]) {
-                        steps.push(ms[mi])
+                    if !is_real_math_kernel_rule(ms[mi]) {
+                        return Err(
+                            "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                            ++ "` emitted non-mathematical kernel step at index " ++ text.from_int(mi)
+                        )
                     }
+                    steps.push(ms[mi])
                     mi = d_inc(mi)
                 }
             }
-            Ok(_) | Err(_) => {}
+            Ok(_) | Err(_) => {
+                return Err(
+                    "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                    ++ "` emitted malformed kernel_steps_json"
+                )
+            }
         }
         let step_integrity = json.JsonValue.object()
         .set("rule", json.JStr("smt_cert_integrity"))
         .set("smt_file", json.JStr(obls[i].file_name))
         .set("sha256", json.JStr(obl_shas[i]))
+        .set("obligation_id", json.JStr(obls[i].id))
+        .set("proposition_sha256", json.JStr(obl_prop_shas[i]))
         steps.push(step_integrity)
         let cert = taut_kernel.ReceiptAuditor.build_signed_cert(
             i,
@@ -494,81 +611,7 @@ pure fn build_signed_kernel_cert_bundle(
         certs.push(cert)
         i = d_inc(i)
     }
-    taut_kernel.ReceiptAuditor.build_kernel_bundle_json(certs)
-}
-
-/// Strictly cross-verifies that `kernel_certs.json` has EXACT count matching `obl_thms`,
-/// contains >= 1 real mathematical proof step per certificate (REJECTING `smt_cert_integrity`-only
-/// placeholders!), AND binds every certificate to its exact `.lean` filename and SHA-256 digest.
-pure fn verify_kernel_certs_binding(
-    kernel_src Text,
-    obl_thms List[Text],
-    obl_files List[Text],
-    obl_shas List[Text]
-) Result[Bool, Text] {
-    let root = match json.JsonValue.parse(kernel_src) {
-        Ok(v) => v
-        Err(_) => { return Err("invalid JSON in kernel_certs.json") }
-    }
-    let certs = match root.get("certificates") {
-        Some(json.JArr(xs)) => xs
-        Some(_) => { return Err("`certificates` in kernel_certs.json is not an array") }
-        None => { return Err("missing `certificates` in kernel_certs.json") }
-    }
-    if len(certs) != len(obl_thms) {
-        return Err(
-            "kernel_certs.json certificate count mismatch: expected "
-            ++ text.from_int(len(obl_thms)) ++ ", got " ++ text.from_int(len(certs))
-        )
-    }
-    var i = 0
-    while i < len(obl_thms) && i < len(obl_files) && i < len(obl_shas) && i < len(certs) {
-        let c = certs[i]
-        let ob = c.get_str("obligation") ?? ""
-        if ob != obl_thms[i] {
-            return Err(
-                "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " obligation mismatch: expected `" ++ obl_thms[i] ++ "`, got `" ++ ob ++ "`"
-            )
-        }
-        let steps = match c.get("steps") {
-            Some(json.JArr(ss)) => ss
-            Some(_) => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " `steps` is not an array") }
-            None => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " missing `steps`") }
-        }
-        var has_real_math = false
-        var bound = false
-        var si = 0
-        while si < len(steps) {
-            let st = steps[si]
-            if is_real_math_kernel_rule(st) {
-                has_real_math = true
-            }
-            let r = st.get_str("rule") ?? ""
-            if r == "smt_cert_integrity" {
-                let sf = st.get_str("smt_file") ?? ""
-                let sh = st.get_str("sha256") ?? ""
-                if sf == obl_files[i] && sh == obl_shas[i] {
-                    bound = true
-                }
-            }
-            si = d_inc(si)
-        }
-        if !has_real_math {
-            return Err(
-                "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " is `smt_cert_integrity`-only (missing real mathematical kernel proof step)"
-            )
-        }
-        if !bound {
-            return Err(
-                "kernel_certs.json cert #" ++ text.from_int(i)
-                ++ " lacks matching SmtCertIntegrity binding for `" ++ obl_files[i] ++ "`"
-            )
-        }
-        i = d_inc(i)
-    }
-    Ok(true)
+    Ok(taut_kernel.ReceiptAuditor.build_kernel_bundle_json(certs))
 }
 
 /// Strictly verifies `#print axioms` output from official `lean`: rejects `sorryAx` /
@@ -677,10 +720,12 @@ pure fn validate_manifest_files_table(
     Ok(true)
 }
 
-/// Validates `receipt.json` provenance against manifest `source_path` and exported contract fns.
+/// Validates `receipt.json` provenance against manifest `source_path`, unconditional
+/// `source_sha256` equality, and exported contract fns.
 pure fn verify_receipt_provenance(
     receipt_src Text,
     src_path Text,
+    src_sha Text,
     obl_fns List[Text],
     obl_thms List[Text]
 ) Result[Bool, Text] {
@@ -692,6 +737,12 @@ pure fn verify_receipt_provenance(
     if rec_target != src_path {
         return Err(
             "receipt.json `target` mismatch: expected `" ++ src_path ++ "`, got `" ++ rec_target ++ "`"
+        )
+    }
+    let rec_src_sha = rjv.get_str("source_sha256") ?? ""
+    if rec_src_sha != src_sha {
+        return Err(
+            "receipt.json `source_sha256` mismatch: expected `" ++ src_sha ++ "`, got `" ++ rec_src_sha ++ "`"
         )
     }
     var surface_syms List[Text] = []
@@ -721,11 +772,13 @@ pure fn verify_receipt_provenance(
     Ok(true)
 }
 
-/// Checks a single `taut-lean verify-file --strict --json` execution strictly!
+/// Checks a single `taut-lean verify-file --strict --json` execution strictly:
+/// requires `verdict == VERIFIED`, `open_goals == 0`, `kernel_mode == strict-zero-axiom`,
+/// clean standard axioms, AND EXACT `replayed_roots == total_roots == expected_roots`!
 pure fn check_taut_lean_json_output(
     file_label Text,
     stdout Text,
-    min_roots Int
+    expected_roots Int
 ) Result[Bool, Text] {
     let jv = match json.JsonValue.parse(stdout) {
         Ok(v) => v
@@ -763,14 +816,15 @@ pure fn check_taut_lean_json_output(
         Some(rp_obj) => {
             let rr = rp_obj.get_int("replayed_roots") ?? -1
             let tr = rp_obj.get_int("total_roots") ?? -1
-            tr >= min_roots && rr == tr
+            let km = rp_obj.get_str("kernel_mode") ?? ""
+            tr == expected_roots && rr == tr && km == "strict-zero-axiom"
         }
         None => false
     }
     if verdict != "VERIFIED" || !ax_ok || !goals_ok || !replay_ok {
         return Err(
             "taut-lean strict JSON check failed on `" ++ file_label
-            ++ "` (verdict=" ++ verdict ++ ")"
+            ++ "` (verdict=" ++ verdict ++ ", expected_roots=" ++ text.from_int(expected_roots) ++ ")"
         )
     }
     Ok(true)

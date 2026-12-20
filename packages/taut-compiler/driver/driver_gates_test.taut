@@ -120,9 +120,13 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
         Ok(hdr) => { assert hdr.fn_count >= 50 }
         Err(_) => { assert false }
     }
-    let c2a_tmp = "/tmp/tautc_t5_c2a_" ++ CompilerPipeline.sha256_hex_bytes(vm_harness.to_bytes())[0..12]
-    discard process.Process.spawn_capture("rm", ["-rf", c2a_tmp])
-    assert fs.mkdir_all(c2a_tmp)
+    let c2a_tmp = match make_unique_temp_dir("tautc_t5_c2a") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
     let vm_src_tmp = c2a_tmp ++ "/vm.taut"
     let vm_bin_tmp = c2a_tmp ++ "/vm_bin"
     assert fs.write(vm_src_tmp, vm_harness).is_ok()
@@ -237,12 +241,17 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
 
 @test
 fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
-    let base = "/tmp/tautc_t5_c2b_ws_suite"
+    let base = match make_unique_temp_dir("tautc_t5_c2b_ws") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
     let ws_dir = base ++ "/ws"
     let lib_dir = ws_dir ++ "/pkg_lib"
     let app_dir = ws_dir ++ "/pkg_app"
     let bin_path = base ++ "/ws_app_bin"
-    discard process.Process.spawn_capture("rm", ["-rf", base])
     discard fs.mkdir_all(lib_dir)
     discard fs.mkdir_all(app_dir)
 
@@ -332,13 +341,25 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
         Err(_) => { assert false }
     }
 
-    // 5. FTDD Negative controls (Item 27): fail-closed workspace member expansion & manifest errors!
+    // 5. FTDD Negative controls (Item 27): fail-closed workspace member expansion & strict TOML array grammar!
     assert loader.ProjectLoader.expand_workspace_member_dirs(ws_dir, ["missing_member"]).is_err()
     assert loader.ProjectLoader.expand_workspace_member_dirs(ws_dir, ["empty_glob/*"]).is_err()
     assert loader.ProjectLoader.expand_workspace_member_dirs(ws_dir, ["../outside_escape"]).is_err()
     assert loader.ManifestParser.parse("[package\nname = \"bad\"\n", ws_dir).is_err()
     assert loader.ManifestParser.parse("[workspace]\nmembers = [\"a\"\n", ws_dir).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [\"valid\", 123]\n", ws_dir).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [invalid]\n", ws_dir).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [\"a\" \"b\"]\n", ws_dir).is_err()
     assert loader.ManifestParser.parse("not a valid toml line\n", ws_dir).is_err()
+
+    //    5a. Malformed workspace `members` MUST NOT fall back to recursive root discovery!
+    let bad_ws = base ++ "/bad_members_ws"
+    let bad_ws_sub = bad_ws ++ "/sub"
+    discard fs.mkdir_all(bad_ws_sub)
+    assert fs.write(bad_ws ++ "/taut.toml", "[workspace]\nmembers = [invalid]\n").is_ok()
+    assert fs.write(bad_ws_sub ++ "/x.taut", "pub pure fn fx() Int { 1 }\n").is_ok()
+    let bad_ws_proj = loader.ProjectLoader.load_project(bad_ws, "", false)
+    assert !bad_ws_proj.is_ok() && len(bad_ws_proj.modules) == 0
 
     //    5b. Cyclic multi-package `[workspace]` fails closed (`E0102`)
     let cyc_dir = base ++ "/cyc_ws"
@@ -354,17 +375,18 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
     let cyc_sum = CompilerPipeline.check_workspace_or_package(cyc_dir, false, "")
     assert !cyc_sum.ok && gate_messages_contain(cyc_sum.messages, "E0102")
 
-    //    5c. Unresolved import in local package fails closed (`E0103`)
+    //    5c. Unresolved import in local package AND unresolved `std.*` without std root fail closed (`E0103`)
     let unres_dir = base ++ "/unres_pkg"
     discard fs.mkdir_all(unres_dir)
     assert fs.write(unres_dir ++ "/taut.toml", "[package]\nname = \"unres_pkg\"\nversion = \"0.1.0\"\n").is_ok()
     assert fs.write(unres_dir ++ "/main.taut", "import nonexistent_dep_xyz\npub fn main() Int { 0 }\n").is_ok()
     let unres_sum = CompilerPipeline.check_workspace_or_package(unres_dir, false, "")
     assert !unres_sum.ok && gate_messages_contain(unres_sum.messages, "E0103")
+    let nostd_proj = loader.ProjectLoader.load_project(app_dir, base ++ "/no_such_std_root", false)
+    assert !nostd_proj.is_ok()
 
-    // 6. FTDD Negative controls (Item 28): sound cross-package bundling rejects collisions,
-    //    private cross-package accesses, and shadowed qualifiers (`E0104`)!
-    //    6a. Private cross-package access (`pkg_lib.private_secret`) -> E0104!
+    // 6. FTDD Negative & Positive controls (Item 28): sound cross-package bundling!
+    //    6a. Qualified private cross-package access (`pkg_lib.private_secret`) -> E0104!
     let priv_app = base ++ "/priv_app"
     discard fs.mkdir_all(priv_app)
     assert fs.write(priv_app ++ "/taut.toml", "[package]\nname = \"priv_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
@@ -374,7 +396,27 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
         Err(e) => { assert e.contains("E0104") && e.contains("private") }
     }
 
-    //    6b. Cross-package top-level symbol collision (`add_safe` in BOTH `pkg_lib` and `coll_app`) -> E0104!
+    //    6b. Bare (unqualified) reference to another package's private (`!pub`) symbol -> E0104!
+    let bare_priv_app = base ++ "/bare_priv_app"
+    discard fs.mkdir_all(bare_priv_app)
+    assert fs.write(bare_priv_app ++ "/taut.toml", "[package]\nname = \"bare_priv_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
+    assert fs.write(bare_priv_app ++ "/main.taut", "import pkg_lib\npub fn main() Int { private_secret(1) }\n").is_ok()
+    match CompilerPipeline.bundle_package_dir(bare_priv_app, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0104") && e.contains("private") }
+    }
+
+    //    6c. Parameter/local shadowing that would capture rewritten `pkg_lib.add_safe` -> E0104!
+    let cap_app = base ++ "/cap_app"
+    discard fs.mkdir_all(cap_app)
+    assert fs.write(cap_app ++ "/taut.toml", "[package]\nname = \"cap_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
+    assert fs.write(cap_app ++ "/main.taut", "import pkg_lib\npub pure fn run(add_safe Int) Int { pkg_lib.add_safe(1, 2) + add_safe }\n").is_ok()
+    match CompilerPipeline.bundle_package_dir(cap_app, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0104") && e.contains("captured") }
+    }
+
+    //    6d. Cross-package top-level symbol collision (`add_safe` in BOTH `pkg_lib` and `coll_app`) -> E0104!
     let coll_app = base ++ "/coll_app"
     discard fs.mkdir_all(coll_app)
     assert fs.write(coll_app ++ "/taut.toml", "[package]\nname = \"coll_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
@@ -384,7 +426,7 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
         Err(e) => { assert e.contains("E0104") && e.contains("ambiguous") }
     }
 
-    //    6c. Local variable shadowing module qualifier (`let pkg_lib = 1`) -> E0104!
+    //    6e. Local variable shadowing module qualifier (`let pkg_lib = 1`) -> E0104!
     let shad_app = base ++ "/shad_app"
     discard fs.mkdir_all(shad_app)
     assert fs.write(shad_app ++ "/taut.toml", "[package]\nname = \"shad_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
@@ -394,17 +436,36 @@ fn test_wave_t5_gate_c2b_workspace_check_build_test_and_soundness_controls() {
         Err(e) => { assert e.contains("E0104") && e.contains("shadowed") }
     }
 
+    //    6f. F-string `{...}` brace/lexer controls: literal text outside `{}` PASSES; spaced `{pkg_lib . add_safe}` REJECTED!
+    let fstr_ok_app = base ++ "/fstr_ok_app"
+    discard fs.mkdir_all(fstr_ok_app)
+    assert fs.write(fstr_ok_app ++ "/taut.toml", "[package]\nname = \"fstr_ok_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
+    assert fs.write(fstr_ok_app ++ "/main.taut", "import pkg_lib\npub pure fn msg(x Int) Text { f\"doc pkg_lib.add_safe = {x}\" }\n").is_ok()
+    assert CompilerPipeline.bundle_package_dir(fstr_ok_app, "", false).is_ok()
+    let fstr_bad_app = base ++ "/fstr_bad_app"
+    discard fs.mkdir_all(fstr_bad_app)
+    assert fs.write(fstr_bad_app ++ "/taut.toml", "[package]\nname = \"fstr_bad_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_lib = { path = \"../ws/pkg_lib\" }\n").is_ok()
+    assert fs.write(fstr_bad_app ++ "/main.taut", "import pkg_lib\npub pure fn msg() Text { f\"val={pkg_lib . add_safe(1, 2)}\" }\n").is_ok()
+    match CompilerPipeline.bundle_package_dir(fstr_bad_app, "", false) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("E0104") }
+    }
+
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
 
 @test
 fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
-    let base_dir = "/tmp/tautc_t5_c3_3solver_suite"
+    let base_dir = match make_unique_temp_dir("tautc_t5_c3_3solver") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
     let src_path = base_dir ++ "/verified_spec.taut"
     let out_dir = base_dir ++ "/lean4_out"
     let rec_out = base_dir ++ "/composed_receipt.json"
-    discard process.Process.spawn_capture("rm", ["-rf", base_dir])
-    discard fs.mkdir_all(base_dir)
 
     // Rich verified source covering:
     //   1. Frame preservation theorem (`reset_count` private mutator -> 0 `unspec_pub_fns` under strict receipt audit!)
@@ -514,12 +575,25 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     )
     assert !lean4_axioms_output_matches_all("'t1' depends on axioms: [propext, customAx]\n", ["t1"])
 
-    // 4. Item 25 Fail-Closed Export: NEVER silently skip unsupported contracts (div, narrow UInt8, wrapping, impl ensures)!
+    //    3c. Item 21 Proposition Extraction MUST cover FULL theorem type past `let result := ...`!
+    let let_thm_src = "def f (x : Int) : Int := (x + (1 : Int))\ntheorem t_let (x : Int) : let result := (f x)\n  (result ≥ (1 : Int)) := by omega\n"
+    match LeanStaticAuditor.tokenize(let_thm_src) {
+        Ok(lts) => match LeanStaticAuditor.extract_theorem_prop_from_tokens(lts, "t_let") {
+            Ok(p) => { assert p.contains("let result :=") && p.contains("f x") && p.contains("result ≥") }
+            Err(_) => { assert false }
+        }
+        Err(_) => { assert false }
+    }
+
+    // 4. Items 23 & 25 Fail-Closed Export: NEVER silently skip unsupported contracts (div, narrow UInt8,
+    //    wrapping, impl ensures, OR `@verify.opaque` fn/method with `ensures`)!
     let unsup_sources = [
         "pub pure fn bad_div(a Int, b Int) Int\n    requires b == 2 && a >= 0 && a <= 10\n    ensures result >= 0\n{\n    a / b\n}\n",
         "pub pure fn bad_u8(x UInt8) UInt8\n    requires x <= 10u8\n    ensures result <= 10u8\n{\n    x\n}\n",
         "pub pure fn bad_wrap(x Int) Int\n    ensures result == result\n{\n    wrapping { x + 1 }\n}\n",
         "pub record Box { pub v Int }\nimpl Box {\n    pub pure fn get(self) Int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
+        "@verify.opaque\npub pure fn bad_opaque(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{\n    x\n}\n",
+        "pub record OBox { pub v Int }\nimpl OBox {\n    @verify.opaque\n    pub pure fn get(self) Int\n        ensures result == self.v\n    {\n        self.v\n    }\n}\n",
     ]
     var ui = 0
     while ui < len(unsup_sources) {
@@ -533,32 +607,59 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         ui = d_inc(ui)
     }
 
-    // 5. Item 23 Negative Controls: `smt_cert_integrity`-only cert & surplus cert count REJECTED fail-closed!
+    // 5. Item 20 Negative Controls: `smt_cert_integrity`-only cert, surplus cert count,
+    //    AND a validly-signed Farkas cert SWAPPED from an unrelated formula REJECTED fail-closed!
     let dummy_sha = "0000000000000000000000000000000000000000000000000000000000000000"
+    let sample_obl_src = "def bounded_add (a : Int) (b : Int) : Int := (a + b)\ntheorem taut_obl_bounded_add_ensures_0 (a : Int) (b : Int) (h_req_0 : (a ≥ (0 : Int))) : let result := (bounded_add a b)\n  (result ≥ (0 : Int)) := by omega\n"
+    let sample_toks = match LeanStaticAuditor.tokenize(sample_obl_src) { Ok(ts) => ts, Err(_) => { assert false; [] } }
     let integ_only_step = json.JsonValue.object()
     .set("rule", json.JStr("smt_cert_integrity"))
     .set("smt_file", json.JStr("obl_0.lean"))
     .set("sha256", json.JStr(dummy_sha))
+    .set("obligation_id", json.JStr("obl_0"))
+    .set("proposition_sha256", json.JStr(dummy_sha))
     let integ_only_cert = taut_kernel.ReceiptAuditor.build_signed_cert(
         0, "taut_obl_bounded_add_ensures_0", "L0Fast", json.JArr([integ_only_step])
     )
     let integ_only_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert])
-    match verify_kernel_certs_binding(
+    match verify_kernel_certs_semantic_binding(
         integ_only_bundle,
+        ["obl_0"],
         ["taut_obl_bounded_add_ensures_0"],
         ["obl_0.lean"],
-        [dummy_sha]
+        [dummy_sha],
+        [dummy_sha],
+        [sample_toks]
     ) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("smt_cert_integrity") }
     }
     let surplus_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert, integ_only_cert])
-    assert verify_kernel_certs_binding(
-        surplus_bundle, ["taut_obl_bounded_add_ensures_0"], ["obl_0.lean"], [dummy_sha]
+    assert verify_kernel_certs_semantic_binding(
+        surplus_bundle, ["obl_0"], ["taut_obl_bounded_add_ensures_0"], ["obl_0.lean"], [dummy_sha], [dummy_sha], [sample_toks]
     ).is_err()
+    // Swapped mathematically valid Farkas cert (`z <= 5 ∧ -z <= -6`) attached to `bounded_add` -> REJECTED!
+    let swapped_farkas = json.JsonValue.object()
+    .set("rule", json.JStr("farkas_unsat"))
+    .set("constraints", json.JArr([
+                json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("z"), json.JInt(1)])])).set("rhs", json.JInt(5)),
+                json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("z"), json.JInt(-1)])])).set("rhs", json.JInt(-6)),
+    ]))
+    .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
+    let swapped_cert = taut_kernel.ReceiptAuditor.build_signed_cert(
+        0, "taut_obl_bounded_add_ensures_0", "L0Fast", json.JArr([swapped_farkas, integ_only_step])
+    )
+    let swapped_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
+    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(swapped_bundle).result.is_verified()
+    match verify_kernel_certs_semantic_binding(
+        swapped_bundle, ["obl_0"], ["taut_obl_bounded_add_ensures_0"], ["obl_0.lean"], [dummy_sha], [dummy_sha], [sample_toks]
+    ) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("do NOT refute audited obligation") }
+    }
 
-    // 6. Item 24 Tamper Controls: tampering `TautSpecDefs.lean`, `manifest.json`, `files`, `kernel_certs.json`,
-    //    `receipt.json`, OR live `source_path` MUST FAIL CLOSED!
+    // 6. Items 22 & 30 Tamper Controls: tampering `TautSpecDefs.lean`, `manifest.json`, `kernel_certs.json`,
+    //    `receipt.json`, live `source_path`, resealed `sorry`, AND vacuous 0-obligation manifest MUST FAIL CLOSED!
     let orig_spec = match fs.read(exp_res.spec_path) { Ok(s) => s, Err(_) => { assert false; "" } }
     assert fs.write(exp_res.spec_path, orig_spec ++ "\n-- tampered\n").is_ok()
     assert !CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel).ok
@@ -569,21 +670,166 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     assert !CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel).ok
     assert fs.write(exp_res.manifest_path, orig_man).is_ok()
 
-    let orig_rec = match fs.read(loader.PathUtil.join(out_dir, "receipt.json")) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let kc_path = exp_res.kernel_bundle_path
+    let orig_kc = match fs.read(kc_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    assert fs.write(kc_path, orig_kc ++ " ").is_ok()
+    assert !CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel).ok
+    assert fs.write(kc_path, orig_kc).is_ok()
+
+    let rec_path = loader.PathUtil.join(out_dir, "receipt.json")
+    let orig_rec = match fs.read(rec_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    assert fs.write(rec_path, orig_rec ++ " ").is_ok()
+    assert !CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel).ok
+    assert fs.write(rec_path, orig_rec).is_ok()
+
     assert fs.write(src_path, good_src ++ "\n// modified after export\n").is_ok()
     let rep_stale_src = CompilerPipeline.verify_proofs_dir(out_dir, spec.ProofSolver.SolverKernel)
     assert !rep_stale_src.ok && rep_stale_src.detail.contains("source_sha256")
     assert fs.write(src_path, good_src).is_ok()
 
+    //    6b. Vacuous manifest (0 obligations, validly resealed) -> REJECTED fail-closed!
+    let vac_dir = base_dir ++ "/vacuous_bundle"
+    discard fs.mkdir_all(vac_dir)
+    let vac_src = "pub pure fn id_ok(x Int) Int requires x >= 0 && x <= 10 ensures result == x { x }\n"
+    let vac_src_sha = CompilerPipeline.sha256_hex_bytes(vac_src.to_bytes())
+    let vac_spec = "-- empty spec\n"
+    let vac_spec_sha = CompilerPipeline.sha256_hex_bytes(vac_spec.to_bytes())
+    let vac_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([])
+    let vac_kc_sha = CompilerPipeline.sha256_hex_bytes(vac_kc.to_bytes())
+    let vac_rec = ReceiptEmitter.emit_source_receipt(
+        vac_dir ++ "/vac.taut",
+        vac_src,
+        taut_verify_pure.PureVerifier.check_source(vac_src, false),
+        true,
+        false,
+        false
+    ).receipt_json
+    let vac_rec_sha = CompilerPipeline.sha256_hex_bytes(vac_rec.to_bytes())
+    let vac_m_sha = compute_lean_manifest_seal(
+        vac_dir ++ "/vac.taut", vac_src_sha, "TautSpecDefs.lean", vac_spec_sha,
+        "kernel_certs.json", vac_kc_sha, "receipt.json", vac_rec_sha,
+        [], [], [], [], [], [],
+        ["TautSpecDefs.lean", "kernel_certs.json", "receipt.json"],
+        [vac_spec_sha, vac_kc_sha, vac_rec_sha]
+    )
+    assert fs.write(loader.PathUtil.join(vac_dir, "TautSpecDefs.lean"), vac_spec).is_ok()
+    assert fs.write(loader.PathUtil.join(vac_dir, "kernel_certs.json"), vac_kc).is_ok()
+    assert fs.write(loader.PathUtil.join(vac_dir, "receipt.json"), vac_rec).is_ok()
+    let vac_man = json.JsonValue.object()
+    .set("schema_version", json.JStr("taut-lean4-manifest-v1"))
+    .set("source_path", json.JStr(vac_dir ++ "/vac.taut"))
+    .set("source_sha256", json.JStr(vac_src_sha))
+    .set("spec_file", json.JStr("TautSpecDefs.lean"))
+    .set("spec_sha256", json.JStr(vac_spec_sha))
+    .set("kernel_bundle_file", json.JStr("kernel_certs.json"))
+    .set("kernel_bundle_sha256", json.JStr(vac_kc_sha))
+    .set("receipt_file", json.JStr("receipt.json"))
+    .set("receipt_sha256", json.JStr(vac_rec_sha))
+    .set("obligations", json.JArr([]))
+    .set("files", json.JArr([
+                json.JsonValue.object().set("path", json.JStr("TautSpecDefs.lean")).set("sha256", json.JStr(vac_spec_sha)),
+                json.JsonValue.object().set("path", json.JStr("kernel_certs.json")).set("sha256", json.JStr(vac_kc_sha)),
+                json.JsonValue.object().set("path", json.JStr("receipt.json")).set("sha256", json.JStr(vac_rec_sha)),
+    ]))
+    .set("manifest_sha256", json.JStr(vac_m_sha))
+    assert fs.write(loader.PathUtil.join(vac_dir, "manifest.json"), vac_man.stringify()).is_ok()
+    let rep_vac = CompilerPipeline.verify_proofs_dir(vac_dir, spec.ProofSolver.SolverKernel)
+    assert !rep_vac.ok && rep_vac.detail.contains("vacuous")
+
+    //    6c. Resealed `sorry` bundle (all SHA-256s validly recomputed!) -> REJECTED fail-closed!
+    let sr_dir = base_dir ++ "/resealed_sorry"
+    discard fs.mkdir_all(sr_dir)
+    let sr_src_path = sr_dir ++ "/sr.taut"
+    let sr_src = "pub pure fn id_sr(x Int) Int requires x >= 0 && x <= 10 ensures result >= 0 { x }\n"
+    assert fs.write(sr_src_path, sr_src).is_ok()
+    let sr_rec = ReceiptEmitter.emit_source_receipt(
+        sr_src_path,
+        sr_src,
+        taut_verify_pure.PureVerifier.check_source(sr_src, false),
+        true,
+        false,
+        false
+    ).receipt_json
+    let sr_lean = "def id_sr (x : Int) : Int := x\ntheorem taut_obl_id_sr_ensures_0 (x : Int) : let result := (id_sr x)\n  (result ≥ (0 : Int)) := by sorry\n"
+    let sr_sha = CompilerPipeline.sha256_hex_bytes(sr_lean.to_bytes())
+    let sr_prop_sha = match LeanStaticAuditor.tokenize(sr_lean) {
+        Ok(ts) => match LeanStaticAuditor.extract_theorem_prop_from_tokens(ts, "taut_obl_id_sr_ensures_0") {
+            Ok(p) => CompilerPipeline.sha256_hex_bytes(p.to_bytes())
+            Err(_) => {
+                assert false
+                ""
+            }
+        }
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let sr_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
+    let sr_kc_sha = CompilerPipeline.sha256_hex_bytes(sr_kc.to_bytes())
+    let sr_rec_sha = CompilerPipeline.sha256_hex_bytes(sr_rec.to_bytes())
+    let sr_src_sha = CompilerPipeline.sha256_hex_bytes(sr_src.to_bytes())
+    let sr_m_sha = compute_lean_manifest_seal(
+        sr_src_path, sr_src_sha, "TautSpecDefs.lean", sr_sha, "kernel_certs.json", sr_kc_sha,
+        "receipt.json", sr_rec_sha, ["obl_0"], ["id_sr"], ["taut_obl_id_sr_ensures_0"], ["obl_0.lean"],
+        [sr_sha], [sr_prop_sha], ["TautSpecDefs.lean", "obl_0.lean", "kernel_certs.json", "receipt.json"],
+        [sr_sha, sr_sha, sr_kc_sha, sr_rec_sha]
+    )
+    assert fs.write(loader.PathUtil.join(sr_dir, "TautSpecDefs.lean"), sr_lean).is_ok()
+    assert fs.write(loader.PathUtil.join(sr_dir, "obl_0.lean"), sr_lean).is_ok()
+    assert fs.write(loader.PathUtil.join(sr_dir, "kernel_certs.json"), sr_kc).is_ok()
+    assert fs.write(loader.PathUtil.join(sr_dir, "receipt.json"), sr_rec).is_ok()
+    let sr_man = json.JsonValue.object()
+    .set("schema_version", json.JStr("taut-lean4-manifest-v1"))
+    .set("source_path", json.JStr(sr_src_path))
+    .set("source_sha256", json.JStr(sr_src_sha))
+    .set("spec_file", json.JStr("TautSpecDefs.lean"))
+    .set("spec_sha256", json.JStr(sr_sha))
+    .set("kernel_bundle_file", json.JStr("kernel_certs.json"))
+    .set("kernel_bundle_sha256", json.JStr(sr_kc_sha))
+    .set("receipt_file", json.JStr("receipt.json"))
+    .set("receipt_sha256", json.JStr(sr_rec_sha))
+    .set("obligations", json.JArr([
+                json.JsonValue.object()
+                .set("id", json.JStr("obl_0"))
+                .set("fn_name", json.JStr("id_sr"))
+                .set("theorem", json.JStr("taut_obl_id_sr_ensures_0"))
+                .set("file", json.JStr("obl_0.lean"))
+                .set("sha256", json.JStr(sr_sha))
+                .set("proposition_sha256", json.JStr(sr_prop_sha))
+    ]))
+    .set("files", json.JArr([
+                json.JsonValue.object().set("path", json.JStr("TautSpecDefs.lean")).set("sha256", json.JStr(sr_sha)),
+                json.JsonValue.object().set("path", json.JStr("obl_0.lean")).set("sha256", json.JStr(sr_sha)),
+                json.JsonValue.object().set("path", json.JStr("kernel_certs.json")).set("sha256", json.JStr(sr_kc_sha)),
+                json.JsonValue.object().set("path", json.JStr("receipt.json")).set("sha256", json.JStr(sr_rec_sha)),
+    ]))
+    .set("manifest_sha256", json.JStr(sr_m_sha))
+    assert fs.write(loader.PathUtil.join(sr_dir, "manifest.json"), sr_man.stringify()).is_ok()
+    let rep_sr = CompilerPipeline.verify_proofs_dir(sr_dir, spec.ProofSolver.SolverKernel)
+    assert !rep_sr.ok && rep_sr.detail.contains("sorry")
+
     // 7. Item 30 CRITICAL NEGATIVE CONTROL: Syntactically clean, properly sealed, 0-`sorry`,
-    //    LOGICALLY INVALID proof (`theorem taut_invalid : (1 : Int) = (2 : Int) := by rfl`)
-    //    MUST FAIL CLOSED across ALL THREE SOLVERS (`kernel`, `taut-lean`, `lean4`)!
+    //    OWN genuine matching 1-obligation `receipt.json` (manifest, hashes, & provenance ALL PASS!),
+    //    LOGICALLY INVALID proof (`def f_inv (x : Int) : Int := (x + (1 : Int)); theorem ... result = (x + (2 : Int)) := by rfl`)
+    //    MUST hit solver-specific mathematical proof rejection across ALL THREE SOLVERS (`kernel`, `taut-lean`, `lean4`)!
     let inv_dir = base_dir ++ "/logically_invalid"
     discard fs.mkdir_all(inv_dir)
-    let inv_lean = "theorem taut_invalid : (1 : Int) = (2 : Int) := by rfl\n"
+    let inv_src_path = inv_dir ++ "/inv_src.taut"
+    let inv_taut_src = "pub pure fn f_inv(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+    assert fs.write(inv_src_path, inv_taut_src).is_ok()
+    let inv_rec = ReceiptEmitter.emit_source_receipt(
+        inv_src_path,
+        inv_taut_src,
+        taut_verify_pure.PureVerifier.check_source(inv_taut_src, false),
+        true,
+        false,
+        false
+    ).receipt_json
+    let inv_lean = "def f_inv (x : Int) : Int :=\n  (x + (1 : Int))\n\ntheorem taut_obl_f_inv_ensures_0 (x : Int) (h_req_0 : (x ≥ (0 : Int))) :\n    let result := (f_inv x)\n    (result = (x + (2 : Int))) := by\n  rfl\n"
     let inv_sha = CompilerPipeline.sha256_hex_bytes(inv_lean.to_bytes())
     let inv_prop = match LeanStaticAuditor.tokenize(inv_lean) {
-        Ok(ts) => match LeanStaticAuditor.extract_theorem_prop_from_tokens(ts, "taut_invalid") {
+        Ok(ts) => match LeanStaticAuditor.extract_theorem_prop_from_tokens(ts, "taut_obl_f_inv_ensures_0") {
             Ok(p) => p
             Err(_) => {
                 assert false
@@ -596,43 +842,40 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         }
     }
     let inv_prop_sha = CompilerPipeline.sha256_hex_bytes(inv_prop.to_bytes())
-    // Also give `kernel_certs.json` a mathematically INVALID Farkas step (non-contradictory RHS = 1 >= 0!)
-    let bad_farkas = json.JsonValue.object()
-    .set("rule", json.JStr("farkas_unsat"))
-    .set("constraints", json.JArr([
-                json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])])).set("rhs", json.JInt(2)),
-                json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])])).set("rhs", json.JInt(2)),
-    ]))
-    .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
-    let bad_integ = json.JsonValue.object()
+    // Attach a validly-signed, cryptographically-sealed `farkas_unsat` from an UNRELATED contradiction
+    // (`z <= 5 ∧ -z <= -6`) WITH matching `obligation_id`/`proposition_sha256` — `taut-kernel` crypto passes,
+    // and semantic obligation binding MUST reject it!
+    let inv_integ = json.JsonValue.object()
     .set("rule", json.JStr("smt_cert_integrity"))
     .set("smt_file", json.JStr("obl_0.lean"))
     .set("sha256", json.JStr(inv_sha))
+    .set("obligation_id", json.JStr("obl_0"))
+    .set("proposition_sha256", json.JStr(inv_prop_sha))
     let inv_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([
             taut_kernel.ReceiptAuditor.build_signed_cert(
                 0,
-                "taut_invalid",
+                "taut_obl_f_inv_ensures_0",
                 "L0Fast",
-                json.JArr([bad_farkas, bad_integ])
+                json.JArr([swapped_farkas, inv_integ])
             )
     ])
     let inv_kc_sha = CompilerPipeline.sha256_hex_bytes(inv_kc.to_bytes())
-    let inv_rec_sha = CompilerPipeline.sha256_hex_bytes(orig_rec.to_bytes())
-    let inv_src_sha = CompilerPipeline.sha256_hex_bytes(good_src.to_bytes())
+    let inv_rec_sha = CompilerPipeline.sha256_hex_bytes(inv_rec.to_bytes())
+    let inv_src_sha = CompilerPipeline.sha256_hex_bytes(inv_taut_src.to_bytes())
     let inv_fpaths = ["TautSpecDefs.lean", "obl_0.lean", "kernel_certs.json", "receipt.json"]
     let inv_fshas = [inv_sha, inv_sha, inv_kc_sha, inv_rec_sha]
     let inv_m_sha = compute_lean_manifest_seal(
-        src_path, inv_src_sha, "TautSpecDefs.lean", inv_sha, "kernel_certs.json", inv_kc_sha,
-        "receipt.json", inv_rec_sha, ["obl_0"], ["taut_invalid"], ["taut_invalid"], ["obl_0.lean"],
+        inv_src_path, inv_src_sha, "TautSpecDefs.lean", inv_sha, "kernel_certs.json", inv_kc_sha,
+        "receipt.json", inv_rec_sha, ["obl_0"], ["f_inv"], ["taut_obl_f_inv_ensures_0"], ["obl_0.lean"],
         [inv_sha], [inv_prop_sha], inv_fpaths, inv_fshas
     )
     assert fs.write(loader.PathUtil.join(inv_dir, "TautSpecDefs.lean"), inv_lean).is_ok()
     assert fs.write(loader.PathUtil.join(inv_dir, "obl_0.lean"), inv_lean).is_ok()
     assert fs.write(loader.PathUtil.join(inv_dir, "kernel_certs.json"), inv_kc).is_ok()
-    assert fs.write(loader.PathUtil.join(inv_dir, "receipt.json"), orig_rec).is_ok()
+    assert fs.write(loader.PathUtil.join(inv_dir, "receipt.json"), inv_rec).is_ok()
     let inv_man = json.JsonValue.object()
     .set("schema_version", json.JStr("taut-lean4-manifest-v1"))
-    .set("source_path", json.JStr(src_path))
+    .set("source_path", json.JStr(inv_src_path))
     .set("source_sha256", json.JStr(inv_src_sha))
     .set("spec_file", json.JStr("TautSpecDefs.lean"))
     .set("spec_sha256", json.JStr(inv_sha))
@@ -643,8 +886,8 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     .set("obligations", json.JArr([
                 json.JsonValue.object()
                 .set("id", json.JStr("obl_0"))
-                .set("fn_name", json.JStr("taut_invalid"))
-                .set("theorem", json.JStr("taut_invalid"))
+                .set("fn_name", json.JStr("f_inv"))
+                .set("theorem", json.JStr("taut_obl_f_inv_ensures_0"))
                 .set("file", json.JStr("obl_0.lean"))
                 .set("sha256", json.JStr(inv_sha))
                 .set("proposition_sha256", json.JStr(inv_prop_sha))
@@ -658,12 +901,19 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     .set("manifest_sha256", json.JStr(inv_m_sha))
     assert fs.write(loader.PathUtil.join(inv_dir, "manifest.json"), inv_man.stringify()).is_ok()
 
+    // ALL THREE solvers MUST pass manifest+hash+provenance (`manifest_ok && hashes_ok`) and fail specifically on proof soundness!
     let rep_inv_k = CompilerPipeline.verify_proofs_dir(inv_dir, spec.ProofSolver.SolverKernel)
-    assert !rep_inv_k.ok && !rep_inv_k.axioms_clean && !rep_inv_k.solver_ok
+    assert !rep_inv_k.ok && rep_inv_k.manifest_ok && rep_inv_k.hashes_ok
+        && !rep_inv_k.axioms_clean && !rep_inv_k.solver_ok
+        && rep_inv_k.detail.contains("obligation binding rejected")
     let rep_inv_tl = CompilerPipeline.verify_proofs_dir(inv_dir, spec.ProofSolver.SolverTautLean)
-    assert !rep_inv_tl.ok && !rep_inv_tl.axioms_clean && !rep_inv_tl.solver_ok
+    assert !rep_inv_tl.ok && rep_inv_tl.manifest_ok && rep_inv_tl.hashes_ok
+        && !rep_inv_tl.axioms_clean && !rep_inv_tl.solver_ok
+        && rep_inv_tl.detail.contains("taut-lean rejected")
     let rep_inv_l4 = CompilerPipeline.verify_proofs_dir(inv_dir, spec.ProofSolver.SolverLean4)
-    assert !rep_inv_l4.ok && !rep_inv_l4.axioms_clean && !rep_inv_l4.solver_ok
+    assert !rep_inv_l4.ok && rep_inv_l4.manifest_ok && rep_inv_l4.hashes_ok
+        && !rep_inv_l4.axioms_clean && !rep_inv_l4.solver_ok
+        && rep_inv_l4.detail.contains("lean4 rejected")
 
     // 8. Item 26 CLI Strict Flag Parsing & `--strict-coverage` + `--export-lean4` Composition Controls!
     assert TautcDriver.run_argv(["check", "--unknown-flag", src_path]) == 2

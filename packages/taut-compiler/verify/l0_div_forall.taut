@@ -840,7 +840,7 @@ impl L0Verifier {
                                             if all_pure {
                                                 match arena_get_stmt(arena, pd.body[0]) {
                                                     Some(bs) => {
-                                                        if subst_expr_is_closed_and_safe(arena, bs.expr, p_names, env, 0) {
+                                                        if subst_expr_is_closed_and_safe(arena, bs.expr, p_names, true, env, 0) {
                                                             return Some(self.verify_subst_pred_expr(
                                                                     arena, bs.expr, polarity, p_names, ord_args, env, types, v_inc(depth)
                                                             ))

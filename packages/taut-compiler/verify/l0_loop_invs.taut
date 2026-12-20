@@ -350,7 +350,9 @@ impl L0Verifier {
                 && !list_has_text(body_writes, arr_root)
                 && !body_eff.may_mutate(arr_root)
                 && list_has_text(body_writes, b.idx_var)
-                && stmts_only_dec_var_checked(arena, st.body, b.idx_var, false, self.frame_summaries) {
+                && stmts_only_dec_var_checked(
+                arena, st.body, b.idx_var, false, self.in_wrapping, self.frame_summaries
+            ) {
                 loop_env.add_lt_len(b.idx_var, b.arr_var)
             }
             lti = v_inc(lti)
@@ -397,7 +399,9 @@ impl L0Verifier {
                                         && !pref_eff.has_labeled_cnt
                                         && !pref_eff.may_mutate(ctr) && !pref_eff.may_mutate(arr_a)
                                         && !pref_eff.may_mutate(arr_b)
-                                        && stmts_only_dec_var_checked(arena, last_only, ctr, true, self.frame_summaries) {
+                                        && stmts_only_dec_var_checked(
+                                        arena, last_only, ctr, true, self.in_wrapping, self.frame_summaries
+                                    ) {
                                         var pref_env = loop_env.clone_env()
                                         pref_env.add_range_eq(arr_a, arr_b, lo_raw, hi_e)
                                         refine_env_from_cond_subst(
@@ -458,7 +462,8 @@ impl L0Verifier {
                                     Some(lim_key) => {
                                         let lim_iv = entry_env.get(lim_key)
                                         if !lim_iv.empty && lim_iv.lo >= 0
-                                            && !list_has_text(body_writes, key_root_ident(lim_key)) {
+                                            && !list_has_text(body_writes, key_root_ident(lim_key))
+                                            && !body_eff.may_mutate(key_root_ident(lim_key)) {
                                             var wi = 0
                                             while wi < len(body_writes) {
                                                 let cand_arr = body_writes[wi]

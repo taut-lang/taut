@@ -796,58 +796,10 @@ impl Parser {
             }
             if self.at(TokKind.KwType) || self.at_ident("alias") {
                 let is_type_kw = self.at(TokKind.KwType)
-                discard self.bump()
-                let aname = self.expect_ident()?
-                let atparams = self.parse_type_params()?
-                var abounds List[Text] = []
-                if self.eat(TokKind.Colon) {
-                    self.skip_newlines()
-                    match self.parse_type_expr() {
-                        Ok(btid) => {
-                            let bt = SyntaxFmt.type_to_text(self.arena, btid)
-                            if !bt.is_empty() { abounds.push(bt) }
-                        }
-                        Err(e) => { return Err(e) }
-                    }
-                    while self.eat(TokKind.Plus) {
-                        self.skip_newlines()
-                        match self.parse_type_expr() {
-                            Ok(btid) => {
-                                let bt = SyntaxFmt.type_to_text(self.arena, btid)
-                                if !bt.is_empty() { abounds.push(bt) }
-                            }
-                            Err(e) => { return Err(e) }
-                        }
-                    }
+                match self.parse_associated_type_decl(mvis, mattrs, is_type_kw, mdoc, m_start) {
+                    Ok(td) => { methods.push(td) }
+                    Err(e) => { return Err(e) }
                 }
-                var def_ty = TypeId.none()
-                if self.eat(TokKind.Eq) {
-                    self.skip_newlines()
-                    match self.parse_type_expr() {
-                        Ok(dt) => { def_ty = dt }
-                        Err(e) => { return Err(e) }
-                    }
-                }
-                var aclauses List[ExprId] = []
-                if self.eat(TokKind.KwWhere) {
-                    let prev_nsl = self.no_struct_lit
-                    self.no_struct_lit = true
-                    let pred_res = self.parse_expr()
-                    self.no_struct_lit = prev_nsl
-                    match pred_res {
-                        Ok(e) => { aclauses.push(e) }
-                        Err(e) => { return Err(e) }
-                    }
-                }
-                let anid = self.arena.alloc_node_id()
-                var anode = DeclNode.make(anid, DeclKind.DkTypeAlias, mvis, mattrs, aname.text, m_start)
-                anode.doc = mdoc
-                anode.is_distinct = is_type_kw
-                anode.type_params = atparams
-                anode.supertraits = abounds
-                anode.ret_ty = def_ty
-                anode.clauses = aclauses
-                methods.push(self.arena.alloc_decl(anode))
                 continue
             }
             match self.parse_fn_decl(mvis, mattrs, true, m_start) {
@@ -949,9 +901,9 @@ impl Parser {
                 continue
             }
             if self.at(TokKind.KwType) || self.at_ident("alias") {
-                let is_alias_kw = !self.at(TokKind.KwType)
-                match self.parse_type_alias(mvis, mattrs, is_alias_kw, m_start) {
-                    Ok(td) => { methods.push(self.attach_decl_doc(td, mdoc)) }
+                let is_type_kw = self.at(TokKind.KwType)
+                match self.parse_associated_type_decl(mvis, mattrs, is_type_kw, mdoc, m_start) {
+                    Ok(td) => { methods.push(td) }
                     Err(e) => { return Err(e) }
                 }
             } else if self.at(TokKind.KwConst) {
@@ -977,6 +929,70 @@ impl Parser {
         node.ret_ty = target_ty
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
+    }
+
+    /// Shared associated `type` / `alias` parser used consistently in both `trait` and `impl`
+    /// blocks (preserves generic type params, `: Bound + ...` bounds, optional `= DefaultTy`, and `where` predicates).
+    pure fn parse_associated_type_decl(
+        inout self,
+        vis VisKind,
+        attrs List[AttrNode],
+        is_type_kw Bool,
+        doc Text,
+        start_sp Span
+    ) Result[DeclId, SyntaxError] {
+        discard self.bump()
+        let aname = self.expect_name_or_unquote(false)?
+        let atparams = self.parse_type_params()?
+        var abounds List[Text] = []
+        if self.eat(TokKind.Colon) {
+            self.skip_newlines()
+            match self.parse_type_expr() {
+                Ok(btid) => {
+                    let bt = SyntaxFmt.type_to_text(self.arena, btid)
+                    if !bt.is_empty() { abounds.push(bt) }
+                }
+                Err(e) => { return Err(e) }
+            }
+            while self.eat(TokKind.Plus) {
+                self.skip_newlines()
+                match self.parse_type_expr() {
+                    Ok(btid) => {
+                        let bt = SyntaxFmt.type_to_text(self.arena, btid)
+                        if !bt.is_empty() { abounds.push(bt) }
+                    }
+                    Err(e) => { return Err(e) }
+                }
+            }
+        }
+        var def_ty = TypeId.none()
+        if self.eat(TokKind.Eq) {
+            self.skip_newlines()
+            match self.parse_type_expr() {
+                Ok(dt) => { def_ty = dt }
+                Err(e) => { return Err(e) }
+            }
+        }
+        var aclauses List[ExprId] = []
+        if self.eat(TokKind.KwWhere) {
+            let prev_nsl = self.no_struct_lit
+            self.no_struct_lit = true
+            let pred_res = self.parse_expr()
+            self.no_struct_lit = prev_nsl
+            match pred_res {
+                Ok(e) => { aclauses.push(e) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        let anid = self.arena.alloc_node_id()
+        var anode = DeclNode.make(anid, DeclKind.DkTypeAlias, vis, attrs, aname.text, start_sp.merge(aname.span))
+        anode.doc = doc
+        anode.is_distinct = is_type_kw
+        anode.type_params = atparams
+        anode.supertraits = abounds
+        anode.ret_ty = def_ty
+        anode.clauses = aclauses
+        Ok(self.arena.alloc_decl(anode))
     }
 
     pub pure fn parse_type_alias(

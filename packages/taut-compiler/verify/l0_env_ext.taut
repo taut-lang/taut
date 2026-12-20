@@ -121,10 +121,11 @@ pub pure fn collect_expr_var_deps(
                         if !list_has_text(out, k) { out.push(k) }
                         let rt = key_root_ident(k)
                         if !rt.is_empty() && !list_has_text(out, rt) { out.push(rt) }
-                        false
                     }
-                    None => collect_expr_var_deps(arena, en.lhs, out, v_inc(depth))
+                    None => {}
                 }
+                // Always recurse into `en.lhs` so embedded index expressions (`rows[i].ok`) record `i`!
+                collect_expr_var_deps(arena, en.lhs, out, v_inc(depth))
             }
             syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
                 | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
@@ -1252,6 +1253,8 @@ pub pure fn expr_is_proven_i64_in_env(
             syntax.ExprKind.ExIdent => list_has_text(env.ext.i64_vars, en.text)
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.i64_vars, k)
+                    || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
+                    && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
@@ -1337,6 +1340,8 @@ pub pure fn expr_is_proven_int_in_env(
                 || env.has_const_name(en.text)
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.int_scalar_vars, k)
+                    || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
+                    && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()

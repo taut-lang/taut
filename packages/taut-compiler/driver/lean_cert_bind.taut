@@ -1,0 +1,1413 @@
+// packages/taut-compiler/driver/lean_cert_bind.taut
+// Gate C3 Semantic Proof-Certificate Binding Auditor (`verify_kernel_certs_semantic_binding`):
+// Independently re-derives every obligation's mathematical semantics directly from its
+// SHA-256-verified `.lean` tokens (`def` bodies + `theorem` premises/goal) and verifies
+// that `kernel_certs.json` proves THAT EXACT obligation (zero swapped/fabricated certs!).
+
+import std.encoding.json
+import std.text
+import taut_verify_pure
+
+record AuditedLeanDef {
+    pub name        Text
+    pub param_names List[Text]
+    pub ret_ty      Text
+    pub body_toks   List[LeanLexTok]
+    pub body_str    Text
+}
+
+record AuditedLeanThm {
+    pub name         Text
+    pub req_hyps     List[Text]
+    pub let_var      Text
+    pub let_rhs_toks List[LeanLexTok]
+    pub goal_toks    List[LeanLexTok]
+    pub goal_str     Text
+}
+
+record BoundLinTerm {
+    pub name  Text
+    pub coeff Int
+}
+
+record BoundLinRow {
+    pub terms List[BoundLinTerm]
+    pub rhs   Int
+}
+
+pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
+    let b = text.TextBuilder.new()
+    var i = lo
+    while i < hi && i < len(toks) {
+        if i > lo {
+            b.push(" ")
+        }
+        b.push(toks[i].text)
+        i = d_inc(i)
+    }
+    b.finish()
+}
+
+pure fn slice_lean_toks(toks List[LeanLexTok], lo Int, hi Int) List[LeanLexTok] {
+    var out List[LeanLexTok] = []
+    var i = lo
+    while i < hi && i < len(toks) {
+        out.push(toks[i])
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn is_top_decl_kw(t LeanLexTok) Bool {
+    t.is_ident && t.text.match("structure" | "def" | "theorem" | "lemma" | "inductive" | "axiom")
+}
+
+pure fn is_open_delim(t LeanLexTok) Bool {
+    !t.is_ident && t.text.match("(" | "[" | "{")
+}
+
+pure fn is_close_delim(t LeanLexTok) Bool {
+    !t.is_ident && t.text.match(")" | "]" | "}")
+}
+
+pure fn find_matching_close(toks List[LeanLexTok], open_idx Int) Option[Int] {
+    if open_idx < 0 || open_idx >= len(toks) || !is_open_delim(toks[open_idx]) {
+        return None
+    }
+    var depth = 0
+    var i = open_idx
+    while i < len(toks) {
+        if is_open_delim(toks[i]) {
+            depth = d_inc(depth)
+        } else if is_close_delim(toks[i]) {
+            depth = d_dec(depth)
+            if depth == 0 {
+                return Some(i)
+            }
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+/// Extracts every top-level `def <name> (p0 : T0) ... : <ret_ty> := <body>` from audited Lean tokens.
+pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
+    var out List[AuditedLeanDef] = []
+    var i = 0
+    while i < len(toks) {
+        if toks[i].is_ident && toks[i].text == "def" && d_inc(i) < len(toks) && toks[d_inc(i)].is_ident {
+            let dname = toks[d_inc(i)].text
+            var pnames List[Text] = []
+            var j = d_add(i, 2)
+            while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
+                match find_matching_close(toks, j) {
+                    Some(cidx) => {
+                        if d_inc(j) < cidx && toks[d_inc(j)].is_ident {
+                            pnames.push(toks[d_inc(j)].text)
+                        }
+                        j = d_inc(cidx)
+                    }
+                    None => { break }
+                }
+            }
+            var ret_ty = ""
+            if j < len(toks) && !toks[j].is_ident && toks[j].text == ":" {
+                j = d_inc(j)
+                let rt_lo = j
+                while j < len(toks) && !(!toks[j].is_ident && toks[j].text == ":=") {
+                    j = d_inc(j)
+                }
+                ret_ty = taut_verify_pure.canon_lean_term_str(join_lean_toks(toks, rt_lo, j))
+            }
+            if j < len(toks) && !toks[j].is_ident && toks[j].text == ":=" {
+                let body_lo = d_inc(j)
+                var k = body_lo
+                var depth = 0
+                while k < len(toks) {
+                    if is_open_delim(toks[k]) {
+                        depth = d_inc(depth)
+                    } else if is_close_delim(toks[k]) {
+                        if depth > 0 { depth = d_dec(depth) }
+                    } else if depth == 0 && is_top_decl_kw(toks[k]) {
+                        break
+                    }
+                    k = d_inc(k)
+                }
+                let btoks = slice_lean_toks(toks, body_lo, k)
+                let bstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(toks, body_lo, k))
+                out.push(AuditedLeanDef {
+                        name = dname
+                        param_names = pnames
+                        ret_ty = ret_ty
+                        body_toks = btoks
+                        body_str = bstr
+                })
+                i = k
+                continue
+            }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn find_audited_def(defs List[AuditedLeanDef], name Text) Option[AuditedLeanDef] {
+    var i = 0
+    while i < len(defs) {
+        if defs[i].name == name {
+            return Some(defs[i])
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+pure fn binder_ty_is_prop(ty_toks List[LeanLexTok]) Bool {
+    if len(ty_toks) == 0 { return false }
+    if len(ty_toks) == 1 && ty_toks[0].is_ident {
+        return false
+    }
+    true
+}
+
+/// Parses `theorem <thm_name> <binders> : [let v := rhs] <goal> :=` directly from audited tokens.
+pure fn extract_audited_lean_thm(
+    toks List[LeanLexTok],
+    thm_name Text,
+    defs List[AuditedLeanDef]
+) Result[AuditedLeanThm, Text] {
+    var i = 0
+    while i < len(toks) {
+        if toks[i].is_ident && (toks[i].text == "theorem" || toks[i].text == "lemma")
+            && d_inc(i) < len(toks) && toks[d_inc(i)].is_ident && toks[d_inc(i)].text == thm_name {
+            var req_hyps List[Text] = []
+            var j = d_add(i, 2)
+            while j < len(toks) && !toks[j].is_ident && toks[j].text == "(" {
+                let cidx = match find_matching_close(toks, j) {
+                    Some(c) => c
+                    None => { return Err("unclosed binder paren in theorem `" ++ thm_name ++ "`") }
+                }
+                // Locate `:` inside `(name : type_or_prop)` at depth 1
+                var ci = d_inc(j)
+                var colon_pos = -1
+                var bdepth = 0
+                while ci < cidx {
+                    if is_open_delim(toks[ci]) { bdepth = d_inc(bdepth) }
+                    else if is_close_delim(toks[ci]) { if bdepth > 0 { bdepth = d_dec(bdepth) } }
+                    else if bdepth == 0 && !toks[ci].is_ident && toks[ci].text == ":" {
+                        colon_pos = ci
+                        break
+                    }
+                    ci = d_inc(ci)
+                }
+                if colon_pos > 0 && d_inc(colon_pos) < cidx {
+                    let bty_toks = slice_lean_toks(toks, d_inc(colon_pos), cidx)
+                    if binder_ty_is_prop(bty_toks) {
+                        req_hyps.push(taut_verify_pure.canon_lean_term_str(join_lean_toks(toks, d_inc(colon_pos), cidx)))
+                    }
+                }
+                j = d_inc(cidx)
+            }
+            if j >= len(toks) || toks[j].is_ident || toks[j].text != ":" {
+                return Err("theorem `" ++ thm_name ++ "` missing `:` type separator")
+            }
+            let prop_lo = d_inc(j)
+            var k = prop_lo
+            var depth = 0
+            var pending_let = 0
+            var saw_assign = false
+            while k < len(toks) {
+                if is_open_delim(toks[k]) {
+                    depth = d_inc(depth)
+                } else if is_close_delim(toks[k]) {
+                    if depth > 0 { depth = d_dec(depth) }
+                } else if depth == 0 && toks[k].is_ident && (toks[k].text == "let" || toks[k].text == "have") {
+                    pending_let = d_inc(pending_let)
+                } else if depth == 0 && !toks[k].is_ident && toks[k].text == ":=" {
+                    if pending_let > 0 {
+                        pending_let = d_dec(pending_let)
+                    } else {
+                        saw_assign = true
+                        break
+                    }
+                }
+                k = d_inc(k)
+            }
+            if !saw_assign || depth != 0 || pending_let != 0 {
+                return Err("theorem `" ++ thm_name ++ "` malformed proposition delimiters")
+            }
+            let ptoks = slice_lean_toks(toks, prop_lo, k)
+            var let_var = ""
+            var let_rhs List[LeanLexTok] = []
+            var goal_toks = ptoks
+            if len(ptoks) >= 4 && ptoks[0].is_ident && ptoks[0].text == "let"
+                && ptoks[1].is_ident && !ptoks[2].is_ident && ptoks[2].text == ":=" {
+                let_var = ptoks[1].text
+                if !ptoks[3].is_ident && ptoks[3].text == "(" {
+                    let cpos = match find_matching_close(ptoks, 3) {
+                        Some(c) => c
+                        None => { return Err("unclosed `let` RHS in theorem `" ++ thm_name ++ "`") }
+                    }
+                    let_rhs = slice_lean_toks(ptoks, 3, d_inc(cpos))
+                    goal_toks = slice_lean_toks(ptoks, d_inc(cpos), len(ptoks))
+                } else if ptoks[3].is_ident {
+                    let fn_nm = ptoks[3].text
+                    let arity = match find_audited_def(defs, fn_nm) {
+                        Some(fd) => len(fd.param_names)
+                        None => { return Err("theorem `" ++ thm_name ++ "` `let` calls unknown def `" ++ fn_nm ++ "`") }
+                    }
+                    var pos = 4
+                    var ac = 0
+                    while ac < arity && pos < len(ptoks) {
+                        if !ptoks[pos].is_ident && ptoks[pos].text == "(" {
+                            match find_matching_close(ptoks, pos) {
+                                Some(c) => { pos = d_inc(c) }
+                                None => { return Err("unclosed arg in `let` call in `" ++ thm_name ++ "`") }
+                            }
+                        } else {
+                            pos = d_inc(pos)
+                        }
+                        ac = d_inc(ac)
+                    }
+                    let_rhs = slice_lean_toks(ptoks, 3, pos)
+                    goal_toks = slice_lean_toks(ptoks, pos, len(ptoks))
+                }
+            }
+            let gstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(goal_toks, 0, len(goal_toks)))
+            return Ok(AuditedLeanThm {
+                    name = thm_name
+                    req_hyps = req_hyps
+                    let_var = let_var
+                    let_rhs_toks = let_rhs
+                    goal_toks = goal_toks
+                    goal_str = gstr
+            })
+        }
+        i = d_inc(i)
+    }
+    Err("theorem `" ++ thm_name ++ "` not found in audited tokens")
+}
+
+/// Checks `let_rhs_toks` invokes `fn_def` with exact parameter alignment `(fn_def p0 p1 ...)`.
+pure fn resolve_matching_def_call(
+    rhs_toks List[LeanLexTok],
+    defs List[AuditedLeanDef]
+) Option[AuditedLeanDef] {
+    var lo = 0
+    var hi = len(rhs_toks)
+    if hi - lo >= 2 && !rhs_toks[lo].is_ident && rhs_toks[lo].text == "(" {
+        match find_matching_close(rhs_toks, lo) {
+            Some(c) => {
+                if c == hi - 1 {
+                    lo = d_inc(lo)
+                    hi = d_dec(hi)
+                }
+            }
+            None => {}
+        }
+    }
+    if lo >= hi || !rhs_toks[lo].is_ident {
+        return None
+    }
+    let fn_nm = rhs_toks[lo].text
+    let fd = match find_audited_def(defs, fn_nm) {
+        Some(d) => d
+        None => { return None }
+    }
+    let arg_cnt = hi - d_inc(lo)
+    if arg_cnt != len(fd.param_names) {
+        return None
+    }
+    var ai = 0
+    while ai < arg_cnt {
+        let at = rhs_toks[d_add(d_inc(lo), ai)]
+        if !at.is_ident || at.text != fd.param_names[ai] {
+            return None
+        }
+        ai = d_inc(ai)
+    }
+    Some(fd)
+}
+
+/// Verifies recursively that Lean record-update body `{ base with ... }` (or bare `base`)
+/// leaves `field_path` (dot-separated, e.g. `limit` or `inner.cap`) strictly unmodified!
+pure fn record_update_preserves_path(
+    btoks List[LeanLexTok],
+    base_prefix Text,
+    field_path Text,
+    depth Int
+) Bool {
+    if depth > 8 || len(btoks) == 0 || field_path.is_empty() {
+        return false
+    }
+    let bstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 0, len(btoks)))
+    if bstr == base_prefix {
+        return true
+    }
+    if len(btoks) < 5 || btoks[0].is_ident || btoks[0].text != "{" || btoks[len(btoks) - 1].is_ident
+        || btoks[len(btoks) - 1].text != "}" {
+        return false
+    }
+    // Locate `with` at depth 1
+    var wi = 1
+    var d = 0
+    while wi < len(btoks) - 1 {
+        if is_open_delim(btoks[wi]) { d = d_inc(d) }
+        else if is_close_delim(btoks[wi]) { if d > 0 { d = d_dec(d) } }
+        else if d == 0 && btoks[wi].is_ident && btoks[wi].text == "with" {
+            break
+        }
+        wi = d_inc(wi)
+    }
+    if wi >= len(btoks) - 1 {
+        return false
+    }
+    let base_got = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 1, wi))
+    if base_got != base_prefix {
+        return false
+    }
+    let (head_f, tail_f) = match field_path.find(".") {
+        Some(dot) => (field_path[0..dot], field_path[d_inc(dot)..field_path.len()])
+        None => (field_path, "")
+    }
+    // Scan comma-separated `fname := expr` assignments at depth 0 inside `{ base with ... }`
+    var pos = d_inc(wi)
+    let end_p = len(btoks) - 1
+    while pos < end_p {
+        if !btoks[pos].is_ident || d_inc(pos) >= end_p || btoks[d_inc(pos)].is_ident || btoks[d_inc(pos)].text != ":=" {
+            return false
+        }
+        let upd_f = btoks[pos].text
+        let val_lo = d_add(pos, 2)
+        var val_hi = val_lo
+        var vd = 0
+        while val_hi < end_p {
+            if is_open_delim(btoks[val_hi]) { vd = d_inc(vd) }
+            else if is_close_delim(btoks[val_hi]) { if vd > 0 { vd = d_dec(vd) } }
+            else if vd == 0 && !btoks[val_hi].is_ident && btoks[val_hi].text == "," {
+                break
+            }
+            val_hi = d_inc(val_hi)
+        }
+        if upd_f == head_f {
+            if tail_f.is_empty() {
+                return false
+            }
+            let sub_toks = slice_lean_toks(btoks, val_lo, val_hi)
+            return record_update_preserves_path(sub_toks, base_prefix ++ "." ++ head_f, tail_f, d_inc(depth))
+        }
+        pos = if val_hi < end_p { d_inc(val_hi) } else { end_p }
+    }
+    true
+}
+
+/// Checks whether a frame goal equality `(g_lhs, g_rhs)` is genuinely proved by `def` projection.
+pure fn frame_equality_justified_by_defs(
+    thm AuditedLeanThm,
+    defs List[AuditedLeanDef],
+    g_lhs Text,
+    g_rhs Text
+) Bool {
+    // Form 1: `(apply_fn p0 ...).field_path = pre_var.field_path`
+    if g_lhs.starts_with("(") {
+        let dot_opt = match g_lhs.find(").") {
+            Some(p) => Some(p)
+            None => None
+        }
+        match dot_opt {
+            Some(dp) => {
+                let call_part = g_lhs[1..dp]
+                let fpath = g_lhs[d_add(dp, 2)..g_lhs.len()]
+                let rdot = match g_rhs.find(".") { Some(p) => p, None => { return false } }
+                let pre_var = g_rhs[0..rdot]
+                let rpath = g_rhs[d_inc(rdot)..g_rhs.len()]
+                if fpath != rpath || fpath.is_empty() {
+                    return false
+                }
+                match LeanStaticAuditor.tokenize(call_part) {
+                    Ok(ctoks) => match resolve_matching_def_call(ctoks, defs) {
+                        Some(fd) => {
+                            if len(fd.param_names) > 0 && fd.param_names[0] == pre_var {
+                                return record_update_preserves_path(fd.body_toks, pre_var, fpath, 0)
+                            }
+                        }
+                        None => {}
+                    }
+                    Err(_) => {}
+                }
+            }
+            None => {}
+        }
+    }
+    // Form 2: `let post := apply_fn pre ...; post.field_path = pre.field_path`
+    if !thm.let_var.is_empty() && g_lhs.starts_with(thm.let_var ++ ".") {
+        let fpath = g_lhs[d_inc(thm.let_var.len())..g_lhs.len()]
+        let rdot = match g_rhs.find(".") { Some(p) => p, None => { return false } }
+        let pre_var = g_rhs[0..rdot]
+        let rpath = g_rhs[d_inc(rdot)..g_rhs.len()]
+        if fpath != rpath || fpath.is_empty() {
+            return false
+        }
+        match resolve_matching_def_call(thm.let_rhs_toks, defs) {
+            Some(fd) => {
+                if len(fd.param_names) > 0 && fd.param_names[0] == pre_var {
+                    return record_update_preserves_path(fd.body_toks, pre_var, fpath, 0)
+                }
+            }
+            None => {}
+        }
+    }
+    false
+}
+
+// ============================================================================
+// Pure Audited Lean Linear Arithmetic Parser (for Farkas Step Binding)
+// ============================================================================
+
+record BoundLinExpr {
+    pub const_val Int
+    pub terms     List[BoundLinTerm]
+}
+
+pure fn b_checked_add(a Int, b Int) Option[Int] {
+    if b > 0 && a > 9223372036854775807 - b { return None }
+    if b < 0 && a < -9223372036854775808 - b { return None }
+    Some(a + b)
+}
+
+pure fn b_checked_sub(a Int, b Int) Option[Int] {
+    if b == -9223372036854775808 { return None }
+    b_checked_add(a, 0 - b)
+}
+
+pure fn b_checked_mul(a Int, b Int) Option[Int] {
+    if a == 0 || b == 0 { return Some(0) }
+    if a == -1 && b == -9223372036854775808 { return None }
+    if b == -1 && a == -9223372036854775808 { return None }
+    let prod = wrapping { a * b }
+    if prod / a != b { return None }
+    Some(prod)
+}
+
+pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c Int) Bool {
+    if c == 0 { return true }
+    var i = 0
+    while i < len(ts) {
+        if ts[i].name == nm {
+            let nc = match b_checked_add(ts[i].coeff, c) {
+                Some(v) => v
+                None => { return false }
+            }
+            ts[i] = BoundLinTerm { name = nm, coeff = nc }
+            return true
+        }
+        i = d_inc(i)
+    }
+    ts.push(BoundLinTerm { name = nm, coeff = c })
+    true
+}
+
+pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict Bool) Option[BoundLinRow] {
+    var ts List[BoundLinTerm] = []
+    var i = 0
+    while i < len(a.terms) {
+        if !bound_lin_add_term(ts, a.terms[i].name, a.terms[i].coeff) { return None }
+        i = d_inc(i)
+    }
+    i = 0
+    while i < len(b.terms) {
+        let neg_c = match b_checked_sub(0, b.terms[i].coeff) { Some(v) => v, None => { return None } }
+        if !bound_lin_add_term(ts, b.terms[i].name, neg_c) { return None }
+        i = d_inc(i)
+    }
+    var clean List[BoundLinTerm] = []
+    i = 0
+    while i < len(ts) {
+        if ts[i].coeff != 0 { clean.push(ts[i]) }
+        i = d_inc(i)
+    }
+    var k = 1
+    while k < len(clean) {
+        let cur = clean[k]
+        var j = k
+        while j > 0 {
+            let prev = d_dec(j)
+            if clean[prev].name > cur.name {
+                clean[j] = clean[prev]
+                j = prev
+            } else {
+                break
+            }
+        }
+        clean[j] = cur
+        k = d_inc(k)
+    }
+    let dc = match b_checked_sub(a.const_val, b.const_val) { Some(v) => v, None => { return None } }
+    let rhs0 = match b_checked_sub(0, dc) { Some(v) => v, None => { return None } }
+    let rhs = if strict {
+        match b_checked_sub(rhs0, 1) { Some(v) => v, None => { return None } }
+    } else {
+        rhs0
+    }
+    Some(BoundLinRow { terms = clean, rhs = rhs })
+}
+
+pure fn bound_parse_signed_int(s Text) Option[Int] {
+    let t = s.trim()
+    if t.is_empty() { return None }
+    var neg = false
+    var i = 0
+    if t.byte_at(0) == b'-' {
+        neg = true
+        i = 1
+    }
+    if i >= t.len() { return None }
+    var acc = 0
+    while i < t.len() {
+        let b = t.byte_at(i)
+        if b < b'0' || b > b'9' { return None }
+        let d = b - b'0'
+        let m = match b_checked_mul(acc, 10) { Some(v) => v, None => { return None } }
+        acc = match b_checked_add(m, d) { Some(v) => v, None => { return None } }
+        i = d_inc(i)
+    }
+    if neg { b_checked_sub(0, acc) } else { Some(acc) }
+}
+
+pure fn bound_strip_parens(s Text) Text {
+    var cur = s.trim()
+    var iter = 0
+    while iter < 16 && cur.len() >= 2 && cur.byte_at(0) == b'(' && cur.byte_at(cur.len() - 1) == b')' {
+        var d = 0
+        var wraps = true
+        var i = 0
+        while i < cur.len() {
+            let ch = cur.byte_at(i)
+            if ch == b'(' { d = d_inc(d) }
+            else if ch == b')' {
+                d = d_dec(d)
+                if d == 0 && d_inc(i) < cur.len() {
+                    wraps = false
+                    break
+                }
+            }
+            i = d_inc(i)
+        }
+        if !wraps || d != 0 { break }
+        cur = cur[1..(cur.len() - 1)].trim()
+        iter = d_inc(iter)
+    }
+    cur
+}
+
+pure fn bound_find_op_d0(s Text, op Text) Option[Int] {
+    let n = s.len()
+    let m = op.len()
+    if m == 0 || m > n { return None }
+    var d = 0
+    var i = 0
+    while i <= n - m {
+        let ch = s.byte_at(i)
+        if ch == b'(' { d = d_inc(d) }
+        else if ch == b')' { if d > 0 { d = d_dec(d) } }
+        else if d == 0 && s[i..(i + m)] == op {
+            return Some(i)
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
+    if depth > 24 { return None }
+    let s = bound_strip_parens(raw)
+    if s.is_empty() { return None }
+    // Typed Lean Int literal `n : Int`
+    if s.ends_with(" : Int") {
+        let num_s = s[0..(s.len() - 6)].trim()
+        match bound_parse_signed_int(num_s) {
+            Some(v) => { return Some(BoundLinExpr { const_val = v, terms = [] }) }
+            None => {}
+        }
+    }
+    match bound_parse_signed_int(s) {
+        Some(v) => { return Some(BoundLinExpr { const_val = v, terms = [] }) }
+        None => {}
+    }
+    // Addition `a + b`
+    match bound_find_op_d0(s, " + ") {
+        Some(pos) => {
+            let l = bound_parse_lin_expr(s[0..pos], d_inc(depth)) ?? return None
+            let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
+            var ts = l.terms
+            var i = 0
+            while i < len(r.terms) {
+                if !bound_lin_add_term(ts, r.terms[i].name, r.terms[i].coeff) { return None }
+                i = d_inc(i)
+            }
+            let cv = b_checked_add(l.const_val, r.const_val) ?? return None
+            return Some(BoundLinExpr { const_val = cv, terms = ts })
+        }
+        None => {}
+    }
+    // Subtraction `a - b`
+    match bound_find_op_d0(s, " - ") {
+        Some(pos) => {
+            let l = bound_parse_lin_expr(s[0..pos], d_inc(depth)) ?? return None
+            let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
+            var ts = l.terms
+            var i = 0
+            while i < len(r.terms) {
+                let nc = b_checked_sub(0, r.terms[i].coeff) ?? return None
+                if !bound_lin_add_term(ts, r.terms[i].name, nc) { return None }
+                i = d_inc(i)
+            }
+            let cv = b_checked_sub(l.const_val, r.const_val) ?? return None
+            return Some(BoundLinExpr { const_val = cv, terms = ts })
+        }
+        None => {}
+    }
+    // Scalar multiplication `k * e` or `e * k`
+    match bound_find_op_d0(s, " * ") {
+        Some(pos) => {
+            let l = bound_parse_lin_expr(s[0..pos], d_inc(depth)) ?? return None
+            let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
+            if len(l.terms) == 0 {
+                var ts List[BoundLinTerm] = []
+                var i = 0
+                while i < len(r.terms) {
+                    let nc = b_checked_mul(r.terms[i].coeff, l.const_val) ?? return None
+                    if nc != 0 { ts.push(BoundLinTerm { name = r.terms[i].name, coeff = nc }) }
+                    i = d_inc(i)
+                }
+                let cv = b_checked_mul(r.const_val, l.const_val) ?? return None
+                return Some(BoundLinExpr { const_val = cv, terms = ts })
+            }
+            if len(r.terms) == 0 {
+                var ts List[BoundLinTerm] = []
+                var i = 0
+                while i < len(l.terms) {
+                    let nc = b_checked_mul(l.terms[i].coeff, r.const_val) ?? return None
+                    if nc != 0 { ts.push(BoundLinTerm { name = l.terms[i].name, coeff = nc }) }
+                    i = d_inc(i)
+                }
+                let cv = b_checked_mul(l.const_val, r.const_val) ?? return None
+                return Some(BoundLinExpr { const_val = cv, terms = ts })
+            }
+            return None
+        }
+        None => {}
+    }
+    // Unary negation `-(e)`
+    if s.starts_with("-") && s.len() > 1 {
+        let inner = bound_parse_lin_expr(s[1..s.len()], d_inc(depth)) ?? return None
+        var ts List[BoundLinTerm] = []
+        var i = 0
+        while i < len(inner.terms) {
+            let nc = b_checked_sub(0, inner.terms[i].coeff) ?? return None
+            ts.push(BoundLinTerm { name = inner.terms[i].name, coeff = nc })
+            i = d_inc(i)
+        }
+        let cv = b_checked_sub(0, inner.const_val) ?? return None
+        return Some(BoundLinExpr { const_val = cv, terms = ts })
+    }
+    // Variable identifier
+    var vi = 0
+    while vi < s.len() {
+        let ch = s.byte_at(vi)
+        let ok = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_'
+            || (vi > 0 && ((ch >= b'0' && ch <= b'9') || ch == b'\''))
+        if !ok { return None }
+        vi = d_inc(vi)
+    }
+    Some(BoundLinExpr { const_val = 0, terms = [BoundLinTerm { name = s, coeff = 1 }] })
+}
+
+/// Parses a Lean 4 linear comparison/conjunction proposition string into canonical `BoundLinRow`s.
+pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[BoundLinRow], depth Int) Bool {
+    if depth > 16 { return false }
+    let s = bound_strip_parens(raw)
+    if s.is_empty() { return false }
+    if s.starts_with("¬") {
+        return bound_collect_lean_cmp_rows(s[2..s.len()], !polarity, out, d_inc(depth))
+    }
+    if polarity {
+        match bound_find_op_d0(s, " ∧ ") {
+            Some(pos) => {
+                return bound_collect_lean_cmp_rows(s[0..pos], true, out, d_inc(depth))
+                    && bound_collect_lean_cmp_rows(s[d_add(pos, 5)..s.len()], true, out, d_inc(depth))
+            }
+            None => {}
+        }
+    } else {
+        match bound_find_op_d0(s, " ∨ ") {
+            Some(pos) => {
+                return bound_collect_lean_cmp_rows(s[0..pos], false, out, d_inc(depth))
+                    && bound_collect_lean_cmp_rows(s[d_add(pos, 5)..s.len()], false, out, d_inc(depth))
+            }
+            None => {}
+        }
+    }
+    // Identify comparison operator at depth 0
+    var op_kind = ""
+    var split_pos = -1
+    var op_len = 0
+    match bound_find_op_d0(s, " ≤ ") {
+        Some(p) => {
+            op_kind = "le"
+            split_pos = p
+            op_len = 5
+        }
+        None => match bound_find_op_d0(s, " <= ") {
+            Some(p) => {
+                op_kind = "le"
+                split_pos = p
+                op_len = 4
+            }
+            None => match bound_find_op_d0(s, " ≥ ") {
+                Some(p) => {
+                    op_kind = "ge"
+                    split_pos = p
+                    op_len = 5
+                }
+                None => match bound_find_op_d0(s, " >= ") {
+                    Some(p) => {
+                        op_kind = "ge"
+                        split_pos = p
+                        op_len = 4
+                    }
+                    None => match bound_find_op_d0(s, " < ") {
+                        Some(p) => {
+                            op_kind = "lt"
+                            split_pos = p
+                            op_len = 3
+                        }
+                        None => match bound_find_op_d0(s, " > ") {
+                            Some(p) => {
+                                op_kind = "gt"
+                                split_pos = p
+                                op_len = 3
+                            }
+                            None => match bound_find_op_d0(s, " = ") {
+                                Some(p) => {
+                                    op_kind = "eq"
+                                    split_pos = p
+                                    op_len = 3
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if split_pos < 0 { return false }
+    let l = match bound_parse_lin_expr(s[0..split_pos], 0) { Some(v) => v, None => { return false } }
+    let r = match bound_parse_lin_expr(s[d_add(split_pos, op_len)..s.len()], 0) { Some(v) => v, None => { return false } }
+    let eff_op = if polarity {
+        op_kind
+    } else if op_kind == "le" {
+        "gt"
+    } else if op_kind == "lt" {
+        "ge"
+    } else if op_kind == "ge" {
+        "lt"
+    } else if op_kind == "gt" {
+        "le"
+    } else {
+        ""
+    }
+    if eff_op == "le" {
+        match bound_lin_canonical_row(l, r, false) { Some(row) => { out.push(row); return true } None => { return false } }
+    }
+    if eff_op == "lt" {
+        match bound_lin_canonical_row(l, r, true) { Some(row) => { out.push(row); return true } None => { return false } }
+    }
+    if eff_op == "ge" {
+        match bound_lin_canonical_row(r, l, false) { Some(row) => { out.push(row); return true } None => { return false } }
+    }
+    if eff_op == "gt" {
+        match bound_lin_canonical_row(r, l, true) { Some(row) => { out.push(row); return true } None => { return false } }
+    }
+    if eff_op == "eq" {
+        match bound_lin_canonical_row(l, r, false) {
+            Some(r1) => match bound_lin_canonical_row(r, l, false) {
+                Some(r2) => {
+                    out.push(r1)
+                    out.push(r2)
+                    return true
+                }
+                None => { return false }
+            }
+            None => { return false }
+        }
+    }
+    false
+}
+
+pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) Bool {
+    if a.rhs != b.rhs || len(a.terms) != len(b.terms) {
+        return false
+    }
+    var i = 0
+    while i < len(a.terms) {
+        if a.terms[i].name != b.terms[i].name || a.terms[i].coeff != b.terms[i].coeff {
+            return false
+        }
+        i = d_inc(i)
+    }
+    true
+}
+
+pure fn bound_row_list_contains(rows List[BoundLinRow], target BoundLinRow) Bool {
+    var i = 0
+    while i < len(rows) {
+        if bound_rows_equal(rows[i], target) {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
+    let cs = match step.get("constraints") {
+        Some(json.JArr(xs)) => xs
+        Some(_) | None => { return None }
+    }
+    var out List[BoundLinRow] = []
+    var i = 0
+    while i < len(cs) {
+        let rhs = cs[i].get_int("rhs") ?? return None
+        let t_arr = match cs[i].get("terms") {
+            Some(json.JArr(xs)) => xs
+            Some(_) | None => match cs[i].get("coeffs") {
+                Some(json.JArr(xs)) => xs
+                Some(_) | None => { return None }
+            }
+        }
+        var ts List[BoundLinTerm] = []
+        var j = 0
+        while j < len(t_arr) {
+            let pair = match t_arr[j] {
+                json.JArr(p) => p
+                json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
+            }
+            if len(pair) != 2 { return None }
+            let nm = pair[0].as_str() ?? return None
+            let cv = pair[1].as_int() ?? return None
+            if cv != 0 {
+                if !bound_lin_add_term(ts, nm, cv) { return None }
+            }
+            j = d_inc(j)
+        }
+        var clean List[BoundLinTerm] = []
+        j = 0
+        while j < len(ts) {
+            if ts[j].coeff != 0 { clean.push(ts[j]) }
+            j = d_inc(j)
+        }
+        var k = 1
+        while k < len(clean) {
+            let cur = clean[k]
+            var m = k
+            while m > 0 {
+                let prev = d_dec(m)
+                if clean[prev].name > cur.name {
+                    clean[m] = clean[prev]
+                    m = prev
+                } else {
+                    break
+                }
+            }
+            clean[m] = cur
+            k = d_inc(k)
+        }
+        out.push(BoundLinRow { terms = clean, rhs = rhs })
+        i = d_inc(i)
+    }
+    Some(out)
+}
+
+pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[Int]]] {
+    let rows = match v {
+        json.JArr(xs) => xs
+        json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
+    }
+    var out List[List[Int]] = []
+    var i = 0
+    while i < len(rows) {
+        let cl = match rows[i] {
+            json.JArr(xs) => xs
+            json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
+        }
+        var r List[Int] = []
+        var j = 0
+        while j < len(cl) {
+            let n = cl[j].as_int() ?? return None
+            r.push(n)
+            j = d_inc(j)
+        }
+        out.push(r)
+        i = d_inc(i)
+    }
+    Some(out)
+}
+
+pure fn int_matrices_equal(a List[List[Int]], b List[List[Int]]) Bool {
+    if len(a) != len(b) { return false }
+    var i = 0
+    while i < len(a) {
+        if len(a[i]) != len(b[i]) { return false }
+        var j = 0
+        while j < len(a[i]) {
+            if a[i][j] != b[i][j] { return false }
+            j = d_inc(j)
+        }
+        i = d_inc(i)
+    }
+    true
+}
+
+/// Splits a Lean `if <cond> then <t> else <e>` body string at paren depth 0.
+pure fn split_lean_ite_body(raw Text) Option[(Text, Text, Text)] {
+    let s = bound_strip_parens(raw)
+    if !s.starts_with("if ") { return None }
+    let tpos = bound_find_op_d0(s, " then ") ?? return None
+    let epos = bound_find_op_d0(s, " else ") ?? return None
+    if tpos < 3 || epos <= d_add(tpos, 6) { return None }
+    Some((s[3..tpos].trim(), s[d_add(tpos, 6)..epos].trim(), s[d_add(epos, 6)..s.len()].trim()))
+}
+
+pure fn split_goal_conjuncts_str(raw Text, inout out List[Text], depth Int) {
+    if depth > 16 { return }
+    let s = bound_strip_parens(raw)
+    match bound_find_op_d0(s, " ∧ ") {
+        Some(pos) => {
+            split_goal_conjuncts_str(s[0..pos], out, d_inc(depth))
+            split_goal_conjuncts_str(s[d_add(pos, 5)..s.len()], out, d_inc(depth))
+            return
+        }
+        None => {}
+    }
+    if !s.is_empty() {
+        out.push(s)
+    }
+}
+
+/// Verifies semantic binding of a single obligation's mathematical certificate steps against
+/// its audited `.lean` token stream (rejects swapped, fabricated, or mismatched proofs!).
+pure fn verify_single_cert_semantic_steps(
+    idx Int,
+    thm_name Text,
+    steps List[json.JsonValue],
+    ftoks List[LeanLexTok]
+) Result[Bool, Text] {
+    let defs = extract_audited_lean_defs(ftoks)
+    let thm = extract_audited_lean_thm(ftoks, thm_name, defs)?
+
+    var has_eq_euf = false
+    var has_farkas = false
+    var has_rup = false
+    var si = 0
+    while si < len(steps) {
+        let r = steps[si].get_str("rule") ?? ""
+        if r == "equal_subst" || r == "euf_unsat" {
+            has_eq_euf = true
+        } else if r == "farkas_unsat" {
+            has_farkas = true
+        } else if r == "resolution_unsat" {
+            has_rup = true
+        } else if r != "smt_cert_integrity" {
+            return Err("cert #" ++ text.from_int(idx) ++ " uses unbound mathematical rule `" ++ r ++ "`")
+        }
+        si = d_inc(si)
+    }
+
+    // Family A: Frame record-update preservation or definitional contract equality (`equal_subst` + `euf_unsat`)
+    if has_eq_euf && !has_farkas && !has_rup {
+        var conjs List[Text] = []
+        split_goal_conjuncts_str(thm.goal_str, conjs, 0)
+        if len(conjs) == 0 {
+            return Err("cert #" ++ text.from_int(idx) ++ " empty equality goal for `" ++ thm_name ++ "`")
+        }
+        var justified_l List[Text] = []
+        var justified_r List[Text] = []
+        var ci = 0
+        while ci < len(conjs) {
+            let eq_pos = match bound_find_op_d0(conjs[ci], " = ") {
+                Some(p) => p
+                None => {
+                    return Err("cert #" ++ text.from_int(idx) ++ " goal conjunct `" ++ conjs[ci] ++ "` is not an equality")
+                }
+            }
+            let gl = taut_verify_pure.canon_lean_term_str(conjs[ci][0..eq_pos])
+            let gr = taut_verify_pure.canon_lean_term_str(conjs[ci][d_add(eq_pos, 3)..conjs[ci].len()])
+            var ok_eq = false
+            // Subcase A1: contract definitional equality `result = def_body`
+            if thm.let_var == "result" && gl == "result" {
+                match resolve_matching_def_call(thm.let_rhs_toks, defs) {
+                    Some(fd) => {
+                        if fd.body_str == gr {
+                            ok_eq = true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // Subcase A2: frame record-update preservation `{ pre with ... }.f = pre.f`
+            if !ok_eq && frame_equality_justified_by_defs(thm, defs, gl, gr) {
+                ok_eq = true
+            }
+            if !ok_eq {
+                return Err(
+                    "cert #" ++ text.from_int(idx) ++ " equality `" ++ gl ++ " = " ++ gr
+                    ++ "` is NOT definitionally justified by audited Lean `def`s"
+                )
+            }
+            justified_l.push(taut_verify_pure.lean_term_to_euf_term(gl, 0))
+            justified_r.push(taut_verify_pure.lean_term_to_euf_term(gr, 0))
+            ci = d_inc(ci)
+        }
+        // Require EVERY justified goal equality to have a matching `equal_subst` AND `euf_unsat` step,
+        // and require NO `euf_unsat` step to inject any unjustified equality!
+        ci = 0
+        while ci < len(justified_l) && ci < len(justified_r) {
+            let gl = justified_l[ci]
+            let gr = justified_r[ci]
+            var found_sub = false
+            var found_euf = false
+            var k = 0
+            while k < len(steps) {
+                let r = steps[k].get_str("rule") ?? ""
+                if r == "equal_subst" {
+                    if (steps[k].get_str("lhs") ?? "") == gl && (steps[k].get_str("rhs") ?? "") == gr {
+                        found_sub = true
+                    }
+                } else if r == "euf_unsat" {
+                    let dq_ok = match steps[k].get("diseq") {
+                        Some(json.JArr(dq)) => len(dq) == 2
+                            && (dq[0].as_str() ?? "") == gl && (dq[1].as_str() ?? "") == gr
+                        Some(_) | None => false
+                    }
+                    let eqs_ok = match steps[k].get("equalities") {
+                        Some(json.JArr(es)) => {
+                            var all_j = len(es) > 0
+                            var ei = 0
+                            while ei < len(es) && all_j {
+                                match es[ei] {
+                                    json.JArr(pair) => {
+                                        if len(pair) != 2 {
+                                            all_j = false
+                                        } else {
+                                            let el = pair[0].as_str() ?? ""
+                                            let er = pair[1].as_str() ?? ""
+                                            var matched_j = false
+                                            var ji = 0
+                                            while ji < len(justified_l) && ji < len(justified_r) {
+                                                if justified_l[ji] == el && justified_r[ji] == er {
+                                                    matched_j = true
+                                                    break
+                                                }
+                                                ji = d_inc(ji)
+                                            }
+                                            if !matched_j { all_j = false }
+                                        }
+                                    }
+                                    json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_)
+                                        | json.JObj(_) => {
+                                        all_j = false
+                                    }
+                                }
+                                ei = d_inc(ei)
+                            }
+                            all_j
+                        }
+                        Some(_) | None => false
+                    }
+                    if dq_ok && eqs_ok {
+                        found_euf = true
+                    }
+                }
+                k = d_inc(k)
+            }
+            if !found_sub || !found_euf {
+                return Err(
+                    "cert #" ++ text.from_int(idx)
+                    ++ " missing bound equal_subst/euf_unsat proof for `" ++ gl ++ " = " ++ gr ++ "`"
+                )
+            }
+            ci = d_inc(ci)
+        }
+        return Ok(true)
+    }
+
+    // Family B: Integer linear arithmetic contracts (`farkas_unsat`)
+    if has_farkas && !has_eq_euf && !has_rup {
+        if thm.let_var != "result" {
+            return Err("cert #" ++ text.from_int(idx) ++ " Farkas proof requires `let result := ...`")
+        }
+        let fd = match resolve_matching_def_call(thm.let_rhs_toks, defs) {
+            Some(d) => d
+            None => { return Err("cert #" ++ text.from_int(idx) ++ " `let result` call does not match audited `def`") }
+        }
+        if fd.ret_ty != "Int" {
+            return Err("cert #" ++ text.from_int(idx) ++ " Farkas proof requires `Int` def, got `" ++ fd.ret_ty ++ "`")
+        }
+        var base_rows List[BoundLinRow] = []
+        var ri = 0
+        while ri < len(thm.req_hyps) {
+            discard bound_collect_lean_cmp_rows(thm.req_hyps[ri], true, base_rows, 0)
+            ri = d_inc(ri)
+        }
+        // Unwrap leading `P → Q` implications in goal
+        var goal_s = bound_strip_parens(thm.goal_str)
+        var imp_d = 0
+        while imp_d < 8 {
+            match bound_find_op_d0(goal_s, " → ") {
+                Some(pos) => {
+                    if !bound_collect_lean_cmp_rows(goal_s[0..pos], true, base_rows, 0) {
+                        return Err("cert #" ++ text.from_int(idx) ++ " failed to derive Farkas implication premise")
+                    }
+                    goal_s = bound_strip_parens(goal_s[d_add(pos, 5)..goal_s.len()])
+                    imp_d = d_inc(imp_d)
+                }
+                None => { break }
+            }
+        }
+        // Derive branch premise sets from `fd.body_str`
+        let res_lin = BoundLinExpr { const_val = 0, terms = [BoundLinTerm { name = "result", coeff = 1 }] }
+        var branches List[List[BoundLinRow]] = []
+        match split_lean_ite_body(fd.body_str) {
+            Some((c_s, t_s, e_s)) => {
+                let tl = match bound_parse_lin_expr(t_s, 0) { Some(v) => v, None => { return Err("cert #" ++ text.from_int(idx) ++ " non-linear then-branch") } }
+                let el = match bound_parse_lin_expr(e_s, 0) { Some(v) => v, None => { return Err("cert #" ++ text.from_int(idx) ++ " non-linear else-branch") } }
+                var b1 = base_rows
+                if !bound_collect_lean_cmp_rows(c_s, true, b1, 0) {
+                    return Err("cert #" ++ text.from_int(idx) ++ " non-linear if-cond")
+                }
+                match bound_lin_canonical_row(res_lin, tl, false) { Some(r) => b1.push(r), None => { return Err("row overflow") } }
+                match bound_lin_canonical_row(tl, res_lin, false) { Some(r) => b1.push(r), None => { return Err("row overflow") } }
+                var b2 = base_rows
+                if !bound_collect_lean_cmp_rows(c_s, false, b2, 0) {
+                    return Err("cert #" ++ text.from_int(idx) ++ " non-linear negated if-cond")
+                }
+                match bound_lin_canonical_row(res_lin, el, false) { Some(r) => b2.push(r), None => { return Err("row overflow") } }
+                match bound_lin_canonical_row(el, res_lin, false) { Some(r) => b2.push(r), None => { return Err("row overflow") } }
+                branches.push(b1)
+                branches.push(b2)
+            }
+            None => {
+                let bl = match bound_parse_lin_expr(fd.body_str, 0) { Some(v) => v, None => { return Err("cert #" ++ text.from_int(idx) ++ " non-linear def body") } }
+                var b1 = base_rows
+                match bound_lin_canonical_row(res_lin, bl, false) { Some(r) => b1.push(r), None => { return Err("row overflow") } }
+                match bound_lin_canonical_row(bl, res_lin, false) { Some(r) => b1.push(r), None => { return Err("row overflow") } }
+                branches.push(b1)
+            }
+        }
+        // Derive required negated goal rows from `goal_s`
+        var g_conjs List[Text] = []
+        split_goal_conjuncts_str(goal_s, g_conjs, 0)
+        if len(g_conjs) == 0 {
+            return Err("cert #" ++ text.from_int(idx) ++ " empty Farkas goal")
+        }
+        var req_neg_goals List[BoundLinRow] = []
+        var gi = 0
+        while gi < len(g_conjs) {
+            let gc = g_conjs[gi]
+            match bound_find_op_d0(gc, " = ") {
+                Some(ep) => {
+                    let ll = match bound_parse_lin_expr(gc[0..ep], 0) { Some(v) => v, None => { return Err("cert #" ++ text.from_int(idx) ++ " non-linear eq lhs") } }
+                    let rl = match bound_parse_lin_expr(gc[d_add(ep, 3)..gc.len()], 0) { Some(v) => v, None => { return Err("cert #" ++ text.from_int(idx) ++ " non-linear eq rhs") } }
+                    match bound_lin_canonical_row(rl, ll, true) { Some(r1) => req_neg_goals.push(r1), None => { return Err("row overflow") } }
+                    match bound_lin_canonical_row(ll, rl, true) { Some(r2) => req_neg_goals.push(r2), None => { return Err("row overflow") } }
+                }
+                None => {
+                    let before = len(req_neg_goals)
+                    if !bound_collect_lean_cmp_rows(gc, false, req_neg_goals, 0)
+                        || len(req_neg_goals) != d_inc(before) {
+                        return Err("cert #" ++ text.from_int(idx) ++ " failed to negate Farkas goal `" ++ gc ++ "`")
+                    }
+                }
+            }
+            gi = d_inc(gi)
+        }
+        // Extract all `farkas_unsat` steps' row lists
+        var step_row_sets List[List[BoundLinRow]] = []
+        var k = 0
+        while k < len(steps) {
+            if (steps[k].get_str("rule") ?? "") == "farkas_unsat" {
+                match parse_json_farkas_rows(steps[k]) {
+                    Some(rs) => { step_row_sets.push(rs) }
+                    None => { return Err("cert #" ++ text.from_int(idx) ++ " malformed farkas_unsat constraints") }
+                }
+            }
+            k = d_inc(k)
+        }
+        // Require EVERY `(branch, neg_goal)` pair to be refuted using ONLY rows from `branch ∪ {neg_goal}`!
+        var bi = 0
+        while bi < len(branches) {
+            var ni = 0
+            while ni < len(req_neg_goals) {
+                var allowed = branches[bi]
+                allowed.push(req_neg_goals[ni])
+                var proved_pair = false
+                var sj = 0
+                while sj < len(step_row_sets) {
+                    let srows = step_row_sets[sj]
+                    var all_in = len(srows) > 0
+                    var rj = 0
+                    while rj < len(srows) && all_in {
+                        if !bound_row_list_contains(allowed, srows[rj]) {
+                            all_in = false
+                        }
+                        rj = d_inc(rj)
+                    }
+                    if all_in {
+                        proved_pair = true
+                        break
+                    }
+                    sj = d_inc(sj)
+                }
+                if !proved_pair {
+                    return Err(
+                        "cert #" ++ text.from_int(idx)
+                        ++ " Farkas steps do NOT refute audited obligation `" ++ thm_name ++ "` from its own premises"
+                    )
+                }
+                ni = d_inc(ni)
+            }
+            bi = d_inc(bi)
+        }
+        return Ok(true)
+    }
+
+    // Family C: Propositional Boolean contracts (`resolution_unsat`)
+    if has_rup && !has_eq_euf && !has_farkas {
+        if thm.let_var != "result" {
+            return Err("cert #" ++ text.from_int(idx) ++ " RUP proof requires `let result := ...`")
+        }
+        let fd = match resolve_matching_def_call(thm.let_rhs_toks, defs) {
+            Some(d) => d
+            None => { return Err("cert #" ++ text.from_int(idx) ++ " `let result` call does not match audited `def`") }
+        }
+        if fd.ret_ty != "Bool" {
+            return Err("cert #" ++ text.from_int(idx) ++ " RUP proof requires `Bool` def, got `" ++ fd.ret_ty ++ "`")
+        }
+        let exp_cnf = taut_verify_pure.encode_lean_bool_obligation_cnf(thm.req_hyps, fd.body_str, thm.goal_str)?
+        var matched_rup = false
+        var k = 0
+        while k < len(steps) {
+            if (steps[k].get_str("rule") ?? "") == "resolution_unsat" {
+                match steps[k].get("clauses") {
+                    Some(cv) => match parse_json_int_matrix(cv) {
+                        Some(got_cls) => {
+                            if int_matrices_equal(got_cls, exp_cnf.clauses) {
+                                matched_rup = true
+                            } else {
+                                return Err(
+                                    "cert #" ++ text.from_int(idx)
+                                    ++ " RUP `clauses` do NOT match audited Boolean obligation `" ++ thm_name ++ "`"
+                                )
+                            }
+                        }
+                        None => { return Err("cert #" ++ text.from_int(idx) ++ " malformed RUP clauses") }
+                    }
+                    None => { return Err("cert #" ++ text.from_int(idx) ++ " missing RUP clauses") }
+                }
+            }
+            k = d_inc(k)
+        }
+        if !matched_rup {
+            return Err("cert #" ++ text.from_int(idx) ++ " missing bound resolution_unsat step")
+        }
+        return Ok(true)
+    }
+
+    Err("cert #" ++ text.from_int(idx) ++ " has missing or unsupported mixed mathematical step combination")
+}
+
+/// Strictly cross-verifies `kernel_certs.json` against manifest obligations AND audited `.lean`
+/// token streams: exact count, exact `obligation_id` + `proposition_sha256` + `smt_file` + `sha256`,
+/// >= 1 real mathematical rule (zero `smt_cert_integrity`-only placeholders), AND full semantic
+/// re-derivation of every equality/Farkas/RUP step from the audited `.lean` files!
+pub pure fn verify_kernel_certs_semantic_binding(
+    kernel_src Text,
+    obl_ids List[Text],
+    obl_thms List[Text],
+    obl_files List[Text],
+    obl_shas List[Text],
+    obl_prop_shas List[Text],
+    obl_toks List[List[LeanLexTok]]
+) Result[Bool, Text] {
+    let root = match json.JsonValue.parse(kernel_src) {
+        Ok(v) => v
+        Err(_) => { return Err("invalid JSON in kernel_certs.json") }
+    }
+    let certs = match root.get("certificates") {
+        Some(json.JArr(xs)) => xs
+        Some(_) => { return Err("`certificates` in kernel_certs.json is not an array") }
+        None => { return Err("missing `certificates` in kernel_certs.json") }
+    }
+    if len(certs) != len(obl_thms) {
+        return Err(
+            "kernel_certs.json certificate count mismatch: expected "
+            ++ text.from_int(len(obl_thms)) ++ ", got " ++ text.from_int(len(certs))
+        )
+    }
+    var i = 0
+    while i < len(obl_ids) && i < len(obl_thms) && i < len(obl_files)
+        && i < len(obl_shas) && i < len(obl_prop_shas) && i < len(obl_toks) && i < len(certs) {
+        let c = certs[i]
+        let ob = c.get_str("obligation") ?? ""
+        if ob != obl_thms[i] {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " obligation mismatch: expected `" ++ obl_thms[i] ++ "`, got `" ++ ob ++ "`"
+            )
+        }
+        let steps = match c.get("steps") {
+            Some(json.JArr(ss)) => ss
+            Some(_) => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " `steps` is not an array") }
+            None => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " missing `steps`") }
+        }
+        var has_real_math = false
+        var bound = false
+        var si = 0
+        while si < len(steps) {
+            let st = steps[si]
+            if is_real_math_kernel_rule(st) {
+                has_real_math = true
+            }
+            let r = st.get_str("rule") ?? ""
+            if r == "smt_cert_integrity" {
+                let sf = st.get_str("smt_file") ?? ""
+                let sh = st.get_str("sha256") ?? ""
+                let oid = st.get_str("obligation_id") ?? ""
+                let psh = st.get_str("proposition_sha256") ?? ""
+                if sf == obl_files[i] && sh == obl_shas[i]
+                    && oid == obl_ids[i] && psh == obl_prop_shas[i] {
+                    bound = true
+                }
+            }
+            si = d_inc(si)
+        }
+        if !has_real_math {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " is `smt_cert_integrity`-only (missing real mathematical kernel proof step)"
+            )
+        }
+        if !bound {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " lacks matching SmtCertIntegrity binding (smt_file/sha256/obligation_id/proposition_sha256) for `"
+                ++ obl_files[i] ++ "`"
+            )
+        }
+        discard verify_single_cert_semantic_steps(i, obl_thms[i], steps, obl_toks[i])?
+        i = d_inc(i)
+    }
+    Ok(true)
+}

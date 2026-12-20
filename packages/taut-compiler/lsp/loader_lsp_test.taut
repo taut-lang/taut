@@ -9,9 +9,11 @@
 //   - Full stateful LSP 3.17 session replay (initialize -> didOpen -> documentSymbol ->
 //     hover -> definition -> formatting -> taut/proofGoals -> didChange -> didClose -> shutdown -> exit)
 
+import std.crypto
 import std.encoding.json
 import std.os.env
 import std.os.fs
+import std.os.process
 import std.text
 import taut_compiler.loader
 import taut_compiler.syntax
@@ -286,4 +288,85 @@ fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
     assert len(r_sd) == 1 && srv.shutdown_requested
     let r_ex = srv.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":{}}")
     assert len(r_ex) == 0 && srv.exit_requested
+}
+
+@test
+fn test_codex_435_r2_item27_loader_fail_closed_controls() {
+    let nonce = match crypto.random_bytes(8) {
+        Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+        Err(_) => "fallback_r2_27"
+    }
+    let base = "/tmp/taut_loader_r2_item27_" ++ nonce
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+    assert fs.mkdir_all(base)
+
+    // 1. Depth-17 directory traversal MUST fail closed even when depth-17 itself has NO `.taut` files!
+    let deep_pkg = base ++ "/deep_pkg"
+    assert fs.mkdir_all(deep_pkg)
+    assert fs.write(deep_pkg ++ "/taut.toml", "[package]\nname = \"deep_pkg\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(deep_pkg ++ "/root.taut", "pub pure fn r() Int { 1 }\n").is_ok()
+    var deep_d = deep_pkg
+    var di = 0
+    while di < 18 {
+        deep_d = deep_d ++ "/d" ++ text.from_int(di)
+        di = loader.sat_inc(di)
+    }
+    assert fs.mkdir_all(deep_d)
+    assert fs.write(deep_d ++ "/leaf.taut", "pub pure fn l() Int { 2 }\n").is_ok()
+    let deep_proj = loader.ProjectLoader.load_project(deep_pkg, "", false)
+    assert !deep_proj.is_ok()
+
+    // 2. Strict TOML `members` grammar rejects non-strings and missing commas
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [\"valid\", 123]\n", base).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [invalid]\n", base).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [\"a\" \"b\"]\n", base).is_err()
+    assert loader.ManifestParser.parse("[workspace]\nmembers = [\"a\", \"b\",]\n", base).is_ok()
+
+    // 3. Queued-directory alias canonicalization (importing `../pkg_b` when `pkg_b` is ALREADY queued!)
+    let ws = base ++ "/alias_ws"
+    let pa = ws ++ "/pkg_a"
+    let pb = ws ++ "/pkg_b"
+    assert fs.mkdir_all(pa)
+    assert fs.mkdir_all(pb)
+    assert fs.write(ws ++ "/taut.toml", "[workspace]\nmembers = [\"pkg_a\", \"pkg_b\"]\n").is_ok()
+    assert fs.write(pa ++ "/taut.toml", "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(pb ++ "/taut.toml", "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(pa ++ "/a.taut", "import \"../pkg_b\"\npub pure fn fa() Int { 1 }\n").is_ok()
+    assert fs.write(pb ++ "/b.taut", "pub pure fn fb() Int { 2 }\n").is_ok()
+    let alias_proj = loader.ProjectLoader.load_project(ws, "", false)
+    assert alias_proj.is_ok()
+    // `pkg_a` MUST record canonical dep key `"pkg_b"` (NOT dangling `"../pkg_b"`!) and `pkg_b` must sort before `pkg_a`!
+    var pa_has_pb = false
+    var mi = 0
+    while mi < len(alias_proj.modules) {
+        if alias_proj.modules[mi].key == "pkg_a" {
+            var dk = 0
+            while dk < len(alias_proj.modules[mi].dep_keys) {
+                if alias_proj.modules[mi].dep_keys[dk] == "pkg_b" {
+                    pa_has_pb = true
+                }
+                assert alias_proj.modules[mi].dep_keys[dk] != "../pkg_b"
+                dk = loader.sat_inc(dk)
+            }
+        }
+        mi = loader.sat_inc(mi)
+    }
+    assert pa_has_pb
+
+    // 4. Unresolved import inside a stdlib module (`OriginStd`) AND unresolved `std.*` without std root -> E0103!
+    let fake_std = base ++ "/fake_std"
+    assert fs.mkdir_all(fake_std ++ "/core")
+    assert fs.mkdir_all(fake_std ++ "/text")
+    assert fs.write(fake_std ++ "/core/core.taut", "pub pure fn id(x Int) Int { x }\n").is_ok()
+    assert fs.write(fake_std ++ "/text/text.taut", "import std.missing_mod\npub pure fn t() Int { 0 }\n").is_ok()
+    let std_user = base ++ "/std_user"
+    assert fs.mkdir_all(std_user)
+    assert fs.write(std_user ++ "/taut.toml", "[package]\nname = \"std_user\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(std_user ++ "/main.taut", "import std.text\npub pure fn f() Int { 0 }\n").is_ok()
+    let p_bad_std = loader.ProjectLoader.load_project(std_user, fake_std, false)
+    assert !p_bad_std.is_ok()
+    let p_no_std = loader.ProjectLoader.load_project(std_user, base ++ "/missing_std_root", false)
+    assert !p_no_std.is_ok()
+
+    discard process.Process.spawn_capture("rm", ["-rf", base])
 }

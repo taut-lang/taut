@@ -19,6 +19,7 @@
 //          every obligation file + exact per-theorem `#print axioms` verification!
 
 import taut_kernel
+import std.crypto
 import std.encoding.json
 import std.os.env
 import std.os.fs
@@ -27,6 +28,28 @@ import std.text
 import taut_compiler.loader
 import taut_compiler_driver.spec
 import taut_verify_pure
+
+/// Atomically allocates a unique per-invocation temp directory under `/tmp/` using OS CSPRNG
+/// + POSIX `mkdir` (zero deterministic-path collisions across concurrent runs).
+pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
+    var attempt = 0
+    while attempt < 32 {
+        let nonce = match crypto.random_bytes(8) {
+            Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+            Err(_) => {
+                let h = crypto.crypto_sha256_hex(prefix ++ "_" ++ text.from_int(attempt))
+                h[0..16]
+            }
+        }
+        let cand = "/tmp/" ++ prefix ++ "_" ++ nonce
+        let mk = process.Process.spawn_capture("mkdir", [cand])
+        if mk.is_ok() {
+            return Ok(cand)
+        }
+        attempt = d_inc(attempt)
+    }
+    Err("failed to allocate unique temp directory with prefix `" ++ prefix ++ "`")
+}
 
 pub record LeanExportResult {
     pub out_dir                Text
@@ -213,6 +236,7 @@ impl CompilerPipeline {
                 Some(bad) => { return Err("FAIL-CLOSED internal export audit failed on `" ++ ob.file_name ++ "`: " ++ bad) }
                 None => {}
             }
+            discard LeanStaticAuditor.verify_exact_declared_theorems(ob_toks, [ob.theorem_name], ob.file_name)?
             let ob_prop = LeanStaticAuditor.extract_theorem_prop_from_tokens(ob_toks, ob.theorem_name)?
             let spec_prop = LeanStaticAuditor.extract_theorem_prop_from_tokens(spec_toks, ob.theorem_name)?
             if ob_prop != spec_prop {
@@ -249,10 +273,11 @@ impl CompilerPipeline {
             )
             oi = d_inc(oi)
         }
+        discard LeanStaticAuditor.verify_exact_declared_theorems(spec_toks, obl_thms, spec_file)?
 
         let kernel_file = "kernel_certs.json"
         let kernel_path = loader.PathUtil.join(out_dir, kernel_file)
-        let kernel_json = build_signed_kernel_cert_bundle(bundle.obligations, obl_shas)
+        let kernel_json = build_signed_kernel_cert_bundle(bundle.obligations, obl_shas, obl_prop_shas)?
         match fs.write(kernel_path, kernel_json) {
             Ok(_) => {}
             Err(e) => { return Err("failed to write `" ++ kernel_path ++ "`: " ++ e.message()) }
@@ -456,24 +481,29 @@ impl CompilerPipeline {
         let manifest_ok = true
         let non_empty = len(obl_ids) > 0
 
-        // 2. Verify live source provenance if `source_path` is present on disk
+        // 2. Verify live source provenance if `source_path` is present on disk (fail closed on read error!)
         if !src_path.is_empty() && fs.is_file(src_path) {
-            match fs.read(src_path) {
-                Ok(live_src) => {
-                    let expanded_live = match CompilerPipeline.expand_source_for_pipeline(src_path, live_src) {
-                        Ok(es) => es
-                        Err(_) => live_src
-                    }
-                    if CompilerPipeline.sha256_hex_bytes(expanded_live.to_bytes()) != src_sha
-                        && CompilerPipeline.sha256_hex_bytes(live_src.to_bytes()) != src_sha {
-                        return ProofVerifyReport.failed(
-                            solver,
-                            dir,
-                            "TAMPERED or stale source `" ++ src_path ++ "`: source_sha256 mismatch"
-                        )
-                    }
+            let live_src = match fs.read(src_path) {
+                Ok(s) => s
+                Err(e) => {
+                    return ProofVerifyReport.failed(
+                        solver,
+                        dir,
+                        "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
+                    )
                 }
-                Err(_) => {}
+            }
+            let expanded_live = match CompilerPipeline.expand_source_for_pipeline(src_path, live_src) {
+                Ok(es) => es
+                Err(_) => live_src
+            }
+            if CompilerPipeline.sha256_hex_bytes(expanded_live.to_bytes()) != src_sha
+                && CompilerPipeline.sha256_hex_bytes(live_src.to_bytes()) != src_sha {
+                return ProofVerifyReport.failed(
+                    solver,
+                    dir,
+                    "TAMPERED or stale source `" ++ src_path ++ "`: source_sha256 mismatch"
+                )
             }
         }
 
@@ -499,12 +529,12 @@ impl CompilerPipeline {
         if CompilerPipeline.sha256_hex_bytes(receipt_src.to_bytes()) != receipt_sha {
             return ProofVerifyReport.failed(solver, dir, "TAMPERED `" ++ receipt_file ++ "`: SHA-256 mismatch")
         }
-        match verify_receipt_provenance(receipt_src, src_path, obl_fns, obl_thms) {
+        match verify_receipt_provenance(receipt_src, src_path, src_sha, obl_fns, obl_thms) {
             Ok(_) => {}
             Err(pe) => { return ProofVerifyReport.failed(solver, dir, "provenance mismatch: " ++ pe) }
         }
 
-        // 4. Unified static token audit & exact theorem-proposition hash verification across ALL `.lean` bytes
+        // 4. Unified static token audit, exact root-name set verification, & theorem-proposition SHA-256
         let spec_toks = match LeanStaticAuditor.tokenize(spec_src) {
             Ok(ts) => ts
             Err(e) => { return ProofVerifyReport.failed(solver, dir, spec_file ++ ": " ++ e) }
@@ -513,8 +543,13 @@ impl CompilerPipeline {
             Some(reason) => { return ProofVerifyReport.failed(solver, dir, spec_file ++ ": " ++ reason) }
             None => {}
         }
+        match LeanStaticAuditor.verify_exact_declared_theorems(spec_toks, obl_thms, spec_file) {
+            Ok(_) => {}
+            Err(e) => { return ProofVerifyReport.failed(solver, dir, e) }
+        }
         var files_checked = 3
         var obl_srcs List[Text] = []
+        var obl_toks List[List[LeanLexTok]] = []
         oi = 0
         while oi < len(obl_files) {
             let fsrc = match fs.read(loader.PathUtil.join(dir, obl_files[oi])) {
@@ -532,6 +567,10 @@ impl CompilerPipeline {
                 Some(reason) => { return ProofVerifyReport.failed(solver, dir, obl_files[oi] ++ ": " ++ reason) }
                 None => {}
             }
+            match LeanStaticAuditor.verify_exact_declared_theorems(ftoks, [obl_thms[oi]], obl_files[oi]) {
+                Ok(_) => {}
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, e) }
+            }
             let fprop = match LeanStaticAuditor.extract_theorem_prop_from_tokens(ftoks, obl_thms[oi]) {
                 Ok(p) => p
                 Err(e) => { return ProofVerifyReport.failed(solver, dir, obl_files[oi] ++ ": " ++ e) }
@@ -548,6 +587,7 @@ impl CompilerPipeline {
                 )
             }
             obl_srcs.push(fsrc)
+            obl_toks.push(ftoks)
             files_checked = d_inc(files_checked)
             oi = d_inc(oi)
         }
@@ -558,8 +598,6 @@ impl CompilerPipeline {
         var detail = ""
 
         // 5. Dispatch to the selected solver backend using ONLY the exact audited in-memory bytes!
-        let snap_tag = claimed_m_sha[0..12] ++ "_" ++ spec_sha[0..12]
-        let tmp_dir = "/tmp/tautc_pure_vp_" ++ snap_tag
         match solver {
             SolverKernel => {
                 let auditor = taut_kernel.ReceiptAuditor.new()
@@ -573,13 +611,15 @@ impl CompilerPipeline {
                 } else {
                     let aud = auditor.audit_json_strict(kernel_src)
                     if aud.result.is_verified() && aud.verified == len(obl_ids) && aud.total == len(obl_ids) {
-                        match verify_kernel_certs_binding(kernel_src, obl_thms, obl_files, obl_shas) {
+                        match verify_kernel_certs_semantic_binding(
+                            kernel_src, obl_ids, obl_thms, obl_files, obl_shas, obl_prop_shas, obl_toks
+                        ) {
                             Ok(_) => {
                                 axioms_clean = true
                                 solver_ok = true
                                 detail = "taut-kernel strict ReceiptAuditor verified `" ++ receipt_file
                                     ++ "` + " ++ text.from_int(aud.verified)
-                                    ++ " mathematical obligation-bound certificate(s)"
+                                    ++ " semantically obligation-bound mathematical certificate(s)"
                             }
                             Err(be) => {
                                 detail = "taut-kernel obligation binding rejected `" ++ kernel_file ++ "`: " ++ be
@@ -596,46 +636,20 @@ impl CompilerPipeline {
             }
             SolverTautLean => {
                 let tl_bin = find_taut_lean_bin()
-                discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
-                if !fs.mkdir_all(tmp_dir) {
-                    detail = "failed to create isolated temp dir `" ++ tmp_dir ++ "`"
-                } else {
-                    var all_tl_ok = true
-                    let tmp_spec = loader.PathUtil.join(tmp_dir, spec_file)
-                    match fs.write(tmp_spec, spec_src) {
-                        Ok(_) => {
-                            let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_spec])
-                            if !sres.is_ok() {
-                                all_tl_ok = false
-                                detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
-                                    ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
-                            } else {
-                                match check_taut_lean_json_output(spec_file, sres.stdout, len(obl_thms)) {
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        all_tl_ok = false
-                                        detail = e
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            all_tl_ok = false
-                            detail = "failed to materialize audited `" ++ spec_file ++ "`: " ++ e.message()
-                        }
-                    }
-                    var ci = 0
-                    while all_tl_ok && ci < len(obl_srcs) && ci < len(obl_files) {
-                        let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
-                        match fs.write(tmp_obl, obl_srcs[ci]) {
+                match make_unique_temp_dir("tautc_pure_vp_tl") {
+                    Err(te) => { detail = te }
+                    Ok(tmp_dir) => {
+                        var all_tl_ok = true
+                        let tmp_spec = loader.PathUtil.join(tmp_dir, spec_file)
+                        match fs.write(tmp_spec, spec_src) {
                             Ok(_) => {
-                                let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_obl])
-                                if !res.is_ok() {
+                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_spec])
+                                if !sres.is_ok() {
                                     all_tl_ok = false
-                                    detail = "taut-lean rejected `" ++ obl_files[ci] ++ "` (exit="
-                                        ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
+                                    detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
+                                        ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
                                 } else {
-                                    match check_taut_lean_json_output(obl_files[ci], res.stdout, 1) {
+                                    match check_taut_lean_json_output(spec_file, sres.stdout, len(obl_thms)) {
                                         Ok(_) => {}
                                         Err(e) => {
                                             all_tl_ok = false
@@ -646,85 +660,111 @@ impl CompilerPipeline {
                             }
                             Err(e) => {
                                 all_tl_ok = false
-                                detail = "failed to materialize audited `" ++ obl_files[ci] ++ "`: " ++ e.message()
+                                detail = "failed to materialize audited `" ++ spec_file ++ "`: " ++ e.message()
                             }
                         }
-                        ci = d_inc(ci)
-                    }
-                    discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
-                    if all_tl_ok {
-                        axioms_clean = true
-                        solver_ok = true
-                        detail = "taut-lean --strict replayed " ++ text.from_int(d_inc(len(obl_srcs)))
-                            ++ " audited file(s) (strict-zero-axiom, 0 open goals, exact roots)"
+                        var ci = 0
+                        while all_tl_ok && ci < len(obl_srcs) && ci < len(obl_files) {
+                            let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
+                            match fs.write(tmp_obl, obl_srcs[ci]) {
+                                Ok(_) => {
+                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_obl])
+                                    if !res.is_ok() {
+                                        all_tl_ok = false
+                                        detail = "taut-lean rejected `" ++ obl_files[ci] ++ "` (exit="
+                                            ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
+                                    } else {
+                                        match check_taut_lean_json_output(obl_files[ci], res.stdout, 1) {
+                                            Ok(_) => {}
+                                            Err(e) => {
+                                                all_tl_ok = false
+                                                detail = e
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    all_tl_ok = false
+                                    detail = "failed to materialize audited `" ++ obl_files[ci] ++ "`: " ++ e.message()
+                                }
+                            }
+                            ci = d_inc(ci)
+                        }
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
+                        if all_tl_ok {
+                            axioms_clean = true
+                            solver_ok = true
+                            detail = "taut-lean --strict replayed " ++ text.from_int(d_inc(len(obl_srcs)))
+                                ++ " audited file(s) (strict-zero-axiom, 0 open goals, exact roots)"
+                        }
                     }
                 }
             }
             SolverLean4 => {
                 let lean_bin = find_official_lean_bin()
-                discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
-                if !fs.mkdir_all(tmp_dir) {
-                    detail = "failed to create isolated temp dir `" ++ tmp_dir ++ "`"
-                } else {
-                    var all_l4_ok = true
-                    // 5a. Check full `TautSpecDefs.lean` with `#print axioms` for EVERY obligation theorem!
-                    let sb = text.TextBuilder.new()
-                    sb.push(spec_src)
-                    sb.push("\n")
-                    var ti = 0
-                    while ti < len(obl_thms) {
-                        sb.push("#print axioms ")
-                        sb.push_line(obl_thms[ti])
-                        ti = d_inc(ti)
-                    }
-                    let spec_wrap = loader.PathUtil.join(tmp_dir, "check_" ++ spec_file)
-                    match fs.write(spec_wrap, sb.finish()) {
-                        Ok(_) => {
-                            let sres = process.Process.spawn_capture(lean_bin, [spec_wrap])
-                            if !sres.is_ok() {
-                                all_l4_ok = false
-                                detail = "lean4 rejected `" ++ spec_file ++ "` (exit="
-                                    ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
-                            } else if !lean4_axioms_output_matches_all(sres.stdout, obl_thms) {
-                                all_l4_ok = false
-                                detail = "lean4 #print axioms check rejected `" ++ spec_file ++ "`: " ++ sres.stdout
-                            }
+                match make_unique_temp_dir("tautc_pure_vp_l4") {
+                    Err(te) => { detail = te }
+                    Ok(tmp_dir) => {
+                        var all_l4_ok = true
+                        // 5a. Check full `TautSpecDefs.lean` with `#print axioms` for EVERY obligation theorem!
+                        let sb = text.TextBuilder.new()
+                        sb.push(spec_src)
+                        sb.push("\n")
+                        var ti = 0
+                        while ti < len(obl_thms) {
+                            sb.push("#print axioms ")
+                            sb.push_line(obl_thms[ti])
+                            ti = d_inc(ti)
                         }
-                        Err(e) => {
-                            all_l4_ok = false
-                            detail = "failed to write temp Lean 4 spec check: " ++ e.message()
-                        }
-                    }
-                    // 5b. Check EVERY standalone obligation file from audited in-memory bytes
-                    var ci = 0
-                    while all_l4_ok && ci < len(obl_srcs) && ci < len(obl_thms) && ci < len(obl_files) {
-                        let wrap_path = loader.PathUtil.join(tmp_dir, "check_" ++ obl_files[ci])
-                        let wrap_src = obl_srcs[ci] ++ "\n#print axioms " ++ obl_thms[ci] ++ "\n"
-                        match fs.write(wrap_path, wrap_src) {
+                        let spec_wrap = loader.PathUtil.join(tmp_dir, "check_" ++ spec_file)
+                        match fs.write(spec_wrap, sb.finish()) {
                             Ok(_) => {
-                                let res = process.Process.spawn_capture(lean_bin, [wrap_path])
-                                if !res.is_ok() {
+                                let sres = process.Process.spawn_capture(lean_bin, [spec_wrap])
+                                if !sres.is_ok() {
                                     all_l4_ok = false
-                                    detail = "lean4 rejected `" ++ obl_files[ci] ++ "` (exit="
-                                        ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
-                                } else if !lean4_axioms_output_matches_all(res.stdout, [obl_thms[ci]]) {
+                                    detail = "lean4 rejected `" ++ spec_file ++ "` (exit="
+                                        ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
+                                } else if !lean4_axioms_output_matches_all(sres.stdout, obl_thms) {
                                     all_l4_ok = false
-                                    detail = "lean4 #print axioms check rejected `" ++ obl_thms[ci] ++ "`: " ++ res.stdout
+                                    detail = "lean4 #print axioms check rejected `" ++ spec_file ++ "`: " ++ sres.stdout
                                 }
                             }
                             Err(e) => {
                                 all_l4_ok = false
-                                detail = "failed to write temp Lean 4 check file: " ++ e.message()
+                                detail = "failed to write temp Lean 4 spec check: " ++ e.message()
                             }
                         }
-                        ci = d_inc(ci)
-                    }
-                    discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
-                    if all_l4_ok {
-                        axioms_clean = true
-                        solver_ok = true
-                        detail = "lean4 verified `" ++ spec_file ++ "` + " ++ text.from_int(len(obl_srcs))
-                            ++ " obligation file(s) with exact clean standard axioms"
+                        // 5b. Check EVERY standalone obligation file from audited in-memory bytes
+                        var ci = 0
+                        while all_l4_ok && ci < len(obl_srcs) && ci < len(obl_thms) && ci < len(obl_files) {
+                            let wrap_path = loader.PathUtil.join(tmp_dir, "check_" ++ obl_files[ci])
+                            let wrap_src = obl_srcs[ci] ++ "\n#print axioms " ++ obl_thms[ci] ++ "\n"
+                            match fs.write(wrap_path, wrap_src) {
+                                Ok(_) => {
+                                    let res = process.Process.spawn_capture(lean_bin, [wrap_path])
+                                    if !res.is_ok() {
+                                        all_l4_ok = false
+                                        detail = "lean4 rejected `" ++ obl_files[ci] ++ "` (exit="
+                                            ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
+                                    } else if !lean4_axioms_output_matches_all(res.stdout, [obl_thms[ci]]) {
+                                        all_l4_ok = false
+                                        detail = "lean4 #print axioms check rejected `" ++ obl_thms[ci] ++ "`: " ++ res.stdout
+                                    }
+                                }
+                                Err(e) => {
+                                    all_l4_ok = false
+                                    detail = "failed to write temp Lean 4 check file: " ++ e.message()
+                                }
+                            }
+                            ci = d_inc(ci)
+                        }
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
+                        if all_l4_ok {
+                            axioms_clean = true
+                            solver_ok = true
+                            detail = "lean4 verified `" ++ spec_file ++ "` + " ++ text.from_int(len(obl_srcs))
+                                ++ " obligation file(s) with exact clean standard axioms"
+                        }
                     }
                 }
             }

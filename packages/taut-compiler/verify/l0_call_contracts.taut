@@ -43,10 +43,11 @@ pub pure fn subst_expr_is_closed_and_safe(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
+    is_callee_expr Bool,
     env L0Env,
     depth Int
 ) Bool {
-    if len(snames) == 0 {
+    if !is_callee_expr && len(snames) == 0 {
         return true
     }
     if depth > 12 || !eid.is_some() {
@@ -58,14 +59,14 @@ pub pure fn subst_expr_is_closed_and_safe(
                 | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr => true
             syntax.ExprKind.ExIdent => list_has_text(snames, en.text) || env.has_const_name(en.text)
             syntax.ExprKind.ExField | syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast
-                | syntax.ExprKind.ExTupleIdx => subst_expr_is_closed_and_safe(arena, en.lhs, snames, env, v_inc(depth))
+                | syntax.ExprKind.ExTupleIdx => subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
             syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExImplies => {
-                subst_expr_is_closed_and_safe(arena, en.lhs, snames, env, v_inc(depth))
-                    && subst_expr_is_closed_and_safe(arena, en.rhs, snames, env, v_inc(depth))
+                subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
+                    && subst_expr_is_closed_and_safe(arena, en.rhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" || en.text == "raw") && len(en.args) == 0
-                    && subst_expr_is_closed_and_safe(arena, en.lhs, snames, env, v_inc(depth))
+                    && subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExCall => {
                 match arena_get_expr(arena, en.lhs) {
@@ -73,7 +74,7 @@ pub pure fn subst_expr_is_closed_and_safe(
                         if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() { return false }
                         var ai = 0
                         while ai < len(en.args) {
-                            if !subst_expr_is_closed_and_safe(arena, en.args[ai], snames, env, v_inc(depth)) {
+                            if !subst_expr_is_closed_and_safe(arena, en.args[ai], snames, is_callee_expr, env, v_inc(depth)) {
                                 return false
                             }
                             ai = v_inc(ai)
@@ -475,6 +476,7 @@ pure fn eval_subst_interval_pure(
     eid syntax.ExprId,
     snames List[Text],
     sexprs List[syntax.ExprId],
+    is_callee_expr Bool,
     env L0Env,
     depth Int
 ) Interval {
@@ -495,13 +497,17 @@ pure fn eval_subst_interval_pure(
                 var i = 0
                 while i < len(snames) && i < len(sexprs) {
                     if snames[i] == en.text {
-                        return eval_subst_interval_pure(arena, sexprs[i], [], [], env, v_inc(depth))
+                        return eval_subst_interval_pure(arena, sexprs[i], [], [], false, env, v_inc(depth))
                     }
                     i = v_inc(i)
                 }
-                if len(snames) == 0 {
+                if !is_callee_expr && len(snames) == 0 {
                     return env.get(en.text)
                 }
+                if env.has_const_name(en.text) {
+                    return env.get(en.text)
+                }
+                return Interval.top()
             }
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
                 return Interval.non_neg()
@@ -557,12 +563,16 @@ pure fn subst_req_clause_holds(
         return subst_req_clause_holds(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && subst_req_clause_holds(arena, en.rhs, snames, sexprs, env, v_inc(depth))
     }
-    if !subst_expr_is_closed_and_safe(arena, en.lhs, snames, env, 0)
-        || !subst_expr_is_closed_and_safe(arena, en.rhs, snames, env, 0) {
+    if !subst_expr_is_closed_and_safe(arena, en.lhs, snames, true, env, 0)
+        || !subst_expr_is_closed_and_safe(arena, en.rhs, snames, true, env, 0) {
         return false
     }
-    let liv = eval_subst_interval_pure(arena, en.lhs, snames, sexprs, env, 0)
-    let riv = eval_subst_interval_pure(arena, en.rhs, snames, sexprs, env, 0)
+    if !subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, 0)
+        || !subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, 0) {
+        return false
+    }
+    let liv = eval_subst_interval_pure(arena, en.lhs, snames, sexprs, true, env, 0)
+    let riv = eval_subst_interval_pure(arena, en.rhs, snames, sexprs, true, env, 0)
     if liv.empty || riv.empty {
         return false
     }
@@ -774,7 +784,10 @@ pub pure fn project_assumed_disjs_to_call_env(
                         let matches_sym = if !ak.is_empty() && !matches_direct {
                             match env.get_sym_lin(ak) {
                                 Some(sl) => match sl.single_term() {
-                                    Some(t) => t.coeff == 1 && sl.const_val == 0 && strip_old_wrapper(t.name) == src_k
+                                    Some(t) => t.coeff == 1 && sl.const_val == 0
+                                        && (t.name == src_k
+                                        || (t.name == "old(" ++ src_k ++ ")"
+                                            && !env.is_path_mutated(src_root, src_k)))
                                     None => false
                                 }
                                 None => false
@@ -848,6 +861,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         snames List[Text],
         sexprs List[syntax.ExprId],
+        is_callee_expr Bool,
         env L0Env,
         types TypeTable,
         depth Int
@@ -855,7 +869,7 @@ impl L0Verifier {
         if depth > 12 || !eid.is_some() {
             return Interval.top()
         }
-        if len(snames) == 0 {
+        if !is_callee_expr && len(snames) == 0 {
             return self.eval_expr_silent(arena, eid, env, types)
         }
         let en = match arena_get_expr(arena, eid) {
@@ -895,11 +909,20 @@ impl L0Verifier {
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-            return self.eval_subst_interval(arena, en.lhs, snames, sexprs, env, types, v_inc(depth)).neg().iv
+            return self.eval_subst_interval(
+                arena,
+                en.lhs,
+                snames,
+                sexprs,
+                is_callee_expr,
+                env,
+                types,
+                v_inc(depth)
+            ).neg().iv
         }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-            let a = self.eval_subst_interval(arena, en.lhs, snames, sexprs, env, types, v_inc(depth))
-            let b = self.eval_subst_interval(arena, en.rhs, snames, sexprs, env, types, v_inc(depth))
+            let a = self.eval_subst_interval(arena, en.lhs, snames, sexprs, is_callee_expr, env, types, v_inc(depth))
+            let b = self.eval_subst_interval(arena, en.rhs, snames, sexprs, is_callee_expr, env, types, v_inc(depth))
             if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return a.add(b).iv }
             if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return a.sub(b).iv }
             if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return a.mul(b).iv }

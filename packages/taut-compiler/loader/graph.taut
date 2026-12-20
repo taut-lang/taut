@@ -218,16 +218,14 @@ impl ProjectLoader {
             i = sat_inc(i)
         }
         if depth > 16 {
-            if has_taut {
-                errors.push(
-                    LoaderError.make(
-                        "E0101",
-                        LoaderErrKind.ErrIo,
-                        cur_dir,
-                        "submodule directory discovery depth limit (16) exceeded"
-                    )
+            errors.push(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrIo,
+                    cur_dir,
+                    "submodule directory discovery depth limit (16) exceeded"
                 )
-            }
+            )
             return
         }
         if has_taut {
@@ -401,6 +399,7 @@ impl ProjectLoader {
         if len(ws_members) == 0 {
             var cur = PathUtil.parent_dir(norm_root)
             var step = 0
+            var search_done = false
             while step < 64 && !cur.is_empty() && cur != "." {
                 let toml_p = PathUtil.join(cur, "taut.toml")
                 if fs.is_file(toml_p) {
@@ -409,22 +408,38 @@ impl ProjectLoader {
                             if len(pm.members) > 0 {
                                 ws_root = cur
                                 ws_members = pm.members
+                                search_done = true
                                 break
                             }
                         }
                         Err(e) => {
                             errors.push(e)
+                            search_done = true
                             break
                         }
                     }
                 }
                 if cur == "/" {
+                    search_done = true
                     break
                 }
                 let next = PathUtil.parent_dir(cur)
-                if next == cur { break }
+                if next == cur {
+                    search_done = true
+                    break
+                }
                 cur = next
                 step = sat_inc(step)
+            }
+            if !search_done && step >= 64 && !cur.is_empty() && cur != "." && cur != "/" {
+                errors.push(
+                    LoaderError.make(
+                        "E0101",
+                        LoaderErrKind.ErrIo,
+                        cur,
+                        "ancestor workspace manifest search depth limit (64) exceeded"
+                    )
+                )
             }
         }
         var out List[PackageManifest] = []
@@ -518,8 +533,10 @@ impl ProjectLoader {
         // Also walk ancestors from `norm_d` upward to catch deeper sub-package `taut.toml` files
         var cur = norm_d
         var step = 0
+        var stopped = false
         while step < 32 && !cur.is_empty() && cur != "." {
             if cur.len() <= best_len {
+                stopped = true
                 break
             }
             if fs.is_dir(cur) && fs.is_file(PathUtil.join(cur, "taut.toml")) {
@@ -527,17 +544,32 @@ impl ProjectLoader {
                     Ok(m) => { return m }
                     Err(e) => {
                         errors.push(e)
+                        stopped = true
                         break
                     }
                 }
             }
             if cur == "/" || cur == root_manifest.root_dir {
+                stopped = true
                 break
             }
             let par = PathUtil.parent_dir(cur)
-            if par == cur { break }
+            if par == cur {
+                stopped = true
+                break
+            }
             cur = par
             step = sat_inc(step)
+        }
+        if !stopped && step >= 32 && !cur.is_empty() && cur != "." && cur != "/" && cur.len() > best_len {
+            errors.push(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrIo,
+                    cur,
+                    "ancestor package manifest search depth limit (32) exceeded"
+                )
+            )
         }
         best
     }
@@ -552,14 +584,26 @@ impl ProjectLoader {
         let norm_in = PathUtil.normalize(root_dir)
         let norm_root = if fs.is_file(norm_in) { PathUtil.parent_dir(norm_in) } else { norm_in }
         var errors List[LoaderError] = []
+        var root_manifest_ok = true
         let manifest = match ManifestParser.load_dir(norm_root) {
             Ok(m) => m
             Err(e) => {
+                root_manifest_ok = false
                 errors.push(e)
                 PackageManifest.empty(PathUtil.file_name(norm_root), norm_root)
             }
         }
         let std_root = StdDiscovery.find_std_root(norm_root, std_override)
+        if !root_manifest_ok {
+            return LoadedProject {
+                manifest = manifest
+                std_root = std_root
+                modules = []
+                files = []
+                topo_order = []
+                errors = errors
+            }
+        }
         let ws_manifests = ProjectLoader.collect_workspace_member_manifests(norm_root, manifest, errors)
 
         // Seed worklist: for `[workspace]`, ONLY discover declared workspace members (do NOT
@@ -690,43 +734,39 @@ impl ProjectLoader {
                                 if resolved.found {
                                     let norm_res_path = PathUtil.normalize(resolved.path)
                                     let existing_dir_idx = ProjectLoader.find_module_by_dir(modules, norm_res_path)
-                                    let dep_key = if existing_dir_idx >= 0 {
-                                        modules[existing_dir_idx].key
-                                    } else {
-                                        imp_key
-                                    }
-                                    if dep_key != mkey {
-                                        dep_raw.push(dep_key)
-                                    }
+                                    var queued_dir_idx = -1
                                     if existing_dir_idx < 0 {
-                                        var already_q = false
                                         var qi = 0
                                         while qi < len(queue_dirs) {
                                             if PathUtil.normalize(queue_dirs[qi]) == norm_res_path {
-                                                already_q = true
+                                                queued_dir_idx = qi
                                                 break
                                             }
                                             qi = sat_inc(qi)
                                         }
-                                        if !already_q {
-                                            queue_keys.push(imp_key)
-                                            queue_dirs.push(norm_res_path)
-                                            queue_origins.push(resolved.origin)
-                                        }
+                                    }
+                                    let dep_key = if existing_dir_idx >= 0 {
+                                        modules[existing_dir_idx].key
+                                    } else if queued_dir_idx >= 0 && queued_dir_idx < len(queue_keys) {
+                                        queue_keys[queued_dir_idx]
+                                    } else {
+                                        queue_keys.push(imp_key)
+                                        queue_dirs.push(norm_res_path)
+                                        queue_origins.push(resolved.origin)
+                                        imp_key
+                                    }
+                                    if dep_key != resolved_key && dep_key != mkey {
+                                        dep_raw.push(dep_key)
                                     }
                                 } else {
-                                    let is_std_without_root = (imp_key == "std" || imp_key.starts_with("std."))
-                                        && std_root.is_empty()
-                                    if morigin.tag() != DepOrigin.OriginStd.tag() && !is_std_without_root {
-                                        errors.push(
-                                            LoaderError.make(
-                                                "E0103",
-                                                LoaderErrKind.ErrUnresolvedImport,
-                                                fpath,
-                                                "unresolved import `" ++ imp_key ++ "`"
-                                            )
+                                    errors.push(
+                                        LoaderError.make(
+                                            "E0103",
+                                            LoaderErrKind.ErrUnresolvedImport,
+                                            fpath,
+                                            "unresolved import `" ++ imp_key ++ "`"
                                         )
-                                    }
+                                    )
                                 }
                             }
                             ii = sat_inc(ii)

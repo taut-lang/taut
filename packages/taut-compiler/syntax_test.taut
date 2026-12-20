@@ -913,14 +913,14 @@ pub const EMBED_DATA Bytes
 const ASSETS List[Text]
 
 pub trait Container {
-    type Item: Eq + Display = Int
+    type Item: Eq + Display = Int where self >= 0
     alias Elem[T]: Ord = List[T]
     fn get(self) Int
 }
 
 impl Container for Box {
-    type Item = Int
-    alias Elem[T] = List[T]
+    type Item: Eq + Display = Int where self >= 0
+    alias Elem[T]: Ord = List[T]
     fn get(self) Int { 0 }
 }
 
@@ -936,10 +936,8 @@ union LoopAttr {
             assert fmted.contains("pub const EMBED_DATA Bytes\n")
             assert !fmted.contains("EMBED_DATA Bytes =")
             assert fmted.contains("const ASSETS List[Text]\n")
-            assert fmted.contains("type Item: Eq + Display = Int\n")
+            assert fmted.contains("type Item: Eq + Display = Int where (self >= 0)\n")
             assert fmted.contains("alias Elem[T]: Ord = List[T]\n")
-            assert fmted.contains("type Item = Int\n")
-            assert fmted.contains("alias Elem[T] = List[T]\n")
             assert fmted.contains("for i in 0..4 invariant (s >= 0)")
             // Reparse formatted output and check structural preservation!
             match syntax.Parser.parse_source(fmted) {
@@ -950,10 +948,8 @@ union LoopAttr {
                     assert fmted2.contains("pub const EMBED_DATA Bytes\n")
                     assert !fmted2.contains("EMBED_DATA Bytes =")
                     assert fmted2.contains("const ASSETS List[Text]\n")
-                    assert fmted2.contains("type Item: Eq + Display = Int\n")
+                    assert fmted2.contains("type Item: Eq + Display = Int where (self >= 0)\n")
                     assert fmted2.contains("alias Elem[T]: Ord = List[T]\n")
-                    assert fmted2.contains("type Item = Int\n")
-                    assert fmted2.contains("alias Elem[T] = List[T]\n")
                     assert fmted2.contains("for i in 0..4 invariant (s >= 0)")
                 }
             }

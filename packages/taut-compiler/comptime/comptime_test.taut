@@ -962,14 +962,14 @@ fn test_codex_435_item29_clone_and_expand_fmt_roundtrip() {
 pub const EMBED_DATA Bytes
 
 pub trait Container {
-    type Item: Eq + Display = Int
+    type Item: Eq + Display = Int where self >= 0
     alias Elem[T]: Ord = List[T]
     fn get(self) Int
 }
 
 impl Container for Box {
-    type Item = Int
-    alias Elem[T] = List[T]
+    type Item: Eq + Display = Int where self >= 0
+    alias Elem[T]: Ord = List[T]
     fn get(self) Int { 0 }
 }
 
@@ -1010,10 +1010,8 @@ pub pure fn sum_upto(n Int) Int {
     let formatted = fb.finish()
     testing.assert_true(formatted.contains("pub const EMBED_DATA Bytes\n"), "embed const type preserved without `=`")
     testing.assert_true(!formatted.contains("EMBED_DATA Bytes ="), "embed const must not emit dangling `=`")
-    testing.assert_true(formatted.contains("type Item: Eq + Display = Int\n"), "trait associated type bounds+default preserved")
-    testing.assert_true(formatted.contains("alias Elem[T]: Ord = List[T]\n"), "trait alias generic+bounds+default preserved")
-    testing.assert_true(formatted.contains("type Item = Int\n"), "impl type keyword preserved")
-    testing.assert_true(formatted.contains("alias Elem[T] = List[T]\n"), "impl alias generic preserved")
+    testing.assert_true(formatted.contains("type Item: Eq + Display = Int where (self >= 0)\n"), "trait/impl associated type bounds+default+where preserved")
+    testing.assert_true(formatted.contains("alias Elem[T]: Ord = List[T]\n"), "trait/impl alias generic+bounds+default preserved")
     testing.assert_true(formatted.contains("invariant (acc >= 0)") || formatted.contains("invariant acc >= 0"), "for invariant preserved")
     // Reparse the ExpandFmt output cleanly!
     match syntax.Parser.parse_source(formatted) {
@@ -1028,7 +1026,8 @@ pub pure fn sum_upto(n Int) Int {
     match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
         Ok(exp_src) => {
             testing.assert_true(exp_src.contains("pub const EMBED_DATA Bytes\n"), "expanded embed const preserved")
-            testing.assert_true(exp_src.contains("alias Elem[T]: Ord = List[T]\n"), "expanded trait alias preserved")
+            testing.assert_true(exp_src.contains("type Item: Eq + Display = Int where (self >= 0)\n"), "expanded associated where preserved")
+            testing.assert_true(exp_src.contains("alias Elem[T]: Ord = List[T]\n"), "expanded trait/impl alias preserved")
             testing.assert_true(syntax.Parser.parse_source(exp_src).is_ok(), "expanded source reparses cleanly")
         }
         Err(e) => {

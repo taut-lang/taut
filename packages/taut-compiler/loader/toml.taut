@@ -220,36 +220,102 @@ impl ManifestParser {
         t
     }
 
-    /// Extracts all double-quoted string literals from a TOML array snippet, failing closed on unclosed quotes.
-    pure fn extract_quoted_items_checked(raw Text, root_dir Text, inout out List[Text]) Result[Bool, LoaderError] {
-        let n = raw.len()
+    /// Returns `true` iff `line` contains an unquoted `]` closing an array literal.
+    pure fn has_unquoted_rbracket(line Text) Bool {
+        let n = line.len()
+        var in_dq = false
+        var in_sq = false
+        var esc = false
         var i = 0
         while i < n {
-            if raw.byte_at(i) == b'"' {
-                let start = sat_inc(i)
-                var j = start
-                var closed = false
-                while j < n {
-                    let cb = raw.byte_at(j)
-                    if cb == b'\\' && sat_inc(j) < n {
-                        j = sat_inc(sat_inc(j))
-                    } else if cb == b'"' {
-                        closed = true
-                        break
-                    } else {
-                        j = sat_inc(j)
-                    }
-                }
-                if !closed {
-                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed string literal in `taut.toml` array"))
-                }
-                if j >= start && j <= n {
-                    out.push(safe_slice(raw, start, j))
-                }
-                i = sat_inc(j)
-            } else {
-                i = sat_inc(i)
+            let ch = line.byte_at(i)
+            if esc {
+                esc = false
+            } else if ch == b'\\' && in_dq {
+                esc = true
+            } else if ch == b'"' && !in_sq {
+                in_dq = !in_dq
+            } else if ch == b'\'' && !in_dq {
+                in_sq = !in_sq
+            } else if ch == b']' && !in_dq && !in_sq {
+                return true
             }
+            i = sat_inc(i)
+        }
+        false
+    }
+
+    /// Strictly parses a complete TOML string array (`["a", "b"]` / `['a', 'b',]`),
+    /// rejecting non-string items (`123`, `invalid`), missing commas, leading commas,
+    /// unclosed quotes, and trailing tokens after `]`!
+    pure fn parse_toml_string_array_strict(
+        raw Text,
+        root_dir Text,
+        inout out List[Text]
+    ) Result[Bool, LoaderError] {
+        let s = raw.trim()
+        let n = s.len()
+        if n < 2 || s.byte_at(0) != b'[' {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[workspace] members` must be a valid TOML string array"))
+        }
+        var i = 1
+        var expect_item = true
+        var saw_close = false
+        while i < n {
+            let b = s.byte_at(i)
+            if b.match(b' ' | b'\t' | b'\r' | b'\n') {
+                i = sat_inc(i)
+                continue
+            }
+            if b == b']' {
+                i = sat_inc(i)
+                saw_close = true
+                break
+            }
+            if expect_item {
+                if b == b'"' || b == b'\'' {
+                    let quote = b
+                    let start = sat_inc(i)
+                    var j = start
+                    var closed = false
+                    while j < n {
+                        let cb = s.byte_at(j)
+                        if quote == b'"' && cb == b'\\' && sat_inc(j) < n {
+                            j = sat_inc(sat_inc(j))
+                        } else if cb == quote {
+                            closed = true
+                            break
+                        } else {
+                            j = sat_inc(j)
+                        }
+                    }
+                    if !closed {
+                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed string literal in `taut.toml` `members` array"))
+                    }
+                    out.push(safe_slice(s, start, j))
+                    i = sat_inc(j)
+                    expect_item = false
+                } else {
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "invalid non-string element in `taut.toml` `[workspace] members` array"))
+                }
+            } else {
+                if b == b',' {
+                    expect_item = true
+                    i = sat_inc(i)
+                } else {
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "expected `,` or `]` in `taut.toml` `[workspace] members` array"))
+                }
+            }
+        }
+        if !saw_close {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed `[workspace] members` array in `taut.toml`"))
+        }
+        while i < n {
+            let tb = s.byte_at(i)
+            if !tb.match(b' ' | b'\t' | b'\r' | b'\n') {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unexpected trailing token after `]` in `taut.toml` `[workspace] members`"))
+            }
+            i = sat_inc(i)
         }
         Ok(true)
     }
@@ -309,6 +375,7 @@ impl ManifestParser {
         var members List[Text] = []
         var section = ""
         var in_members_array = false
+        var members_b = text.TextBuilder.new()
         var in_other_array = false
 
         let lines = src.lines()
@@ -317,15 +384,18 @@ impl ManifestParser {
             let clean = ManifestParser.strip_toml_comment(lines[i])
             if !clean.is_empty() {
                 if in_members_array {
-                    match ManifestParser.extract_quoted_items_checked(clean, root_dir, members) {
-                        Ok(_) => {}
-                        Err(e) => { return Err(e) }
-                    }
-                    if clean.contains("]") {
+                    members_b.push("\n")
+                    members_b.push(clean)
+                    if ManifestParser.has_unquoted_rbracket(clean) {
+                        match ManifestParser.parse_toml_string_array_strict(members_b.finish(), root_dir, members) {
+                            Ok(_) => {}
+                            Err(e) => { return Err(e) }
+                        }
+                        members_b = text.TextBuilder.new()
                         in_members_array = false
                     }
                 } else if in_other_array {
-                    if clean.contains("]") {
+                    if ManifestParser.has_unquoted_rbracket(clean) {
                         in_other_array = false
                     }
                 } else if clean.starts_with("[") {
@@ -353,7 +423,7 @@ impl ManifestParser {
                                     pkg_ver = v
                                 } else if k == "edition" {
                                     pkg_ed = v
-                                } else if raw_v.starts_with("[") && !raw_v.contains("]") {
+                                } else if raw_v.starts_with("[") && !ManifestParser.has_unquoted_rbracket(raw_v) {
                                     in_other_array = true
                                 }
                             } else if section == "dependencies" {
@@ -371,14 +441,17 @@ impl ManifestParser {
                                 if !raw_v.starts_with("[") {
                                     return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[workspace] members` must be a TOML array in `taut.toml`"))
                                 }
-                                match ManifestParser.extract_quoted_items_checked(raw_v, root_dir, members) {
-                                    Ok(_) => {}
-                                    Err(e) => { return Err(e) }
-                                }
-                                if !raw_v.contains("]") {
+                                if ManifestParser.has_unquoted_rbracket(raw_v) {
+                                    match ManifestParser.parse_toml_string_array_strict(raw_v, root_dir, members) {
+                                        Ok(_) => {}
+                                        Err(e) => { return Err(e) }
+                                    }
+                                } else {
+                                    members_b = text.TextBuilder.new()
+                                    members_b.push(raw_v)
                                     in_members_array = true
                                 }
-                            } else if raw_v.starts_with("[") && !raw_v.contains("]") {
+                            } else if raw_v.starts_with("[") && !ManifestParser.has_unquoted_rbracket(raw_v) {
                                 in_other_array = true
                             }
                         }

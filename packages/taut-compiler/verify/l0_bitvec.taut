@@ -335,12 +335,30 @@ impl L0Verifier {
                 if int_nonneg_bits_for_head(tn, self.ptr_width_bits) > 0 { tn } else { "" }
             }
             syntax.ExprKind.ExMethodCall => {
-                if en.text == "len" && len(en.args) == 0 { return "Int" }
-                if en.text == "raw" && len(en.args) == 0 {
-                    let base_tn = unwrap_underlying_int_head_name(
-                        arena, types, self.infer_l0_ty_name(arena, en.lhs, types, 0), 0
-                    )
-                    if int_nonneg_bits_for_head(base_tn, self.ptr_width_bits) > 0 { return base_tn }
+                let recv_tn = self.infer_l0_ty_name(arena, en.lhs, types, v_inc(depth))
+                if !recv_tn.is_empty() {
+                    match types.find_method(recv_tn, en.text) {
+                        Some(mi) => {
+                            let m_ret = unwrap_underlying_int_head_name(
+                                arena, types, types.get(mi.ret_ty).name, 0
+                            )
+                            if int_nonneg_bits_for_head(m_ret, self.ptr_width_bits) > 0 { return m_ret }
+                            return ""
+                        }
+                        None => {}
+                    }
+                    if en.text == "len" && len(en.args) == 0 {
+                        let recv_under = unwrap_underlying_int_head_name(arena, types, recv_tn, 0)
+                        if recv_tn.match("List" | "Bytes" | "Text" | "Map" | "Set")
+                            || recv_under.match("List" | "Bytes" | "Text" | "Map" | "Set") {
+                            return "Int"
+                        }
+                    }
+                    if en.text == "raw" && len(en.args) == 0
+                        && is_unoverridden_nominal_raw(recv_tn, types, self.frame_summaries) {
+                        let base_tn = unwrap_underlying_int_head_name(arena, types, recv_tn, 0)
+                        if int_nonneg_bits_for_head(base_tn, self.ptr_width_bits) > 0 { return base_tn }
+                    }
                 }
                 let nh = self.infer_narrow_int_head(arena, eid, types, 0)
                 if !nh.is_empty() { return nh }
@@ -617,6 +635,9 @@ impl L0Verifier {
                     if f_is_int || f_is_i64 || f_is_int_arr || f_is_float {
                         env.record_var_type_tags(fk, f_is_int, f_is_i64, f_is_int_arr, f_is_float)
                     }
+                    if !fty.name.is_empty() && is_unoverridden_nominal_raw(fty.name, types, self.frame_summaries) {
+                        env.add_nominal_raw_var(fk)
+                    }
                     if fty.kind.tag() == TyKind.TyRecord.tag() && !fty.name.is_empty() {
                         self.seed_record_field_type_tags(arena, types, fty.name, fk, env, v_inc(depth))
                     }
@@ -627,19 +648,412 @@ impl L0Verifier {
         }
     }
 
+    /// Lightweight sound type-ID lookup for `self`, parameters, locals, constants, field chains,
+    /// index operations (`List[T]` -> `T`), `?` / `??`, record literals, and method/function calls.
+    pub pure fn infer_l0_ty_id(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) SemTypeId {
+        self.infer_l0_ty_id_binds(arena, eid, types, [], [], depth)
+    }
+
+    pure fn infer_l0_ty_id_binds(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        types TypeTable,
+        bind_names List[Text],
+        bind_tys List[SemTypeId],
+        depth Int
+    ) SemTypeId {
+        if depth > 8 || !eid.is_some() {
+            return types.ty_unknown()
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return types.ty_unknown() }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var bi = len(bind_names)
+            while bi > 0 {
+                bi = v_dec(bi)
+                if bi < len(bind_tys) && bind_names[bi] == en.text {
+                    return bind_tys[bi]
+                }
+            }
+            let local_tid = self.lookup_active_var_tid(en.text)
+            if local_tid.raw() > 0 {
+                return local_tid
+            }
+            let local_t = self.lookup_active_var_ty(en.text)
+            if !local_t.is_empty() {
+                return self.lookup_ty_id_by_name(local_t, types)
+            }
+            if types.is_known_type_name(en.text) {
+                return self.lookup_ty_id_by_name(en.text, types)
+            }
+            let c_init = self.find_const_init(en.text)
+            if c_init.is_some() {
+                return self.infer_l0_ty_id_binds(arena, c_init, types, bind_names, bind_tys, v_inc(depth))
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return types.ty_float()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            let suf = int_literal_suffix_type_head(en.text)
+            if !suf.is_empty() {
+                return self.lookup_ty_id_by_name(suf, types)
+            }
+            return types.ty_int()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            return types.ty_bool()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
+            let in_ty = types.get(self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth)))
+            if in_ty.kind.match(TyKind.TyResult | TyKind.TyOption) && in_ty.elem.raw() > 0 {
+                return in_ty.elem
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
+            let l_ty = types.get(self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth)))
+            if l_ty.kind.match(TyKind.TyOption | TyKind.TyResult) && l_ty.elem.raw() > 0 {
+                if expr_diverges_all_paths(arena, en.rhs, 0) {
+                    return l_ty.elem
+                }
+                let r_tid = self.infer_l0_ty_id_binds(arena, en.rhs, types, bind_names, bind_tys, v_inc(depth))
+                let r_ty = types.get(r_tid)
+                let el_ty = types.get(l_ty.elem)
+                if r_ty.kind.tag() == TyKind.TyUnknown.tag()
+                    || (r_ty.kind.tag() == el_ty.kind.tag() && r_ty.name == el_ty.name) {
+                    return l_ty.elem
+                }
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+            if en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot) {
+                return self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+            }
+            if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                return types.ty_bool()
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if en.bin_op.match(
+                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+            ) {
+                let ltid = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+                let rtid = self.infer_l0_ty_id_binds(arena, en.rhs, types, bind_names, bind_tys, v_inc(depth))
+                let lty = types.get(ltid)
+                let rty = types.get(rtid)
+                if lty.kind.tag() != TyKind.TyUnknown.tag() && rty.kind.tag() != TyKind.TyUnknown.tag()
+                    && lty.name == rty.name {
+                    return ltid
+                }
+                if is_scalar_int_type_head(lty.name, types) && rty.kind.tag() == TyKind.TyUnknown.tag() {
+                    return ltid
+                }
+                if is_scalar_int_type_head(rty.name, types) && lty.kind.tag() == TyKind.TyUnknown.tag() {
+                    return rtid
+                }
+            } else if en.bin_op.match(
+                syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+            ) {
+                return types.ty_bool()
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
+            if len(en.stmts) > 0 {
+                let last_idx = len(en.stmts) - 1
+                match arena_get_stmt(arena, en.stmts[last_idx]) {
+                    Some(ls) => {
+                        if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                            return self.infer_l0_ty_id_binds(arena, ls.expr, types, bind_names, bind_tys, v_inc(depth))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if en.lhs.is_some() {
+                return self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
+            && !en.flag && en.text != ".as?" {
+            let tidx = en.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+            if len(en.stmts) > 0 {
+                let last_idx = len(en.stmts) - 1
+                let blk_decls = collect_block_local_decls(arena, en.stmts)
+                match arena_get_stmt(arena, en.stmts[last_idx]) {
+                    Some(ls) => {
+                        if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                            var sub_bn = bind_names
+                            var sub_bt = bind_tys
+                            var bdi = 0
+                            while bdi < len(blk_decls) {
+                                sub_bn.push(blk_decls[bdi])
+                                sub_bt.push(types.ty_unknown())
+                                bdi = v_inc(bdi)
+                            }
+                            return self.infer_l0_ty_id_binds(arena, ls.expr, types, sub_bn, sub_bt, v_inc(depth))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            if !en.rhs.is_some() || len(en.stmts) == 0 {
+                return types.ty_unknown()
+            }
+            let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0)
+            let else_div = expr_diverges_all_paths(arena, en.rhs, 0)
+            let rtid = if else_div {
+                types.ty_unknown()
+            } else {
+                self.infer_l0_ty_id_binds(arena, en.rhs, types, bind_names, bind_tys, v_inc(depth))
+            }
+            let rty = types.get(rtid)
+            if then_div {
+                return rtid
+            }
+            let last_idx = len(en.stmts) - 1
+            let then_decls = collect_block_local_decls(arena, en.stmts)
+            match arena_get_stmt(arena, en.stmts[last_idx]) {
+                Some(ls) => {
+                    if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                        var sub_bn = bind_names
+                        var sub_bt = bind_tys
+                        var tdi = 0
+                        while tdi < len(then_decls) {
+                            sub_bn.push(then_decls[tdi])
+                            sub_bt.push(types.ty_unknown())
+                            tdi = v_inc(tdi)
+                        }
+                        let ltid = self.infer_l0_ty_id_binds(arena, ls.expr, types, sub_bn, sub_bt, v_inc(depth))
+                        if else_div {
+                            return ltid
+                        }
+                        let lty = types.get(ltid)
+                        if rty.kind.tag() != TyKind.TyUnknown.tag()
+                            && lty.kind.tag() == rty.kind.tag() && lty.name == rty.name {
+                            return ltid
+                        }
+                    }
+                }
+                None => {}
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            return self.infer_match_l0_ty_id(arena, en, types, bind_names, bind_tys, depth)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            return self.lookup_ty_id_by_name(en.text, types)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let base_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+            let base_t = types.get(base_id).name
+            if !base_t.is_empty() {
+                match types.find_record(base_t) {
+                    Some(ri) => {
+                        var fi = 0
+                        while fi < len(ri.fields) {
+                            if ri.fields[fi].name == en.text {
+                                return ri.fields[fi].ty
+                            }
+                            fi = v_inc(fi)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // Module-qualified type path (`syntax.TypeId`) or constant (`spec.MAX_DRIVER_INT`)
+            if base_t.is_empty() || base_t == "Any" {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !list_has_text(bind_names, ln.text)
+                            && self.lookup_active_var_ty(ln.text).is_empty() {
+                            if types.is_known_type_name(en.text) {
+                                return self.lookup_ty_id_by_name(en.text, types)
+                            }
+                            let c_init = self.find_const_init(en.text)
+                            if c_init.is_some() {
+                                return self.infer_l0_ty_id_binds(
+                                    arena,
+                                    c_init,
+                                    types,
+                                    bind_names,
+                                    bind_tys,
+                                    v_inc(depth)
+                                )
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            let base_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+            let base_ty = types.get(base_id)
+            if base_ty.kind.tag() == TyKind.TyList.tag() && base_ty.elem.raw() > 0 {
+                return base_ty.elem
+            }
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_has_text(bind_names, ln.text) {
+                        let el_nm = self.lookup_active_var_elem(ln.text)
+                        if !el_nm.is_empty() {
+                            return self.lookup_ty_id_by_name(el_nm, types)
+                        }
+                    }
+                }
+                None => {}
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            let recv_tid = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
+            var recv_t = types.get(recv_tid).name
+            if recv_t.is_empty() || recv_t == "Any" {
+                recv_t = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && !list_has_text(bind_names, ln.text) {
+                        let lt = self.lookup_active_var_ty(ln.text)
+                        if !lt.is_empty() { lt } else if types.is_known_type_name(ln.text) { ln.text } else { "" }
+                    } else { "" }
+                    None => ""
+                }
+            }
+            if !recv_t.is_empty() {
+                match types.find_method(recv_t, en.text) {
+                    Some(mi) => { return mi.ret_ty }
+                    None => {}
+                }
+                if en.text == "raw" && len(en.args) == 0
+                    && is_unoverridden_nominal_raw(recv_t, types, self.frame_summaries) {
+                    let under = unwrap_underlying_int_head_name(arena, types, recv_t, 0)
+                    if is_scalar_int_type_head(under, types) {
+                        return self.lookup_ty_id_by_name(under, types)
+                    }
+                }
+                if en.text == "len" && len(en.args) == 0
+                    && recv_t.match("List" | "Bytes" | "Text" | "Map" | "Set") {
+                    return types.ty_int()
+                }
+                if en.text == "byte_at" && len(en.args) == 1 && recv_t.match("Text" | "Bytes") {
+                    return types.ty_int()
+                }
+            }
+            // Associated static call (`Type.method(...)`) or module-qualified function (`spec.fn(...)`)
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_has_text(bind_names, ln.text) {
+                        match types.find_method(ln.text, en.text) {
+                            Some(mi) => { return mi.ret_ty }
+                            None => {}
+                        }
+                        if self.lookup_active_var_ty(ln.text).is_empty() {
+                            match types.find_fn(en.text) {
+                                Some(fs) => { return fs.ret_ty }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            if extract_len_target_name(arena, eid).is_some() {
+                return types.ty_int()
+            }
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_has_text(bind_names, cn.text) {
+                        match types.find_fn(cn.text) {
+                            Some(fs) => { return fs.ret_ty }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        types.ty_unknown()
+    }
+
+    pub pure fn lookup_ty_id_by_name(self, tname Text, types TypeTable) SemTypeId {
+        match types.find_record(tname) {
+            Some(ri) => { return ri.ty_id }
+            None => {}
+        }
+        match types.find_distinct(tname) {
+            Some(di) => { return di.ty_id }
+            None => {}
+        }
+        match types.find_enum(tname) {
+            Some(ei) => { return ei.ty_id }
+            None => {}
+        }
+        types.lookup_named_type(tname)
+    }
+
+    pub pure fn infer_l0_ty_name(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Text {
+        let tid = self.infer_l0_ty_id(arena, eid, types, depth)
+        let tn = types.get(tid).name
+        if !tn.is_empty() && tn != "Any" {
+            return tn
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let lt = self.lookup_active_var_ty(en.text)
+                    if !lt.is_empty() { return lt }
+                    if types.is_known_type_name(en.text) { return en.text }
+                }
+            }
+            None => {}
+        }
+        ""
+    }
+
     /// Soundly infers the result type of `match scrut { ... }` across non-diverging arms,
-    /// handling payload unwrapping (`Some(v) => v`, `Ok(v) => v`) for `Option[T]` / `Result[T, E]`.
-    pub pure fn infer_match_l0_ty_id(
+    /// shadowing pattern bindings cleanly (`Some(v)`/`Ok(v)` -> `scrut.elem`, `Err(e)` -> `scrut.extra`,
+    /// other bindings -> `TyUnknown`) so outer variables of the same name can never leak in.
+    pure fn infer_match_l0_ty_id(
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
         types TypeTable,
+        bind_names List[Text],
+        bind_tys List[SemTypeId],
         depth Int
     ) SemTypeId {
-        let scrut_id = self.infer_l0_ty_id(arena, en.lhs, types, v_inc(depth))
+        let scrut_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
         let scrut_ty = types.get(scrut_id)
         let scrut_elem = if scrut_ty.kind.match(TyKind.TyOption | TyKind.TyResult) && scrut_ty.elem.raw() > 0 {
             scrut_ty.elem
+        } else {
+            types.ty_unknown()
+        }
+        let scrut_extra = if scrut_ty.kind.tag() == TyKind.TyResult.tag() && scrut_ty.extra.raw() > 0 {
+            scrut_ty.extra
         } else {
             types.ty_unknown()
         }
@@ -647,30 +1061,33 @@ impl L0Verifier {
         var ai = 0
         while ai < len(en.arms) {
             let arm = en.arms[ai]
-            let arm_diverges = match arena_get_expr(arena, arm.body) {
-                Some(be) => be.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(be.stmts) > 0
-                    && match arena_get_stmt(arena, be.stmts[len(be.stmts) - 1]) {
-                    Some(ls) => ls.kind.tag() == syntax.StmtKind.StReturn.tag()
-                    None => false
-                }
-                None => false
-            }
-            if arm_diverges {
+            if expr_diverges_all_paths(arena, arm.body, 0) {
                 ai = v_inc(ai)
                 continue
             }
-            var arm_tid = types.ty_unknown()
-            if scrut_elem.raw() > 0 && arm.pat.is_some() {
+            var arm_bn = bind_names
+            var arm_bt = bind_tys
+            let pbinds = collect_pat_bound_names(arena, arm.pat, 0)
+            var pbi = 0
+            while pbi < len(pbinds) {
+                arm_bn.push(pbinds[pbi])
+                arm_bt.push(types.ty_unknown())
+                pbi = v_inc(pbi)
+            }
+            if arm.pat.is_some() {
                 match arena_get_pat(arena, arm.pat) {
                     Some(pn) => {
-                        if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
-                            && (pn.name == "Some" || pn.name == "Ok")
-                            && len(pn.sub_pats) == 1 {
+                        if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && len(pn.sub_pats) == 1 {
                             match arena_get_pat(arena, pn.sub_pats[0]) {
                                 Some(sp) => {
-                                    if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
-                                        && expr_is_ident_named(arena, arm.body, sp.name) {
-                                        arm_tid = scrut_elem
+                                    if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                                        if (pn.name == "Some" || pn.name == "Ok") && scrut_elem.raw() > 0 {
+                                            arm_bn.push(sp.name)
+                                            arm_bt.push(scrut_elem)
+                                        } else if pn.name == "Err" && scrut_extra.raw() > 0 {
+                                            arm_bn.push(sp.name)
+                                            arm_bt.push(scrut_extra)
+                                        }
                                     }
                                 }
                                 None => {}
@@ -680,12 +1097,7 @@ impl L0Verifier {
                     None => {}
                 }
             }
-            if types.get(arm_tid).kind.tag() == TyKind.TyUnknown.tag() {
-                let pbinds = collect_pat_bound_names(arena, arm.pat, 0)
-                if len(pbinds) == 0 || !expr_mentions_any_ident(arena, arm.body, pbinds, 0) {
-                    arm_tid = self.infer_l0_ty_id(arena, arm.body, types, v_inc(depth))
-                }
-            }
+            let arm_tid = self.infer_l0_ty_id_binds(arena, arm.body, types, arm_bn, arm_bt, v_inc(depth))
             let aty = types.get(arm_tid)
             if aty.kind.tag() == TyKind.TyUnknown.tag() {
                 return types.ty_unknown()
@@ -831,4 +1243,79 @@ pub pure fn tparam_bounds_imply_eq(bounds Text) Bool {
         || text_contains_word(bounds, "Integer")
         || text_contains_word(bounds, "SignedInt")
         || text_contains_word(bounds, "UnsignedInt")
+}
+
+/// Fail-closed discrete integer-domain check for affine `LinExpr` comparisons in `ensures`/`requires`
+/// (Item 9): rejects `Float`/NaN/generic cancellation (`x - x <= y - y`) before `expr_to_lin` runs.
+pub pure fn expr_is_proven_int_for_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    ret_is_int_dom Bool,
+    depth Int
+) Bool {
+    if depth > 12 || !eid.is_some() {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExInt => true
+            syntax.ExprKind.ExIdent => {
+                if en.text == "result" {
+                    return ret_is_int_dom
+                }
+                !list_has_text(env.ext.non_int_vars, en.text)
+                    && (list_has_text(env.ext.int_scalar_vars, en.text) || env.has_const_name(en.text))
+            }
+            syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
+                Some(k) => !list_has_text(env.ext.non_int_vars, k)
+                    && !list_has_text(env.ext.non_int_vars, key_root_ident(k))
+                    && list_has_text(env.ext.int_scalar_vars, k)
+                None => false
+            }
+            syntax.ExprKind.ExOld => len(en.args) == 1
+                && expr_is_proven_int_for_lin(arena, en.args[0], env, false, v_inc(depth))
+            syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot)
+                && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
+            syntax.ExprKind.ExBinary => en.bin_op.match(
+                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+            ) && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
+                && expr_is_proven_int_for_lin(arena, en.rhs, env, ret_is_int_dom, v_inc(depth))
+            syntax.ExprKind.ExMethodCall => {
+                if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
+                    return expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
+                }
+                if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
+                    return expr_is_proven_int_for_lin(arena, en.args[0], env, ret_is_int_dom, v_inc(depth))
+                }
+                expr_is_proven_int_in_env(arena, eid, env, v_inc(depth))
+            }
+            syntax.ExprKind.ExWrapping | syntax.ExprKind.ExBlock => {
+                if len(en.stmts) == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return expr_is_proven_int_for_lin(arena, st.expr, env, ret_is_int_dom, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                false
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExIndex | syntax.ExprKind.ExCast | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExPackBits => expr_is_proven_int_in_env(arena, eid, env, v_inc(depth))
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+        None => false
+    }
 }

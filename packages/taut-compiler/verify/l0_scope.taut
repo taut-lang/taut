@@ -123,38 +123,158 @@ pub pure fn stmt_list_diverges_all_paths(
     false
 }
 
-/// Resolved exhaustiveness check for `match` arms against resolved scrutinee type `scrut_t`.
-/// Never relies on bare variant-name heuristics without matching `scrut_t.kind`.
-pub pure fn match_is_exhaustive_for_ty(
+/// Flattens `PatOr` chains into individual leaf patterns for structural exhaustiveness analysis.
+pure fn flatten_or_pats(
     arena syntax.AstArena,
-    arms List[syntax.MatchArmNode],
-    scrut_t Ty,
-    types TypeTable
-) Bool {
-    if match_has_unguarded_wild(arena, arms) {
-        return true
-    }
-    var covered List[Text] = []
-    var ai = 0
-    while ai < len(arms) {
-        if !arms[ai].guard.is_some() && arms[ai].pat.is_some() {
-            collect_pat_variant_names(arena, arms[ai].pat, covered, 0)
+    pid syntax.PatId,
+    inout out List[syntax.PatId],
+    depth Int
+) {
+    if depth > 16 || !pid.is_some() { return }
+    match arena_get_pat(arena, pid) {
+        Some(pn) => {
+            if pn.kind.tag() == syntax.PatKind.PatOr.tag() {
+                var i = 0
+                while i < len(pn.sub_pats) {
+                    flatten_or_pats(arena, pn.sub_pats[i], out, v_inc(depth))
+                    i = v_inc(i)
+                }
+            } else {
+                out.push(pid)
+            }
         }
-        ai = v_inc(ai)
+        None => {}
     }
-    if scrut_t.kind.tag() == TyKind.TyOption.tag() {
-        return list_has_text(covered, "Some") && list_has_text(covered, "None")
+}
+
+pure fn scope_pat_short_variant(name Text) Text {
+    let n = name.len()
+    match name.rfind(".") {
+        Some(pos) => {
+            let st = v_inc(pos)
+            if st >= 0 && st < n { name.slice(st, n) } else { name }
+        }
+        None => name
     }
-    if scrut_t.kind.tag() == TyKind.TyResult.tag() {
-        return list_has_text(covered, "Ok") && list_has_text(covered, "Err")
+}
+
+/// Structural recursive exhaustiveness check over a list of unguarded patterns against resolved `ty`.
+/// Covers nested exhaustive constructors (`Some(true)` + `Some(false)` + `None` on `Option[Bool]`,
+/// `Ok(Some(v))` + `Ok(None)` + `Err(_)` on `Result[Option[T], E]`) while failing closed on
+/// partial literal matches like `Some(0)` + `None` on `Option[Int]`!
+pub pure fn pats_are_exhaustive_for_ty(
+    arena syntax.AstArena,
+    pats List[syntax.PatId],
+    ty Ty,
+    types TypeTable,
+    depth Int
+) Bool {
+    if depth > 8 || len(pats) == 0 {
+        return false
     }
-    if scrut_t.kind.tag() == TyKind.TyBool.tag() {
-        return list_has_text(covered, "true") && list_has_text(covered, "false")
+    var flat List[syntax.PatId] = []
+    var i = 0
+    while i < len(pats) {
+        flatten_or_pats(arena, pats[i], flat, 0)
+        i = v_inc(i)
     }
-    if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
-        match types.find_enum(scrut_t.name) {
+    var fi = 0
+    while fi < len(flat) {
+        if pat_is_irrefutable(arena, flat[fi], 0) {
+            return true
+        }
+        fi = v_inc(fi)
+    }
+    if ty.kind.tag() == TyKind.TyBool.tag() {
+        var has_t = false
+        var has_f = false
+        fi = 0
+        while fi < len(flat) {
+            match arena_get_pat(arena, flat[fi]) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatBool.tag() {
+                        if pn.name == "true" { has_t = true }
+                        if pn.name == "false" { has_f = true }
+                    }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        return has_t && has_f
+    }
+    if ty.kind.tag() == TyKind.TyOption.tag() {
+        var has_none = false
+        var some_subs List[syntax.PatId] = []
+        var some_irref = false
+        fi = 0
+        while fi < len(flat) {
+            match arena_get_pat(arena, flat[fi]) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+                        || pn.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                        let sv = scope_pat_short_variant(pn.name)
+                        if sv == "None" && len(pn.sub_pats) == 0 {
+                            has_none = true
+                        } else if sv == "Some" && len(pn.sub_pats) == 1 {
+                            if pat_is_irrefutable(arena, pn.sub_pats[0], 0) {
+                                some_irref = true
+                            }
+                            some_subs.push(pn.sub_pats[0])
+                        }
+                    }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        if !has_none { return false }
+        if some_irref { return true }
+        if len(some_subs) > 0 && ty.elem.raw() > 0 {
+            return pats_are_exhaustive_for_ty(arena, some_subs, types.get(ty.elem), types, v_inc(depth))
+        }
+        return false
+    }
+    if ty.kind.tag() == TyKind.TyResult.tag() {
+        var ok_subs List[syntax.PatId] = []
+        var err_subs List[syntax.PatId] = []
+        var ok_irref = false
+        var err_irref = false
+        fi = 0
+        while fi < len(flat) {
+            match arena_get_pat(arena, flat[fi]) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                        let sv = scope_pat_short_variant(pn.name)
+                        if sv == "Ok" && len(pn.sub_pats) == 1 {
+                            if pat_is_irrefutable(arena, pn.sub_pats[0], 0) { ok_irref = true }
+                            ok_subs.push(pn.sub_pats[0])
+                        } else if sv == "Err" && len(pn.sub_pats) == 1 {
+                            if pat_is_irrefutable(arena, pn.sub_pats[0], 0) { err_irref = true }
+                            err_subs.push(pn.sub_pats[0])
+                        }
+                    }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        let ok_cov = ok_irref || (len(ok_subs) > 0 && ty.elem.raw() > 0
+            && pats_are_exhaustive_for_ty(arena, ok_subs, types.get(ty.elem), types, v_inc(depth)))
+        let err_cov = err_irref || (len(err_subs) > 0 && ty.extra.raw() > 0
+            && pats_are_exhaustive_for_ty(arena, err_subs, types.get(ty.extra), types, v_inc(depth)))
+        return ok_cov && err_cov
+    }
+    if ty.kind.tag() == TyKind.TyEnum.tag() {
+        match types.find_enum(ty.name) {
             Some(ei) => {
                 if len(ei.variants) == 0 { return false }
+                var covered List[Text] = []
+                fi = 0
+                while fi < len(flat) {
+                    collect_pat_variant_names(arena, flat[fi], covered, 0)
+                    fi = v_inc(fi)
+                }
                 var vi = 0
                 while vi < len(ei.variants) {
                     if !list_has_text(covered, ei.variants[vi]) {
@@ -170,6 +290,55 @@ pub pure fn match_is_exhaustive_for_ty(
     false
 }
 
+/// Resolved exhaustiveness check for `match` arms against resolved scrutinee type `scrut_t`.
+/// Never relies on bare variant-name heuristics without matching `scrut_t.kind`.
+pub pure fn match_is_exhaustive_for_ty(
+    arena syntax.AstArena,
+    arms List[syntax.MatchArmNode],
+    scrut_t Ty,
+    types TypeTable
+) Bool {
+    if match_has_unguarded_wild(arena, arms) {
+        return true
+    }
+    var unguarded List[syntax.PatId] = []
+    var ai = 0
+    while ai < len(arms) {
+        if !arms[ai].guard.is_some() && arms[ai].pat.is_some() {
+            unguarded.push(arms[ai].pat)
+        }
+        ai = v_inc(ai)
+    }
+    pats_are_exhaustive_for_ty(arena, unguarded, scrut_t, types, 0)
+}
+
+pub pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
+    if depth > 16 || !pid.is_some() {
+        return false
+    }
+    match arena_get_pat(arena, pid) {
+        Some(pn) => match pn.kind {
+            syntax.PatKind.PatWild => true
+            syntax.PatKind.PatIdent => pn.name == "_" || pat_ident_is_var_name(pn.name)
+            syntax.PatKind.PatBind => len(pn.sub_pats) == 1 && pat_is_irrefutable(arena, pn.sub_pats[0], v_inc(depth))
+            syntax.PatKind.PatTuple => {
+                var i = 0
+                while i < len(pn.sub_pats) {
+                    if !pat_is_irrefutable(arena, pn.sub_pats[i], v_inc(depth)) {
+                        return false
+                    }
+                    i = v_inc(i)
+                }
+                true
+            }
+            syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
+                | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord | syntax.PatKind.PatOr
+                | syntax.PatKind.PatUnquote => false
+        }
+        None => false
+    }
+}
+
 pure fn collect_pat_variant_names(
     arena syntax.AstArena,
     pid syntax.PatId,
@@ -179,8 +348,20 @@ pure fn collect_pat_variant_names(
     if depth > 16 || !pid.is_some() { return }
     match arena_get_pat(arena, pid) {
         Some(pn) => {
-            if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
-                || pn.kind.tag() == syntax.PatKind.PatBool.tag() {
+            if pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                var all_irref = true
+                var si = 0
+                while si < len(pn.sub_pats) {
+                    if !pat_is_irrefutable(arena, pn.sub_pats[si], 0) {
+                        all_irref = false
+                        break
+                    }
+                    si = v_inc(si)
+                }
+                if all_irref && !pn.name.is_empty() && !list_has_text(covered, pn.name) {
+                    covered.push(pn.name)
+                }
+            } else if pn.kind.tag() == syntax.PatKind.PatBool.tag() {
                 if !pn.name.is_empty() && !list_has_text(covered, pn.name) {
                     covered.push(pn.name)
                 }
@@ -545,23 +726,25 @@ impl L0Env {
         var ewi = 0
         while ewi < len(all_outer_muts) {
             let ow = all_outer_muts[ewi]
-            var psi = 0
-            while psi < len(pre_slls) {
-                if pre_slls[psi].name == ow {
-                    let sl_self = pre_slls[psi].lin
-                    match child.get_sym_len_lin(ow) {
-                        Some(sl_child) => {
-                            if lin_eq_exact(sl_self, sl_child)
-                                && !sl_self.mentions_any_root(local_decls)
-                                && !sl_self.mentions_any_root(all_outer_muts) {
-                                kept_slls.push(SymLinBinding { name = ow, lin = sl_self })
+            if !list_has_text(local_decls, key_root_ident(ow)) {
+                var psi = 0
+                while psi < len(pre_slls) {
+                    if pre_slls[psi].name == ow {
+                        let sl_self = pre_slls[psi].lin
+                        match child.get_sym_len_lin(ow) {
+                            Some(sl_child) => {
+                                if lin_eq_exact(sl_self, sl_child)
+                                    && !sl_self.mentions_any_root(local_decls)
+                                    && !sl_self.mentions_any_root(all_outer_muts) {
+                                    kept_slls.push(SymLinBinding { name = ow, lin = sl_self })
+                                }
                             }
+                            None => {}
                         }
-                        None => {}
+                        break
                     }
-                    break
+                    psi = v_inc(psi)
                 }
-                psi = v_inc(psi)
             }
             self.ext.clear_for_key(ow, true, true, true)
             ewi = v_inc(ewi)

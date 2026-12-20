@@ -548,10 +548,12 @@ impl L0Verifier {
                                                 let saved_vn = self.active_var_names
                                                 let saved_vt = self.active_var_tys
                                                 let saved_ve = self.active_var_elems
+                                                let saved_vtid = self.active_var_tids
                                                 let saved_nr = self.active_non_refl
                                                 self.active_var_names = if !p0_ty_nm.is_empty() { [p0] } else { [] }
                                                 self.active_var_tys = if !p0_ty_nm.is_empty() { [p0_ty_nm] } else { [] }
                                                 self.active_var_elems = if !p0_ty_nm.is_empty() { [""] } else { [] }
+                                                self.active_var_tids = if !p0_ty_nm.is_empty() { [SemTypeId.from(0)] } else { [] }
                                                 self.active_non_refl = if p0_non_refl { [p0] } else { [] }
                                                 var reqs_ok = true
                                                 var rqi = 0
@@ -590,12 +592,14 @@ impl L0Verifier {
                                                     self.active_var_names = saved_vn
                                                     self.active_var_tys = saved_vt
                                                     self.active_var_elems = saved_ve
+                                                    self.active_var_tids = saved_vtid
                                                     self.active_non_refl = saved_nr
                                                     return ures
                                                 }
                                                 self.active_var_names = saved_vn
                                                 self.active_var_tys = saved_vt
                                                 self.active_var_elems = saved_ve
+                                                self.active_var_tids = saved_vtid
                                                 self.active_non_refl = saved_nr
                                             }
                                         }
@@ -819,15 +823,31 @@ impl L0Verifier {
             }
         }
 
-        // 3. Exact affine linear expression difference (`LinExpr`: constant, relational `rel_le`, interval, exact Z sign)
-        let ret_lin_opt = if allow_result && ret_eid.is_some() {
+        // 3. Exact affine linear expression difference (`LinExpr`: strictly gated on proven integer domain!)
+        let ret_under_int = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
+        let ret_is_int_dom = allow_result && (is_scalar_int_type_head(ret_under_int, types)
+            || is_scalar_int_type_head(self.active_ret_ty_name, types))
+        var lin_env = if allow_result { ens_eval_env.clone_env() } else { env.clone_env() }
+        if allow_result && is_unoverridden_nominal_raw(self.active_ret_ty_name, types, self.frame_summaries) {
+            lin_env.add_nominal_raw_var("result")
+        }
+        let lin_int_ok = expr_is_proven_int_for_lin(arena, en.lhs, lin_env, ret_is_int_dom, 0)
+            && expr_is_proven_int_for_lin(arena, en.rhs, lin_env, ret_is_int_dom, 0)
+        let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
             expr_to_lin(arena, ret_eid, env, None, false, 0)
         } else {
             None
         }
-        let lin_env = if allow_result { ens_eval_env } else { env }
-        let l_lin_opt = expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
-        let r_lin_opt = expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
+        let l_lin_opt = if lin_int_ok {
+            expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
+        } else {
+            None
+        }
+        let r_lin_opt = if lin_int_ok {
+            expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
+        } else {
+            None
+        }
         match l_lin_opt {
             Some(ll) => match r_lin_opt {
                 Some(rl) => match ll.sub(rl) {

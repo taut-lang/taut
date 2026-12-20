@@ -610,6 +610,18 @@ pure fn walk_expr_effects_fast(
             )
         }
         syntax.ExprKind.ExWrapping => {
+            walk_expr_effects_fast(
+                arena,
+                en.lhs,
+                shadowed,
+                loop_depth,
+                true,
+                frames,
+                non_inout,
+                has_inout,
+                acc,
+                v_inc(depth)
+            )
             walk_stmts_effects_fast(
                 arena,
                 en.stmts,
@@ -817,7 +829,8 @@ pure fn walk_expr_effects_fast(
                 ai = v_inc(ai)
             }
             let r = scope_expr_root_ident(arena, en.lhs, 0)
-            if method_is_known_container_mutator(en.text) {
+            let is_known_mut = method_is_known_container_mutator(en.text)
+            if is_known_mut {
                 acc.has_call_effect = true
                 if !r.is_empty() && !list_has_text(shadowed, r) {
                     scope_push_unique(acc.writes, r)
@@ -826,11 +839,11 @@ pure fn walk_expr_effects_fast(
                         acc.target_non_dec = true
                     }
                 }
-            } else if !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true) {
+            }
+            // ALWAYS run argument-frame analysis (even on known container mutator names like
+            // `helper.clear(inout out)`) and resolve receiver offset `0` (static) vs `1` (`self`)!
+            if is_known_mut || !call_is_known_non_inout(en.text, non_inout, has_inout, frames, true) {
                 acc.has_call_effect = true
-                // Use conservative union across all matching method frame summaries (if any exist):
-                // mark receiver / argument `ci` as potentially mutated ONLY if NO summary exists
-                // or SOME matching method declares that parameter position `inout`!
                 let suffix = "." ++ en.text
                 var found_m = false
                 var self_may_io = false
@@ -838,13 +851,15 @@ pure fn walk_expr_effects_fast(
                 while fi < len(frames) {
                     if frames[fi].fn_name.ends_with(suffix) {
                         found_m = true
-                        if len(frames[fi].params) > 0 && frames[fi].params[0].is_inout {
+                        if len(frames[fi].params) > 0
+                            && frames[fi].params[0].param_name == "self"
+                            && frames[fi].params[0].is_inout {
                             self_may_io = true
                         }
                     }
                     fi = v_inc(fi)
                 }
-                if (!found_m || self_may_io) && !r.is_empty() && !list_has_text(shadowed, r) {
+                if !is_known_mut && (!found_m || self_may_io) && !r.is_empty() && !list_has_text(shadowed, r) {
                     scope_push_unique(acc.call_arg_roots, r)
                     if !acc.target_var.is_empty() && r == acc.target_var {
                         acc.target_non_dec = true
@@ -859,8 +874,9 @@ pure fn walk_expr_effects_fast(
                         while fj < len(frames) {
                             if frames[fj].fn_name.ends_with(suffix) {
                                 let fps = frames[fj].params
+                                let param_off = if len(fps) > 0 && fps[0].param_name == "self" { 1 } else { 0 }
                                 if anm.is_empty() {
-                                    let pidx = v_inc(ci)
+                                    let pidx = if param_off == 1 { v_inc(ci) } else { ci }
                                     if pidx >= len(fps) || fps[pidx].is_inout {
                                         arg_may_io = true
                                     }
@@ -880,6 +896,11 @@ pure fn walk_expr_effects_fast(
                             }
                             fj = v_inc(fj)
                         }
+                    } else if is_known_mut {
+                        // Builtin container mutators (`push`/`set`/etc.) take values by value unless
+                        // shadowed by a user method; if no frame summary exists AND `en.text` is a
+                        // user-defined inout method in `has_inout`, mark args conservatively!
+                        arg_may_io = sorted_text_contains(has_inout, en.text)
                     }
                     if arg_may_io {
                         let ar = scope_expr_root_ident(arena, en.args[ci], 0)
@@ -924,6 +945,22 @@ pure fn walk_expr_effects_fast(
                 acc,
                 v_inc(depth)
             )
+            var qa = 0
+            while qa < len(en.args) {
+                walk_expr_effects_fast(
+                    arena,
+                    en.args[qa],
+                    shadowed,
+                    loop_depth,
+                    in_wrapping,
+                    frames,
+                    non_inout,
+                    has_inout,
+                    acc,
+                    v_inc(depth)
+                )
+                qa = v_inc(qa)
+            }
         }
     }
 }
@@ -1024,10 +1061,11 @@ pub pure fn stmts_only_dec_var_checked(
     stmts List[syntax.StmtId],
     v Text,
     exact_unit Bool,
+    in_wrapping Bool,
     frames List[FnFrameSummary]
 ) Bool {
     var acc = AstEffectSummary.new(v)
-    walk_stmts_effects(arena, stmts, [], 0, false, frames, acc, 0)
+    walk_stmts_effects(arena, stmts, [], 0, in_wrapping, frames, acc, 0)
     if acc.has_unknown_node || acc.target_non_dec {
         return false
     }

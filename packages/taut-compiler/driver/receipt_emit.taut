@@ -769,6 +769,7 @@ impl ReceiptEmitter {
         .set("functional_spec_endpoint", fs_ep_j)
         .set("functional_spec_verdict", json.JStr(ep_summary.functional_spec_verdict().label()))
         .set("unspec_pub_fns", json.JArr(unspec_j))
+        .set("source_sha256", json.JStr(CompilerPipeline.sha256_hex_bytes(src.to_bytes())))
 
         let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
         let sealed_json = sealed.stringify()

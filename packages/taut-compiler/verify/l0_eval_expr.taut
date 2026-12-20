@@ -512,36 +512,46 @@ impl L0Verifier {
                     self.apply_mutating_method_len(arena, eid, env)
                 }
                 if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
-                    match arena_get_expr(arena, en.lhs) {
-                        Some(tn) => {
-                            if tn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && !self.is_shadowed_callee(tn.text, env)
-                                && types.find_method(tn.text, "from").is_none()
-                                && FrameAnalyzer.find_summary(self.frame_summaries, tn.text ++ ".from").is_none() {
-                                match types.find_distinct(tn.text) {
-                                    Some(di) => {
-                                        let arg_iv = arg_ivs[0]
-                                        if di.has_bounds {
-                                            self.check_interval_contract(
-                                                arena,
-                                                "arg",
-                                                arg_iv,
-                                                di.bound_lo,
-                                                di.bound_hi,
-                                                syntax.ExprId.none(),
-                                                "",
-                                                Interval.top(),
-                                                "`" ++ tn.text ++ ".from(...)` refinement",
-                                                en.span
-                                            )
-                                        }
-                                        return arg_iv
-                                    }
-                                    None => {}
-                                }
+                    let from_tname = match arena_get_expr(arena, en.lhs) {
+                        Some(tn) => if tn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && !self.is_shadowed_callee(tn.text, env) {
+                            tn.text
+                        } else if tn.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            match arena_get_expr(arena, tn.lhs) {
+                                Some(mn) => if mn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                    && !self.is_shadowed_callee(mn.text, env)
+                                    && self.lookup_active_var_ty(mn.text).is_empty() {
+                                    tn.text
+                                } else { "" }
+                                None => ""
                             }
+                        } else { "" }
+                        None => ""
+                    }
+                    if !from_tname.is_empty()
+                        && types.find_method(from_tname, "from").is_none()
+                        && FrameAnalyzer.find_summary(self.frame_summaries, from_tname ++ ".from").is_none() {
+                        match types.find_distinct(from_tname) {
+                            Some(di) => {
+                                let arg_iv = arg_ivs[0]
+                                if di.has_bounds {
+                                    self.check_interval_contract(
+                                        arena,
+                                        "arg",
+                                        arg_iv,
+                                        di.bound_lo,
+                                        di.bound_hi,
+                                        syntax.ExprId.none(),
+                                        "",
+                                        Interval.top(),
+                                        "`" ++ from_tname ++ ".from(...)` refinement",
+                                        en.span
+                                    )
+                                }
+                                return arg_iv
+                            }
+                            None => {}
                         }
-                        None => {}
                     }
                 }
                 var applied_method_frame = false
@@ -987,7 +997,13 @@ impl L0Verifier {
                 Interval.top()
             }
             ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
-            ExFStr | ExImplies | ExRange | ExTupleIdx | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple
+            ExTry => {
+                if en.lhs.is_some() {
+                    discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                }
+                self.initial_interval_for_ty(types.get(self.infer_l0_ty_id(arena, eid, types, 0)), types)
+            }
+            ExFStr | ExImplies | ExRange | ExTupleIdx | ExSlice | ExAwait | ExMacroCall | ExTuple
                 | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExOld | ExQuote | ExForall
                 | ExExists => {
                 if en.lhs.is_some() {

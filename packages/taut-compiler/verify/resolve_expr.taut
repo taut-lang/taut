@@ -653,6 +653,7 @@ impl Resolver {
         let scrut_t = self.types.get(scrut_id)
         var has_wild = false
         var covered List[Text] = []
+        var unguarded_pats List[syntax.PatId] = []
         var res_ty = self.types.ty_unknown()
 
         var i = 0
@@ -670,9 +671,14 @@ impl Resolver {
                 i = v_inc(i)
                 continue
             }
-            self.check_match_arm_pat(arena, sc, arm.pat, scrut_id, scrut_t, arm.span, covered, has_wild, 0)
             if arm.guard.is_some() {
+                var g_cov List[Text] = []
+                var g_wild = false
+                self.check_match_arm_pat(arena, sc, arm.pat, scrut_id, scrut_t, arm.span, g_cov, g_wild, 0)
                 discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
+            } else {
+                unguarded_pats.push(arm.pat)
+                self.check_match_arm_pat(arena, sc, arm.pat, scrut_id, scrut_t, arm.span, covered, has_wild, 0)
             }
             let bt = self.check_expr(arena, owner, arm.body, v_inc(depth))
             if res_ty.raw() == 0 && !self.expr_diverges_resolved(arena, arm.body, 0) {
@@ -682,8 +688,8 @@ impl Resolver {
             i = v_inc(i)
         }
 
-        // E0301: exhaustiveness check for Enum / Option / Result / Bool
-        if !has_wild {
+        // E0301: structural recursive exhaustiveness check for Enum / Option / Result / Bool
+        if !has_wild && !pats_are_exhaustive_for_ty(arena, unguarded_pats, scrut_t, self.types, 0) {
             if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
                 match self.types.find_enum(scrut_t.name) {
                     Some(ei) => {
@@ -865,7 +871,18 @@ impl Resolver {
                             sp
                         )
                     }
-                    covered.push(short_v)
+                    var all_irref = true
+                    var spi = 0
+                    while spi < len(pn.sub_pats) {
+                        if !pat_is_irrefutable(arena, pn.sub_pats[spi], 0) {
+                            all_irref = false
+                            break
+                        }
+                        spi = v_inc(spi)
+                    }
+                    if all_irref {
+                        covered.push(short_v)
+                    }
                     self.bind_pattern(arena, sc, pid, scrut_id, 0)
                 } else {
                     has_wild = true

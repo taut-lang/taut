@@ -860,18 +860,94 @@ pure fn extract_single_lean_theorem_block(lean_src Text, target_name Text) Text 
     b.finish()
 }
 
-/// Extracts the canonical proposition header (between `theorem <name>` and `:=`) from a Lean block.
+/// Extracts the canonical proposition header (between `theorem <name>` and top-level `:=`
+/// at paren depth 0, skipping nested `let ... :=` / `have ... :=` binders in the proposition).
 pure fn extract_lean_theorem_prop_from_block(blk Text, thm_name Text) Text {
     let pfx = "theorem " ++ thm_name
     match blk.find(pfx) {
         Some(pos) => {
             let tail = text_tail_from(blk, pos + pfx.len())
-            match tail.find(":=") {
-                Some(epos) => normalize_lean_ws(tail[0..epos])
-                None => ""
+            let n = tail.len()
+            var depth = 0
+            var pending_let = 0
+            var i = 0
+            while i < n {
+                let ch = tail.byte_at(i)
+                if ch.match(b'(' | b'[' | b'{') {
+                    depth = v_inc(depth)
+                    i = v_inc(i)
+                } else if ch.match(b')' | b']' | b'}') {
+                    if depth > 0 { depth = depth - 1 }
+                    i = v_inc(i)
+                } else if depth == 0 && ch == b':' && v_inc(i) < n && tail.byte_at(v_inc(i)) == b'=' {
+                    if pending_let > 0 {
+                        pending_let = pending_let - 1
+                        i = i + 2
+                    } else {
+                        return normalize_lean_ws(tail[0..i])
+                    }
+                } else if depth == 0 && ((ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_') {
+                    let start = i
+                    while i < n {
+                        let nb = tail.byte_at(i)
+                        if (nb >= b'a' && nb <= b'z') || (nb >= b'A' && nb <= b'Z')
+                            || (nb >= b'0' && nb <= b'9') || nb == b'_' || nb == b'\'' {
+                            i = v_inc(i)
+                        } else {
+                            break
+                        }
+                    }
+                    let word = tail[start..i]
+                    if word == "let" || word == "have" {
+                        pending_let = v_inc(pending_let)
+                    }
+                } else {
+                    i = v_inc(i)
+                }
             }
+            ""
         }
         None => ""
+    }
+}
+
+/// Counts top-level nested `ExImplies` (`=>`) nodes on an ensures AST expression.
+pure fn count_leading_implies(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+    if depth > 16 || !eid.is_some() {
+        return 0
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+                return v_inc(count_leading_implies(arena, en.rhs, v_inc(depth)))
+            }
+            0
+        }
+        None => 0
+    }
+}
+
+/// Returns `true` iff an exported scalar expression AST contains an `if` branch (`ExIf`).
+pure fn lean_ast_contains_if(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 24 || !eid.is_some() {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                return true
+            }
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+                return match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                        && lean_ast_contains_if(arena, st.expr, v_inc(depth))
+                    None => false
+                }
+            }
+            lean_ast_contains_if(arena, en.lhs, v_inc(depth))
+                || lean_ast_contains_if(arena, en.rhs, v_inc(depth))
+        }
+        None => false
     }
 }
 
@@ -885,8 +961,7 @@ pure fn export_single_pure_fn_obligations(
     inout def_acc Text,
     inout obls List[LeanExportObligation]
 ) Result[Int, Text] {
-    if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof
-        || attrs_has(d.attrs, "verify.opaque") {
+    if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof {
         return Ok(0)
     }
     if len(d.clauses) == 0 {
@@ -903,6 +978,9 @@ pure fn export_single_pure_fn_obligations(
     }
     if !has_ensures {
         return Ok(0)
+    }
+    if attrs_has(d.attrs, "verify.opaque") {
+        return Err("FAIL-CLOSED: `@verify.opaque` function `" ++ d.name ++ "` with `ensures` contracts cannot be exported to Lean 4")
     }
     if d.is_unsafe {
         return Err("FAIL-CLOSED: unsafe function `" ++ d.name ++ "` with contracts cannot be exported to Lean 4")
@@ -1018,11 +1096,14 @@ pure fn export_single_pure_fn_obligations(
     }
     let req_hdr = req_b.finish()
     var added = 0
+    let body_has_if = lean_ast_contains_if(arena, body_eid, 0)
+    let all_params_bool = len(bool_params) > 0 && len(bool_params) == len(d.params)
     var ei = 0
     while ei < len(ens_props) && ei < len(ens_is_eq_body) && ei < len(ens_cids) {
         let thm_name = "taut_obl_" ++ fn_id ++ "_ensures_" ++ text.from_int(ei)
         let prop_raw = pstr ++ req_hdr ++ " :\n    let result := " ++ call_app ++ "\n    " ++ ens_props[ei]
         let prop_norm = normalize_lean_ws(prop_raw)
+        let imp_cnt = count_leading_implies(arena, ens_cids[ei], 0)
         let tb = text.TextBuilder.new()
         tb.push("theorem ")
         tb.push(thm_name)
@@ -1034,7 +1115,17 @@ pure fn export_single_pure_fn_obligations(
             tb.push("  dsimp only [")
             tb.push(fn_id)
             tb.push_line("]")
-            if body_lean.contains("if ") {
+            if imp_cnt > 0 {
+                tb.push("  intro")
+                var hi = 0
+                while hi < imp_cnt {
+                    tb.push(" h_imp_")
+                    tb.push_int(hi)
+                    hi = v_inc(hi)
+                }
+                tb.push_line("")
+            }
+            if body_has_if {
                 tb.push_line("  split <;> omega")
             } else {
                 tb.push_line("  omega")
@@ -1043,23 +1134,48 @@ pure fn export_single_pure_fn_obligations(
             tb.push("  dsimp only [")
             tb.push(fn_id)
             tb.push_line("]")
-            if ens_props[ei].contains(" → ") {
-                tb.push_line("  intro h")
-                tb.push_line("  simpa using h")
-            } else if len(bool_params) == 1 && req_hdr.contains("¬") {
-                tb.push("  cases ")
-                tb.push(bool_params[0])
+            if imp_cnt > 0 {
+                tb.push("  intro")
+                var hi = 0
+                while hi < imp_cnt {
+                    tb.push(" h_imp_")
+                    tb.push_int(hi)
+                    hi = v_inc(hi)
+                }
+                tb.push_line("")
+            }
+            if all_params_bool && len(bool_params) <= 3 {
+                tb.push("  ")
+                var bi = 0
+                while bi < len(bool_params) {
+                    if bi > 0 { tb.push(" <;> ") }
+                    tb.push("cases ")
+                    tb.push(bool_params[bi])
+                    bi = v_inc(bi)
+                }
                 tb.push_line(" <;> simp_all")
+            } else if imp_cnt > 0 {
+                tb.push_line("  simp only [decide_eq_true_eq] at *")
+                tb.push_line("  first | assumption | rfl | decide | omega | simp_all")
             } else {
-                tb.push_line("  first | rfl | assumption | decide | simp_all")
+                tb.push_line("  first | assumption | rfl | decide | simp_all")
             }
         }
         tb.push_line("")
         let thm_blk = tb.finish()
         full_b.push(thm_blk)
         let ksteps = build_contract_kernel_steps_json(
-            arena, ret_lean_ty, body_eid, body_lean, req_cids, ens_cids[ei], ens_is_eq_body[ei], prop_norm
-        )
+            arena,
+            d.name,
+            ret_lean_ty,
+            body_eid,
+            body_lean,
+            req_cids,
+            req_hyps,
+            ens_cids[ei],
+            ens_props[ei],
+            ens_is_eq_body[ei]
+        )?
         let oid = "obl_" ++ text.from_int(len(obls))
         obls.push(LeanExportObligation {
                 id = oid
@@ -1107,7 +1223,7 @@ impl LeanExporter {
             let thm = frame_thms[fi]
             let blk = extract_single_lean_theorem_block(frame_lean, thm)
             let prop_norm = extract_lean_theorem_prop_from_block(blk, thm)
-            let ksteps = build_frame_kernel_steps_json(thm, prop_norm)
+            let ksteps = build_frame_kernel_steps_json(thm, blk)?
             let obl_src = frame_preamble ++ "\n" ++ blk
             let oid = "obl_" ++ text.from_int(len(obls))
             obls.push(LeanExportObligation {
@@ -1129,13 +1245,12 @@ impl LeanExporter {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        // Fail closed if any impl method has `ensures` clauses not exported!
+                        // Fail closed if any impl method (including `@verify.opaque`) has `ensures` clauses!
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
-                                    if len(md.clauses) > 0 && !md.is_ghost && !md.is_proof
-                                        && !attrs_has(md.attrs, "verify.opaque") {
+                                    if len(md.clauses) > 0 && !md.is_ghost && !md.is_proof {
                                         var m_has_ens = false
                                         var mci = 0
                                         while mci < len(md.clauses) {

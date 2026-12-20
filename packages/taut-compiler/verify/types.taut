@@ -635,6 +635,18 @@ impl TypeTable {
     }
 
     pub pure fn intern_compound(inout self, kind TyKind, name Text, elem SemTypeId, extra SemTypeId) SemTypeId {
+        // Canonicalize non-refined structural compounds so `lookup_ast_type` recovers exact nested `SemTypeId`s.
+        if kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyTuple) {
+            var i = 0
+            while i < len(self.types) {
+                let t = self.types[i]
+                if !t.has_ref && t.kind.tag() == kind.tag() && t.name == name
+                    && t.elem.raw() == elem.raw() && t.extra.raw() == extra.raw() {
+                    return t.id
+                }
+                i = v_inc(i)
+            }
+        }
         let id = SemTypeId.from(len(self.types))
         self.types.push(Ty {
                 id = id
@@ -647,6 +659,60 @@ impl TypeTable {
                 ref_hi = VERIFY_I64_MAX
         })
         id
+    }
+
+    pub pure fn find_compound(self, kind TyKind, elem SemTypeId, extra SemTypeId) SemTypeId {
+        var i = 0
+        while i < len(self.types) {
+            let t = self.types[i]
+            if !t.has_ref && t.kind.tag() == kind.tag()
+                && t.elem.raw() == elem.raw() && t.extra.raw() == extra.raw() {
+                return t.id
+            }
+            i = v_inc(i)
+        }
+        self.ty_unknown()
+    }
+
+    /// Read-only AST type lookup returning full interned compound `SemTypeId`s (`List[List[Int]]`,
+    /// `Option[(A, B)]`, `Result[T, E]`) already registered during Pass 1/2 resolution.
+    pub pure fn lookup_ast_type(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) SemTypeId {
+        if depth > 8 || !tid.is_some() {
+            return self.ty_unknown()
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return self.ty_unknown()
+        }
+        let tn = arena.types[idx]
+        match tn.kind {
+            TyNamed => {
+                if tn.name == "List" && len(tn.args) >= 1 {
+                    let el = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
+                    return self.find_compound(TyKind.TyList, el, self.ty_unknown())
+                }
+                if tn.name == "Option" && len(tn.args) >= 1 {
+                    let el = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
+                    return self.find_compound(TyKind.TyOption, el, self.ty_unknown())
+                }
+                if tn.name == "Result" && len(tn.args) >= 2 {
+                    let ok_t = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
+                    let err_t = self.lookup_ast_type(arena, tn.args[1], v_inc(depth))
+                    return self.find_compound(TyKind.TyResult, ok_t, err_t)
+                }
+                self.lookup_named_type(tn.name)
+            }
+            TyTuple => {
+                let e0 = if len(tn.args) >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
+                let e1 = if len(tn.args) >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
+                self.find_compound(TyKind.TyTuple, e0, e1)
+            }
+            TyArray => {
+                let el = if len(tn.args) >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
+                self.find_compound(TyKind.TyList, el, self.ty_unknown())
+            }
+            TyFn | TyDyn | TyInferred => self.ty_unknown()
+        }
     }
 
     pub pure fn ty_unknown(self) SemTypeId { SemTypeId.from(0) }
@@ -816,6 +882,32 @@ impl TypeTable {
         match self.find_distinct(name) {
             Some(d) => { return d.ty_id }
             None => {}
+        }
+        // Module-qualified user type path (`pkg.TypeName`) in bundled multi-module ASTs
+        let n = name.len()
+        var last_dot = -1
+        var di = 0
+        while di < n {
+            if name.byte_at(di) == b'.' {
+                last_dot = di
+            }
+            di = v_inc(di)
+        }
+        let leaf_start = v_inc(last_dot)
+        if last_dot > 0 && leaf_start >= 0 && leaf_start < n {
+            let leaf = name.slice(leaf_start, n)
+            match self.find_record(leaf) {
+                Some(r) => { return r.ty_id }
+                None => {}
+            }
+            match self.find_enum(leaf) {
+                Some(e) => { return e.ty_id }
+                None => {}
+            }
+            match self.find_distinct(leaf) {
+                Some(d) => { return d.ty_id }
+                None => {}
+            }
         }
         SemTypeId.from(0)
     }

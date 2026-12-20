@@ -207,7 +207,7 @@ pub pure fn refine_env_from_cond_subst(
                                                 )
                                                 if resolved_a.raw() == raw_a.raw() {
                                                     // Reject compound nested args containing unsubstituted callee vars!
-                                                    if !subst_expr_is_closed_and_safe(arena, raw_a, [], env, 0) {
+                                                    if !subst_expr_is_closed_and_safe(arena, raw_a, [], true, env, 0) {
                                                         all_pure = false
                                                         break
                                                     }
@@ -232,7 +232,7 @@ pub pure fn refine_env_from_cond_subst(
                                             next_vis.push(pd.name)
                                             match arena_get_stmt(arena, pd.body[0]) {
                                                 Some(bs) => {
-                                                    if subst_expr_is_closed_and_safe(arena, bs.expr, p_names, env, 0) {
+                                                    if subst_expr_is_closed_and_safe(arena, bs.expr, p_names, true, env, 0) {
                                                         refine_env_from_cond_subst(
                                                             arena, bs.expr, polarity, p_names, a_exprs, [], next_vis, env, v_inc(depth)
                                                         )
@@ -367,8 +367,8 @@ pub pure fn refine_env_from_cond_subst(
     }
     // Leaf comparison: enforce capture-avoiding closure, effect-freeness, and discrete-int NaN gating!
     if len(eff_snames) > 0 {
-        if !subst_expr_is_closed_and_safe(arena, cn.lhs, eff_snames, env, 0)
-            || !subst_expr_is_closed_and_safe(arena, cn.rhs, eff_snames, env, 0) {
+        if !subst_expr_is_closed_and_safe(arena, cn.lhs, eff_snames, true, env, 0)
+            || !subst_expr_is_closed_and_safe(arena, cn.rhs, eff_snames, true, env, 0) {
             return
         }
     } else {
@@ -395,8 +395,8 @@ pub pure fn refine_env_from_cond_subst(
             || (re.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(env.ext.non_int_vars, re.text))
         None => false
     }
-    let both_int = !lhs_non_int && !rhs_non_int
-        && ((lhs_int && rhs_int) || (len(eff_snames) == 0 && (lhs_int || rhs_int)))
+    // Require POSITIVE integer-domain evidence on BOTH operands (prevents NaN comparison flip on unclassified floats!).
+    let both_int = !lhs_non_int && !rhs_non_int && lhs_int && rhs_int
     // IEEE-754 NaN violates trichotomy: `!(x < y)` does NOT imply `x >= y` on Floats or unknown types!
     if !polarity && cn.bin_op.match(
         syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
@@ -836,7 +836,8 @@ impl L0Verifier {
         if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
             && expr_is_ident_named(arena, ant_eid, "result")
             && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
-            && !self.expr_mentions_mutated_param(arena, ret_eid, env) {
+            && !self.expr_mentions_mutated_param(arena, ret_eid, env)
+            && !self.expr_has_any_mutated_var(arena, ret_eid, env) {
             var assumed_env = env.clone_env()
             refine_env_from_cond_subst(
                 arena, ret_eid, ant_pol, [], [], self.active_var_names, [], assumed_env, 0
@@ -1119,8 +1120,9 @@ impl L0Verifier {
                 return combine_disj_status(a, b)
             }
             // Capture-avoiding comparison leaf under substitution: require closed safe exprs + integer NaN gating!
-            if !subst_expr_is_closed_and_safe(arena, en.lhs, eff_sn, env, 0)
-                || !subst_expr_is_closed_and_safe(arena, en.rhs, eff_sn, env, 0) {
+            let is_callee = len(eff_sn) > 0 || len(snames) > 0
+            if !subst_expr_is_closed_and_safe(arena, en.lhs, eff_sn, is_callee, env, 0)
+                || !subst_expr_is_closed_and_safe(arena, en.rhs, eff_sn, is_callee, env, 0) {
                 return AtomicCheckRes.unsupported("unclosed expression in substituted predicate")
             }
             let both_int = subst_expr_is_proven_int(arena, en.lhs, eff_sn, eff_se, env, 0)
@@ -1132,8 +1134,8 @@ impl L0Verifier {
             }
             let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
             if op_tag != syntax.BinOpKind.BinNone.tag() {
-                let liv = self.eval_subst_interval(arena, en.lhs, eff_sn, eff_se, env, types, 0)
-                let riv = self.eval_subst_interval(arena, en.rhs, eff_sn, eff_se, env, types, 0)
+                let liv = self.eval_subst_interval(arena, en.lhs, eff_sn, eff_se, is_callee, env, types, 0)
+                let riv = self.eval_subst_interval(arena, en.rhs, eff_sn, eff_se, is_callee, env, types, 0)
                 if !liv.empty && !riv.empty
                     && (both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
                     if op_tag == syntax.BinOpKind.BinEq.tag() && liv.is_point() && riv.is_point() && liv.lo == riv.lo {

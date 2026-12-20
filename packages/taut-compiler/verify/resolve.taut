@@ -835,7 +835,16 @@ impl Resolver {
                             }
                             last_ty = rty
                         } else {
-                            last_ty = self.types.ty_unit()
+                            let uty = self.types.ty_unit()
+                            if !self.types_compatible(ret_ty, uty) {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "return value mismatch: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `Unit`",
+                                    "",
+                                    st.span
+                                )
+                            }
+                            last_ty = uty
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
                         let cond_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))

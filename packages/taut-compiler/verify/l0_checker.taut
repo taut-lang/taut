@@ -41,6 +41,7 @@ pub record L0Verifier {
     pub active_var_names      List[Text]
     pub active_var_tys        List[Text]
     pub active_var_elems      List[Text]
+    pub active_var_tids       List[SemTypeId]
     pub active_fn_inouts      List[FnParamInoutEntry]
     pub active_tparam_names   List[Text]
     pub active_tparam_bounds  List[Text]
@@ -105,6 +106,7 @@ impl L0Verifier {
             active_var_names = []
             active_var_tys = []
             active_var_elems = []
+            active_var_tids = []
             active_fn_inouts = []
             active_tparam_names = []
             active_tparam_bounds = []
@@ -504,6 +506,7 @@ impl L0Verifier {
         self.active_var_names = []
         self.active_var_tys = []
         self.active_var_elems = []
+        self.active_var_tids = []
         self.active_fn_inouts = []
         self.active_tparam_names = []
         self.active_tparam_bounds = []
@@ -529,7 +532,10 @@ impl L0Verifier {
                 inout_params.push(p.name)
             }
             let raw_ty_name = self.ast_type_head_name(arena, p.ty)
-            var pty_id = self.resolve_param_ty(arena, p.ty, types)
+            var pty_id = types.lookup_ast_type(arena, p.ty, 0)
+            if pty_id.raw() == 0 {
+                pty_id = self.resolve_param_ty(arena, p.ty, types)
+            }
             if p.name == "self" && !self.active_self_ty.is_empty() {
                 let st_name = self.active_self_ty
                 self.set_active_var_ty("self", st_name)
@@ -542,8 +548,8 @@ impl L0Verifier {
             }
             let pty = types.get(pty_id)
             if p.name != "self" || self.active_self_ty.is_empty() {
-                if !pty.name.is_empty() && pty.name != "Any" {
-                    self.set_active_var_ty(p.name, pty.name)
+                if pty_id.raw() > 0 {
+                    self.set_active_var_tid(p.name, pty_id, types)
                 } else if !raw_ty_name.is_empty() {
                     self.set_active_var_ty(p.name, raw_ty_name)
                 }
@@ -569,7 +575,11 @@ impl L0Verifier {
                 }
             }
             var piv = self.initial_interval_for_ty(pty, types)
-            let p_under = unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+            let p_under = if p.ty.is_some() {
+                unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+            } else {
+                unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
+            }
             if is_narrow_int_type_head(p_under) {
                 piv = piv.intersect(int_width_bounds_for_head(p_under))
             }
@@ -600,20 +610,48 @@ impl L0Verifier {
                 }
             }
             env.set(p.name, piv)
-            let p_is_list = pty.kind.tag() == TyKind.TyList.tag() || raw_ty_name == "List"
+            let p_direct_list = raw_ty_name == "List"
+                && types.find_distinct("List").is_none()
+                && types.find_record("List").is_none()
+                && types.find_enum("List").is_none()
+            let p_is_list = pty.kind.tag() == TyKind.TyList.tag() || p_direct_list
+            let p_resolved_elem = if pty.kind.tag() == TyKind.TyList.tag() {
+                if pty.elem.raw() > 0 {
+                    let el_nm = types.get(pty.elem).name
+                    let u_el = unwrap_underlying_int_head_name(arena, types, el_nm, 0)
+                    if !u_el.is_empty() { u_el } else { el_nm }
+                } else {
+                    ""
+                }
+            } else if p_direct_list && p.ty.is_some() {
+                let tidx = p.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) && len(arena.types[tidx].args) == 1 {
+                    let a0 = arena.types[tidx].args[0]
+                    let u_el = unwrap_underlying_int_head_tid(arena, types, a0, 0)
+                    if !u_el.is_empty() {
+                        u_el
+                    } else {
+                        let raw_a0 = self.ast_type_head_name(arena, a0)
+                        if raw_a0.match("Float" | "Float64" | "Float32")
+                            && types.find_distinct(raw_a0).is_none() {
+                            raw_a0
+                        } else {
+                            ""
+                        }
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
             let p_is_int = pty.is_int_scalar() || is_scalar_int_type_head(p_under, types)
             let p_is_i64 = (p_under == "Int" || p_under == "Int64")
                 || (p_under.is_empty() && pty.kind.match(TyKind.TyInt | TyKind.TyInt64))
             let p_is_int_arr = pty.kind.tag() == TyKind.TyBytes.tag()
-                || (p_is_list && is_scalar_int_type_head(p_elem, types))
+                || (p_is_list && is_scalar_int_type_head(p_resolved_elem, types))
             let p_is_non_int = pty.kind.is_float_scalar() || list_has_text(self.active_non_refl, p.name)
             env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
-            // Exact physical address-space upper bound for contiguous 8-byte scalar element Lists:
-            // `len * 8 <= isize::MAX` => `len <= 1152921504606846975` (`isize::MAX / 8`, 64-bit) or `268435455` (32-bit).
-            if p_is_list && p_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64") {
-                let max_8b = if self.ptr_width_bits == 32 { 268435455 } else { 1152921504606846975 }
-                env.set_len(p.name, Interval.range(0, max_8b))
-            }
             if !effective_tn.is_empty() {
                 let rec_tn = unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
                 match types.find_record(rec_tn) {
@@ -662,10 +700,10 @@ impl L0Verifier {
                 }
             }
             if p_is_list || pty.kind.tag() == TyKind.TyBytes.tag() {
-                // Only `List[T]` with explicitly 8-byte scalar elements satisfies the physical
+                // Only `List[T]` whose RESOLVED element type is an 8-byte scalar satisfies the physical
                 // object-size invariant `len * 8 <= isize::MAX`; all other containers remain `[0, I64_MAX]`.
                 let is_8b_list = p_is_list
-                    && p_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
+                    && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
                 if is_8b_list {
                     let max_8b = if self.ptr_width_bits == 32 { 268435455 } else { 1152921504606846975 }
                     env.set_len(p.name, Interval.range(0, max_8b))
