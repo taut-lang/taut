@@ -1,0 +1,464 @@
+// packages/taut-compiler/driver/workspace_cmd.taut
+// Gate C2-B: Multi-Package `taut.toml` Workspace & Directory-Package Bundler,
+// `tautc-pure check <pkg|workspace>`, `tautc-pure build <pkg>`, and `tautc-pure test <file|pkg>`.
+// Strictly respects `D-26` (1 Directory = 1 Package: sibling `.taut` files share package-private symbols)
+// and `D-75` (100% Pure-Taut compilation through `comptime` -> fail-closed `verify` -> `mir` -> Kova `-O2`).
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+pub record BundledPackage {
+    pub pkg_name       Text
+    pub files_bundled  Int
+    pub modules_loaded Int
+    pub source         Text
+}
+
+pure fn ws_is_ident_byte(b Int) Bool {
+    (b >= b'a' && b <= b'z')
+        || (b >= b'A' && b <= b'Z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'_'
+}
+
+/// Rewrites `<qual>.` -> `""` at identifier boundaries outside string literals and `//` comments.
+pub pure fn strip_module_qualifier_line(line Text, qual Text) Text {
+    let qlen = qual.len()
+    if qlen == 0 || !line.contains(qual ++ ".") {
+        return line
+    }
+    let n = line.len()
+    let b = text.TextBuilder.new()
+    var in_str = false
+    var escaped = false
+    var i = 0
+    while i < n {
+        let ch = line.byte_at(i)
+        if !in_str && ch == b'/' && d_inc(i) < n && line.byte_at(d_inc(i)) == b'/' {
+            b.push(line[i..n])
+            break
+        }
+        if in_str {
+            b.push(line[i..d_inc(i)])
+            if escaped {
+                escaped = false
+            } else if ch == b'\\' {
+                escaped = true
+            } else if ch == b'"' {
+                in_str = false
+            }
+            i = d_inc(i)
+            continue
+        }
+        if ch == b'"' {
+            in_str = true
+            b.push("\"")
+            i = d_inc(i)
+            continue
+        }
+        let end_q = i + qlen
+        if end_q < n && line.byte_at(end_q) == b'.' {
+            let prev_ok = i == 0 || (!ws_is_ident_byte(line.byte_at(i - 1)) && line.byte_at(i - 1) != b'.')
+            let next_ok = d_inc(end_q) < n && ws_is_ident_byte(line.byte_at(d_inc(end_q)))
+            if prev_ok && next_ok && line[i..end_q] == qual {
+                i = d_inc(end_q)
+                continue
+            }
+        }
+        b.push(line[i..d_inc(i)])
+        i = d_inc(i)
+    }
+    b.finish()
+}
+
+pure fn should_inline_std_module(mod_key Text) Bool {
+    mod_key == "std.math.bigint"
+}
+
+pure fn module_key_default_alias(mod_key Text) Text {
+    match mod_key.rfind(".") {
+        Some(pos) => {
+            let st = d_inc(pos)
+            if st < mod_key.len() { mod_key[st..mod_key.len()] } else { mod_key }
+        }
+        None => mod_key
+    }
+}
+
+pure fn ws_text_list_has(xs List[Text], item Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == item { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+/// Discovers all 0-parameter `@test` function names in a parsed program in source order.
+pub pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(prog.decls) {
+        let did = prog.decls[i].raw()
+        if did > 0 && did <= len(arena.decls) {
+            let d = arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.params) == 0 {
+                var has_test = false
+                var ai = 0
+                while ai < len(d.attrs) {
+                    if d.attrs[ai].path == "test" { has_test = true }
+                    ai = d_inc(ai)
+                }
+                if has_test && !ws_text_list_has(out, d.name) {
+                    out.push(d.name)
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+/// Strips a top-level `fn main(...)` / `pub fn main(...)` declaration so a test harness can supply its own `main`.
+pure fn strip_top_level_main_fn(src Text) Text {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => { return src }
+    }
+    var main_start = -1
+    var main_end = -1
+    var i = 0
+    while i < len(parsed.program.decls) {
+        let did = parsed.program.decls[i].raw()
+        if did > 0 && did <= len(parsed.arena.decls) {
+            let d = parsed.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
+                main_start = d.span.start.raw()
+                main_end = d.span.end.raw()
+                break
+            }
+        }
+        i = d_inc(i)
+    }
+    if main_start >= 0 && main_end > main_start && main_end <= src.len() {
+        return src[0..main_start] ++ "\n" ++ src[main_end..src.len()]
+    }
+    src
+}
+
+impl CompilerPipeline {
+    /// Bundles a directory package (`D-26`) + its transitive path/workspace dependencies (and pure
+    /// inlinable `std.math.bigint`) in deterministic topological order into one verifiable source unit.
+    pub fn bundle_package_dir(
+        pkg_dir Text,
+        std_override Text,
+        include_tests Bool
+    ) Result[BundledPackage, Text] {
+        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        if !proj.is_ok() {
+            let eb = text.TextBuilder.new()
+            var ei = 0
+            while ei < len(proj.errors) {
+                if ei > 0 { eb.push("\n") }
+                eb.push(proj.errors[ei].display())
+                ei = d_inc(ei)
+            }
+            return Err(eb.finish())
+        }
+
+        // Collect all modules to inline in deterministic topological order (dependencies BEFORE dependents)
+        var inlined_mod_keys List[Text] = []
+        var ordered_file_ids List[Int] = []
+        var oi = 0
+        while oi < len(proj.topo_order) {
+            let mid = proj.topo_order[oi].raw()
+            if mid >= 0 && mid < len(proj.modules) {
+                let lm = proj.modules[mid]
+                let is_non_std = lm.origin.tag() != loader.DepOrigin.OriginStd.tag()
+                if is_non_std || should_inline_std_module(lm.key) {
+                    inlined_mod_keys.push(lm.key)
+                    var fi = 0
+                    while fi < len(lm.file_ids) {
+                        ordered_file_ids.push(lm.file_ids[fi].raw())
+                        fi = d_inc(fi)
+                    }
+                }
+            }
+            oi = d_inc(oi)
+        }
+        if len(ordered_file_ids) == 0 {
+            return Err("error[E0101]: no `.taut` source files found in package `" ++ pkg_dir ++ "`")
+        }
+
+        // Collect all module aliases whose targets are inlined in this bundle + hoisted host `std.*` imports
+        var seen_imports List[Text] = []
+        var file_strip_quals List[List[Text]] = []
+        var fi = 0
+        while fi < len(ordered_file_ids) {
+            let fid = ordered_file_ids[fi]
+            var quals List[Text] = []
+            if fid >= 0 && fid < len(proj.files) {
+                let lf = proj.files[fid]
+                var ii = 0
+                while ii < len(lf.imports) {
+                    let imp = lf.imports[ii]
+                    let mk = imp.module_key
+                    if ws_text_list_has(inlined_mod_keys, mk) {
+                        let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
+                        if !q.is_empty() && !ws_text_list_has(quals, q) {
+                            quals.push(q)
+                        }
+                    } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                        let imp_stmt = if !imp.alias.is_empty() {
+                            "import " ++ mk ++ " as " ++ imp.alias
+                        } else {
+                            "import " ++ mk
+                        }
+                        if !ws_text_list_has(seen_imports, imp_stmt) {
+                            seen_imports.push(imp_stmt)
+                        }
+                    }
+                    ii = d_inc(ii)
+                }
+            }
+            file_strip_quals.push(quals)
+            fi = d_inc(fi)
+        }
+
+        let b = text.TextBuilder.new()
+        var si = 0
+        while si < len(seen_imports) {
+            b.push_line(seen_imports[si])
+            si = d_inc(si)
+        }
+        if len(seen_imports) > 0 {
+            b.push_line("")
+        }
+
+        fi = 0
+        while fi < len(ordered_file_ids) {
+            let fid = ordered_file_ids[fi]
+            if fid >= 0 && fid < len(proj.files) {
+                let lf = proj.files[fid]
+                let quals = file_strip_quals[fi]
+                let lines = lf.source.lines()
+                var li = 0
+                while li < len(lines) {
+                    let t = lines[li].trim()
+                    if !t.starts_with("import ") {
+                        var cur_line = lines[li]
+                        var qi = 0
+                        while qi < len(quals) {
+                            cur_line = strip_module_qualifier_line(cur_line, quals[qi])
+                            qi = d_inc(qi)
+                        }
+                        b.push_line(cur_line)
+                    }
+                    li = d_inc(li)
+                }
+                b.push_line("")
+            }
+            fi = d_inc(fi)
+        }
+
+        Ok(BundledPackage {
+                pkg_name = proj.manifest.name.replace_all("-", "_")
+                files_bundled = len(ordered_file_ids)
+                modules_loaded = len(proj.modules)
+                source = b.finish()
+        })
+    }
+
+    /// Checks a single directory package OR a multi-member `[workspace]` directory (`taut.toml`).
+    pub fn check_workspace_or_package(
+        dir Text,
+        strict_overflow Bool,
+        std_override Text
+    ) CheckSummary {
+        let norm_dir = loader.PathUtil.normalize(dir)
+        let man = match loader.ManifestParser.load_dir(norm_dir) {
+            Ok(m) => m
+            Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
+        }
+        // Check if `dir` is a multi-member `[workspace]` root without direct root `.taut` files
+        let member_dirs = if len(man.members) > 0 {
+            loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members)
+        } else {
+            []
+        }
+        if len(member_dirs) > 0 {
+            var total_files = 0
+            var total_mods = 0
+            var total_l0 = 0
+            var total_fk = 0
+            var total_bv = 0
+            var total_cp = 0
+            var total_cr = 0
+            var total_cu = 0
+            var all_ok = true
+            var all_msgs List[Text] = []
+            var mi = 0
+            while mi < len(member_dirs) {
+                let msum = CompilerPipeline.check_single_package_dir(member_dirs[mi], strict_overflow, std_override)
+                total_files = d_add(total_files, msum.files_checked)
+                total_mods = d_add(total_mods, msum.modules_loaded)
+                total_l0 = d_add(total_l0, msum.l0_proofs.raw())
+                total_fk = d_add(total_fk, msum.farkas_certified.raw())
+                total_bv = d_add(total_bv, msum.bv_certified.raw())
+                total_cp = d_add(total_cp, msum.clauses_proved.raw())
+                total_cr = d_add(total_cr, msum.clauses_refuted.raw())
+                total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
+                if !msum.ok {
+                    all_ok = false
+                    var di = 0
+                    while di < len(msum.messages) {
+                        all_msgs.push(member_dirs[mi] ++ ": " ++ msum.messages[di])
+                        di = d_inc(di)
+                    }
+                }
+                mi = d_inc(mi)
+            }
+            let jb = text.TextBuilder.new()
+            jb.push("{\"ok\":")
+            jb.push(if all_ok { "true" } else { "false" })
+            jb.push(",\"workspace_members\":")
+            jb.push_int(len(member_dirs))
+            jb.push(",\"modules\":")
+            jb.push_int(total_mods)
+            jb.push(",\"files_checked\":")
+            jb.push_int(total_files)
+            jb.push(",\"l0_proofs\":")
+            jb.push_int(total_l0)
+            jb.push(",\"farkas_certified\":")
+            jb.push_int(total_fk)
+            jb.push(",\"bv_certified\":")
+            jb.push_int(total_bv)
+            jb.push(",\"clauses_proved\":")
+            jb.push_int(total_cp)
+            jb.push(",\"diagnostics\":")
+            jb.push_int(len(all_msgs))
+            jb.push("}")
+            let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
+            let c_fk = if total_fk < 0 { 0 } else { total_fk }
+            let c_bv = if total_bv < 0 { 0 } else { total_bv }
+            let c_cp = if total_cp < 0 { 0 } else { total_cp }
+            let c_cr = if total_cr < 0 { 0 } else { total_cr }
+            let c_cu = if total_cu < 0 { 0 } else { total_cu }
+            return CheckSummary {
+                ok = all_ok && len(all_msgs) == 0 && c_cr == 0 && c_cu == 0
+                files_checked = total_files
+                modules_loaded = total_mods
+                l0_proofs = ProofTotal.from(c_l0)
+                farkas_certified = ProofTotal.from(c_fk)
+                bv_certified = ProofTotal.from(c_bv)
+                clauses_proved = ProofTotal.from(c_cp)
+                clauses_refuted = DiagTotal.from(c_cr)
+                clauses_unsupported = DiagTotal.from(c_cu)
+                diag_count = DiagTotal.from(len(all_msgs))
+                messages = all_msgs
+                json_body = jb.finish()
+            }
+        }
+        CompilerPipeline.check_single_package_dir(norm_dir, strict_overflow, std_override)
+    }
+
+    pure fn check_bundled_source_summary(
+        bp BundledPackage,
+        strict_overflow Bool
+    ) CheckSummary {
+        let base = CompilerPipeline.check_source(bp.source, strict_overflow)
+        CheckSummary {
+            ok = base.ok
+            files_checked = bp.files_bundled
+            modules_loaded = bp.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = base.diag_count
+            messages = base.messages
+            json_body = base.json_body
+        }
+    }
+
+    fn check_single_package_dir(dir Text, strict_overflow Bool, std_override Text) CheckSummary {
+        match CompilerPipeline.bundle_package_dir(dir, std_override, false) {
+            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+            Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+        }
+    }
+
+    /// Runs `tautc-pure test <file|pkg_dir>`: discovers `@test` functions, compiles fail-closed
+    /// through `comptime` -> `verify` -> `mir` -> Kova `-O2`, executes the native binary, and reports results!
+    pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
+        let bundled = if fs.is_dir(path) {
+            let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, true)?
+            bp.source
+        } else {
+            CompilerPipeline.bundle_source_with_local_imports(path)?
+        }
+        let expanded = CompilerPipeline.expand_source_for_pipeline(path, bundled)?
+        let parsed = match syntax.Parser.parse_source(expanded) {
+            Ok(p) => p
+            Err(pe) => { return Err("error[E0100]: parse error in `" ++ path ++ "`: " ++ pe.message) }
+        }
+        let tests = discover_test_fn_names(parsed.arena, parsed.program)
+        if len(tests) == 0 {
+            return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
+        }
+
+        // Synthesize deterministic native test harness `pub fn main() Int`
+        let base_no_main = strip_top_level_main_fn(expanded)
+        let hb = text.TextBuilder.new()
+        hb.push_line(base_no_main)
+        hb.push_line("")
+        hb.push_line("pub fn main() Int {")
+        var ti = 0
+        while ti < len(tests) {
+            let tn = tests[ti]
+            hb.push("    ")
+            hb.push(tn)
+            hb.push_line("()")
+            hb.push("    println(\"  test ")
+            hb.push(tn)
+            hb.push_line(" ... ok\")")
+            ti = d_inc(ti)
+        }
+        hb.push("    println(\"test result: ok. ")
+        hb.push_int(len(tests))
+        hb.push_line(" passed; 0 failed\")")
+        hb.push_line("    0")
+        hb.push_line("}")
+
+        let mod_name = CompilerPipeline.module_name_from_path(path)
+        let harness_src_path = "/tmp/tautc_pure_test_" ++ mod_name ++ ".taut"
+        let harness_bin_path = "/tmp/tautc_pure_test_" ++ mod_name ++ "_bin"
+        match fs.write(harness_src_path, hb.finish()) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write test harness: " ++ e.message()) }
+        }
+
+        var bopts = opts
+        bopts.out_path = harness_bin_path
+        let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
+        discard fs.remove_file(harness_src_path)
+        let art = match build_res {
+            Ok(a) => a
+            Err(e) => {
+                discard fs.remove_file(harness_bin_path)
+                return Err(e)
+            }
+        }
+        let run_res = process.Process.spawn_capture(art.out_path, [])
+        discard fs.remove_file(art.out_path)
+        Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr))
+    }
+}

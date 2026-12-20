@@ -66,6 +66,7 @@ impl L0Verifier {
                                 self.mark_shadowed_if_inout(env, st.name)
                                 env.set(st.name, iv)
                                 self.seed_binding_lengths(arena, st.name, st.expr, env)
+                                self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
                                 self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
                                 let ann_id = self.resolve_param_ty(arena, st.ty, types)
                                 let ann_ty = types.get(ann_id)
@@ -96,6 +97,11 @@ impl L0Verifier {
                                                 else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                                     let src_ty = self.lookup_active_var_ty(ie.text)
                                                     if !src_ty.is_empty() { src_ty } else { "Any" }
+                                                }
+                                                else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                                    && ie.text == "from" && len(ie.args) == 1
+                                                    && env.allows_nominal_from_identity(arena, ie.lhs) {
+                                                    match arena_get_expr(arena, ie.lhs) { Some(tn) => tn.text, None => "Any" }
                                                 }
                                                 else if self.is_float_expr(arena, st.expr, types, 0) { "Float" }
                                                 else { "Any" }
@@ -599,7 +605,17 @@ impl L0Verifier {
                                 Some(exn) => {
                                     if exn.kind.tag() == syntax.ExprKind.ExIf.tag() && !exn.rhs.is_some()
                                         && stmt_list_diverges_all_paths(arena, exn.stmts, 0) {
-                                        refine_env_from_cond(arena, exn.cond, false, env, 0)
+                                        refine_env_from_cond_subst(
+                                            arena,
+                                            exn.cond,
+                                            false,
+                                            [],
+                                            [],
+                                            self.active_var_names,
+                                            [],
+                                            env,
+                                            0
+                                        )
                                     }
                                 }
                                 None => {}
@@ -616,7 +632,7 @@ impl L0Verifier {
                                 } else {
                                     self.loop_break_env = self.loop_break_env.join(env)
                                 }
-                                if !st.label.is_empty() || !st.name.is_empty() {
+                                if !st.label.is_empty() {
                                     self.has_loop_break_lbl = true
                                 }
                             }
@@ -711,7 +727,17 @@ impl L0Verifier {
                                 self.loop_cont_env = L0Env.new()
                                 var body_env = loop_env.clone_env()
                                 discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
-                                refine_env_from_cond(arena, st.expr, true, body_env, 0)
+                                refine_env_from_cond_subst(
+                                    arena,
+                                    st.expr,
+                                    true,
+                                    [],
+                                    [],
+                                    self.active_var_names,
+                                    [],
+                                    body_env,
+                                    0
+                                )
                                 discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
                                 if !body_env.is_unreachable() {
                                     var step_out = loop_env.clone_env()
@@ -728,6 +754,9 @@ impl L0Verifier {
                             self.narrow_while_loop_env(
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
+                            let count_eqs = self.apply_while_invariants_and_counting(
+                                arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
+                            )
                             self.suppress_diags = prev_sup
                             self.has_loop_break = false
                             self.has_loop_break_lbl = false
@@ -736,14 +765,45 @@ impl L0Verifier {
                             self.loop_cont_env = L0Env.new()
                             var verify_env = loop_env.clone_env()
                             discard self.eval_expr(arena, st.expr, verify_env, types, v_inc(depth))
-                            refine_env_from_cond(arena, st.expr, true, verify_env, 0)
+                            refine_env_from_cond_subst(
+                                arena,
+                                st.expr,
+                                true,
+                                [],
+                                [],
+                                self.active_var_names,
+                                [],
+                                verify_env,
+                                0
+                            )
                             discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
                             var post_env = loop_env.clone_env()
-                            let has_ast_brk = stmt_list_has_break(arena, st.body, 0)
+                            let has_ast_brk = stmt_list_has_outer_break(arena, st.body, 0)
                             if !has_ast_brk {
-                                refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                                refine_env_from_cond_subst(
+                                    arena,
+                                    st.expr,
+                                    false,
+                                    [],
+                                    [],
+                                    self.active_var_names,
+                                    [],
+                                    post_env,
+                                    0
+                                )
+                                L0Verifier.apply_counting_exit_eqs(post_env, count_eqs, false)
                             } else {
-                                refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                                refine_env_from_cond_subst(
+                                    arena,
+                                    st.expr,
+                                    false,
+                                    [],
+                                    [],
+                                    self.active_var_names,
+                                    [],
+                                    post_env,
+                                    0
+                                )
                                 if self.has_loop_break {
                                     var brk_out = loop_env.clone_env()
                                     brk_out.commit_block_scope(self.loop_break_env, body_locals, body_writes)
@@ -1267,11 +1327,10 @@ impl L0Verifier {
             let r = env.rel_le[ri]
             let nl = map_callee_rel_key(r.lhs, self_key, arg_keys, pnames, env)
             let nr = map_callee_rel_key(r.rhs, self_key, arg_keys, pnames, env)
-            if !nl.is_empty() && !nr.is_empty() {
-                call_env.add_rel_le(nl, nr, r.max_diff)
-            }
+            if !nl.is_empty() && !nr.is_empty() { call_env.add_rel_le(nl, nr, r.max_diff) }
             ri = v_inc(ri)
         }
+        project_assumed_disjs_to_call_env(arena, env, pnames, arg_keys, call_env)
         ci = 0
         while ci < len(clauses) {
             let cid = clauses[ci]
@@ -1289,154 +1348,6 @@ impl L0Verifier {
                 }
             }
             ci = v_inc(ci)
-        }
-    }
-
-    pure fn check_method_call_contracts(
-        inout self,
-        arena syntax.AstArena,
-        en syntax.ExprNode,
-        owner_tn Text,
-        recv_iv Interval,
-        arg_ivs List[Interval],
-        inout env L0Env,
-        types TypeTable
-    ) Bool {
-        match types.find_method(owner_tn, en.text) {
-            Some(mi) => {
-                let off = if mi.has_self { 1 } else { 0 }
-                var ord_args List[syntax.ExprId] = en.args
-                var ord_ivs List[Interval] = arg_ivs
-                if call_has_named_args(en.arg_names) {
-                    match order_call_arg_indices(en.args, en.arg_names, mi.param_names, off) {
-                        Ok(perm) => {
-                            var na List[syntax.ExprId] = []
-                            var niv List[Interval] = []
-                            var pk = 0
-                            while pk < len(perm) {
-                                let ci_idx = perm[pk]
-                                if ci_idx >= 0 && ci_idx < len(en.args) && ci_idx < len(arg_ivs) {
-                                    na.push(en.args[ci_idx])
-                                    niv.push(arg_ivs[ci_idx])
-                                } else {
-                                    na.push(syntax.ExprId.none())
-                                    niv.push(Interval.top())
-                                }
-                                pk = v_inc(pk)
-                            }
-                            ord_args = na
-                            ord_ivs = niv
-                        }
-                        Err(msg) => {
-                            self.add_diag(
-                                DiagCode.E0411,
-                                "invalid method call arguments to `" ++ owner_tn ++ "." ++ en.text ++ "`: " ++ msg,
-                                "place all positional arguments before named arguments and match declared parameter names",
-                                en.span
-                            )
-                            self.invalidate_single_arg(arena, en.lhs, env)
-                            self.invalidate_all_call_args(arena, en.args, env)
-                            return false
-                        }
-                    }
-                }
-                var pi = 0
-                while pi < len(ord_ivs) {
-                    let p_idx = wrapping { off + pi }
-                    if p_idx < 0 || p_idx >= len(mi.param_tys) {
-                        break
-                    }
-                    let pty = types.get(mi.param_tys[p_idx])
-                    let pb = self.refinement_bounds_for_ty(pty, types)
-                    if !pty.is_distinct() && !pb.is_top() && !pb.empty {
-                        let pname = if p_idx < len(mi.param_names) { mi.param_names[p_idx] } else { "arg" }
-                        self.check_interval_contract(
-                            arena,
-                            pname,
-                            ord_ivs[pi],
-                            pb.lo,
-                            pb.hi,
-                            syntax.ExprId.none(),
-                            "",
-                            Interval.top(),
-                            "argument `" ++ pname ++ "` refinement `" ++ pty.display_name() ++ "`",
-                            en.span
-                        )
-                    }
-                    pi = v_inc(pi)
-                }
-                match arena_get_decl(arena, mi.decl_id) {
-                    Some(md) => {
-                        if len(md.clauses) > 0 {
-                            var req_pnames List[Text] = []
-                            var rpi = off
-                            while rpi < len(mi.param_names) {
-                                req_pnames.push(mi.param_names[rpi])
-                                rpi = v_inc(rpi)
-                            }
-                            let se = if mi.has_self { en.lhs } else { syntax.ExprId.none() }
-                            self.check_callee_requires_clauses(
-                                arena,
-                                owner_tn ++ "." ++ en.text,
-                                md.clauses,
-                                req_pnames,
-                                ord_args,
-                                ord_ivs,
-                                se,
-                                recv_iv,
-                                env,
-                                types,
-                                en.span
-                            )
-                        }
-                    }
-                    None => {}
-                }
-                true
-            }
-            None => true
-        }
-    }
-
-    pure fn seed_record_lit_fields(
-        inout self,
-        arena syntax.AstArena,
-        var_name Text,
-        rhs_eid syntax.ExprId,
-        pre_env L0Env,
-        inout env L0Env,
-        types TypeTable,
-        depth Int
-    ) {
-        if depth > 4 || var_name.is_empty() || !rhs_eid.is_some() {
-            return
-        }
-        let en = match arena_get_expr(arena, rhs_eid) {
-            Some(n) => n
-            None => { return }
-        }
-        if en.kind.tag() != syntax.ExprKind.ExRecordLit.tag() {
-            return
-        }
-        if depth == 0 {
-            env.invalidate_dotted_under(var_name)
-        }
-        var fi = 0
-        while fi < len(en.args) && fi < len(en.arg_names) {
-            let fnm = en.arg_names[fi]
-            if !fnm.is_empty() {
-                let fkey = var_name ++ "." ++ fnm
-                let fiv = self.eval_expr_silent(arena, en.args[fi], pre_env, types)
-                env.set(fkey, fiv)
-                if !self.in_wrapping {
-                    match expr_to_lin(arena, en.args[fi], pre_env, None, false, 0) {
-                        Some(flin) => { env.set_sym_lin(fkey, flin) }
-                        None => {}
-                    }
-                }
-                self.seed_record_lit_fields(arena, fkey, en.args[fi], pre_env, env, types, v_inc(depth))
-            }
-            fi = v_inc(fi)
         }
     }
 }

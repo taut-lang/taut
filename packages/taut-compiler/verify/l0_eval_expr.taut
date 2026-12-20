@@ -165,7 +165,36 @@ impl L0Verifier {
                 } else {
                     false
                 }
-                let res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+                var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+                if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() && !self.in_wrapping && !res_iv.empty {
+                    match extract_ident_or_raw_in_env(arena, en.lhs, env) {
+                        Some(lk) => match extract_ident_or_raw_in_env(arena, en.rhs, env) {
+                            Some(rk) => {
+                                match env.best_diff_le(rk, lk) {
+                                    Some(md) => match v_checked_sub(0, md) {
+                                        Some(lb) => { res_iv = res_iv.refine_ge(lb) }
+                                        None => {}
+                                    }
+                                    None => {}
+                                }
+                                match env.best_diff_le(lk, rk) {
+                                    Some(ub) => { res_iv = res_iv.refine_le(ub) }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                } else if en.bin_op.match(
+                    syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                ) {
+                    let kb = self.eval_expr_known_bits(arena, eid, env, types, 0)
+                    if kb.valid {
+                        res_iv = res_iv.intersect(Interval.range(kb.must_ones, kb.possible_ones))
+                    }
+                }
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
                     self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
                 } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
@@ -293,6 +322,9 @@ impl L0Verifier {
                             None => {}
                         }
                     }
+                    if !sym_lt_ok && self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env) {
+                        sym_lt_ok = true
+                    }
                 }
                 if !idx_iv.empty && iv_bounds_safe(idx_iv.lo, idx_iv.hi, len_iv.lo) {
                     let hi_lim = wrapping { len_iv.lo - 1 }
@@ -387,7 +419,7 @@ impl L0Verifier {
                 let then_locals = collect_block_local_decls(arena, en.stmts)
                 let then_writes = collect_outer_writes_stmts(arena, en.stmts, [], 0)
                 var then_env = env.clone_env()
-                refine_env_from_cond(arena, en.cond, true, then_env, 0)
+                refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
                 let t_iv = self.eval_stmt_list(arena, en.stmts, then_env, types, v_inc(depth))
                 let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
                 var then_out = env.clone_env()
@@ -397,7 +429,7 @@ impl L0Verifier {
                     then_out.commit_block_scope(then_env, then_locals, then_writes)
                 }
                 var else_env = env.clone_env()
-                refine_env_from_cond(arena, en.cond, false, else_env, 0)
+                refine_env_from_cond_subst(arena, en.cond, false, [], [], self.active_var_names, [], else_env, 0)
                 if en.rhs.is_some() {
                     let e_iv = self.eval_expr(arena, en.rhs, else_env, types, v_inc(depth))
                     let else_div = expr_diverges_all_paths(arena, en.rhs, 0) || else_env.is_unreachable()
@@ -528,8 +560,20 @@ impl L0Verifier {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                 )
-                                self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], fsum.is_public, env)
+                                self.apply_method_self_frame_with_ensured_lens(
+                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
+                                )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
+                                self.mark_method_call_inout_wheres(
+                                    arena,
+                                    owner_tn,
+                                    en.text,
+                                    en.args,
+                                    en.arg_names,
+                                    1,
+                                    types,
+                                    env
+                                )
                                 if fsum.params[0].is_inout && types.find_record(owner_tn).is_some()
                                     && !self.callee_defers_checks(owner_tn ++ "." ++ en.text) {
                                     match types.find_method(owner_tn, en.text) {
@@ -555,6 +599,16 @@ impl L0Verifier {
                                     arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, fsum.fn_name, en.span, env
                                 )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
+                                self.mark_method_call_inout_wheres(
+                                    arena,
+                                    owner_tn,
+                                    en.text,
+                                    en.args,
+                                    en.arg_names,
+                                    0,
+                                    types,
+                                    env
+                                )
                             }
                         }
                         None => {
@@ -609,7 +663,9 @@ impl L0Verifier {
                                         arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                     )
                                 }
-                                self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], fsum.is_public, env)
+                                self.apply_method_self_frame_with_ensured_lens(
+                                    arena, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
+                                )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
                                 if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == len(en.args)) {
@@ -618,6 +674,16 @@ impl L0Verifier {
                                     )
                                 }
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
+                                self.mark_method_call_inout_wheres(
+                                    arena,
+                                    owner_tn,
+                                    en.text,
+                                    en.args,
+                                    en.arg_names,
+                                    0,
+                                    types,
+                                    env
+                                )
                             }
                         }
                         fsi = v_inc(fsi)
@@ -1336,57 +1402,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn mark_callee_where_preserved(
-        self,
-        arena syntax.AstArena,
-        types TypeTable,
-        rec_nm Text,
-        arg_eid syntax.ExprId,
-        inout env L0Env
-    ) {
-        match expr_arr_key_in_env(arena, arg_eid, env) {
-            Some(ak) => {
-                var w_recs List[Text] = []
-                var w_pfxs List[Text] = []
-                var w_exprs List[syntax.ExprId] = []
-                collect_record_where_obligations(arena, types, rec_nm, ak, w_recs, w_pfxs, w_exprs, 0)
-                var wi = 0
-                while wi < len(w_recs) && wi < len(w_pfxs) {
-                    env.add_where_preserved(w_pfxs[wi], w_recs[wi])
-                    wi = v_inc(wi)
-                }
-            }
-            None => {}
-        }
-    }
-
     pure fn is_shadowed_callee(self, name Text, env L0Env) Bool {
         list_has_text(self.active_all_params, name) || env.has_binding(name)
-    }
-
-    pure fn invalidate_single_arg(self, arena syntax.AstArena, arg_eid syntax.ExprId, inout env L0Env) {
-        match expr_arr_key_in_env(arena, arg_eid, env) {
-            Some(key) => {
-                if key == key_root_ident(key) {
-                    env.invalidate_whole_var(key)
-                } else {
-                    env.invalidate_field_path(key)
-                }
-            }
-            None => {
-                let root = scope_expr_root_ident(arena, arg_eid, 0)
-                if !root.is_empty() {
-                    env.invalidate_whole_var(root)
-                }
-            }
-        }
-    }
-
-    pure fn invalidate_all_call_args(self, arena syntax.AstArena, args List[syntax.ExprId], inout env L0Env) {
-        var i = 0
-        while i < len(args) {
-            self.invalidate_single_arg(arena, args[i], env)
-            i = v_inc(i)
-        }
     }
 }

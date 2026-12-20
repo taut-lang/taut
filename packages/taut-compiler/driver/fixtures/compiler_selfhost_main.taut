@@ -1,10 +1,11 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
-// Gate C1 Milestone 5: 73-Module Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
+// Gate C1 Milestone 6 (Wave T5): 78-Module Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
 // Imports ALL 11 production `syntax/*.taut` modules + ALL 17 production `comptime/*.taut` modules +
-// ALL 12 production `mir/*.taut` modules + ALL 28 pure production `verify/*.taut` modules (`types`,
+// ALL 12 production `mir/*.taut` modules + ALL 33 pure production `verify/*.taut` modules (`types`,
 // `frame_types`, `frame`, `lean_export`, `lean_compositional`, `fn_summary_types`, `fn_summary`,
 // `effects_types`, `effects`, `effects_calls`, `l0_interval`, `l0_scope`, `l0_loops`, `l0_loop_narrow`,
-// `l0_linear`, `l0_counterexample`, `l0_env`, `l0_env_refine`, `l0_contracts`, `l0_contracts_paths`,
+// `l0_loop_invs`, `l0_linear`, `l0_counterexample`, `l0_env_ext`, `l0_env`, `l0_env_refine`,
+// `l0_bitvec`, `l0_pred_ext`, `l0_div_forall`, `l0_contracts`, `l0_contracts_paths`,
 // `l0_checker`, `l0_eval_stmt`, `l0_eval_expr`, `resolve`, `resolve_expr`, `safety_rules`, `safety_flow`,
 // `safety_helpers`) + ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`,
 // `types`), compiles through `tautc-pure` with FULL FAIL-CLOSED `GatePassed` (`skip_verify = false`) ->
@@ -65,10 +66,15 @@ import "../../verify/l0_interval.taut"
 import "../../verify/l0_scope.taut"
 import "../../verify/l0_loops.taut"
 import "../../verify/l0_loop_narrow.taut"
+import "../../verify/l0_loop_invs.taut"
 import "../../verify/l0_linear.taut"
 import "../../verify/l0_counterexample.taut"
+import "../../verify/l0_env_ext.taut"
 import "../../verify/l0_env.taut"
 import "../../verify/l0_env_refine.taut"
+import "../../verify/l0_bitvec.taut"
+import "../../verify/l0_pred_ext.taut"
+import "../../verify/l0_div_forall.taut"
 import "../../verify/l0_contracts.taut"
 import "../../verify/l0_contracts_paths.taut"
 import "../../verify/l0_checker.taut"
@@ -185,8 +191,12 @@ pub fn main() Int {
         || !ddc_fixed_point_holds(true, true)
         || DriverCmd.parse("bootstrap-check").name() != "CmdBootstrapCheck"
         || DriverCmd.parse("expand").name() != "CmdExpand"
+        || DriverCmd.parse("verify-proofs").name() != "CmdVerifyProofs"
+        || ProofSolver.parse("taut-lean").name() != "SolverTautLean"
+        || !proof_bundle_gate_ok(true, true, true, true, true)
+        || proof_bundle_gate_ok(true, false, true, true, true)
         || StageId.s0().next().raw() != 1
-        || !topo_rank_valid(0, 73) {
+        || !topo_rank_valid(0, 78) {
         println("SELFHOST_COMPILER_FAIL: ddc_spec or driver/loader types")
         return 1
     }
@@ -338,7 +348,7 @@ pub fn main() Int {
 
     let chk = fnv1a_kbc_checksum(kbc)
     let out = text.TextBuilder.new()
-    out.push("SELFHOST_COMPILER_OK modules=73 fns=")
+    out.push("SELFHOST_COMPILER_OK modules=78 fns=")
     out.push_int(hdr.fn_count)
     out.push(" rc_plans=")
     out.push_int(len(plans))

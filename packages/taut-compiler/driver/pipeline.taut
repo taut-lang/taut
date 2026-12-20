@@ -255,153 +255,37 @@ impl CompilerPipeline {
         CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_source(expanded, strict_overflow))
     }
 
-    /// Checks a file OR multi-file project directory using `loader` + `syntax` + `comptime` + `taut_verify_pure`.
+    /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).
     pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary {
         if fs.is_dir(path) {
-            let proj = loader.ProjectLoader.load_project(path, std_override, false)
-            var msgs List[Text] = []
-            var ei = 0
-            while ei < len(proj.errors) {
-                msgs.push(proj.errors[ei].display())
-                ei = d_inc(ei)
-            }
-            // Collect local modules in topological order; run multi-module `comptime` expansion if any file uses it.
-            var mod_sources List[ct.ModuleSource] = []
-            var any_comptime = false
-            var oi = 0
-            while oi < len(proj.topo_order) {
-                let mid = proj.topo_order[oi].raw()
-                if mid >= 0 && mid < len(proj.modules) {
-                    let lm = proj.modules[mid]
-                    if lm.origin.tag() == loader.DepOrigin.OriginLocal.tag()
-                        || lm.origin.tag() == loader.DepOrigin.OriginPathDep.tag() {
-                        var fi = 0
-                        while fi < len(lm.file_ids) {
-                            let fid = lm.file_ids[fi].raw()
-                            if fid >= 0 && fid < len(proj.files) {
-                                let lf = proj.files[fid]
-                                if ct.arena_needs_comptime_expansion(lf.arena) {
-                                    any_comptime = true
-                                }
-                                mod_sources.push(ct.ModuleSource.new(lm.key, lf.path, lf.source))
-                            }
-                            fi = d_inc(fi)
-                        }
-                    }
-                }
-                oi = d_inc(oi)
-            }
-            var check_paths List[Text] = []
-            var check_srcs List[Text] = []
-            var comptime_ok = true
-            if any_comptime && proj.is_ok() && len(mod_sources) > 0 {
-                match ct.expand_modules_to_sources(mod_sources, ct.ExpandFormatOptions.clean()) {
-                    Ok(exp_mods) => {
-                        var emi = 0
-                        while emi < len(exp_mods) {
-                            check_paths.push(exp_mods[emi].file_path)
-                            check_srcs.push(exp_mods[emi].source)
-                            emi = d_inc(emi)
-                        }
-                    }
-                    Err(ce) => {
-                        comptime_ok = false
-                        msgs.push(ce.format(path))
-                    }
-                }
-            } else {
-                var mi = 0
-                while mi < len(proj.modules) {
-                    if proj.modules[mi].origin.tag() == loader.DepOrigin.OriginLocal.tag() {
-                        var fi = 0
-                        while fi < len(proj.modules[mi].file_ids) {
-                            let fid = proj.modules[mi].file_ids[fi].raw()
-                            if fid >= 0 && fid < len(proj.files) {
-                                check_paths.push(proj.files[fid].path)
-                                check_srcs.push(proj.files[fid].source)
-                            }
-                            fi = d_inc(fi)
-                        }
-                    }
-                    mi = d_inc(mi)
-                }
-            }
-            var total_l0 = 0
-            var total_farkas = 0
-            var total_bv = 0
-            var total_cp = 0
-            var total_cr = 0
-            var total_cu = 0
-            var all_reps_ok = comptime_ok
-            var files_ok = 0
-            var ci = 0
-            while ci < len(check_srcs) {
-                let rep = taut_verify_pure.PureVerifier.check_source(check_srcs[ci], strict_overflow)
-                files_ok = d_inc(files_ok)
-                total_l0 = d_add(total_l0, rep.l0_proofs)
-                total_farkas = d_add(total_farkas, rep.farkas_certified)
-                total_bv = d_add(total_bv, rep.bv_certified)
-                total_cp = d_add(total_cp, rep.clauses_proved)
-                total_cr = d_add(total_cr, rep.clauses_refuted)
-                total_cu = d_add(total_cu, rep.clauses_unsupported)
-                if !rep.ok || !rep.all_clauses_proved() {
-                    all_reps_ok = false
-                }
-                var di = 0
-                while di < len(rep.diagnostics) {
-                    msgs.push(check_paths[ci] ++ ": " ++ rep.diagnostics[di].format())
-                    di = d_inc(di)
-                }
-                ci = d_inc(ci)
-            }
-            let ok = proj.is_ok() && all_reps_ok && len(msgs) == 0 && total_cr == 0 && total_cu == 0
-            let jb = text.TextBuilder.new()
-            jb.push("{\"ok\":")
-            jb.push(if ok { "true" } else { "false" })
-            jb.push(",\"modules\":")
-            jb.push_int(len(proj.modules))
-            jb.push(",\"files_checked\":")
-            jb.push_int(files_ok)
-            jb.push(",\"l0_proofs\":")
-            jb.push_int(total_l0)
-            jb.push(",\"farkas_certified\":")
-            jb.push_int(total_farkas)
-            jb.push(",\"bv_certified\":")
-            jb.push_int(total_bv)
-            jb.push(",\"clauses_proved\":")
-            jb.push_int(total_cp)
-            jb.push(",\"clauses_refuted\":")
-            jb.push_int(total_cr)
-            jb.push(",\"clauses_unsupported\":")
-            jb.push_int(total_cu)
-            jb.push(",\"diagnostics\":")
-            jb.push_int(len(msgs))
-            jb.push("}")
-            let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
-            let c_fk = if total_farkas < 0 { 0 } else { total_farkas }
-            let c_bv = if total_bv < 0 { 0 } else { total_bv }
-            let c_cp = if total_cp < 0 { 0 } else { total_cp }
-            let c_cr = if total_cr < 0 { 0 } else { total_cr }
-            let c_cu = if total_cu < 0 { 0 } else { total_cu }
-            return CheckSummary {
-                ok = ok
-                files_checked = files_ok
-                modules_loaded = len(proj.modules)
-                l0_proofs = ProofTotal.from(c_l0)
-                farkas_certified = ProofTotal.from(c_fk)
-                bv_certified = ProofTotal.from(c_bv)
-                clauses_proved = ProofTotal.from(c_cp)
-                clauses_refuted = DiagTotal.from(c_cr)
-                clauses_unsupported = DiagTotal.from(c_cu)
-                diag_count = DiagTotal.from(len(msgs))
-                messages = msgs
-                json_body = jb.finish()
-            }
+            return CompilerPipeline.check_workspace_or_package(path, strict_overflow, std_override)
         }
         match CompilerPipeline.bundle_source_with_local_imports(path) {
             Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
             Ok(bundled) => CompilerPipeline.check_source(bundled, strict_overflow)
         }
+    }
+
+    /// Runs full fail-closed verification on `path` (file or package dir) and exports canonical
+    /// SHA-256-manifested Lean 4 specs + signed `taut-kernel` certificates into `opts.export_lean4_dir`.
+    pub fn check_and_export_lean4(
+        path Text,
+        opts CompileOptions
+    ) Result[(CheckSummary, LeanExportResult), Text] {
+        let bundled = if fs.is_dir(path) {
+            let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, false)?
+            bp.source
+        } else {
+            CompilerPipeline.bundle_source_with_local_imports(path)?
+        }
+        let expanded = CompilerPipeline.expand_source_for_pipeline(path, bundled)?
+        let rep = taut_verify_pure.PureVerifier.check_source(expanded, opts.strict_overflow)
+        let summary = CompilerPipeline.summary_from_report(rep)
+        if !summary.ok {
+            return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
+        }
+        let exp = CompilerPipeline.export_lean4_to_dir(path, opts.export_lean4_dir, expanded, rep)?
+        Ok((summary, exp))
     }
 
     /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
@@ -630,11 +514,13 @@ impl CompilerPipeline {
     }
 
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + `cc <obj> -o <exe>` to produce
-    /// a standalone native executable with ZERO LLVM and ZERO Rust!
+    /// a standalone native executable with ZERO LLVM and ZERO Rust! Supports both `.taut` files and package directories.
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
-        let bundled = match CompilerPipeline.bundle_source_with_local_imports(in_path) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
+        let bundled = if fs.is_dir(in_path) {
+            let bp = CompilerPipeline.bundle_package_dir(in_path, opts.std_override, false)?
+            bp.source
+        } else {
+            CompilerPipeline.bundle_source_with_local_imports(in_path)?
         }
         let mod_name = CompilerPipeline.module_name_from_path(in_path)
         let compiled = match CompilerPipeline.compile_source_to_kbc(

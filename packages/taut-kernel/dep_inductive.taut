@@ -584,7 +584,7 @@ impl DepIndVerifier {
                     if !kernel.levels.is_definitely_nonzero(inst_sort, 0) {
                         return Ok(false)
                     }
-                    if args.len() <= ctor_entry.num_params {
+                    if ctor_entry.num_params < 0 || args.len() <= ctor_entry.num_params {
                         return Ok(false)
                     }
                     var ai = ctor_entry.num_params

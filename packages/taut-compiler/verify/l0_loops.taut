@@ -436,15 +436,143 @@ impl L0Verifier {
                     }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && in_e.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
-                    match extract_len_target_name(arena, in_e.lhs) {
-                        Some(aname) => {
-                            match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
-                                Some(k) => {
-                                    if k >= 1 {
-                                        env.add_lt_len(name, aname)
+                    match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
+                        Some(k) => {
+                            if k >= 1 {
+                                match extract_len_target_name(arena, in_e.lhs) {
+                                    Some(aname) => { env.add_lt_len(name, aname) }
+                                    None => match extract_ident_or_raw_in_env(arena, in_e.lhs, env) {
+                                        Some(vname) => {
+                                            var arrs List[Text] = []
+                                            var lei = 0
+                                            while lei < len(env.le_len) {
+                                                if env.le_len[lei].idx_var == vname {
+                                                    arrs.push(env.le_len[lei].arr_var)
+                                                }
+                                                lei = v_inc(lei)
+                                            }
+                                            var ai = 0
+                                            while ai < len(arrs) {
+                                                env.add_lt_len(name, arrs[ai])
+                                                ai = v_inc(ai)
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 }
-                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && in_e.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
+                    // Record Euclidean `DivFact` and `q <= numer` when `numer >= 0, d > 0`!
+                    match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
+                        Some(d) => {
+                            if d > 0 {
+                                match expr_to_lin(arena, in_e.lhs, env, None, false, 0) {
+                                    Some(nlin) => {
+                                        let niv = nlin.eval_interval(env)
+                                        if !niv.empty && niv.lo >= 0 {
+                                            env.set_div_fact(name, nlin, d)
+                                            match extract_ident_or_raw_in_env(arena, in_e.lhs, env) {
+                                                Some(nv) => { env.add_rel_le(name, nv, 0) }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && in_e.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                    // Record `ModZeroFact` and alignment bounds `x <= ((x + d - 1) / d) * d <= x + d - 1`!
+                    var mult_d = 0
+                    var q_eid = syntax.ExprId.none()
+                    match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
+                        Some(c) => { if c > 0 { mult_d = c; q_eid = in_e.lhs } }
+                        None => match eval_const_int_in_env(arena, in_e.lhs, env, 0) {
+                            Some(c) => { if c > 0 { mult_d = c; q_eid = in_e.rhs } }
+                            None => {}
+                        }
+                    }
+                    if mult_d > 0 {
+                        env.add_mod_zero(name, mult_d)
+                        match arena_get_expr(arena, q_eid) {
+                            Some(qn) => {
+                                var nlin_opt Option[LinExpr] = None
+                                if qn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                    match env.get_div_fact(qn.text) {
+                                        Some(df) => { if df.divisor == mult_d { nlin_opt = Some(df.numer_lin) } }
+                                        None => {}
+                                    }
+                                } else if qn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                    && qn.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
+                                    match eval_const_int_in_env(arena, qn.rhs, env, 0) {
+                                        Some(cd) => {
+                                            if cd == mult_d {
+                                                match expr_to_lin(arena, qn.lhs, env, None, false, 0) {
+                                                    Some(nl) => {
+                                                        let niv = nl.eval_interval(env)
+                                                        if !niv.empty && niv.lo >= 0 { nlin_opt = Some(nl) }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                match nlin_opt {
+                                    Some(nlin) => {
+                                        if len(nlin.terms) == 1 && nlin.terms[0].coeff == 1 {
+                                            let base_v = nlin.terms[0].name
+                                            // `base_v + c - (d - 1) <= name <= base_v + c`
+                                            env.add_rel_le(name, base_v, nlin.const_val)
+                                            let lo_off = nlin.const_val - (mult_d - 1)
+                                            env.add_rel_le(base_v, name, 0 - lo_off)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    // Record `let av = a[i]` element alias `#elem:a[i]` for universal range proofs!
+                    match expr_arr_key_in_env(arena, in_e.lhs, env) {
+                        Some(ak) => match extract_ident_or_raw_in_env(arena, in_e.rhs, env) {
+                            Some(ik) => { env.set_sym_lin(name, LinExpr.var_term(l_alias_key(ak, ik))) }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExIf.tag()
+                    && len(in_e.stmts) == 1 && in_e.rhs.is_some() {
+                    self.seed_if_binding_rels(arena, name, init_eid, env, 0)
+                } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 2 {
+                    // `list_filled(n, v)` builtin length tracking (`eq_len` + `sym_len_lin` + constant len)!
+                    match arena_get_expr(arena, in_e.lhs) {
+                        Some(cn) => {
+                            if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "list_filled" {
+                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
+                                    Some(cap_v) => { env.add_eq_len(cap_v, name) }
+                                    None => {}
+                                }
+                                match expr_to_lin(arena, in_e.args[0], env, None, false, 0) {
+                                    Some(cap_lin) => {
+                                        let civ = cap_lin.eval_interval(env)
+                                        if !civ.empty && civ.lo >= 0 {
+                                            env.set_sym_len_lin(name, cap_lin)
+                                            env.set_len(name, civ.intersect(Interval.container_len()))
+                                        }
+                                    }
+                                    None => {}
+                                }
                             }
                         }
                         None => {}
@@ -475,6 +603,30 @@ impl L0Verifier {
                         }
                         None => {}
                     }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && in_e.text == "from"
+                    && len(in_e.args) == 1 && env.allows_nominal_from_identity(arena, in_e.lhs) {
+                    // Unoverridden nominal `T.from(arg)`: propagate `lt_len` / `le_len` onto `name` (for `name.raw()`)!
+                    match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
+                        Some(src_v) => {
+                            var li = 0
+                            while li < len(env.lt_len) {
+                                if env.lt_len[li].idx_var == src_v {
+                                    let av = env.lt_len[li].arr_var
+                                    env.add_lt_len(name, av)
+                                }
+                                li = v_inc(li)
+                            }
+                            var lj = 0
+                            while lj < len(env.le_len) {
+                                if env.le_len[lj].idx_var == src_v {
+                                    let av = env.le_len[lj].arr_var
+                                    env.add_le_len(name, av)
+                                }
+                                lj = v_inc(lj)
+                            }
+                        }
+                        None => {}
+                    }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && in_e.text == "filled"
                     && len(in_e.args) == 2 {
                     match arena_get_expr(arena, in_e.lhs) {
@@ -484,10 +636,12 @@ impl L0Verifier {
                                     Some(cap_v) => { env.add_eq_len(cap_v, name) }
                                     None => {}
                                 }
-                                match eval_const_int_in_env(arena, in_e.args[0], env, 0) {
-                                    Some(c) => {
-                                        if c >= 0 {
-                                            env.set_len(name, Interval.point(c))
+                                match expr_to_lin(arena, in_e.args[0], env, None, false, 0) {
+                                    Some(cap_lin) => {
+                                        let civ = cap_lin.eval_interval(env)
+                                        if !civ.empty && civ.lo >= 0 {
+                                            env.set_sym_len_lin(name, cap_lin)
+                                            env.set_len(name, civ.intersect(Interval.container_len()))
                                         }
                                     }
                                     None => {}
@@ -580,6 +734,7 @@ impl L0Verifier {
             return
         }
         let cur = env.get_len(arr_key)
+        env.mark_mutated(arr_key)
         var next_iv = cur
         if en.text == "push" {
             env.invalidate_arr_eq_len(arr_key)

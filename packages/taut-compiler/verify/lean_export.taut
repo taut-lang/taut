@@ -549,3 +549,516 @@ pure fn emit_lean_param_frame_theorems(
         b.push_line("")
     }
 }
+
+// ============================================================================
+// Gate C3: Canonical Pure-Taut `--export-lean4` Bundle Exporter (0 `sorry`)
+// ============================================================================
+
+pub record LeanExportObligation {
+    pub id           Text
+    pub fn_name      Text
+    pub theorem_name Text
+    pub file_name    Text
+    pub lean_source  Text
+}
+
+pub record LeanExportBundle {
+    pub spec_lean              Text
+    pub obligations            List[LeanExportObligation]
+    pub frame_theorem_count    Int
+    pub contract_theorem_count Int
+}
+
+/// Checks if a Taut AST type is a scalar `Int` or `Bool` supported in direct Lean 4 contract export.
+pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Text] {
+    if !tid.is_some() {
+        return None
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return None
+    }
+    let tn = arena.types[idx].name
+    if tn == "Int" || tn == "Int64" {
+        Some("Int")
+    } else if tn == "Bool" {
+        Some("Bool")
+    } else {
+        None
+    }
+}
+
+/// Translates a pure scalar/bool expression into Lean 4 syntax (`as_prop = true` emits `Prop`
+/// connectives `∧`/`∨`/`¬`/`=`/`≤`/`≥`; `as_prop = false` emits `Bool`/`Int` value exprs).
+/// Exhaustive 0-`_ =>` match on `ExprKind` / `BinOpKind` / `UnOpKind`.
+pure fn emit_lean_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    as_prop Bool,
+    depth Int
+) Option[Text] {
+    if depth > 24 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt => Some(en.text)
+        syntax.ExprKind.ExBool => {
+            if as_prop {
+                Some(if en.text == "true" { "True" } else { "False" })
+            } else {
+                Some(en.text)
+            }
+        }
+        syntax.ExprKind.ExIdent => {
+            let id = lean_sanitize_ident(en.text)
+            if as_prop { Some("(" ++ id ++ " = true)") } else { Some(id) }
+        }
+        syntax.ExprKind.ExUnary => match en.un_op {
+            syntax.UnOpKind.UnNeg => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(s) => Some("(-(" ++ s ++ "))")
+                None => None
+            }
+            syntax.UnOpKind.UnNot => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
+                Some(s) => Some(if as_prop { "(¬" ++ s ++ ")" } else { "(!" ++ s ++ ")" })
+                None => None
+            }
+            syntax.UnOpKind.UnBitNot | syntax.UnOpKind.UnAwait => None
+        }
+        syntax.ExprKind.ExImplies => {
+            if !as_prop {
+                return None
+            }
+            match emit_lean_expr(arena, en.lhs, true, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, true, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " → " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExBinary => match en.bin_op {
+            syntax.BinOpKind.BinAdd => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " + " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinSub => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " - " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinMul => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " * " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinAnd => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, as_prop, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∧ " } else { " && " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinOr => match emit_lean_expr(arena, en.lhs, as_prop, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, as_prop, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∨ " } else { " || " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinEq => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " = " } else { " == " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinNe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ≠ " } else { " != " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinLt => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " < " ++ rs ++ ")" } else { "decide (" ++ ls ++ " < " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinLe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≤ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≤ " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinGt => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " > " ++ rs ++ ")" } else { "decide (" ++ ls ++ " > " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinGe => match emit_lean_expr(arena, en.lhs, false, v_inc(depth)) {
+                Some(ls) => match emit_lean_expr(arena, en.rhs, false, v_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≥ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≥ " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                | syntax.BinOpKind.BinMatMul => None
+        }
+        syntax.ExprKind.ExIf => {
+            if len(en.stmts) != 1 || !en.rhs.is_some() {
+                return None
+            }
+            let then_eid = match arena_get_stmt(arena, en.stmts[0]) {
+                Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
+                None => syntax.ExprId.none()
+            }
+            let else_eid = unwrap_single_stmt_block_expr(arena, en.rhs)
+            match emit_lean_expr(arena, en.cond, true, v_inc(depth)) {
+                Some(cs) => match emit_lean_expr(arena, then_eid, as_prop, v_inc(depth)) {
+                    Some(ts) => match emit_lean_expr(arena, else_eid, as_prop, v_inc(depth)) {
+                        Some(es) => Some("(if " ++ cs ++ " then " ++ ts ++ " else " ++ es ++ ")")
+                        None => None
+                    }
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExBlock => {
+            if len(en.stmts) == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        return emit_lean_expr(arena, st.expr, as_prop, v_inc(depth))
+                    }
+                    None => {}
+                }
+            }
+            None
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+            | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Extracts every `theorem <name>` name emitted in `lean_src` (in order).
+pure fn collect_emitted_lean_theorems(lean_src Text) List[Text] {
+    var out List[Text] = []
+    let lines = lean_src.lines()
+    var i = 0
+    while i < len(lines) {
+        let t = lines[i].trim()
+        if t.starts_with("theorem ") && t.len() > 8 {
+            let rest = t[8..t.len()]
+            var j = 0
+            while j < rest.len() {
+                let b = rest.byte_at(j)
+                if b.match(b' ' | b'(' | b':' | b'{') {
+                    break
+                }
+                j = v_inc(j)
+            }
+            if j > 0 {
+                let tname = rest[0..j]
+                if !frame_text_list_contains(out, tname) {
+                    out.push(tname)
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Strips `theorem ...` proof blocks from `lean_src` to obtain a clean definitions-only preamble.
+pure fn extract_lean_defs_preamble(lean_src Text) Text {
+    let b = text.TextBuilder.new()
+    let lines = lean_src.lines()
+    var skipping = false
+    var i = 0
+    while i < len(lines) {
+        let t = lines[i].trim()
+        if t.starts_with("theorem ") {
+            skipping = true
+        } else if skipping && (t.starts_with("structure ") || t.starts_with("def ") || t.starts_with("-- ")) {
+            skipping = false
+        }
+        if !skipping {
+            b.push_line(lines[i])
+        }
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+/// Extracts the single `theorem <target_name> ...` block from `lean_src`.
+pure fn extract_single_lean_theorem_block(lean_src Text, target_name Text) Text {
+    let b = text.TextBuilder.new()
+    let lines = lean_src.lines()
+    let pfx = "theorem " ++ target_name
+    var capturing = false
+    var i = 0
+    while i < len(lines) {
+        let t = lines[i].trim()
+        if capturing {
+            if t.starts_with("theorem ") || t.starts_with("structure ") || t.starts_with("def ") {
+                break
+            }
+            b.push_line(lines[i])
+        } else if t.starts_with(pfx) {
+            let next_ok = t.len() == pfx.len()
+                || t.byte_at(pfx.len()) == b' '
+                || t.byte_at(pfx.len()) == b'('
+                || t.byte_at(pfx.len()) == b':'
+            if next_ok {
+                capturing = true
+                b.push_line(lines[i])
+            }
+        }
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+/// Exports a single pure scalar/bool function's Lean 4 `def` + verified `ensures` theorems
+/// into `full_b`, `def_acc`, and `obls`, returning the count of exported contract obligations.
+pure fn export_single_pure_fn_obligations(
+    src Text,
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    inout full_b text.TextBuilder,
+    inout def_acc Text,
+    inout obls List[LeanExportObligation]
+) Int {
+    if d.kind.tag() != syntax.DeclKind.DkFn.tag()
+        || !d.is_pure || d.is_unsafe || d.is_ghost || d.is_proof
+        || len(d.body) != 1 || len(d.clauses) == 0 {
+        return 0
+    }
+    let ret_lean_ty = match lean_scalar_type_opt(arena, d.ret_ty) {
+        Some(rt) => rt
+        None => { return 0 }
+    }
+    var pb = text.TextBuilder.new()
+    var cb = text.TextBuilder.new()
+    var pi = 0
+    while pi < len(d.params) {
+        let p = d.params[pi]
+        if p.is_inout {
+            return 0
+        }
+        match lean_scalar_type_opt(arena, p.ty) {
+            Some(pt) => {
+                let pn = lean_sanitize_ident(p.name)
+                pb.push(" (")
+                pb.push(pn)
+                pb.push(" : ")
+                pb.push(pt)
+                pb.push(")")
+                cb.push(" ")
+                cb.push(pn)
+            }
+            None => { return 0 }
+        }
+        pi = v_inc(pi)
+    }
+    let body_eid = match arena_get_stmt(arena, d.body[0]) {
+        Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag() { bs.expr } else { syntax.ExprId.none() }
+        None => syntax.ExprId.none()
+    }
+    if !body_eid.is_some() {
+        return 0
+    }
+    let body_lean = match emit_lean_expr(arena, body_eid, false, 0) {
+        Some(bl) => bl
+        None => { return 0 }
+    }
+    let fn_id = lean_sanitize_ident(d.name)
+    let pstr = pb.finish()
+    let cstr = cb.finish()
+    let fn_def = "def " ++ fn_id ++ pstr ++ " : " ++ ret_lean_ty ++ " :=\n  " ++ body_lean ++ "\n\n"
+
+    var req_hyps List[Text] = []
+    var ens_props List[Text] = []
+    var ens_is_eq_body List[Bool] = []
+    var ci = 0
+    while ci < len(d.clauses) {
+        let cid = d.clauses[ci]
+        let ck = classify_fn_clause(src, arena, cid)
+        if ck.tag() == FnClauseKind.FnRequires.tag() {
+            match emit_lean_expr(arena, cid, true, 0) {
+                Some(rp) => { req_hyps.push(rp) }
+                None => {}
+            }
+        } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
+            match emit_lean_expr(arena, cid, true, 0) {
+                Some(ep) => {
+                    let is_trivial = ep == ("(result = " ++ body_lean ++ ")")
+                    ens_props.push(ep)
+                    ens_is_eq_body.push(is_trivial)
+                }
+                None => {}
+            }
+        }
+        ci = v_inc(ci)
+    }
+    if len(ens_props) == 0 {
+        return 0
+    }
+    full_b.push(fn_def)
+    def_acc = def_acc ++ fn_def
+    let cur_defs = def_acc
+    let call_app = if cstr.is_empty() { fn_id } else { "(" ++ fn_id ++ cstr ++ ")" }
+    let req_b = text.TextBuilder.new()
+    var ri = 0
+    while ri < len(req_hyps) {
+        let r_idx = ri
+        req_b.push(" (h_req_")
+        req_b.push_int(r_idx)
+        req_b.push(" : ")
+        req_b.push(req_hyps[ri])
+        req_b.push(")")
+        ri = v_inc(ri)
+    }
+    let req_hdr = req_b.finish()
+    var added = 0
+    var ei = 0
+    while ei < len(ens_props) && ei < len(ens_is_eq_body) {
+        let thm_name = "taut_obl_" ++ fn_id ++ "_ensures_" ++ text.from_int(ei)
+        let tb = text.TextBuilder.new()
+        tb.push("theorem ")
+        tb.push(thm_name)
+        tb.push(pstr)
+        tb.push(req_hdr)
+        tb.push(" :\n    let result := ")
+        tb.push_line(call_app)
+        tb.push("    ")
+        tb.push(ens_props[ei])
+        tb.push_line(" := by")
+        if ens_is_eq_body[ei] {
+            tb.push_line("  rfl")
+        } else if ret_lean_ty == "Int" {
+            tb.push("  dsimp only [")
+            tb.push(fn_id)
+            tb.push_line("]")
+            if body_lean.contains("if ") {
+                tb.push_line("  split <;> omega")
+            } else {
+                tb.push_line("  omega")
+            }
+        } else {
+            tb.push("  dsimp only [")
+            tb.push(fn_id)
+            tb.push_line("]")
+            tb.push_line("  first | rfl | decide")
+        }
+        tb.push_line("")
+        let thm_blk = tb.finish()
+        full_b.push(thm_blk)
+        let oid = "obl_" ++ text.from_int(len(obls))
+        obls.push(LeanExportObligation {
+                id = oid
+                fn_name = d.name
+                theorem_name = thm_name
+                file_name = oid ++ "_" ++ thm_name ++ ".lean"
+                lean_source = cur_defs ++ "\n" ++ thm_blk
+        })
+        added = v_inc(added)
+        ei = v_inc(ei)
+    }
+    added
+}
+
+impl LeanExporter {
+    /// Gate C3: Exports a verified Taut program into a canonical, 0-`sorry`,
+    /// `taut-lean --strict` AND official Lean 4.36.0 compatible `TautSpecDefs.lean`
+    /// plus per-obligation standalone `.lean` proof files!
+    pub pure fn export_lean4_bundle(src Text, rep VerifyReport) Result[LeanExportBundle, Text] {
+        if !rep.ok || !rep.all_clauses_proved() {
+            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
+        }
+        let arena = parsed.arena
+        let prog = parsed.program
+
+        // 1. Frame structures, canonical FNV-64 digests, & unmodified-field preservation theorems (`by rfl`)
+        let frame_lean = FrameAnalyzer.emit_lean_frame_theorems(arena, prog, rep.hir.frames)
+        let frame_thms = collect_emitted_lean_theorems(frame_lean)
+        let frame_preamble = extract_lean_defs_preamble(frame_lean)
+
+        var full_b = text.TextBuilder.new()
+        full_b.push(frame_lean)
+
+        var def_acc = frame_preamble
+
+        var obls List[LeanExportObligation] = []
+        var fi = 0
+        while fi < len(frame_thms) {
+            let thm = frame_thms[fi]
+            let blk = extract_single_lean_theorem_block(frame_lean, thm)
+            let obl_src = frame_preamble ++ "\n" ++ blk
+            let oid = "obl_" ++ text.from_int(len(obls))
+            obls.push(LeanExportObligation {
+                    id = oid
+                    fn_name = thm
+                    theorem_name = thm
+                    file_name = oid ++ "_" ++ thm ++ ".lean"
+                    lean_source = obl_src
+            })
+            fi = v_inc(fi)
+        }
+
+        // 2. Pure scalar/bool function definitions + verified `ensures` contract theorems (`by rfl` / `by omega`)
+        var contract_cnt = 0
+        var di = 0
+        while di < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    let added = export_single_pure_fn_obligations(src, arena, d, full_b, def_acc, obls)
+                    if added > 0 && contract_cnt <= VERIFY_I64_MAX - added {
+                        contract_cnt = contract_cnt + added
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        Ok(LeanExportBundle {
+                spec_lean = full_b.finish()
+                obligations = obls
+                frame_theorem_count = len(frame_thms)
+                contract_theorem_count = contract_cnt
+        })
+    }
+}

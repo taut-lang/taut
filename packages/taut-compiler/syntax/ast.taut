@@ -718,19 +718,20 @@ pub record ExprNode {
 }
 
 pub record StmtNode {
-    pub id        NodeId
-    pub kind      StmtKind
-    pub name      Text
-    pub assign_op AssignOpKind
-    pub ty        TypeId
-    pub pat       PatId
-    pub lhs       ExprId
-    pub expr      ExprId
-    pub body      List[StmtId]
-    pub else_body List[StmtId]
-    pub decl_id   DeclId
-    pub label     Text
-    pub span      Span
+    pub id         NodeId
+    pub kind       StmtKind
+    pub name       Text
+    pub assign_op  AssignOpKind
+    pub ty         TypeId
+    pub pat        PatId
+    pub lhs        ExprId
+    pub expr       ExprId
+    pub body       List[StmtId]
+    pub else_body  List[StmtId]
+    pub invariants List[ExprId]
+    pub decl_id    DeclId
+    pub label      Text
+    pub span       Span
 }
 
 pub record DeclNode {
@@ -887,6 +888,7 @@ impl StmtNode {
             expr = ExprId.none()
             body = []
             else_body = []
+            invariants = []
             decl_id = DeclId.none()
             label = ""
             span = span

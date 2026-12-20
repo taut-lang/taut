@@ -84,6 +84,22 @@ pub pure fn sha256_hex_len_ok(n Int) Bool
     n == 64
 }
 
+/// Pinned kernel: fail-closed proof-bundle verification gate (`tautc-pure verify-proofs`).
+/// Acceptance requires ALL 5 conditions simultaneously: valid manifest, exact SHA-256 digests,
+/// zero forbidden axioms/sorry, solver verification pass, and non-empty obligations (`> 0`).
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_proof_bundle_gate_ok")
+pub pure fn proof_bundle_gate_ok(
+    manifest_ok Bool,
+    hashes_ok Bool,
+    axioms_clean Bool,
+    solver_ok Bool,
+    non_empty Bool
+) Bool
+    ensures result == (manifest_ok && hashes_ok && axioms_clean && solver_ok && non_empty)
+{
+    manifest_ok && hashes_ok && axioms_clean && solver_ok && non_empty
+}
+
 // ============================================================================
 // @ffi.repr(UInt8) Tag Enums
 // ============================================================================
@@ -102,6 +118,8 @@ pub enum DriverCmd {
     CmdSelfTest = 8
     CmdUnknown = 9
     CmdExpand = 10
+    CmdTest = 11
+    CmdVerifyProofs = 12
 }
 
 impl DriverCmd {
@@ -114,12 +132,16 @@ impl DriverCmd {
             DriverCmd.CmdBuild
         } else if word == "run" {
             DriverCmd.CmdRun
+        } else if word == "test" {
+            DriverCmd.CmdTest
         } else if word == "fmt" {
             DriverCmd.CmdFmt
         } else if word == "lsp" {
             DriverCmd.CmdLsp
         } else if word == "verify-receipt" {
             DriverCmd.CmdVerifyReceipt
+        } else if word == "verify-proofs" {
+            DriverCmd.CmdVerifyProofs
         } else if word == "bootstrap-check" {
             DriverCmd.CmdBootstrapCheck
         } else if word == "expand" {
@@ -128,6 +150,29 @@ impl DriverCmd {
             DriverCmd.CmdSelfTest
         } else {
             DriverCmd.CmdUnknown
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ProofSolver {
+    SolverKernel = 0
+    SolverTautLean = 1
+    SolverLean4 = 2
+    SolverUnknown = 3
+}
+
+impl ProofSolver {
+    pub pure fn parse(s Text) ProofSolver {
+        if s == "kernel" || s == "taut-kernel" {
+            ProofSolver.SolverKernel
+        } else if s == "taut-lean" || s == "taut_lean" {
+            ProofSolver.SolverTautLean
+        } else if s == "lean4" || s == "lean" {
+            ProofSolver.SolverLean4
+        } else {
+            ProofSolver.SolverUnknown
         }
     }
 }

@@ -1,0 +1,394 @@
+// packages/taut-compiler/verify/l0_bitvec.taut
+// Sound Known-Bits Abstract Domain & Disjoint Bit-Slice Pack/Unpack Algebra (`D-21`).
+// Strictly non-negative 63-bit (`0 <= v < 2^63`, sign bit strictly `0`) so signed
+// arithmetic right-shift `>>` equals logical unsigned right-shift; fails closed on any
+// negative value, bit-63 overflow, or overlapping bit masks.
+
+import std.text
+import taut_compiler.syntax
+
+/// Sound known-bits abstract domain over non-negative 63-bit signed `Int` values.
+/// Invariant when `valid == true`: `0 <= must_ones <= possible_ones <= 0x7FFFFFFFFFFFFFFF`
+/// and every concrete value `v` satisfies `v >= 0 && (v & ~possible_ones) == 0 && (v & must_ones) == must_ones`.
+pub record KnownBits {
+    pub must_ones     Int
+    pub possible_ones Int
+    pub valid         Bool
+}
+
+impl KnownBits {
+    pub pure fn invalid() KnownBits {
+        KnownBits { must_ones = 0, possible_ones = VERIFY_I64_MAX, valid = false }
+    }
+
+    pub pure fn exact_nonneg(c Int) KnownBits {
+        if c < 0 {
+            return KnownBits.invalid()
+        }
+        KnownBits { must_ones = c, possible_ones = c, valid = true }
+    }
+
+    pub pure fn from_interval(iv Interval) KnownBits {
+        if iv.empty || iv.lo < 0 {
+            return KnownBits.invalid()
+        }
+        if iv.lo == iv.hi {
+            return KnownBits.exact_nonneg(iv.lo)
+        }
+        KnownBits {
+            must_ones = 0
+            possible_ones = next_pow2_mask_nonneg(iv.hi)
+            valid = true
+        }
+    }
+
+    pub pure fn bit_and(self, rhs KnownBits) KnownBits {
+        if self.valid && rhs.valid {
+            return KnownBits {
+                must_ones = self.must_ones & rhs.must_ones
+                possible_ones = self.possible_ones & rhs.possible_ones
+                valid = true
+            }
+        }
+        // Sound one-sided mask: `any_int & nonneg_mask` is ALWAYS non-negative in `[0, rhs.possible_ones]`!
+        if rhs.valid {
+            return KnownBits { must_ones = 0, possible_ones = rhs.possible_ones, valid = true }
+        }
+        if self.valid {
+            return KnownBits { must_ones = 0, possible_ones = self.possible_ones, valid = true }
+        }
+        KnownBits.invalid()
+    }
+
+    pub pure fn bit_or(self, rhs KnownBits) KnownBits {
+        if !self.valid || !rhs.valid {
+            return KnownBits.invalid()
+        }
+        KnownBits {
+            must_ones = self.must_ones | rhs.must_ones
+            possible_ones = self.possible_ones | rhs.possible_ones
+            valid = true
+        }
+    }
+
+    pub pure fn shl_const(self, k Int) KnownBits {
+        if !self.valid || k < 0 || k >= 63 {
+            return KnownBits.invalid()
+        }
+        if k == 0 {
+            return self
+        }
+        // Fail closed if shifting left could set the sign bit (bit 63) or drop any possible 1-bit!
+        let max_bits = 63 - k
+        if (self.possible_ones >> max_bits) != 0 {
+            return KnownBits.invalid()
+        }
+        KnownBits {
+            must_ones = self.must_ones << k
+            possible_ones = self.possible_ones << k
+            valid = true
+        }
+    }
+
+    pub pure fn shr_const(self, k Int) KnownBits {
+        if !self.valid || k < 0 || k >= 63 {
+            return KnownBits.invalid()
+        }
+        if k == 0 {
+            return self
+        }
+        // Safe because `valid == true` guarantees bit 63 == 0 (non-negative).
+        KnownBits {
+            must_ones = self.must_ones >> k
+            possible_ones = self.possible_ones >> k
+            valid = true
+        }
+    }
+}
+
+/// Computes the smallest `(2^k - 1)` bitmask `>= hi` for `0 <= hi <= VERIFY_I64_MAX`.
+pub pure fn next_pow2_mask_nonneg(hi Int) Int {
+    if hi <= 0 {
+        return 0
+    }
+    var m = hi
+    m = m | (m >> 1)
+    m = m | (m >> 2)
+    m = m | (m >> 4)
+    m = m | (m >> 8)
+    m = m | (m >> 16)
+    m = m | (m >> 32)
+    m
+}
+
+/// One non-overlapping bit-lane slice inside a bitwise-OR packed 63-bit non-negative integer.
+pub record BitSlice {
+    pub shift         Int
+    pub possible_ones Int
+    pub val_eid       syntax.ExprId
+}
+
+pub record BitPackDecomp {
+    pub slices     List[BitSlice]
+    pub total_mask Int
+    pub valid      Bool
+}
+
+impl BitPackDecomp {
+    pub pure fn invalid() BitPackDecomp {
+        BitPackDecomp { slices = [], total_mask = 0, valid = false }
+    }
+
+    pub pure fn single(shift Int, possible_ones Int, val_eid syntax.ExprId) BitPackDecomp {
+        if shift < 0 || shift >= 63 || possible_ones < 0 {
+            return BitPackDecomp.invalid()
+        }
+        if shift > 0 && (possible_ones >> (63 - shift)) != 0 {
+            return BitPackDecomp.invalid()
+        }
+        let shifted_mask = if shift == 0 { possible_ones } else { possible_ones << shift }
+        BitPackDecomp {
+            slices = [BitSlice { shift = shift, possible_ones = possible_ones, val_eid = val_eid }]
+            total_mask = shifted_mask
+            valid = true
+        }
+    }
+
+    pub pure fn merge_disjoint(self, other BitPackDecomp) BitPackDecomp {
+        if !self.valid || !other.valid {
+            return BitPackDecomp.invalid()
+        }
+        // Fail closed on ANY overlapping bit position!
+        if (self.total_mask & other.total_mask) != 0 {
+            return BitPackDecomp.invalid()
+        }
+        var out List[BitSlice] = []
+        var i = 0
+        while i < len(self.slices) {
+            out.push(self.slices[i])
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(other.slices) {
+            out.push(other.slices[j])
+            j = v_inc(j)
+        }
+        BitPackDecomp {
+            slices = out
+            total_mask = self.total_mask | other.total_mask
+            valid = true
+        }
+    }
+
+    pub pure fn shift_left(self, k Int) BitPackDecomp {
+        if !self.valid || k < 0 || k >= 63 {
+            return BitPackDecomp.invalid()
+        }
+        if k == 0 {
+            return self
+        }
+        if (self.total_mask >> (63 - k)) != 0 {
+            return BitPackDecomp.invalid()
+        }
+        var out List[BitSlice] = []
+        var i = 0
+        while i < len(self.slices) {
+            let sl = self.slices[i]
+            let ns = sl.shift + k
+            if ns >= 63 {
+                return BitPackDecomp.invalid()
+            }
+            out.push(BitSlice { shift = ns, possible_ones = sl.possible_ones, val_eid = sl.val_eid })
+            i = v_inc(i)
+        }
+        BitPackDecomp {
+            slices = out
+            total_mask = self.total_mask << k
+            valid = true
+        }
+    }
+}
+
+impl L0Verifier {
+    /// Evaluates sound `KnownBits` for an expression under `env` (0 `_ =>` wildcards).
+    pub pure fn eval_expr_known_bits(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) KnownBits {
+        if depth > 12 || !eid.is_some() {
+            return KnownBits.invalid()
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return KnownBits.invalid() }
+        }
+        match en.kind {
+            syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+                Some(c) => KnownBits.exact_nonneg(c)
+                None => KnownBits.invalid()
+            }
+            syntax.ExprKind.ExIdent => KnownBits.from_interval(env.get(en.text))
+            syntax.ExprKind.ExBinary => {
+                let op = en.bin_op.tag()
+                if op == syntax.BinOpKind.BinBitAnd.tag() {
+                    let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
+                    let rk = self.eval_expr_known_bits(arena, en.rhs, env, types, v_inc(depth))
+                    return lk.bit_and(rk)
+                }
+                if op == syntax.BinOpKind.BinBitOr.tag() {
+                    let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
+                    let rk = self.eval_expr_known_bits(arena, en.rhs, env, types, v_inc(depth))
+                    return lk.bit_or(rk)
+                }
+                if op == syntax.BinOpKind.BinShl.tag() {
+                    match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                        Some(k) => {
+                            let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
+                            return lk.shl_const(k)
+                        }
+                        None => { return KnownBits.invalid() }
+                    }
+                }
+                if op == syntax.BinOpKind.BinShr.tag() {
+                    match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                        Some(k) => {
+                            let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
+                            return lk.shr_const(k)
+                        }
+                        None => { return KnownBits.invalid() }
+                    }
+                }
+                KnownBits.from_interval(self.eval_expr_silent(arena, eid, env, types))
+            }
+            syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExUnary | syntax.ExprKind.ExIndex => {
+                KnownBits.from_interval(self.eval_expr_silent(arena, eid, env, types))
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue | syntax.ExprKind.ExTupleIdx => KnownBits.invalid()
+        }
+    }
+
+    /// Decomposes a bitwise-OR / left-shift packing expression into strictly pairwise-disjoint
+    /// non-negative 63-bit slices. Fails closed (`valid == false`) on any bit overlap or negative operand.
+    pub pure fn decompose_bitpack_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) BitPackDecomp {
+        if depth > 12 || !eid.is_some() {
+            return BitPackDecomp.invalid()
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return BitPackDecomp.invalid() }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if en.bin_op.tag() == syntax.BinOpKind.BinBitOr.tag() {
+                let ld = self.decompose_bitpack_expr(arena, en.lhs, env, types, v_inc(depth))
+                let rd = self.decompose_bitpack_expr(arena, en.rhs, env, types, v_inc(depth))
+                return ld.merge_disjoint(rd)
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinShl.tag() {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(k) => {
+                        let ld = self.decompose_bitpack_expr(arena, en.lhs, env, types, v_inc(depth))
+                        return ld.shift_left(k)
+                    }
+                    None => { return BitPackDecomp.invalid() }
+                }
+            }
+        }
+        let kb = self.eval_expr_known_bits(arena, eid, env, types, 0)
+        if !kb.valid {
+            return BitPackDecomp.invalid()
+        }
+        BitPackDecomp.single(0, kb.possible_ones, eid)
+    }
+
+    /// Soundly proves `((result >> S) & M) == target` (or `(result & M) == target`) for
+    /// bitwise-OR / shift-packed non-negative return expressions (`D-21`).
+    pub pure fn verify_bitpack_extract_eq(
+        inout self,
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        var slice = ResultBitSlice { shift = -1, mask = 0 }
+        var other_eid = syntax.ExprId.none()
+        match extract_result_bitfield_slice(arena, lhs_eid, env) {
+            Some(sl) => {
+                slice = sl
+                other_eid = rhs_eid
+            }
+            None => match extract_result_bitfield_slice(arena, rhs_eid, env) {
+                Some(sl) => {
+                    slice = sl
+                    other_eid = lhs_eid
+                }
+                None => { return None }
+            }
+        }
+        if slice.shift < 0 || slice.shift >= 63 || slice.mask <= 0 {
+            return None
+        }
+        if slice.shift > 0 && (slice.mask >> (63 - slice.shift)) != 0 {
+            return None
+        }
+        let decomp = self.decompose_bitpack_expr(arena, ret_eid, env, types, 0)
+        if !decomp.valid || len(decomp.slices) == 0 {
+            return None
+        }
+        let window_mask = if slice.shift == 0 { slice.mask } else { slice.mask << slice.shift }
+        var matched_idx = -1
+        var si = 0
+        while si < len(decomp.slices) {
+            let sl = decomp.slices[si]
+            let sl_shifted_mask = if sl.shift == 0 { sl.possible_ones } else { sl.possible_ones << sl.shift }
+            if (sl_shifted_mask & window_mask) != 0 {
+                if matched_idx >= 0 {
+                    // Multiple slices contribute to the extracted bit window -> fail closed!
+                    return None
+                }
+                matched_idx = si
+            }
+            si = v_inc(si)
+        }
+        if matched_idx < 0 || matched_idx >= len(decomp.slices) {
+            return None
+        }
+        let msl = decomp.slices[matched_idx]
+        // Exact lane alignment AND zero bit truncation (`(possible_ones & ~mask) == 0`) required!
+        if msl.shift != slice.shift {
+            return None
+        }
+        if (msl.possible_ones & (~slice.mask)) != 0 {
+            return None
+        }
+        if expr_struct_eq_pure(arena, msl.val_eid, other_eid, env, 0) {
+            let bv_ok = KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, 0, slice.mask, 0, 0)
+            let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
+            return Some(AtomicCheckRes.proved(tier, "disjoint bitpack lane extraction proved via KnownBits", false))
+        }
+        None
+    }
+}

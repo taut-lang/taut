@@ -17,6 +17,9 @@ pub record L0Verifier {
     pub source              Text
     pub const_inits         List[ConstInitEntry]
     pub pos_dec_fns         List[Text]
+    pub unit_inc_fns        List[Text]
+    pub pure_bool_fns       List[Int]
+    pub any_record_where    Bool
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
@@ -76,6 +79,9 @@ impl L0Verifier {
             source = source
             const_inits = []
             pos_dec_fns = []
+            unit_inc_fns = []
+            pure_bool_fns = []
+            any_record_where = false
             frame_summaries = []
             private_summaries = []
             defer_helper_ovf = false
@@ -404,6 +410,17 @@ impl L0Verifier {
         types TypeTable
     ) {
         self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
+        self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
+        self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)
+        self.any_record_where = false
+        var rwi = 0
+        while rwi < len(types.records) {
+            if len(types.records[rwi].where_exprs) > 0 {
+                self.any_record_where = true
+                break
+            }
+            rwi = v_inc(rwi)
+        }
         if len(self.frame_summaries) == 0 {
             self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
         }
@@ -469,6 +486,9 @@ impl L0Verifier {
         }
         var env = L0Env.new()
         env.has_user_raw_override = program_has_user_raw_method(self.frame_summaries, types)
+        self.seed_nominal_from_types(types, env)
+        env.ext.pure_bool_seeded = true
+        env.ext.pure_bool_decls = self.pure_bool_fns
         self.seed_const_lengths(arena, env)
         self.active_non_refl = []
         self.active_finite_vars = []
@@ -578,9 +598,15 @@ impl L0Verifier {
                         var rfi = 0
                         while rfi < len(rinfo.fields) {
                             let fname = rinfo.fields[rfi].name
+                            let fty = types.get(rinfo.fields[rfi].ty)
                             let fb = record_field_decl_bounds(arena, types, rec_tn, fname)
                             if !fb.is_top() && !fb.empty {
                                 env.set(p.name ++ "." ++ fname, fb)
+                            }
+                            if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes) {
+                                let fk = p.name ++ "." ++ fname
+                                env.set_len(fk, Interval.container_len())
+                                env.add_eq_len("#old_len:" ++ fk, fk)
                             }
                             rfi = v_inc(rfi)
                         }
@@ -612,7 +638,7 @@ impl L0Verifier {
                 }
             }
             if pty.kind.match(TyKind.TyList | TyKind.TyBytes) {
-                env.set_len(p.name, Interval.non_neg())
+                env.set_len(p.name, Interval.container_len())
             }
             if pty.is_int_scalar() || pty.is_distinct() {
                 int_params.push(p.name)
@@ -630,7 +656,7 @@ impl L0Verifier {
                 ens_clauses.push(cid)
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
-                refine_env_from_cond(arena, cid, true, env, 0)
+                refine_env_from_cond_subst(arena, cid, true, [], [], all_params, [], env, 0)
                 self.collect_finite_from_requires(arena, cid, env, 0)
             }
             ci = v_inc(ci)
@@ -639,6 +665,9 @@ impl L0Verifier {
         let ret_ty_id = self.resolve_param_ty(arena, d.ret_ty, types)
         let ret_ty = types.get(ret_ty_id)
         let ret_head = self.ast_type_head_name(arena, d.ret_ty)
+        if !ret_head.is_empty() && is_unoverridden_nominal_raw(ret_head, types, self.frame_summaries) {
+            env.add_nominal_raw_var("result")
+        }
         var ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
         if ret_bounds.is_top() {
             if ret_head == "NonNegative" {
@@ -1126,6 +1155,10 @@ impl L0Verifier {
                         sp
                     )
                 }
+            }
+            if !self.in_wrapping && !r.overflow_ok && !a.empty && !b.empty && a.lo >= 0 && b.lo >= 0 {
+                let sat_lo = v_checked_mul(a.lo, b.lo) ?? a.lo
+                return Interval.range(sat_lo, VERIFY_I64_MAX)
             }
             return r.iv
         }

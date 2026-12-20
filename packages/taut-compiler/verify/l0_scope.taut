@@ -145,17 +145,84 @@ pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, de
         return stmt_list_diverges_all_paths(arena, en.stmts, v_inc(depth))
             && expr_diverges_all_paths(arena, en.rhs, v_inc(depth))
     }
-    if ek == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 && match_has_unguarded_wild(arena, en.arms) {
-        var i = 0
-        while i < len(en.arms) {
-            if !expr_diverges_all_paths(arena, en.arms[i].body, v_inc(depth)) {
-                return false
+    if ek == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 {
+        var has_some = false
+        var has_none = false
+        var has_ok = false
+        var has_err = false
+        var ai = 0
+        while ai < len(en.arms) {
+            if !en.arms[ai].guard.is_some() {
+                match arena_get_pat(arena, en.arms[ai].pat) {
+                    Some(pn) => {
+                        if pn.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                            if pn.name == "Some" { has_some = true }
+                            if pn.name == "None" { has_none = true }
+                            if pn.name == "Ok" { has_ok = true }
+                            if pn.name == "Err" { has_err = true }
+                        }
+                    }
+                    None => {}
+                }
             }
-            i = v_inc(i)
+            ai = v_inc(ai)
         }
-        return true
+        let is_exh = match_has_unguarded_wild(arena, en.arms)
+            || (has_some && has_none) || (has_ok && has_err)
+        if is_exh {
+            var i = 0
+            while i < len(en.arms) {
+                if !expr_diverges_all_paths(arena, en.arms[i].body, v_inc(depth)) {
+                    return false
+                }
+                i = v_inc(i)
+            }
+            return true
+        }
     }
     false
+}
+
+/// Returns true iff every execution path through `stmts` terminates via `return`.
+pub pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 || len(stmts) == 0 {
+        return false
+    }
+    let last_i = v_dec(len(stmts))
+    if last_i >= len(stmts) {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[last_i]) {
+        Some(last_st) => {
+            if last_st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                return true
+            }
+            if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                return expr_returns_all_paths(arena, last_st.expr, v_inc(depth))
+            }
+            false
+        }
+        None => false
+    }
+}
+
+pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
+                    && expr_returns_all_paths(arena, en.rhs, v_inc(depth))
+            }
+            false
+        }
+        None => false
+    }
 }
 
 pure fn scope_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
@@ -548,7 +615,84 @@ impl L0Env {
             ni = v_inc(ni)
         }
 
-        // 8. Commit path-scoped `defer` queue registered inside the child block
+        // 8. Commit path-scoped `defer` queue & scrub any outer-written extended facts
+        //    (preserving exact `sym_len_lin` on element-only writes like `res[idx] = v` where `child` kept it!)
+        var kept_slls List[SymLinBinding] = []
+        var ewi = 0
+        while ewi < len(outer_written) {
+            let ow = outer_written[ewi]
+            match self.get_sym_len_lin(ow) {
+                Some(sl_self) => match child.get_sym_len_lin(ow) {
+                    Some(sl_child) => {
+                        if lin_eq_exact(sl_self, sl_child)
+                            && !sl_self.mentions_any_root(local_decls)
+                            && !sl_self.mentions_any_root(outer_written) {
+                            kept_slls.push(SymLinBinding { name = ow, lin = sl_self })
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            self.ext.clear_for_key(ow, true, true, true)
+            ewi = v_inc(ewi)
+        }
+        var ksi = 0
+        while ksi < len(kept_slls) {
+            self.set_sym_len_lin(kept_slls[ksi].name, kept_slls[ksi].lin)
+            ksi = v_inc(ksi)
+        }
+        var cdi = 0
+        while cdi < len(child.ext.assumed_disjs) {
+            let ad = child.ext.assumed_disjs[cdi]
+            if !ad.has_unknown && !text_list_hits_any(ad.vars, local_decls)
+                && !text_list_hits_any(ad.vars, outer_written) {
+                var dup_ad = false
+                var k = 0
+                while k < len(self.ext.assumed_disjs) {
+                    if self.ext.assumed_disjs[k].expr.raw() == ad.expr.raw()
+                        && self.ext.assumed_disjs[k].polarity == ad.polarity { dup_ad = true }
+                    k = v_inc(k)
+                }
+                if !dup_ad && len(self.ext.assumed_disjs) < 12 {
+                    self.ext.assumed_disjs.push(ad)
+                }
+            }
+            cdi = v_inc(cdi)
+        }
+        var dbi = 0
+        while dbi < len(child.ext.div_ub_facts) {
+            let dub = child.ext.div_ub_facts[dbi]
+            if !list_has_text(local_decls, key_root_ident(dub.lhs_var))
+                && !list_has_text(outer_written, key_root_ident(dub.lhs_var))
+                && !dub.numer_lin.mentions_any_root(local_decls)
+                && !dub.numer_lin.mentions_any_root(outer_written) {
+                self.ext.div_ub_facts.push(dub)
+            }
+            dbi = v_inc(dbi)
+        }
+        var lfi = 0
+        while lfi < len(child.ext.lin_le_facts) {
+            let lf = child.ext.lin_le_facts[lfi]
+            if !lf.lin.mentions_any_root(local_decls)
+                && !lf.lin.mentions_any_root(outer_written) {
+                self.add_lin_le_fact(lf.lin)
+            }
+            lfi = v_inc(lfi)
+        }
+        var eei = 0
+        while eei < len(child.ext.elem_eq_facts) {
+            let ef = child.ext.elem_eq_facts[eei]
+            if !list_has_text(local_decls, key_root_ident(ef.arr_a))
+                && !list_has_text(local_decls, key_root_ident(ef.arr_b))
+                && !list_has_text(local_decls, key_root_ident(ef.idx_var))
+                && !list_has_text(outer_written, key_root_ident(ef.arr_a))
+                && !list_has_text(outer_written, key_root_ident(ef.arr_b))
+                && !list_has_text(outer_written, key_root_ident(ef.idx_var)) {
+                self.add_elem_eq(ef.arr_a, ef.arr_b, ef.idx_var)
+            }
+            eei = v_inc(eei)
+        }
         self.defers = child.defers
     }
 }

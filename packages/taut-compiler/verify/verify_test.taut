@@ -3181,3 +3181,300 @@ pub fn bad_gen_alias(xs List[Int]) BadGenNom {
     let r_gan = PureVerifier.check_source(bad_gen_alias_nom, false)
     testing.assert_true(!r_gan.ok && r_gan.has_code(DiagCode.E0701), "R3 #3 generic alias Id[List[Int]] MUST NOT fold to global alias T = Int under @mem.no_heap")
 }
+
+@test
+fn test_wave_t5_gate_c2a_verifier_soundness_and_negative_controls() {
+    // 1. P0 Soundness Regression (stale `eq_len` after `promote_le_to_lt_on_dec` / `demote_lt_to_le_on_inc`)
+    let stale_eqlen_escape = """
+pub pure fn step_dec(i Int) Int requires i > 0 { i - 1 }
+pub pure fn stale_eqlen_soundness_escape(xs List[Int]) Int
+    ensures result == 0
+{
+    var ix_rev = xs.len()
+    while ix_rev > 0 {
+        ix_rev = step_dec(ix_rev)
+        discard xs[ix_rev]
+    }
+    var ix_f = 0
+    while ix_f < xs.len() {
+        return 1
+    }
+    0
+}
+"""
+    testing.assert_true(
+        !PureVerifier.check_source(stale_eqlen_escape, false).ok,
+        "FTDD P0 NEG: stale eq_len after countdown loop MUST fail closed (non-empty xs returns 1)"
+    )
+
+    // 2. Bitpack KnownBits positive & 4 adversarial negative controls (D-21)
+    let bitpack_ok = """
+pub pure fn pack_u16_ok(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures (result & 255) == b0
+    ensures ((result >> 8) & 255) == b1
+{
+    b0 | (b1 << 8)
+}
+"""
+    testing.assert_true(PureVerifier.check_source(bitpack_ok, false).ok, "FTDD POS: disjoint bitpack u16 must PASS")
+
+    let bitpack_overlap = """
+pub pure fn pack_overlap_bad(a Int, b Int) Int
+    requires 0 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures (result & 255) == a
+{
+    a | (b << 4)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bitpack_overlap, false).ok, "FTDD NEG: overlapping bitpack lanes MUST fail closed")
+
+    let bitpack_neg_op = """
+pub pure fn pack_neg_bad(a Int, b Int) Int
+    requires -1 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures (result & 255) == a
+{
+    a | (b << 8)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bitpack_neg_op, false).ok, "FTDD NEG: negative operand in bitpack MUST fail closed")
+
+    let bitpack_bit63 = """
+pub pure fn pack_bit63_bad(a Int, b Int) Int
+    requires 0 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures ((result >> 56) & 255) == b
+{
+    a | (b << 56)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bitpack_bit63, false).ok, "FTDD NEG: bit-63 shift overflow in bitpack MUST fail closed")
+
+    let bitpack_wrong_lane = """
+pub pure fn pack_wrong_lane_bad(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures ((result >> 8) & 255) == b0
+{
+    b0 | (b1 << 8)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bitpack_wrong_lane, false).ok, "FTDD NEG: mismatched bitpack lane extraction MUST fail closed")
+
+    // 3. Implication (`P => Q`) & Conditional (`if C { P } else { Q }`) negative controls
+    let implies_bad = """
+pub pure fn imp_bad(x Int) Int
+    ensures (x >= 0) => result == x + 1
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(implies_bad, false).ok, "FTDD NEG: false implication consequent MUST fail closed")
+
+    let cond_ens_bad = """
+pub pure fn cond_ens_bad(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+    ensures if b == 0 { result == 0 } else { result == a }
+{
+    b
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(cond_ens_bad, false).ok, "FTDD NEG: violated conditional ensures else-branch MUST fail closed")
+
+    // 4. Euclidean division / alignment / modulo negative controls
+    let align_off1_bad = """
+pub pure fn align_off1_bad(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result >= n
+{
+    ((n + 6) / 8) * 8
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(align_off1_bad, false).ok, "FTDD NEG: ((n+6)/8)*8 >= n MUST fail closed")
+
+    let signed_div_bad = """
+pub pure fn signed_div_bad(x Int) Int
+    requires -100 <= x && x <= 100
+    ensures result * 8 <= x
+{
+    x / 8
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(signed_div_bad, false).ok, "FTDD NEG: signed negative (x/8)*8 <= x MUST fail closed (-1/8*8 = 0 > -1)")
+
+    let wrong_mod_bad = """
+pub pure fn wrong_mod_bad(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result % 16 == 0
+{
+    ((n + 7) / 8) * 8
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(wrong_mod_bad, false).ok, "FTDD NEG: 8-aligned result % 16 == 0 MUST fail closed")
+
+    // 5. Mutated assumed disjunction, buggy pure Bool helper, & wrong 3-var linear inequality
+    let mut_disj_bad = """
+pub pure fn ok_w(w Int) Bool { w == 8 || w == 16 }
+pub pure fn need_w(w Int) Int requires ok_w(w) { w }
+pub pure fn mut_disj_bad(w_in Int) Int {
+    var w = w_in
+    if !ok_w(w) { return 0 }
+    w = 7
+    need_w(w)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(mut_disj_bad, false).ok, "FTDD NEG: mutating variable MUST invalidate assumed disjunction")
+
+    let bad_bool_pred = """
+pub pure fn bad_pred(x Int) Bool
+    ensures result == (x > 0)
+{
+    true
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_bool_pred, false).ok, "FTDD NEG: buggy Bool biconditional predicate MUST fail closed")
+
+    let lin3_bad = """
+pub pure fn lin3_bad(blen Int, off Int, width Int) Bool
+    requires 1 <= width && width <= 8
+    ensures result => (0 <= off && off + width + 1 <= blen)
+{
+    off >= 0 && blen >= width && off <= blen - width
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(lin3_bad, false).ok, "FTDD NEG: off <= blen - width MUST NOT prove off + width + 1 <= blen")
+
+    // 6. Bounded `forall` loop invariant missing check & missing disequality witness
+    let forall_skip_bad = """
+pub pure fn forall_skip_bad(a List[Int], b List[Int]) Int
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
+    let la = len(a)
+    let lb = len(b)
+    if la != lb { return 1 }
+    var i = la - 1
+    while i >= 0
+        invariant -1 <= i && i < la
+        invariant forall k in (i + 1)..la { a[k] == b[k] }
+    {
+        i -= 1
+    }
+    0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(forall_skip_bad, false).ok, "FTDD NEG: forall loop skipping a[i] == b[i] check MUST fail closed")
+
+    let forall_fake_ne_bad = """
+pub pure fn forall_fake_ne_bad(a List[Int], b List[Int]) Int
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
+    if len(a) != len(b) { return 1 }
+    1
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(forall_fake_ne_bad, false).ok, "FTDD NEG: returning 1 without disequality witness MUST fail closed")
+
+    // 7. Counting loop conditional push, outer break, labeled break, & `list_filled` under-allocation
+    let cond_push_bad = """
+pub pure fn cond_push_bad(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if i % 2 == 0 { out.push(xs[i]) }
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(cond_push_bad, false).ok, "FTDD NEG: conditional push counting loop MUST fail closed on out[j]")
+
+    let outer_brk_bad = """
+pub pure fn outer_brk_bad(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if i == 3 { break }
+        out.push(xs[i])
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(outer_brk_bad, false).ok, "FTDD NEG: counting loop with outer break MUST fail closed on out[j]")
+
+    let filled_short_bad = """
+pub pure fn filled_short_bad(a List[Int], b List[Int]) Int {
+    let la = len(a)
+    let lb = len(b)
+    if la == 0 || lb == 0 { return 0 }
+    var res = list_filled(la, 0)
+    var i = 0
+    while i < la {
+        var j = 0
+        while j < lb {
+            let idx = wrapping { i + j }
+            res[idx] = 1
+            j += 1
+        }
+        i += 1
+    }
+    0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(filled_short_bad, false).ok, "FTDD NEG: list_filled(la, 0) with idx = i + j MUST fail closed")
+
+    // 8. Diverging match arm mismatch, user-overridden `.from`, & bogus `len == old(len)`
+    let div_match_bad = """
+pub pure fn div_match_bad(x Option[Int]) Result[Int, Int] {
+    let v = match x {
+        None => { return Err(1) }
+        Some(n) => if n > 0 { n } else { "bad" }
+    }
+    Ok(v)
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(div_match_bad, false).ok, "FTDD NEG: mismatched types after diverging arm MUST fail closed")
+
+    let override_from_bad = """
+pub type SneakyId = Int
+impl SneakyId {
+    pub pure fn from(x Int) SneakyId { SneakyId.try_from(-1) ?? SneakyId.try_from(0) }
+}
+pub pure fn use_sneaky(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    SneakyId.from(x).raw()
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(override_from_bad, false).ok, "FTDD NEG: user-overridden Type.from MUST NOT be treated as identity")
+
+    let bogus_len_ens = """
+pub record Bag { pub items List[Int] }
+impl Bag {
+    pub pure fn bad_push(inout self, v Int)
+        ensures self.items.len() == old(self.items.len())
+    {
+        self.items.push(v)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bogus_len_ens, false).ok, "FTDD NEG: pushing to self.items MUST NOT prove len == old(len)")
+}

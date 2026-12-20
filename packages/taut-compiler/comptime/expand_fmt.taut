@@ -601,6 +601,14 @@ impl ExpandFmt {
                     b.push(" = ")
                 }
                 ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                var ii = 0
+                while ii < len(s.invariants) {
+                    b.push("\n")
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push("invariant ")
+                    ExpandFmt.fmt_expr(arena, s.invariants[ii], b, indent, ct_step_inc(depth))
+                    ii = ct_step_inc(ii)
+                }
                 b.push(" {\n")
                 ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
                 ExpandFmt.push_indent(b, indent)
@@ -620,6 +628,14 @@ impl ExpandFmt {
                 }
                 b.push(" in ")
                 ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                var ii = 0
+                while ii < len(s.invariants) {
+                    b.push("\n")
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push("invariant ")
+                    ExpandFmt.fmt_expr(arena, s.invariants[ii], b, indent, ct_step_inc(depth))
+                    ii = ct_step_inc(ii)
+                }
                 b.push(" {\n")
                 ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
                 ExpandFmt.push_indent(b, indent)

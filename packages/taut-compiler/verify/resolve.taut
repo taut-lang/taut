@@ -847,7 +847,17 @@ impl Resolver {
                     } else if st.kind.tag() == syntax.StmtKind.StFor.tag() {
                         let iter_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
                         let iter_t = self.types.get(iter_ty)
-                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() { iter_t.elem } else { self.types.ty_int() }
+                        let is_range = match arena_get_expr(arena, st.expr) {
+                            Some(ie) => ie.kind.tag() == syntax.ExprKind.ExRange.tag()
+                            None => false
+                        }
+                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() {
+                            iter_t.elem
+                        } else if iter_t.kind.tag() == TyKind.TyUnknown.tag() && !is_range {
+                            self.types.ty_unknown()
+                        } else {
+                            self.types.ty_int()
+                        }
                         let fmark = len(self.syms.entries)
                         let fsc = self.syms.enter_scope()
                         if st.pat.is_some() {

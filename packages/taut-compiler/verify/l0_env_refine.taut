@@ -148,6 +148,13 @@ pub pure fn refine_env_from_cond(
                         }
                     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(lname, aname)
+                        let both = env.get(lname).intersect(env.get_len(aname))
+                        env.set(lname, both)
+                        env.set_len(aname, both)
+                        match env.get_sym_lin(lname) {
+                            Some(llin) => { env.set_sym_len_lin(aname, llin) }
+                            None => {}
+                        }
                     }
                     return
                 }
@@ -248,6 +255,17 @@ pub pure fn refine_env_from_cond(
                         let l_iv = env.get_len(aname)
                         if l_iv.hi < VERIFY_I64_MAX {
                             env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.add_eq_len(rname, aname)
+                        let both = env.get(rname).intersect(env.get_len(aname))
+                        env.set(rname, both)
+                        env.set_len(aname, both)
+                        // Propagate `sym_lin` of `rname` (e.g. `expected_rargs = decl.num_params + num_indices`)
+                        // onto `aname`'s symbolic length (`sym_len_lin`)!
+                        match env.get_sym_lin(rname) {
+                            Some(rlin) => { env.set_sym_len_lin(aname, rlin) }
+                            None => {}
                         }
                     }
                     return
@@ -589,6 +607,40 @@ pub pure fn refine_env_from_record_where(
         return
     }
     let op_tag = en.bin_op.tag()
+    // Record `where` container length constraints (`self.nodes.len() >= 1`, `len(nodes) >= 1`)
+    match extract_len_target_name(arena, en.lhs) {
+        Some(raw_arr) => {
+            let mapped = if raw_arr == "self" {
+                prefix
+            } else if raw_arr.starts_with("self.") {
+                prefix ++ text_tail_from(raw_arr, 4)
+            } else if list_has_text(rec_fields, key_root_ident(raw_arr)) {
+                prefix ++ "." ++ raw_arr
+            } else {
+                ""
+            }
+            if !mapped.is_empty() {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => {
+                        let cur = env.get_len(mapped)
+                        if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(mapped, cur.refine_lt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(mapped, cur.refine_le(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(mapped, cur.refine_gt(c)) }
+                        else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(mapped, cur.refine_ge(c)) }
+                        else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            env.set_len(mapped, cur.intersect(Interval.point(c)))
+                        }
+                        else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 {
+                            env.set_len(mapped, cur.refine_ge(1))
+                        }
+                        return
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
     let lkey_opt = resolve_where_field_key(arena, en.lhs, prefix, rec_fields)
     let rkey_opt = resolve_where_field_key(arena, en.rhs, prefix, rec_fields)
     match lkey_opt {

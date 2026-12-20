@@ -232,10 +232,29 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             discard self.check_expr(arena, owner, en.cond, v_inc(depth))
             let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.types.ty_unknown(), v_inc(depth))
+            let t_div = stmt_list_diverges_all_paths(arena, en.stmts, 0)
             if en.rhs.is_some() {
-                discard self.check_expr(arena, owner, en.rhs, v_inc(depth))
+                let e_ty = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+                let e_div = expr_diverges_all_paths(arena, en.rhs, 0)
+                if !t_div && !e_div && !self.types_compatible(t_ty, e_ty) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "`if` branch type mismatch: `" ++ self.types.get(t_ty).display_name()
+                        ++ "` vs `" ++ self.types.get(e_ty).display_name() ++ "`",
+                        "ensure both `if` and `else` branches produce compatible types",
+                        en.span
+                    )
+                }
+                res = if t_div && e_div {
+                    self.types.ty_unknown()
+                } else if t_div {
+                    e_ty
+                } else {
+                    t_ty
+                }
+            } else {
+                res = self.types.ty_unit()
             }
-            res = t_ty
         } else if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
             res = self.check_match_expr(arena, owner, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() || en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
@@ -595,7 +614,9 @@ impl Resolver {
                 discard self.check_expr(arena, owner, arm.guard, v_inc(depth))
             }
             let bt = self.check_expr(arena, owner, arm.body, v_inc(depth))
-            if i == 0 { res_ty = bt }
+            if res_ty.raw() == 0 && !expr_diverges_all_paths(arena, arm.body, 0) {
+                res_ty = bt
+            }
             self.syms.truncate_to(mark)
             i = v_inc(i)
         }

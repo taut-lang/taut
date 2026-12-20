@@ -138,7 +138,7 @@ pub pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth 
     None
 }
 
-/// Parses a decimal integer literal string (with optional `_` separators and leading `-`).
+/// Parses a decimal/hex/binary/octal integer literal string (with optional `_` separators and leading `-`).
 pub pure fn parse_int_lit(raw Text) Option[Int] {
     let n = raw.len()
     if n == 0 {
@@ -153,11 +153,18 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
     if i >= n {
         return None
     }
-    // Skip hex/bin/oct prefixes gracefully as None (interval top)
+    var base = 10
     if i + 1 < n && raw.byte_at(i) == b'0' {
         let p = raw.byte_at(i + 1)
-        if p == b'x' || p == b'X' || p == b'b' || p == b'B' || p == b'o' || p == b'O' {
-            return None
+        if p == b'x' || p == b'X' {
+            base = 16
+            i = v_inc(v_inc(i))
+        } else if p == b'b' || p == b'B' {
+            base = 2
+            i = v_inc(v_inc(i))
+        } else if p == b'o' || p == b'O' {
+            base = 8
+            i = v_inc(v_inc(i))
         }
     }
     var acc = 0
@@ -172,20 +179,26 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
         if ch == b'i' || ch == b'u' || ch == b'I' || ch == b'U' {
             break
         }
-        if ch < b'0' || ch > b'9' {
-            return None
-        }
-        let d = (ch.as(Int)) - (b'0'.as(Int))
-        if acc < 0 || d < 0 || d > 9 {
-            return None
-        }
-        if acc < 922337203685477580 {
-            acc = acc * 10 + d
-        } else if acc == 922337203685477580 && d <= 7 {
-            acc = 9223372036854775800 + d
+        let d = if ch >= b'0' && ch <= b'9' {
+            (ch.as(Int)) - (b'0'.as(Int))
+        } else if base == 16 && ch >= b'a' && ch <= b'f' {
+            10 + ((ch.as(Int)) - (b'a'.as(Int)))
+        } else if base == 16 && ch >= b'A' && ch <= b'F' {
+            10 + ((ch.as(Int)) - (b'A'.as(Int)))
         } else {
+            -1
+        }
+        if acc < 0 || d < 0 || d >= base {
             return None
         }
+        let next_acc = match v_checked_mul(acc, base) {
+            Some(prod) => match v_checked_add(prod, d) {
+                Some(sum) => sum
+                None => { return None }
+            }
+            None => { return None }
+        }
+        acc = next_acc
         digits = v_inc(digits)
         i = v_inc(i)
     }

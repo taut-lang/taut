@@ -794,7 +794,7 @@ impl Parser {
                 Ok(v) => v
                 Err(e) => { return Err(e) }
             }
-            if self.eat(TokKind.KwType) {
+            if self.eat(TokKind.KwType) || self.eat_ident("alias") {
                 let aname = match self.expect_ident() {
                     Ok(t) => t
                     Err(e) => { return Err(e) }
@@ -921,7 +921,7 @@ impl Parser {
                 methods.push(self.arena.alloc_decl(mnode))
                 continue
             }
-            if self.at(TokKind.KwType) {
+            if self.at(TokKind.KwType) || self.at_ident("alias") {
                 match self.parse_type_alias(mvis, mattrs, true, m_start) {
                     Ok(td) => { methods.push(self.attach_decl_doc(td, mdoc)) }
                     Err(e) => { return Err(e) }

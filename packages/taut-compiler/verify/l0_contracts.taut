@@ -621,6 +621,7 @@ impl L0Verifier {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
                     ens_eval_env.restore_len_under(pname, self.active_entry_env)
                     ens_eval_env.clear_ne_consts(pname)
+                    ens_eval_env.ext.clear_for_key(pname, true, true, true)
                     if self.active_entry_env.is_finite_var(pname) {
                         ens_eval_env.add_finite(pname)
                     } else {
@@ -697,12 +698,23 @@ impl L0Verifier {
             return AtomicCheckRes.refuted("pure structural equivalence contradicts strict inequality/disequality")
         }
 
-        // 1b. `D-27` `pack_bits[T]` mutual-inverse bitfield extraction proof
+        // 1b. `D-27` `pack_bits[T]` & `D-21` disjoint KnownBits bitpack mutual-inverse extraction proof
         if allow_result && ret_eid.is_some() && op_tag == syntax.BinOpKind.BinEq.tag() {
             match self.verify_pack_bits_mutual_inverse(arena, ret_eid, en.lhs, en.rhs, env, types) {
                 Some(pb_res) => { return pb_res }
                 None => {}
             }
+            match self.verify_bitpack_extract_eq(arena, ret_eid, en.lhs, en.rhs, env, types) {
+                Some(bp_res) => { return bp_res }
+                None => {}
+            }
+        }
+        // 1c. Positive-constant Euclidean division, alignment & modulo-zero (`DivFact` / `ModZeroFact` / `DivUbFact`)
+        match self.verify_div_mod_alignment_pred(
+            arena, en.lhs, en.rhs, op_tag, ens_eval_env, ret_eid, allow_result, types
+        ) {
+            Some(dm_res) => { return dm_res }
+            None => {}
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
@@ -845,6 +857,10 @@ impl L0Verifier {
                                     None => {}
                                 }
                             }
+                            None => {}
+                        }
+                        match diff.verify_le_sum_or_fact(op_tag, lin_env) {
+                            Some(lr) => { return lr }
                             None => {}
                         }
                         let d_iv = diff.eval_interval(env_with_res)
@@ -1088,6 +1104,20 @@ impl L0Verifier {
                 v_inc(depth)
             )
         }
+        // Implication (`P => Q`) and conditional (`if C { P } else { Q }`) contracts
+        match self.verify_implies_or_if_pred(
+            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+        ) {
+            Some(ir) => { return ir }
+            None => {}
+        }
+        // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
+        match self.verify_bool_bicond_or_pred_call(
+            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+        ) {
+            Some(br) => { return br }
+            None => {}
+        }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 let a = self.verify_pred_expr(
@@ -1162,7 +1192,17 @@ impl L0Verifier {
                     types,
                     v_inc(depth)
                 )
-                return combine_disj_status(a, b)
+                let direct = combine_disj_status(a, b)
+                if direct.status.tag() == ClauseStatus.Proved.tag() {
+                    return direct
+                }
+                match self.verify_via_assumed_disj_split(
+                    arena, eid, true, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                ) {
+                    Some(sr) => { return sr }
+                    None => {}
+                }
+                return direct
             }
             if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 let a = self.verify_pred_expr(
@@ -1187,10 +1227,26 @@ impl L0Verifier {
                     types,
                     v_inc(depth)
                 )
-                return combine_disj_status(a, b)
+                let direct = combine_disj_status(a, b)
+                if direct.status.tag() == ClauseStatus.Proved.tag() { return direct }
+                match self.verify_via_assumed_disj_split(
+                    arena, eid, false, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                ) {
+                    Some(sr) => { return sr }
+                    None => { return direct }
+                }
             }
         }
-        self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
+        let atom = self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
+        if atom.status.tag() == ClauseStatus.Unsupported.tag() {
+            match self.verify_via_assumed_disj_split(
+                arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+            ) {
+                Some(sr) => { return sr }
+                None => {}
+            }
+        }
+        atom
     }
 
     /// Sound `D-27` `pack_bits[T]` mutual-inverse proof.

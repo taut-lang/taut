@@ -177,4 +177,21 @@ theorem thm_ddc_status_tag_roundtrip (s : DdcStatus) :
     DdcStatus_from_tag (DdcStatus_tag s) = some s := by
   cases s <;> decide
 
+theorem thm_proof_solver_tag_roundtrip (s : ProofSolver) :
+    ProofSolver_from_tag (ProofSolver_tag s) = some s := by
+  cases s <;> decide
+
+/-- Pinned theorem: fail-closed proof-bundle verification gate (`tautc-pure verify-proofs`).
+    Requires all 5 checks simultaneously: valid manifest, exact SHA-256 digests, clean axioms,
+    solver pass, and non-empty obligations (`> 0`). -/
+theorem thm_proof_bundle_gate_ok (m h a s ne : Bool) :
+    proof_bundle_gate_ok m h a s ne = true ↔
+    (m = true ∧ h = true ∧ a = true ∧ s = true ∧ ne = true) := by
+  cases m <;> cases h <;> cases a <;> cases s <;> cases ne <;> decide
+
+theorem thm_proof_bundle_gate_rejects_empty_or_tampered (m h a s ne : Bool)
+    (hbad : h = false ∨ a = false ∨ ne = false) :
+    proof_bundle_gate_ok m h a s ne = false := by
+  cases m <;> cases h <;> cases a <;> cases s <;> cases ne <;> simp_all [proof_bundle_gate_ok]
+
 end DriverDdcMetatheory

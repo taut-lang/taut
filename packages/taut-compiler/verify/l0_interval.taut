@@ -159,6 +159,10 @@ impl Interval {
         Interval { lo = 0, hi = VERIFY_I64_MAX, empty = false }
     }
 
+    pub pure fn container_len() Interval {
+        Interval { lo = 0, hi = VERIFY_MAX_CONTAINER_LEN, empty = false }
+    }
+
     pub pure fn is_top(self) Bool {
         !self.empty && self.lo == VERIFY_I64_MIN && self.hi == VERIFY_I64_MAX
     }

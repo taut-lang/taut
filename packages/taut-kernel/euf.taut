@@ -165,7 +165,9 @@ impl EufGraph {
     }
 
     /// Finds the equivalence class representative of `tid` with path compression.
-    pub pure fn find(inout self, tid TermId) ClassId {
+    pub pure fn find(inout self, tid TermId) ClassId
+        ensures self.nodes.len() == old(self.nodes.len())
+    {
         let n = self.parent.len()
         let start = tid.raw()
         if start < 0 || start >= n {
@@ -205,7 +207,9 @@ impl EufGraph {
     }
 
     /// Merges the equivalence classes of `a` and `b`. Returns `true` iff a merge occurred.
-    pub pure fn merge(inout self, a TermId, b TermId) Bool {
+    pub pure fn merge(inout self, a TermId, b TermId) Bool
+        ensures self.nodes.len() == old(self.nodes.len())
+    {
         let ra = self.find(a).raw()
         let rb = self.find(b).raw()
         if ra == rb {

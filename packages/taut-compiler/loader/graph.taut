@@ -99,34 +99,32 @@ impl ProjectLoader {
             }
         }
 
-        // 3. Self package (`<pkg_name>` or `<pkg_name>.<submod>`)
-        if module_key == manifest.name {
-            let r = ProjectLoader.probe_module_path(manifest.root_dir, "", DepOrigin.OriginLocal)
-            if r.found {
-                return r
-            }
-        }
-        let self_pfx = manifest.name ++ "."
-        if module_key.starts_with(self_pfx) {
-            let rel = safe_slice(module_key, self_pfx.len(), module_key.len()).replace_all(".", "/")
-            let r = ProjectLoader.probe_module_path(manifest.root_dir, rel, DepOrigin.OriginLocal)
-            if r.found {
-                return r
-            }
-        }
-
-        // 4. Declared `[dependencies]` path dependencies
-        let dot_pos = match module_key.find(".") {
-            Some(p) => p
-            None => module_key.len()
-        }
+        // 3. Self package (`<pkg_name>` or `<pkg_name>.<submod>`, normalizing `-` <-> `_`)
+        let norm_self = manifest.name.replace_all("-", "_")
+        let dot_pos = module_key.find(".") ?? module_key.len()
         let head = safe_slice(module_key, 0, dot_pos)
+        let norm_head = head.replace_all("-", "_")
         let tail_rel = if dot_pos < module_key.len() {
             safe_slice(module_key, sat_inc(dot_pos), module_key.len()).replace_all(".", "/")
         } else {
             ""
         }
-        match manifest.find_dep(head) {
+        if norm_head == norm_self {
+            let r = ProjectLoader.probe_module_path(manifest.root_dir, tail_rel, DepOrigin.OriginLocal)
+            if r.found {
+                return r
+            }
+        }
+
+        // 4. Declared `[dependencies]` path dependencies (try both raw `head` and hyphenated/underscored aliases)
+        let dep_opt = match manifest.find_dep(head) {
+            Some(d) => Some(d)
+            None => match manifest.find_dep(head.replace_all("_", "-")) {
+                Some(d2) => Some(d2)
+                None => manifest.find_dep(norm_head)
+            }
+        }
+        match dep_opt {
             Some(dep) => {
                 if !dep.path.is_empty() {
                     let dep_root = PathUtil.join(manifest.root_dir, dep.path)
@@ -139,10 +137,17 @@ impl ProjectLoader {
             None => {}
         }
 
-        // 5. Monorepo sibling package (`../<head-with-hyphens>`)
-        let sibling = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head.replace_all("_", "-"))
-        if fs.is_dir(sibling) {
-            let r = ProjectLoader.probe_module_path(sibling, tail_rel, DepOrigin.OriginWorkspace)
+        // 5. Monorepo sibling package (`../<head-with-hyphens>` or `../<head>`)
+        let sibling_hyph = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head.replace_all("_", "-"))
+        if fs.is_dir(sibling_hyph) {
+            let r = ProjectLoader.probe_module_path(sibling_hyph, tail_rel, DepOrigin.OriginWorkspace)
+            if r.found {
+                return r
+            }
+        }
+        let sibling_raw = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head)
+        if sibling_raw != sibling_hyph && fs.is_dir(sibling_raw) {
+            let r = ProjectLoader.probe_module_path(sibling_raw, tail_rel, DepOrigin.OriginWorkspace)
             if r.found {
                 return r
             }
@@ -249,13 +254,154 @@ impl ProjectLoader {
         -1
     }
 
-    /// Loads an entire Taut project rooted at `root_dir`:
-    ///   - Parses `taut.toml` & discovers `std/`
-    ///   - Discovers local modules + transitive imports (`std.*`, workspace, path deps)
+    /// Expands `[workspace] members = [...]` entries (supporting trailing `/*` globs) into normalized member dirs.
+    pub fn expand_workspace_member_dirs(ws_root Text, members List[Text]) List[Text] {
+        var dirs List[Text] = []
+        var i = 0
+        while i < len(members) {
+            let m = members[i].trim()
+            if m.ends_with("/*") && m.len() >= 2 {
+                let pfx = safe_slice(m, 0, m.len() - 2)
+                let parent = PathUtil.join(ws_root, pfx)
+                if fs.is_dir(parent) {
+                    let ents = PathUtil.sort_texts(fs.read_dir(parent))
+                    var ei = 0
+                    while ei < len(ents) {
+                        let cand = PathUtil.join(parent, ents[ei])
+                        if fs.is_dir(cand) && fs.is_file(PathUtil.join(cand, "taut.toml")) {
+                            dirs.push(cand)
+                        }
+                        ei = sat_inc(ei)
+                    }
+                }
+            } else if !m.is_empty() {
+                let cand = PathUtil.join(ws_root, m)
+                if fs.is_dir(cand) {
+                    dirs.push(cand)
+                }
+            }
+            i = sat_inc(i)
+        }
+        PathUtil.sort_unique(dirs)
+    }
+
+    /// Walks up to 3 ancestor directories to discover an enclosing `[workspace]` manifest, if any.
+    fn collect_workspace_member_manifests(norm_root Text, manifest PackageManifest) List[PackageManifest] {
+        var ws_root = norm_root
+        var ws_members = manifest.members
+        if len(ws_members) == 0 {
+            var cur = PathUtil.parent_dir(norm_root)
+            var step = 0
+            while step < 3 && !cur.is_empty() && cur != "/" && cur != "." {
+                let toml_p = PathUtil.join(cur, "taut.toml")
+                if fs.is_file(toml_p) {
+                    match ManifestParser.load_dir(cur) {
+                        Ok(pm) => {
+                            if len(pm.members) > 0 {
+                                ws_root = cur
+                                ws_members = pm.members
+                                break
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let next = PathUtil.parent_dir(cur)
+                if next == cur { break }
+                cur = next
+                step = sat_inc(step)
+            }
+        }
+        var out List[PackageManifest] = []
+        if len(ws_members) == 0 {
+            return out
+        }
+        let mdirs = ProjectLoader.expand_workspace_member_dirs(ws_root, ws_members)
+        var i = 0
+        while i < len(mdirs) {
+            match ManifestParser.load_dir(mdirs[i]) {
+                Ok(mm) => { out.push(mm) }
+                Err(_) => {}
+            }
+            i = sat_inc(i)
+        }
+        out
+    }
+
+    /// Resolves `module_key` across the active manifest, enclosing workspace members, and module-local manifest.
+    fn resolve_module_with_workspace(
+        manifest PackageManifest,
+        mod_manifest PackageManifest,
+        ws_manifests List[PackageManifest],
+        std_root Text,
+        current_dir Text,
+        module_key Text
+    ) ResolvedTarget {
+        let r_mod = ProjectLoader.resolve_module(mod_manifest, std_root, current_dir, module_key)
+        if r_mod.found {
+            return r_mod
+        }
+        if mod_manifest.root_dir != manifest.root_dir {
+            let r_root = ProjectLoader.resolve_module(manifest, std_root, current_dir, module_key)
+            if r_root.found {
+                return r_root
+            }
+        }
+        let dot_pos = module_key.find(".") ?? module_key.len()
+        let head_norm = safe_slice(module_key, 0, dot_pos).replace_all("-", "_")
+        let tail_rel = if dot_pos < module_key.len() {
+            safe_slice(module_key, sat_inc(dot_pos), module_key.len()).replace_all(".", "/")
+        } else {
+            ""
+        }
+        var wi = 0
+        while wi < len(ws_manifests) {
+            let wm = ws_manifests[wi]
+            let wm_norm = wm.name.replace_all("-", "_")
+            let wm_base = PathUtil.file_name(wm.root_dir).replace_all("-", "_")
+            if head_norm == wm_norm || head_norm == wm_base {
+                let r_ws = ProjectLoader.probe_module_path(wm.root_dir, tail_rel, DepOrigin.OriginWorkspace)
+                if r_ws.found {
+                    return r_ws
+                }
+            }
+            wi = sat_inc(wi)
+        }
+        ResolvedTarget.missing()
+    }
+
+    /// Finds the closest enclosing `PackageManifest` for a loaded module directory.
+    fn find_manifest_for_dir(
+        dir Text,
+        root_manifest PackageManifest,
+        ws_manifests List[PackageManifest]
+    ) PackageManifest {
+        let norm_d = PathUtil.normalize(dir)
+        var wi = 0
+        while wi < len(ws_manifests) {
+            let wr = ws_manifests[wi].root_dir
+            if norm_d == wr || norm_d.starts_with(wr ++ "/") {
+                return ws_manifests[wi]
+            }
+            wi = sat_inc(wi)
+        }
+        if fs.is_dir(norm_d) && fs.is_file(PathUtil.join(norm_d, "taut.toml")) {
+            match ManifestParser.load_dir(norm_d) {
+                Ok(m) => { return m }
+                Err(_) => {}
+            }
+        }
+        root_manifest
+    }
+
+    /// Loads an entire Taut project (or `[workspace]`) rooted at `root_dir`:
+    ///   - Parses `taut.toml`, expands `[workspace] members`, & discovers `std/`
+    ///   - Discovers local & workspace member modules + transitive imports (`std.*`, workspace, path deps)
     ///   - Parses every `.taut` file via `taut_compiler.syntax`
     ///   - Computes deterministic topological compile order with fail-closed `E0102` cycle detection
     pub fn load_project(root_dir Text, std_override Text, include_tests Bool) LoadedProject {
-        let norm_root = PathUtil.normalize(root_dir)
+        let norm_in = PathUtil.normalize(root_dir)
+        let norm_root = if fs.is_file(norm_in) { PathUtil.parent_dir(norm_in) } else { norm_in }
         var errors List[LoaderError] = []
         let manifest = match ManifestParser.load_dir(norm_root) {
             Ok(m) => m
@@ -265,11 +411,29 @@ impl ProjectLoader {
             }
         }
         let std_root = StdDiscovery.find_std_root(norm_root, std_override)
+        let ws_manifests = ProjectLoader.collect_workspace_member_manifests(norm_root, manifest)
 
-        // Seed worklist with all local modules of this package
+        // Seed worklist with all local modules (or all workspace members if `root_dir` is a workspace root!)
         var seed_keys List[Text] = []
         var seed_dirs List[Text] = []
-        ProjectLoader.discover_local_submodules(manifest.name, norm_root, norm_root, "", seed_keys, seed_dirs, 0)
+        if len(manifest.members) > 0 {
+            var mi_ws = 0
+            while mi_ws < len(ws_manifests) {
+                let wm = ws_manifests[mi_ws]
+                let wname = wm.name.replace_all("-", "_")
+                ProjectLoader.discover_local_submodules(wname, wm.root_dir, wm.root_dir, "", seed_keys, seed_dirs, 0)
+                mi_ws = sat_inc(mi_ws)
+            }
+        }
+        ProjectLoader.discover_local_submodules(
+            manifest.name.replace_all("-", "_"),
+            norm_root,
+            norm_root,
+            "",
+            seed_keys,
+            seed_dirs,
+            0
+        )
 
         var modules List[LoadedModule] = []
         var files List[LoadedFile] = []
@@ -329,7 +493,10 @@ impl ProjectLoader {
                             let imp_key = imps[ii].module_key
                             if imp_key != mkey {
                                 let cur_dir = if fs.is_dir(mdir) { mdir } else { PathUtil.parent_dir(mdir) }
-                                let resolved = ProjectLoader.resolve_module(manifest, std_root, cur_dir, imp_key)
+                                let mod_man = ProjectLoader.find_manifest_for_dir(cur_dir, manifest, ws_manifests)
+                                let resolved = ProjectLoader.resolve_module_with_workspace(
+                                    manifest, mod_man, ws_manifests, std_root, cur_dir, imp_key
+                                )
                                 if resolved.found {
                                     dep_raw.push(imp_key)
                                     if ProjectLoader.find_module_by_key(modules, imp_key) < 0 {
