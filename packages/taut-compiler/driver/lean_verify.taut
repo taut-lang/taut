@@ -1,0 +1,792 @@
+// packages/taut-compiler/driver/lean_verify.taut
+// Gate C3: Canonical Pure-Taut `--export-lean4 <dir>` Bundle Writer & Fail-Closed
+// `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]` Proof Auditor!
+//
+// Security & Soundness Invariants (gated by Lean-4-proved `spec.proof_bundle_gate_ok`):
+//   1. Full canonical `manifest.json` sealed with `manifest_sha256` covering ALL fields
+//      (including `files` array and every obligation's canonical `proposition_sha256`)
+//   2. Non-vacuous: `len(obligations) >= 1` required, zero duplicate IDs/theorems/files
+//   3. Zero path traversal (`..`, `/`, `\`) in manifest filenames; zero TOCTOU re-reads
+//   4. Single unified Unicode/char-literal-aware Lean 4 tokenizer for forbidden-construct
+//      scanning AND exact theorem proposition extraction
+//   5. Multi-solver backend dispatch (all starting with `axioms_clean = false`):
+//        - `--solver kernel`: strict `receipt.json` audit + strict `kernel_certs.json`
+//          audit requiring >= 1 real mathematical rule (NEVER `smt_cert_integrity`-only!)
+//          + exact count `aud.verified == len(obl_ids)` + provenance binding
+//        - `--solver taut-lean`: `taut-lean verify-file --strict --json` on audited bytes
+//          of `TautSpecDefs.lean` AND every obligation file (`replayed_roots == total_roots`)
+//        - `--solver lean4`: official `lean` on audited bytes of `TautSpecDefs.lean` AND
+//          every obligation file + exact per-theorem `#print axioms` verification!
+
+import taut_kernel
+import std.crypto
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+/// Atomically allocates a unique per-invocation temp directory under `/tmp/` using OS CSPRNG
+/// + POSIX `mkdir` (zero deterministic-path collisions across concurrent runs).
+pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
+    var attempt = 0
+    while attempt < 32 {
+        let nonce = match crypto.random_bytes(8) {
+            Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+            Err(_) => {
+                let h = crypto.crypto_sha256_hex(prefix ++ "_" ++ text.from_int(attempt))
+                h[0..16]
+            }
+        }
+        let cand = "/tmp/" ++ prefix ++ "_" ++ nonce
+        let mk = process.Process.spawn_capture("mkdir", [cand])
+        if mk.is_ok() {
+            return Ok(cand)
+        }
+        attempt = d_inc(attempt)
+    }
+    Err("failed to allocate unique temp directory with prefix `" ++ prefix ++ "`")
+}
+
+pub record LeanExportResult {
+    pub out_dir                Text
+    pub manifest_path          Text
+    pub spec_path              Text
+    pub kernel_bundle_path     Text
+    pub manifest_sha256        Text
+    pub obligation_count       Int
+    pub frame_theorem_count    Int
+    pub contract_theorem_count Int
+}
+
+pub record ProofVerifyReport {
+    pub ok                   Bool
+    pub solver               spec.ProofSolver
+    pub dir                  Text
+    pub manifest_ok          Bool
+    pub hashes_ok            Bool
+    pub axioms_clean         Bool
+    pub solver_ok            Bool
+    pub non_empty            Bool
+    pub obligations_verified Int
+    pub files_checked        Int
+    pub detail               Text
+}
+
+impl ProofVerifyReport {
+    pub pure fn failed(solver spec.ProofSolver, dir Text, detail Text) ProofVerifyReport {
+        ProofVerifyReport {
+            ok = false
+            solver = solver
+            dir = dir
+            manifest_ok = false
+            hashes_ok = false
+            axioms_clean = false
+            solver_ok = false
+            non_empty = false
+            obligations_verified = 0
+            files_checked = 0
+            detail = detail
+        }
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        if self.ok {
+            b.push("VERIFY-PROOFS PASS (solver=")
+            b.push(self.solver.name())
+            b.push(", obligations=")
+            b.push_int(self.obligations_verified)
+            b.push(", files=")
+            b.push_int(self.files_checked)
+            b.push(", detail=")
+            b.push(self.detail)
+            b.push(")")
+        } else {
+            b.push("VERIFY-PROOFS FAIL (solver=")
+            b.push(self.solver.name())
+            b.push("): ")
+            b.push(self.detail)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("ok", json.JBool(self.ok))
+        .set("solver", json.JStr(self.solver.name()))
+        .set("dir", json.JStr(self.dir))
+        .set("manifest_ok", json.JBool(self.manifest_ok))
+        .set("hashes_ok", json.JBool(self.hashes_ok))
+        .set("axioms_clean", json.JBool(self.axioms_clean))
+        .set("solver_ok", json.JBool(self.solver_ok))
+        .set("non_empty", json.JBool(self.non_empty))
+        .set("obligations_verified", json.JInt(self.obligations_verified))
+        .set("files_checked", json.JInt(self.files_checked))
+        .set("detail", json.JStr(self.detail))
+        .stringify()
+    }
+}
+
+/// Discovers the `taut-lean` binary (`TAUT_LEAN_BIN` -> `$HOME/.local/bin/taut-lean` -> `taut-lean`).
+pub fn find_taut_lean_bin() Text {
+    match env.Env.get("TAUT_LEAN_BIN") {
+        Some(p) => {
+            if !p.is_empty() && fs.is_file(p) {
+                return p
+            }
+        }
+        None => {}
+    }
+    match env.Env.get("HOME") {
+        Some(h) => {
+            let local_tl = loader.PathUtil.join(h, ".local/bin/taut-lean")
+            if fs.is_file(local_tl) {
+                return local_tl
+            }
+        }
+        None => {}
+    }
+    "taut-lean"
+}
+
+/// Discovers the official Lean 4 binary (`LEAN_BIN` -> `/opt/homebrew/bin/lean` -> `$HOME/.elan/bin/lean` -> `lean`).
+pub fn find_official_lean_bin() Text {
+    match env.Env.get("LEAN_BIN") {
+        Some(p) => {
+            if !p.is_empty() && fs.is_file(p) {
+                return p
+            }
+        }
+        None => {}
+    }
+    if fs.is_file("/opt/homebrew/bin/lean") {
+        return "/opt/homebrew/bin/lean"
+    }
+    match env.Env.get("HOME") {
+        Some(h) => {
+            let elan_lean = loader.PathUtil.join(h, ".elan/bin/lean")
+            if fs.is_file(elan_lean) {
+                return elan_lean
+            }
+        }
+        None => {}
+    }
+    "lean"
+}
+
+impl CompilerPipeline {
+    /// Gate C3: Exports canonical SHA-256-manifested Lean 4 specs (`TautSpecDefs.lean` +
+    /// per-obligation `.lean` files + `kernel_certs.json` + `receipt.json` + `manifest.json`)
+    /// to `out_dir`.
+    pub fn export_lean4_to_dir(
+        src_path Text,
+        out_dir Text,
+        src Text,
+        rep taut_verify_pure.VerifyReport
+    ) Result[LeanExportResult, Text] {
+        let bundle = taut_verify_pure.LeanExporter.export_lean4_bundle(src, rep)?
+        if len(bundle.obligations) == 0 {
+            return Err("FAIL-CLOSED: source `" ++ src_path ++ "` produced 0 exportable Lean 4 obligations (non-vacuous export requires >= 1 obligation)")
+        }
+        let spec_toks = match LeanStaticAuditor.tokenize(bundle.spec_lean) {
+            Ok(ts) => ts
+            Err(e) => { return Err("FAIL-CLOSED internal export audit failed on TautSpecDefs.lean: " ++ e) }
+        }
+        match LeanStaticAuditor.scan_forbidden_tokens(spec_toks) {
+            Some(bad) => { return Err("FAIL-CLOSED internal export audit failed on TautSpecDefs.lean: " ++ bad) }
+            None => {}
+        }
+        if !fs.mkdir_all(out_dir) {
+            return Err("failed to create Lean 4 export dir `" ++ out_dir ++ "`")
+        }
+
+        let spec_file = "TautSpecDefs.lean"
+        let spec_path = loader.PathUtil.join(out_dir, spec_file)
+        match fs.write(spec_path, bundle.spec_lean) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write `" ++ spec_path ++ "`: " ++ e.message()) }
+        }
+        let spec_sha = CompilerPipeline.sha256_hex_bytes(bundle.spec_lean.to_bytes())
+
+        var obl_ids List[Text] = []
+        var obl_fns List[Text] = []
+        var obl_thms List[Text] = []
+        var obl_files List[Text] = []
+        var obl_shas List[Text] = []
+        var obl_prop_shas List[Text] = []
+        var obl_json_items List[json.JsonValue] = []
+        var file_paths List[Text] = [spec_file]
+        var file_shas List[Text] = [spec_sha]
+        var file_json_items List[json.JsonValue] = [
+            json.JsonValue.object().set("path", json.JStr(spec_file)).set("sha256", json.JStr(spec_sha)),
+        ]
+
+        var oi = 0
+        while oi < len(bundle.obligations) {
+            let ob = bundle.obligations[oi]
+            let ob_toks = match LeanStaticAuditor.tokenize(ob.lean_source) {
+                Ok(ts) => ts
+                Err(e) => { return Err("FAIL-CLOSED internal export audit failed on `" ++ ob.file_name ++ "`: " ++ e) }
+            }
+            match LeanStaticAuditor.scan_forbidden_tokens(ob_toks) {
+                Some(bad) => { return Err("FAIL-CLOSED internal export audit failed on `" ++ ob.file_name ++ "`: " ++ bad) }
+                None => {}
+            }
+            discard LeanStaticAuditor.verify_exact_declared_theorems(ob_toks, [ob.theorem_name], ob.file_name)?
+            let ob_prop = LeanStaticAuditor.extract_theorem_prop_from_tokens(ob_toks, ob.theorem_name)?
+            let spec_prop = LeanStaticAuditor.extract_theorem_prop_from_tokens(spec_toks, ob.theorem_name)?
+            if ob_prop != spec_prop {
+                return Err("FAIL-CLOSED internal export proposition mismatch for `" ++ ob.theorem_name ++ "`")
+            }
+            let prop_sha = CompilerPipeline.sha256_hex_bytes(ob_prop.to_bytes())
+            let ob_path = loader.PathUtil.join(out_dir, ob.file_name)
+            match fs.write(ob_path, ob.lean_source) {
+                Ok(_) => {}
+                Err(e) => { return Err("failed to write `" ++ ob_path ++ "`: " ++ e.message()) }
+            }
+            let ob_sha = CompilerPipeline.sha256_hex_bytes(ob.lean_source.to_bytes())
+            obl_ids.push(ob.id)
+            obl_fns.push(ob.fn_name)
+            obl_thms.push(ob.theorem_name)
+            obl_files.push(ob.file_name)
+            obl_shas.push(ob_sha)
+            obl_prop_shas.push(prop_sha)
+            obl_json_items.push(
+                json.JsonValue.object()
+                .set("id", json.JStr(ob.id))
+                .set("fn_name", json.JStr(ob.fn_name))
+                .set("theorem", json.JStr(ob.theorem_name))
+                .set("file", json.JStr(ob.file_name))
+                .set("sha256", json.JStr(ob_sha))
+                .set("proposition_sha256", json.JStr(prop_sha))
+            )
+            file_paths.push(ob.file_name)
+            file_shas.push(ob_sha)
+            file_json_items.push(
+                json.JsonValue.object()
+                .set("path", json.JStr(ob.file_name))
+                .set("sha256", json.JStr(ob_sha))
+            )
+            oi = d_inc(oi)
+        }
+        discard LeanStaticAuditor.verify_exact_declared_theorems(spec_toks, obl_thms, spec_file)?
+
+        let kernel_file = "kernel_certs.json"
+        let kernel_path = loader.PathUtil.join(out_dir, kernel_file)
+        let kernel_json = build_signed_kernel_cert_bundle(bundle.obligations, obl_shas, obl_prop_shas)?
+        match fs.write(kernel_path, kernel_json) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write `" ++ kernel_path ++ "`: " ++ e.message()) }
+        }
+        let kernel_sha = CompilerPipeline.sha256_hex_bytes(kernel_json.to_bytes())
+
+        let receipt_file = "receipt.json"
+        let receipt_path = loader.PathUtil.join(out_dir, receipt_file)
+        let drv_rec = ReceiptEmitter.emit_source_receipt(src_path, src, rep, true, false, false)
+        match fs.write(receipt_path, drv_rec.receipt_json) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write `" ++ receipt_path ++ "`: " ++ e.message()) }
+        }
+        let receipt_sha = CompilerPipeline.sha256_hex_bytes(drv_rec.receipt_json.to_bytes())
+        file_paths.push(kernel_file)
+        file_shas.push(kernel_sha)
+        file_paths.push(receipt_file)
+        file_shas.push(receipt_sha)
+        file_json_items.push(
+            json.JsonValue.object().set("path", json.JStr(kernel_file)).set("sha256", json.JStr(kernel_sha))
+        )
+        file_json_items.push(
+            json.JsonValue.object().set("path", json.JStr(receipt_file)).set("sha256", json.JStr(receipt_sha))
+        )
+
+        let src_sha = CompilerPipeline.sha256_hex_bytes(src.to_bytes())
+        let m_sha = compute_lean_manifest_seal(
+            src_path, src_sha, spec_file, spec_sha, kernel_file, kernel_sha, receipt_file, receipt_sha,
+            obl_ids, obl_fns, obl_thms, obl_files, obl_shas, obl_prop_shas, file_paths, file_shas
+        )
+        let manifest_obj = json.JsonValue.object()
+        .set("schema_version", json.JStr("taut-lean4-manifest-v1"))
+        .set("source_path", json.JStr(src_path))
+        .set("source_sha256", json.JStr(src_sha))
+        .set("spec_file", json.JStr(spec_file))
+        .set("spec_sha256", json.JStr(spec_sha))
+        .set("kernel_bundle_file", json.JStr(kernel_file))
+        .set("kernel_bundle_sha256", json.JStr(kernel_sha))
+        .set("receipt_file", json.JStr(receipt_file))
+        .set("receipt_sha256", json.JStr(receipt_sha))
+        .set("obligations", json.JArr(obl_json_items))
+        .set("files", json.JArr(file_json_items))
+        .set("manifest_sha256", json.JStr(m_sha))
+        let manifest_path = loader.PathUtil.join(out_dir, "manifest.json")
+        match fs.write(manifest_path, manifest_obj.stringify()) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write `" ++ manifest_path ++ "`: " ++ e.message()) }
+        }
+
+        Ok(LeanExportResult {
+                out_dir = out_dir
+                manifest_path = manifest_path
+                spec_path = spec_path
+                kernel_bundle_path = kernel_path
+                manifest_sha256 = m_sha
+                obligation_count = len(bundle.obligations)
+                frame_theorem_count = bundle.frame_theorem_count
+                contract_theorem_count = bundle.contract_theorem_count
+        })
+    }
+
+    /// Gate C3: Strictly fail-closed `tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
+    pub fn verify_proofs_dir(dir Text, solver spec.ProofSolver) ProofVerifyReport {
+        if solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
+            return ProofVerifyReport.failed(
+                solver,
+                dir,
+                "unknown proof solver (expected `kernel`, `taut-lean`, or `lean4`)"
+            )
+        }
+        let manifest_path = loader.PathUtil.join(dir, "manifest.json")
+        if !fs.is_file(manifest_path) {
+            return ProofVerifyReport.failed(solver, dir, "missing required `" ++ manifest_path ++ "`")
+        }
+        let m_text = match fs.read(manifest_path) {
+            Ok(s) => s
+            Err(e) => { return ProofVerifyReport.failed(solver, dir, "failed to read manifest.json: " ++ e.message()) }
+        }
+        let m_jv = match json.JsonValue.parse(m_text) {
+            Ok(v) => v
+            Err(_) => { return ProofVerifyReport.failed(solver, dir, "invalid JSON in manifest.json") }
+        }
+        let schema = m_jv.get_str("schema_version") ?? ""
+        if schema != "taut-lean4-manifest-v1" {
+            return ProofVerifyReport.failed(solver, dir, "unsupported manifest schema_version `" ++ schema ++ "`")
+        }
+        let src_path = m_jv.get_str("source_path") ?? ""
+        let src_sha = m_jv.get_str("source_sha256") ?? ""
+        let spec_file = m_jv.get_str("spec_file") ?? ""
+        let spec_sha = m_jv.get_str("spec_sha256") ?? ""
+        let kernel_file = m_jv.get_str("kernel_bundle_file") ?? ""
+        let kernel_sha = m_jv.get_str("kernel_bundle_sha256") ?? ""
+        let receipt_file = m_jv.get_str("receipt_file") ?? ""
+        let receipt_sha = m_jv.get_str("receipt_sha256") ?? ""
+        let claimed_m_sha = m_jv.get_str("manifest_sha256") ?? ""
+        if !spec.sha256_hex_len_ok(src_sha.len())
+            || !spec.sha256_hex_len_ok(spec_sha.len())
+            || !spec.sha256_hex_len_ok(kernel_sha.len())
+            || !spec.sha256_hex_len_ok(receipt_sha.len())
+            || !spec.sha256_hex_len_ok(claimed_m_sha.len()) {
+            return ProofVerifyReport.failed(solver, dir, "malformed SHA-256 digest in manifest.json")
+        }
+        if !LeanStaticAuditor.is_safe_rel_filename(spec_file)
+            || !LeanStaticAuditor.is_safe_rel_filename(kernel_file)
+            || !LeanStaticAuditor.is_safe_rel_filename(receipt_file) {
+            return ProofVerifyReport.failed(solver, dir, "unsafe filename in manifest.json")
+        }
+        if spec_file == kernel_file || spec_file == receipt_file || kernel_file == receipt_file {
+            return ProofVerifyReport.failed(solver, dir, "duplicate core filename in manifest.json")
+        }
+
+        // Extract obligations array (fail closed if empty or containing duplicates!)
+        let obl_arr = match m_jv.get("obligations") {
+            Some(json.JArr(xs)) => xs
+            Some(_) => { return ProofVerifyReport.failed(solver, dir, "manifest.json `obligations` is not an array") }
+            None => { return ProofVerifyReport.failed(solver, dir, "manifest.json missing `obligations` array") }
+        }
+        if len(obl_arr) == 0 {
+            return ProofVerifyReport.failed(solver, dir, "vacuous manifest rejected fail-closed: 0 obligations")
+        }
+        var obl_ids List[Text] = []
+        var obl_fns List[Text] = []
+        var obl_thms List[Text] = []
+        var obl_files List[Text] = []
+        var obl_shas List[Text] = []
+        var obl_prop_shas List[Text] = []
+        var oi = 0
+        while oi < len(obl_arr) {
+            let item = obl_arr[oi]
+            let oid = item.get_str("id") ?? ""
+            let ofn = item.get_str("fn_name") ?? ""
+            let othm = item.get_str("theorem") ?? ""
+            let ofile = item.get_str("file") ?? ""
+            let osha = item.get_str("sha256") ?? ""
+            let opsha = item.get_str("proposition_sha256") ?? ""
+            if oid.is_empty() || othm.is_empty() || !LeanStaticAuditor.is_safe_rel_filename(ofile)
+                || !spec.sha256_hex_len_ok(osha.len()) || !spec.sha256_hex_len_ok(opsha.len()) {
+                return ProofVerifyReport.failed(
+                    solver,
+                    dir,
+                    "malformed obligation entry #" ++ text.from_int(oi) ++ " in manifest.json"
+                )
+            }
+            if lean_text_list_contains(obl_ids, oid)
+                || lean_text_list_contains(obl_thms, othm)
+                || lean_text_list_contains(obl_files, ofile)
+                || ofile == spec_file || ofile == kernel_file || ofile == receipt_file {
+                return ProofVerifyReport.failed(
+                    solver,
+                    dir,
+                    "duplicate obligation id/theorem/file in manifest.json at #" ++ text.from_int(oi)
+                )
+            }
+            obl_ids.push(oid)
+            obl_fns.push(ofn)
+            obl_thms.push(othm)
+            obl_files.push(ofile)
+            obl_shas.push(osha)
+            obl_prop_shas.push(opsha)
+            oi = d_inc(oi)
+        }
+
+        // Extract and validate `files` array (no duplicates, exact match with manifest entries!)
+        let files_arr = match m_jv.get("files") {
+            Some(json.JArr(xs)) => xs
+            Some(_) => { return ProofVerifyReport.failed(solver, dir, "manifest.json `files` is not an array") }
+            None => { return ProofVerifyReport.failed(solver, dir, "manifest.json missing `files` array") }
+        }
+        var file_paths List[Text] = []
+        var file_shas List[Text] = []
+        var fi = 0
+        while fi < len(files_arr) {
+            let fp = files_arr[fi].get_str("path") ?? ""
+            let fs_sha = files_arr[fi].get_str("sha256") ?? ""
+            if !LeanStaticAuditor.is_safe_rel_filename(fp) || !spec.sha256_hex_len_ok(fs_sha.len()) {
+                return ProofVerifyReport.failed(solver, dir, "malformed entry in manifest.json `files`")
+            }
+            if lean_text_list_contains(file_paths, fp) {
+                return ProofVerifyReport.failed(solver, dir, "duplicate file `" ++ fp ++ "` in manifest.json `files`")
+            }
+            file_paths.push(fp)
+            file_shas.push(fs_sha)
+            fi = d_inc(fi)
+        }
+        match validate_manifest_files_table(
+            file_paths, file_shas, spec_file, spec_sha, kernel_file, kernel_sha,
+            receipt_file, receipt_sha, obl_files, obl_shas
+        ) {
+            Ok(_) => {}
+            Err(fe) => { return ProofVerifyReport.failed(solver, dir, "TAMPERED manifest.json: " ++ fe) }
+        }
+
+        // 1. Verify full canonical `manifest_sha256` seal (rejects ANY byte tampering!)
+        let expected_m_sha = compute_lean_manifest_seal(
+            src_path, src_sha, spec_file, spec_sha, kernel_file, kernel_sha, receipt_file, receipt_sha,
+            obl_ids, obl_fns, obl_thms, obl_files, obl_shas, obl_prop_shas, file_paths, file_shas
+        )
+        if claimed_m_sha != expected_m_sha {
+            return ProofVerifyReport.failed(solver, dir, "TAMPERED manifest.json: manifest_sha256 mismatch")
+        }
+        let manifest_ok = true
+        let non_empty = len(obl_ids) > 0
+
+        // 2. Verify live source provenance if `source_path` is present on disk (fail closed on read error!)
+        if !src_path.is_empty() && fs.is_file(src_path) {
+            let live_src = match fs.read(src_path) {
+                Ok(s) => s
+                Err(e) => {
+                    return ProofVerifyReport.failed(
+                        solver,
+                        dir,
+                        "failed to read live source `" ++ src_path ++ "` for provenance verification: " ++ e.message()
+                    )
+                }
+            }
+            let expanded_live = match CompilerPipeline.expand_source_for_pipeline(src_path, live_src) {
+                Ok(es) => es
+                Err(_) => live_src
+            }
+            if CompilerPipeline.sha256_hex_bytes(expanded_live.to_bytes()) != src_sha
+                && CompilerPipeline.sha256_hex_bytes(live_src.to_bytes()) != src_sha {
+                return ProofVerifyReport.failed(
+                    solver,
+                    dir,
+                    "TAMPERED or stale source `" ++ src_path ++ "`: source_sha256 mismatch"
+                )
+            }
+        }
+
+        // 3. Read EVERY bundle artifact ONCE into memory (zero TOCTOU re-reads!) and verify SHA-256
+        let spec_src = match fs.read(loader.PathUtil.join(dir, spec_file)) {
+            Ok(s) => s
+            Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing `" ++ spec_file ++ "`") }
+        }
+        if CompilerPipeline.sha256_hex_bytes(spec_src.to_bytes()) != spec_sha {
+            return ProofVerifyReport.failed(solver, dir, "TAMPERED `" ++ spec_file ++ "`: SHA-256 mismatch")
+        }
+        let kernel_src = match fs.read(loader.PathUtil.join(dir, kernel_file)) {
+            Ok(s) => s
+            Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing `" ++ kernel_file ++ "`") }
+        }
+        if CompilerPipeline.sha256_hex_bytes(kernel_src.to_bytes()) != kernel_sha {
+            return ProofVerifyReport.failed(solver, dir, "TAMPERED `" ++ kernel_file ++ "`: SHA-256 mismatch")
+        }
+        let receipt_src = match fs.read(loader.PathUtil.join(dir, receipt_file)) {
+            Ok(s) => s
+            Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing `" ++ receipt_file ++ "`") }
+        }
+        if CompilerPipeline.sha256_hex_bytes(receipt_src.to_bytes()) != receipt_sha {
+            return ProofVerifyReport.failed(solver, dir, "TAMPERED `" ++ receipt_file ++ "`: SHA-256 mismatch")
+        }
+        match verify_receipt_provenance(receipt_src, src_path, src_sha, obl_fns, obl_thms) {
+            Ok(_) => {}
+            Err(pe) => { return ProofVerifyReport.failed(solver, dir, "provenance mismatch: " ++ pe) }
+        }
+
+        // 4. Unified static token audit, exact root-name set verification, & theorem-proposition SHA-256
+        let spec_toks = match LeanStaticAuditor.tokenize(spec_src) {
+            Ok(ts) => ts
+            Err(e) => { return ProofVerifyReport.failed(solver, dir, spec_file ++ ": " ++ e) }
+        }
+        match LeanStaticAuditor.scan_forbidden_tokens(spec_toks) {
+            Some(reason) => { return ProofVerifyReport.failed(solver, dir, spec_file ++ ": " ++ reason) }
+            None => {}
+        }
+        match LeanStaticAuditor.verify_exact_declared_theorems(spec_toks, obl_thms, spec_file) {
+            Ok(_) => {}
+            Err(e) => { return ProofVerifyReport.failed(solver, dir, e) }
+        }
+        var files_checked = 3
+        var obl_srcs List[Text] = []
+        var obl_toks List[List[LeanLexTok]] = []
+        oi = 0
+        while oi < len(obl_files) {
+            let fsrc = match fs.read(loader.PathUtil.join(dir, obl_files[oi])) {
+                Ok(s) => s
+                Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing obligation file `" ++ obl_files[oi] ++ "`") }
+            }
+            if CompilerPipeline.sha256_hex_bytes(fsrc.to_bytes()) != obl_shas[oi] {
+                return ProofVerifyReport.failed(solver, dir, "TAMPERED `" ++ obl_files[oi] ++ "`: SHA-256 mismatch")
+            }
+            let ftoks = match LeanStaticAuditor.tokenize(fsrc) {
+                Ok(ts) => ts
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, obl_files[oi] ++ ": " ++ e) }
+            }
+            match LeanStaticAuditor.scan_forbidden_tokens(ftoks) {
+                Some(reason) => { return ProofVerifyReport.failed(solver, dir, obl_files[oi] ++ ": " ++ reason) }
+                None => {}
+            }
+            match LeanStaticAuditor.verify_exact_declared_theorems(ftoks, [obl_thms[oi]], obl_files[oi]) {
+                Ok(_) => {}
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, e) }
+            }
+            let fprop = match LeanStaticAuditor.extract_theorem_prop_from_tokens(ftoks, obl_thms[oi]) {
+                Ok(p) => p
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, obl_files[oi] ++ ": " ++ e) }
+            }
+            let sprop = match LeanStaticAuditor.extract_theorem_prop_from_tokens(spec_toks, obl_thms[oi]) {
+                Ok(p) => p
+                Err(e) => { return ProofVerifyReport.failed(solver, dir, spec_file ++ ": " ++ e) }
+            }
+            if fprop != sprop || CompilerPipeline.sha256_hex_bytes(fprop.to_bytes()) != obl_prop_shas[oi] {
+                return ProofVerifyReport.failed(
+                    solver,
+                    dir,
+                    "TAMPERED proposition for theorem `" ++ obl_thms[oi] ++ "`"
+                )
+            }
+            obl_srcs.push(fsrc)
+            obl_toks.push(ftoks)
+            files_checked = d_inc(files_checked)
+            oi = d_inc(oi)
+        }
+        let hashes_ok = true
+        // Fail closed: `axioms_clean` stays `false` until BOTH static audit AND solver confirm!
+        var axioms_clean = false
+        var solver_ok = false
+        var detail = ""
+
+        // 5. Dispatch to the selected solver backend using ONLY the exact audited in-memory bytes!
+        match solver {
+            SolverKernel => {
+                let auditor = taut_kernel.ReceiptAuditor.new()
+                let aud_rec = auditor.audit_json_strict(receipt_src)
+                if !aud_rec.result.is_verified() {
+                    let emsg = match aud_rec.result.error {
+                        Some(ke) => ke.format()
+                        None => "rejected"
+                    }
+                    detail = "taut-kernel strict receipt audit rejected `" ++ receipt_file ++ "`: " ++ emsg
+                } else {
+                    let aud = auditor.audit_json_strict(kernel_src)
+                    if aud.result.is_verified() && aud.verified == len(obl_ids) && aud.total == len(obl_ids) {
+                        match verify_kernel_certs_semantic_binding(
+                            kernel_src, obl_ids, obl_thms, obl_files, obl_shas, obl_prop_shas, obl_toks
+                        ) {
+                            Ok(_) => {
+                                axioms_clean = true
+                                solver_ok = true
+                                detail = "taut-kernel strict ReceiptAuditor verified `" ++ receipt_file
+                                    ++ "` + " ++ text.from_int(aud.verified)
+                                    ++ " semantically obligation-bound mathematical certificate(s)"
+                            }
+                            Err(be) => {
+                                detail = "taut-kernel obligation binding rejected `" ++ kernel_file ++ "`: " ++ be
+                            }
+                        }
+                    } else {
+                        let emsg = match aud.result.error {
+                            Some(ke) => ke.format()
+                            None => "certificate count mismatch"
+                        }
+                        detail = "taut-kernel strict audit rejected `" ++ kernel_file ++ "`: " ++ emsg
+                    }
+                }
+            }
+            SolverTautLean => {
+                let tl_bin = find_taut_lean_bin()
+                match make_unique_temp_dir("tautc_pure_vp_tl") {
+                    Err(te) => { detail = te }
+                    Ok(tmp_dir) => {
+                        var all_tl_ok = true
+                        let tmp_spec = loader.PathUtil.join(tmp_dir, spec_file)
+                        match fs.write(tmp_spec, spec_src) {
+                            Ok(_) => {
+                                let sres = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_spec])
+                                if !sres.is_ok() {
+                                    all_tl_ok = false
+                                    detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
+                                        ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
+                                } else {
+                                    match check_taut_lean_json_output(spec_file, sres.stdout, len(obl_thms)) {
+                                        Ok(_) => {}
+                                        Err(e) => {
+                                            all_tl_ok = false
+                                            detail = e
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                all_tl_ok = false
+                                detail = "failed to materialize audited `" ++ spec_file ++ "`: " ++ e.message()
+                            }
+                        }
+                        var ci = 0
+                        while all_tl_ok && ci < len(obl_srcs) && ci < len(obl_files) {
+                            let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
+                            match fs.write(tmp_obl, obl_srcs[ci]) {
+                                Ok(_) => {
+                                    let res = process.Process.spawn_capture(tl_bin, ["verify-file", "--strict", "--json", tmp_obl])
+                                    if !res.is_ok() {
+                                        all_tl_ok = false
+                                        detail = "taut-lean rejected `" ++ obl_files[ci] ++ "` (exit="
+                                            ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
+                                    } else {
+                                        match check_taut_lean_json_output(obl_files[ci], res.stdout, 1) {
+                                            Ok(_) => {}
+                                            Err(e) => {
+                                                all_tl_ok = false
+                                                detail = e
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    all_tl_ok = false
+                                    detail = "failed to materialize audited `" ++ obl_files[ci] ++ "`: " ++ e.message()
+                                }
+                            }
+                            ci = d_inc(ci)
+                        }
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
+                        if all_tl_ok {
+                            axioms_clean = true
+                            solver_ok = true
+                            detail = "taut-lean --strict replayed " ++ text.from_int(d_inc(len(obl_srcs)))
+                                ++ " audited file(s) (strict-zero-axiom, 0 open goals, exact roots)"
+                        }
+                    }
+                }
+            }
+            SolverLean4 => {
+                let lean_bin = find_official_lean_bin()
+                match make_unique_temp_dir("tautc_pure_vp_l4") {
+                    Err(te) => { detail = te }
+                    Ok(tmp_dir) => {
+                        var all_l4_ok = true
+                        // 5a. Check full `TautSpecDefs.lean` with `#print axioms` for EVERY obligation theorem!
+                        let sb = text.TextBuilder.new()
+                        sb.push(spec_src)
+                        sb.push("\n")
+                        var ti = 0
+                        while ti < len(obl_thms) {
+                            sb.push("#print axioms ")
+                            sb.push_line(obl_thms[ti])
+                            ti = d_inc(ti)
+                        }
+                        let spec_wrap = loader.PathUtil.join(tmp_dir, "check_" ++ spec_file)
+                        match fs.write(spec_wrap, sb.finish()) {
+                            Ok(_) => {
+                                let sres = process.Process.spawn_capture(lean_bin, [spec_wrap])
+                                if !sres.is_ok() {
+                                    all_l4_ok = false
+                                    detail = "lean4 rejected `" ++ spec_file ++ "` (exit="
+                                        ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
+                                } else if !lean4_axioms_output_matches_all(sres.stdout, obl_thms) {
+                                    all_l4_ok = false
+                                    detail = "lean4 #print axioms check rejected `" ++ spec_file ++ "`: " ++ sres.stdout
+                                }
+                            }
+                            Err(e) => {
+                                all_l4_ok = false
+                                detail = "failed to write temp Lean 4 spec check: " ++ e.message()
+                            }
+                        }
+                        // 5b. Check EVERY standalone obligation file from audited in-memory bytes
+                        var ci = 0
+                        while all_l4_ok && ci < len(obl_srcs) && ci < len(obl_thms) && ci < len(obl_files) {
+                            let wrap_path = loader.PathUtil.join(tmp_dir, "check_" ++ obl_files[ci])
+                            let wrap_src = obl_srcs[ci] ++ "\n#print axioms " ++ obl_thms[ci] ++ "\n"
+                            match fs.write(wrap_path, wrap_src) {
+                                Ok(_) => {
+                                    let res = process.Process.spawn_capture(lean_bin, [wrap_path])
+                                    if !res.is_ok() {
+                                        all_l4_ok = false
+                                        detail = "lean4 rejected `" ++ obl_files[ci] ++ "` (exit="
+                                            ++ text.from_int(res.exit_code) ++ "): " ++ res.stderr ++ res.stdout
+                                    } else if !lean4_axioms_output_matches_all(res.stdout, [obl_thms[ci]]) {
+                                        all_l4_ok = false
+                                        detail = "lean4 #print axioms check rejected `" ++ obl_thms[ci] ++ "`: " ++ res.stdout
+                                    }
+                                }
+                                Err(e) => {
+                                    all_l4_ok = false
+                                    detail = "failed to write temp Lean 4 check file: " ++ e.message()
+                                }
+                            }
+                            ci = d_inc(ci)
+                        }
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_dir])
+                        if all_l4_ok {
+                            axioms_clean = true
+                            solver_ok = true
+                            detail = "lean4 verified `" ++ spec_file ++ "` + " ++ text.from_int(len(obl_srcs))
+                                ++ " obligation file(s) with exact clean standard axioms"
+                        }
+                    }
+                }
+            }
+            SolverUnknown => {
+                solver_ok = false
+                detail = "unknown proof solver"
+            }
+        }
+
+        let final_ok = spec.proof_bundle_gate_ok(manifest_ok, hashes_ok, axioms_clean, solver_ok, non_empty)
+        ProofVerifyReport {
+            ok = final_ok
+            solver = solver
+            dir = dir
+            manifest_ok = manifest_ok
+            hashes_ok = hashes_ok
+            axioms_clean = axioms_clean
+            solver_ok = solver_ok
+            non_empty = non_empty
+            obligations_verified = if final_ok { len(obl_ids) } else { 0 }
+            files_checked = files_checked
+            detail = detail
+        }
+    }
+}

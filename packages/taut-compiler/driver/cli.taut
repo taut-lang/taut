@@ -37,13 +37,15 @@ impl TautcDriver {
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage:")
-        b.push_line("  tautc-pure check [--strict-coverage] [--receipt-out <file>] [--json] [--std <dir>] <path>")
-        b.push_line("  tautc-pure build <file.taut> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
-        b.push_line("  tautc-pure run <file.taut> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
+        b.push_line("  tautc-pure check [--strict-coverage] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
+        b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--std <dir>] [--skip-verify]")
         b.push_line("  tautc-pure expand [--no-origins] [--std <dir>] <file|pkg>")
         b.push_line("  tautc-pure fmt [--check] <file.taut>")
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
+        b.push_line("  tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4] [--json]")
         b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]")
         b.push_line("  tautc-pure --self-test")
         b.push_line("  tautc-pure --help")
@@ -84,6 +86,12 @@ impl TautcDriver {
         }
         if !spec.sha256_hex_len_ok(64) || spec.sha256_hex_len_ok(63) {
             return Err("sha256_hex_len_ok invariant failed")
+        }
+        if !spec.proof_bundle_gate_ok(true, true, true, true, true)
+            || spec.proof_bundle_gate_ok(true, false, true, true, true)
+            || spec.proof_bundle_gate_ok(true, true, false, true, true)
+            || spec.proof_bundle_gate_ok(true, true, true, true, false) {
+            return Err("proof_bundle_gate_ok invariant failed")
         }
 
         // 2. Positive verify -> MIR -> Perceus RC -> KBC v1 deterministic SHA-256
@@ -195,35 +203,60 @@ impl TautcDriver {
                 opts.no_origins = true
             } else if a == "--stdio" {
                 // default mode for `lsp`
-            } else if a == "-o" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.out_path = argv[i]
-            } else if a == "--receipt-out" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.receipt_out_path = argv[i]
-            } else if a == "--rt-dir" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.rt_dir = argv[i]
-            } else if a == "--opt" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.opt_level = spec.OptLevel.parse(argv[i])
-            } else if a == "--emit-kbc" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.emit_kbc_path = argv[i]
-            } else if a == "--emit-obj" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.emit_obj_path = argv[i]
-            } else if a == "--std" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.std_override = argv[i]
-            } else if a == "--peer-compiler" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.peer_compiler = argv[i]
-            } else if a == "--target" && d_inc(i) < len(argv) {
-                i = d_inc(i)
-                opts.target_override = argv[i]
-            } else if target.is_empty() && !a.starts_with("-") {
+            } else if a.match(
+                "-o" | "--receipt-out" | "--export-lean4" | "--solver" | "--rt-dir" | "--opt"
+                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--target"
+            ) {
+                let next_i = d_inc(i)
+                if next_i >= len(argv) {
+                    io.eprintln("error: option `" ++ a ++ "` requires a value")
+                    return 2
+                }
+                let val = argv[next_i]
+                if val.is_empty() || (val.starts_with("-") && a != "--opt") {
+                    io.eprintln("error: option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`")
+                    return 2
+                }
+                i = next_i
+                if a == "-o" {
+                    opts.out_path = val
+                } else if a == "--receipt-out" {
+                    opts.receipt_out_path = val
+                } else if a == "--export-lean4" {
+                    opts.export_lean4_dir = val
+                } else if a == "--solver" {
+                    opts.proof_solver = spec.ProofSolver.parse(val)
+                    if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
+                        io.eprintln("error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)")
+                        return 2
+                    }
+                } else if a == "--rt-dir" {
+                    opts.rt_dir = val
+                } else if a == "--opt" {
+                    if !val.match("O0" | "-O0" | "O2" | "-O2" | "O3" | "-O3") {
+                        io.eprintln("error: unknown `--opt` level `" ++ val ++ "` (expected `O0`, `O2`, or `O3`)")
+                        return 2
+                    }
+                    opts.opt_level = spec.OptLevel.parse(val)
+                } else if a == "--emit-kbc" {
+                    opts.emit_kbc_path = val
+                } else if a == "--emit-obj" {
+                    opts.emit_obj_path = val
+                } else if a == "--std" {
+                    opts.std_override = val
+                } else if a == "--peer-compiler" {
+                    opts.peer_compiler = val
+                } else if a == "--target" {
+                    opts.target_override = val
+                }
+            } else if a.starts_with("-") {
+                io.eprintln("error: unknown option `" ++ a ++ "` (run `tautc-pure --help`)")
+                return 2
+            } else if target.is_empty() {
                 target = a
+            } else {
+                io.eprintln("error: unexpected extra positional argument `" ++ a ++ "`")
+                return 2
             }
             i = d_inc(i)
         }
@@ -250,7 +283,31 @@ impl TautcDriver {
                     io.eprintln("error: `check` requires <path>")
                     return 2
                 }
-                if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
+                if !opts.export_lean4_dir.is_empty() {
+                    match CompilerPipeline.check_and_export_lean4(target, opts) {
+                        Ok(res) => {
+                            let summary = res.0
+                            let exp = res.1
+                            if opts.json_output {
+                                io.println(summary.json_body)
+                            } else {
+                                io.println(summary.format_human())
+                                io.println(
+                                    "EXPORTED LEAN4: " ++ exp.out_dir
+                                    ++ " (obligations=" ++ text.from_int(exp.obligation_count)
+                                    ++ ", frames=" ++ text.from_int(exp.frame_theorem_count)
+                                    ++ ", contracts=" ++ text.from_int(exp.contract_theorem_count)
+                                    ++ ", manifest_sha256=" ++ exp.manifest_sha256 ++ ")"
+                                )
+                            }
+                            0
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            1
+                        }
+                    }
+                } else if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
                     match CompilerPipeline.check_file_with_receipt(target, opts) {
                         Ok(res) => {
                             let summary = res.0
@@ -427,6 +484,36 @@ impl TautcDriver {
                         1
                     }
                 }
+            }
+            CmdTest => {
+                if target.is_empty() {
+                    io.eprintln("error: `test` requires <file|pkg>")
+                    return 2
+                }
+                match CompilerPipeline.test_path(target, opts) {
+                    Ok(res) => {
+                        if !res.2.is_empty() { io.print(res.2) }
+                        if !res.3.is_empty() { io.eprint(res.3) }
+                        res.0
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdVerifyProofs => {
+                if target.is_empty() {
+                    io.eprintln("error: `verify-proofs` requires <dir>")
+                    return 2
+                }
+                let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
+                if opts.json_output {
+                    io.println(rep.to_json())
+                } else {
+                    io.println(rep.format_human())
+                }
+                if rep.ok { 0 } else { 1 }
             }
             CmdUnknown => {
                 io.eprintln("error: unknown command `" ++ argv[0] ++ "` (run `tautc-pure --help`)")

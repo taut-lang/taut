@@ -3181,3 +3181,926 @@ pub fn bad_gen_alias(xs List[Int]) BadGenNom {
     let r_gan = PureVerifier.check_source(bad_gen_alias_nom, false)
     testing.assert_true(!r_gan.ok && r_gan.has_code(DiagCode.E0701), "R3 #3 generic alias Id[List[Int]] MUST NOT fold to global alias T = Int under @mem.no_heap")
 }
+
+@test
+fn test_wave_t5_gate_c2a_verifier_soundness_and_negative_controls() {
+    // 1. P0 Soundness Regression (stale `eq_len` after `promote_le_to_lt_on_dec` / `demote_lt_to_le_on_inc`)
+    let stale_eqlen_escape = """
+pub pure fn step_dec(i Int) Int requires i > 0 { i - 1 }
+pub pure fn stale_eqlen_soundness_escape(xs List[Int]) Int
+    ensures result == 0
+{
+    var ix_rev = xs.len()
+    while ix_rev > 0 {
+        ix_rev = step_dec(ix_rev)
+        discard xs[ix_rev]
+    }
+    var ix_f = 0
+    while ix_f < xs.len() {
+        return 1
+    }
+    0
+}
+"""
+    let r_stale = PureVerifier.check_source(stale_eqlen_escape, false)
+    testing.assert_true(
+        !r_stale.ok && (r_stale.has_code(DiagCode.E0411) || r_stale.has_code(DiagCode.E0414)),
+        "FTDD P0 NEG: stale eq_len after countdown loop MUST fail closed with E0411/E0414"
+    )
+
+    // 2. Bitpack KnownBits positive & 4 adversarial negative controls (D-21)
+    let bitpack_ok = """
+pub pure fn pack_u16_ok(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures (result & 255) == b0
+    ensures ((result >> 8) & 255) == b1
+{
+    b0 | (b1 << 8)
+}
+"""
+    let r_bp_ok = PureVerifier.check_source(bitpack_ok, false)
+    testing.assert_true(r_bp_ok.ok && r_bp_ok.all_clauses_proved(), "FTDD POS: disjoint bitpack u16 must PASS")
+
+    let bitpack_overlap = """
+pub pure fn pack_overlap_bad(a Int, b Int) Int
+    requires 0 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures (result & 255) == a
+{
+    a | (b << 4)
+}
+"""
+    let r_bp_ov = PureVerifier.check_source(bitpack_overlap, false)
+    testing.assert_true(!r_bp_ov.ok && r_bp_ov.has_code(DiagCode.E0411), "FTDD NEG: overlapping bitpack lanes MUST fail with E0411")
+
+    let bitpack_neg_op = """
+pub pure fn pack_neg_bad(a Int, b Int) Int
+    requires -1 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures (result & 255) == a
+{
+    a | (b << 8)
+}
+"""
+    let r_bp_neg = PureVerifier.check_source(bitpack_neg_op, false)
+    testing.assert_true(!r_bp_neg.ok && r_bp_neg.has_code(DiagCode.E0411), "FTDD NEG: negative operand in bitpack MUST fail with E0411")
+
+    let bitpack_bit63 = """
+pub pure fn pack_bit63_bad(a Int, b Int) Int
+    requires 0 <= a && a <= 255
+    requires 0 <= b && b <= 255
+    ensures ((result >> 56) & 255) == b
+{
+    a | (b << 56)
+}
+"""
+    let r_bp_63 = PureVerifier.check_source(bitpack_bit63, false)
+    testing.assert_true(!r_bp_63.ok && (r_bp_63.has_code(DiagCode.E0411) || r_bp_63.has_code(DiagCode.E0412)), "FTDD NEG: bit-63 shift overflow MUST fail with E0411/E0412")
+
+    let bitpack_wrong_lane = """
+pub pure fn pack_wrong_lane_bad(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures ((result >> 8) & 255) == b0
+{
+    b0 | (b1 << 8)
+}
+"""
+    let r_bp_wl = PureVerifier.check_source(bitpack_wrong_lane, false)
+    testing.assert_true(!r_bp_wl.ok && r_bp_wl.has_code(DiagCode.E0411), "FTDD NEG: mismatched bitpack lane MUST fail with E0411")
+
+    // 3. Implication (`P => Q`) & Conditional (`if C { P } else { Q }`) negative controls + paired positive
+    let implies_ok = """
+pub pure fn imp_ok(x Int) Int
+    requires x <= 100
+    ensures (x >= 0) => result == x + 1
+{
+    if x >= 0 { x + 1 } else { 0 }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(implies_ok, false).ok, "FTDD POS: valid implication ensures must PASS")
+
+    let implies_bad = """
+pub pure fn imp_bad(x Int) Int
+    ensures (x >= 0) => result == x + 1
+{
+    x
+}
+"""
+    let r_imp_b = PureVerifier.check_source(implies_bad, false)
+    testing.assert_true(!r_imp_b.ok && (r_imp_b.has_code(DiagCode.E0411) || r_imp_b.has_code(DiagCode.E0414)), "FTDD NEG: false implication MUST fail with E0411/E0414")
+
+    let cond_ens_bad = """
+pub pure fn cond_ens_bad(a Int, b Int) Int
+    requires a >= 0 && b >= 0
+    ensures if b == 0 { result == 0 } else { result == a }
+{
+    b
+}
+"""
+    let r_ce_b = PureVerifier.check_source(cond_ens_bad, false)
+    testing.assert_true(!r_ce_b.ok && (r_ce_b.has_code(DiagCode.E0411) || r_ce_b.has_code(DiagCode.E0414)), "FTDD NEG: violated conditional ensures MUST fail with E0411/E0414")
+
+    // 4. Euclidean division / alignment / modulo positive & negative controls
+    let align_ok = """
+pub pure fn align_ok(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result >= n && result % 8 == 0
+{
+    ((n + 7) / 8) * 8
+}
+"""
+    testing.assert_true(PureVerifier.check_source(align_ok, false).ok, "FTDD POS: ((n+7)/8)*8 >= n && % 8 == 0 must PASS")
+
+    let align_off1_bad = """
+pub pure fn align_off1_bad(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result >= n
+{
+    ((n + 6) / 8) * 8
+}
+"""
+    let r_ao = PureVerifier.check_source(align_off1_bad, false)
+    testing.assert_true(!r_ao.ok && (r_ao.has_code(DiagCode.E0411) || r_ao.has_code(DiagCode.E0414)), "FTDD NEG: ((n+6)/8)*8 >= n MUST fail with E0411/E0414")
+
+    let signed_div_bad = """
+pub pure fn signed_div_bad(x Int) Int
+    requires -100 <= x && x <= 100
+    ensures result * 8 <= x
+{
+    x / 8
+}
+"""
+    let r_sd = PureVerifier.check_source(signed_div_bad, false)
+    testing.assert_true(!r_sd.ok && (r_sd.has_code(DiagCode.E0411) || r_sd.has_code(DiagCode.E0414)), "FTDD NEG: signed negative (x/8)*8 <= x MUST fail with E0411/E0414")
+
+    let wrong_mod_bad = """
+pub pure fn wrong_mod_bad(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result % 16 == 0
+{
+    ((n + 7) / 8) * 8
+}
+"""
+    let r_wm = PureVerifier.check_source(wrong_mod_bad, false)
+    testing.assert_true(!r_wm.ok && (r_wm.has_code(DiagCode.E0411) || r_wm.has_code(DiagCode.E0414)), "FTDD NEG: 8-aligned result % 16 == 0 MUST fail with E0411/E0414")
+
+    // 5. Mutated assumed disjunction, buggy pure Bool helper, & wrong 3-var linear inequality
+    let mut_disj_bad = """
+pub pure fn ok_w(w Int) Bool { w == 8 || w == 16 }
+pub pure fn need_w(w Int) Int requires ok_w(w) { w }
+pub pure fn mut_disj_bad(w_in Int) Int {
+    var w = w_in
+    if !ok_w(w) { return 0 }
+    w = 7
+    need_w(w)
+}
+"""
+    let r_md = PureVerifier.check_source(mut_disj_bad, false)
+    testing.assert_true(!r_md.ok && r_md.has_code(DiagCode.E0411), "FTDD NEG: mutating variable MUST invalidate assumed disjunction with E0411")
+
+    let bad_bool_pred = """
+pub pure fn bad_pred(x Int) Bool
+    ensures result == (x > 0)
+{
+    true
+}
+"""
+    let r_bp = PureVerifier.check_source(bad_bool_pred, false)
+    testing.assert_true(!r_bp.ok && (r_bp.has_code(DiagCode.E0411) || r_bp.has_code(DiagCode.E0414)), "FTDD NEG: buggy Bool biconditional MUST fail with E0411/E0414")
+
+    let lin3_bad = """
+pub pure fn lin3_bad(blen Int, off Int, width Int) Bool
+    requires 1 <= width && width <= 8
+    ensures result => (0 <= off && off + width + 1 <= blen)
+{
+    off >= 0 && blen >= width && off <= blen - width
+}
+"""
+    let r_l3 = PureVerifier.check_source(lin3_bad, false)
+    testing.assert_true(!r_l3.ok && r_l3.has_code(DiagCode.E0411), "FTDD NEG: off <= blen - width MUST fail off+width+1 <= blen with E0411")
+
+    // 6. Bounded `forall` loop invariant missing check & missing disequality witness
+    let forall_skip_bad = """
+pub pure fn forall_skip_bad(a List[Int], b List[Int]) Int
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
+    let la = len(a)
+    let lb = len(b)
+    if la != lb { return 1 }
+    var i = la - 1
+    while i >= 0
+        invariant -1 <= i && i < la
+        invariant forall k in (i + 1)..la { a[k] == b[k] }
+    {
+        i -= 1
+    }
+    0
+}
+"""
+    let r_fs = PureVerifier.check_source(forall_skip_bad, false)
+    testing.assert_true(!r_fs.ok && r_fs.has_code(DiagCode.E0411), "FTDD NEG: forall loop skipping a[i] == b[i] MUST fail with E0411")
+
+    let forall_fake_ne_bad = """
+pub pure fn forall_fake_ne_bad(a List[Int], b List[Int]) Int
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
+    if len(a) != len(b) { return 1 }
+    1
+}
+"""
+    let r_fn = PureVerifier.check_source(forall_fake_ne_bad, false)
+    testing.assert_true(!r_fn.ok && r_fn.has_code(DiagCode.E0411), "FTDD NEG: returning 1 without witness MUST fail with E0411")
+
+    // 7. Counting loop positive, conditional push, outer break, REAL labeled break, & `list_filled` under-allocation
+    let count_ok = """
+pub pure fn count_ok(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        out.push(xs[i])
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(count_ok, false).ok, "FTDD POS: valid D-20 counting loop must PASS")
+
+    let cond_push_bad = """
+pub pure fn cond_push_bad(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if i % 2 == 0 { out.push(xs[i]) }
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    let r_cp = PureVerifier.check_source(cond_push_bad, false)
+    testing.assert_true(!r_cp.ok && r_cp.has_code(DiagCode.E0410), "FTDD NEG: conditional push MUST fail out[j] with E0410")
+
+    let outer_brk_bad = """
+pub pure fn outer_brk_bad(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if i == 3 { break }
+        out.push(xs[i])
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    let r_ob = PureVerifier.check_source(outer_brk_bad, false)
+    testing.assert_true(!r_ob.ok && r_ob.has_code(DiagCode.E0410), "FTDD NEG: outer break MUST fail out[j] with E0410")
+
+    let labeled_brk_bad = """
+pub pure fn labeled_brk_bad(xs List[Int]) Int {
+    var out List[Int] = []
+    let n = xs.len()
+    var i = 0
+    'outer: while i < n {
+        var k = 0
+        while k < 1 {
+            if i == 2 { break 'outer }
+            k += 1
+        }
+        out.push(xs[i])
+        i += 1
+    }
+    var j = 0
+    var acc = 0
+    while j < n {
+        acc = wrapping { acc + out[j] }
+        j += 1
+    }
+    acc
+}
+"""
+    let r_lb = PureVerifier.check_source(labeled_brk_bad, false)
+    testing.assert_true(!r_lb.ok && r_lb.has_code(DiagCode.E0410), "FTDD NEG: labeled break from nested loop MUST fail out[j] with E0410")
+
+    let filled_short_bad = """
+pub pure fn filled_short_bad(a List[Int], b List[Int]) Int {
+    let la = len(a)
+    let lb = len(b)
+    if la == 0 || lb == 0 { return 0 }
+    var res = list_filled(la, 0)
+    var i = 0
+    while i < la {
+        var j = 0
+        while j < lb {
+            let idx = wrapping { i + j }
+            res[idx] = 1
+            j += 1
+        }
+        i += 1
+    }
+    0
+}
+"""
+    let r_fsh = PureVerifier.check_source(filled_short_bad, false)
+    testing.assert_true(!r_fsh.ok && r_fsh.has_code(DiagCode.E0410), "FTDD NEG: list_filled(la, 0) with idx=i+j MUST fail with E0410")
+
+    // 8. Diverging match arm mismatch, user-overridden `.from`, & bogus `len == old(len)`
+    let div_match_bad = """
+pub pure fn div_match_bad(x Option[Int]) Result[Int, Int] {
+    let v = match x {
+        None => { return Err(1) }
+        Some(n) => if n > 0 { n } else { "bad" }
+    }
+    Ok(v)
+}
+"""
+    let r_dm = PureVerifier.check_source(div_match_bad, false)
+    testing.assert_true(!r_dm.ok && r_dm.has_code(DiagCode.E0205), "FTDD NEG: mismatched types after diverging arm MUST fail with E0205")
+
+    let override_from_bad = """
+pub type SneakyId = Int
+impl SneakyId {
+    pub pure fn from(x Int) SneakyId { SneakyId.try_from(-1) ?? SneakyId.try_from(0) }
+}
+pub pure fn use_sneaky(x Int) Int
+    requires x >= 0
+    ensures result >= 0
+{
+    SneakyId.from(x).raw()
+}
+"""
+    let r_of = PureVerifier.check_source(override_from_bad, false)
+    testing.assert_true(!r_of.ok && r_of.has_code(DiagCode.E0411), "FTDD NEG: user-overridden Type.from MUST fail with E0411")
+
+    let bogus_len_ens = """
+pub record Bag { pub items List[Int] }
+impl Bag {
+    pub pure fn bad_push(inout self, v Int)
+        ensures self.items.len() == old(self.items.len())
+    {
+        self.items.push(v)
+    }
+}
+"""
+    let r_bl = PureVerifier.check_source(bogus_len_ens, false)
+    testing.assert_true(!r_bl.ok && r_bl.has_code(DiagCode.E0411), "FTDD NEG: pushing to self.items MUST fail len == old(len) with E0411")
+}
+
+@test
+fn test_codex_435_r1_21_verifier_soundness_controls() {
+    // Item 1: Width-aware shift/bitpack validation (UInt8 128 << 1 == 0 MUST fail closed!)
+    let u8_shift_bad = """
+pub pure fn bad_u8_pack(x UInt8) UInt8
+    requires x == 128u8
+    ensures ((result >> 1) & 255) == x
+{
+    wrapping { x << 1 }
+}
+"""
+    let r1 = PureVerifier.check_source(u8_shift_bad, false)
+    testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0411), "Codex Item 1: UInt8 shift truncation MUST fail with E0411")
+
+    // Item 2: AssumedDisj join MUST check substitution identity (P(a) vs P(b) cannot keep P(a)!)
+    let disj_join_bad = """
+pub pure fn ok_w(w Int) Bool { w == 8 || w == 16 }
+pub pure fn need_w(w Int) Int requires ok_w(w) { w }
+pub pure fn bad_join(flag Bool, a Int, b Int) Int {
+    if flag {
+        if !ok_w(a) { return 0 }
+    } else {
+        if !ok_w(b) { return 0 }
+    }
+    need_w(a)
+}
+"""
+    let r2 = PureVerifier.check_source(disj_join_bad, false)
+    testing.assert_true(!r2.ok && r2.has_code(DiagCode.E0411), "Codex Item 2: AssumedDisj join across distinct args MUST fail with E0411")
+
+    // Item 3: Bidirectional array-element invalidation (a[0] = 9 MUST invalidate range_eq(a, b)!)
+    let elem_write_inv = """
+pub pure fn bad_elem_write(inout a List[Int], b List[Int]) Int
+    requires len(a) == len(b) && len(a) > 0
+    requires forall k in 0..len(a) { a[k] == b[k] }
+    ensures forall k in 0..len(a) { a[k] == b[k] }
+{
+    a[0] = 999
+    0
+}
+"""
+    let r3 = PureVerifier.check_source(elem_write_inv, false)
+    testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0411), "Codex Item 3: writing a[0] MUST invalidate forall range_eq(a, b)")
+
+    // Item 4: No unjustified 2^48-1 length assumption on Bytes (len(a) + len(b) MUST check overflow!)
+    let bytes_len_ovf = """
+pub pure fn bad_bytes_add(a Bytes, b Bytes) Int {
+    a.len() + b.len()
+}
+"""
+    let r4 = PureVerifier.check_source(bytes_len_ovf, true)
+    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0412), "Codex Item 4: Bytes len(a) + len(b) MUST NOT assume 2^48-1 cap (E0412)")
+
+    // Item 7: Implication replay MUST NOT skip explicit `return`!
+    let imp_ret_bad = """
+pub pure fn bad_imp_ret() Int
+    ensures true => result == 1
+{
+    return 0
+}
+"""
+    let r7 = PureVerifier.check_source(imp_ret_bad, false)
+    testing.assert_true(!r7.ok && (r7.has_code(DiagCode.E0411) || r7.has_code(DiagCode.E0414)), "Codex Item 7: explicit return inside implication MUST be verified")
+
+    let imp_if_ret_bad = """
+pub pure fn bad_imp_if_ret(c Bool) Int
+    ensures true => result == 1
+{
+    if c { return 1 } else { return 0 }
+}
+"""
+    let r7b = PureVerifier.check_source(imp_if_ret_bad, false)
+    testing.assert_true(!r7b.ok && (r7b.has_code(DiagCode.E0411) || r7b.has_code(DiagCode.E0414)), "Codex Item 7b: else return inside implication MUST be verified")
+
+    // Item 8: Entry-state deduction MUST NOT assume post-state `inout` param values at entry!
+    let imp_inout_bad = """
+pub fn bad_imp_inout(inout x Int) Int
+    requires x == 0
+    ensures (x == 1) => result == 1
+{
+    x = 1
+    0
+}
+"""
+    let r8 = PureVerifier.check_source(imp_inout_bad, false)
+    testing.assert_true(!r8.ok && (r8.has_code(DiagCode.E0411) || r8.has_code(DiagCode.E0414)), "Codex Item 8: inout param in ensures antecedent MUST NOT be assumed at entry")
+
+    // Item 9: Named-arg reordering (paired POS + NEG) + capture-avoiding recursive substitution (`fits(xs, i)`!)
+    let named_arg_pos = """
+pub pure fn lt2(x Int, y Int) Bool { x < y }
+pub pure fn need_lt(a Int, b Int) Int requires lt2(y = a, x = b) { a }
+pub pure fn call_ok_named() Int {
+    need_lt(2, 1)
+}
+"""
+    testing.assert_true(PureVerifier.check_source(named_arg_pos, false).ok, "Codex Item 9a POS: need_lt(2, 1) -> lt2(y=2, x=1) -> 1 < 2 must PASS")
+
+    let named_arg_bad = """
+pub pure fn lt2(x Int, y Int) Bool { x < y }
+pub pure fn need_lt(a Int, b Int) Int requires lt2(y = a, x = b) { a }
+pub pure fn call_bad_named() Int {
+    need_lt(1, 2)
+}
+"""
+    let r9a = PureVerifier.check_source(named_arg_bad, false)
+    testing.assert_true(!r9a.ok && r9a.has_code(DiagCode.E0411), "Codex Item 9a NEG: need_lt(1, 2) -> lt2(y=1, x=2) -> 2 < 1 MUST fail E0411")
+
+    // lt2(y = 2, x = 1) means 1 < 2 (true => reachable, MUST fail ensures `result == 999`!)
+    let named_arg_reachable = """
+pub pure fn lt2(x Int, y Int) Bool { x < y }
+pub pure fn bad_named_reach() Int
+    requires lt2(y = 2, x = 1)
+    ensures result == 999
+{
+    0
+}
+"""
+    let r9b = PureVerifier.check_source(named_arg_reachable, false)
+    testing.assert_true(!r9b.ok && (r9b.has_code(DiagCode.E0411) || r9b.has_code(DiagCode.E0414)), "Codex Item 9b: lt2(y=2, x=1) is TRUE (1<2), must NOT be vacuous!")
+
+    let capture_bad = """
+pub pure fn fits(xs List[Int], i Int) Bool { i >= 0 && i < len(xs) }
+pub pure fn caller_capture(xs List[Int], ys List[Int], j Int) Int
+    requires len(xs) == 10 && len(ys) == 0 && j == 5
+{
+    if fits(ys, j) {
+        return ys[j]
+    }
+    0
+}
+"""
+    let r9c = PureVerifier.check_source(capture_bad, false)
+    testing.assert_true(r9c.ok, "Codex Item 9c: capture-avoiding fits(ys, j) substitutes ys (NOT caller xs!), proving branch unreachable")
+
+    let capture_bad_sound = """
+pub pure fn fits(xs List[Int], i Int) Bool { i >= 0 && i < len(xs) }
+pub pure fn caller_capture_bad(xs List[Int], ys List[Int], j Int) Int
+    requires len(xs) == 10 && j == 5
+    ensures result == 999
+{
+    if fits(ys, j) {
+        return xs[j]
+    }
+    0
+}
+"""
+    let r9d = PureVerifier.check_source(capture_bad_sound, false)
+    testing.assert_true(
+        !r9d.ok && (r9d.has_code(DiagCode.E0411) || r9d.has_code(DiagCode.E0414)),
+        "Codex Item 9d: fits(ys, j) must NOT conflate ys with caller xs (E0411/E0414)"
+    )
+
+    // Item 10: Disjunction projection MUST NOT overwrite unrelated callee field `r.x`!
+    let proj_collide_bad = """
+pub record Rec { pub x Int }
+pub pure fn is_good(v Int) Bool { v == 1 || v == 2 }
+pub pure fn callee_rec(k Int, r Rec) Int
+    requires is_good(k)
+    requires r.x == 1
+{
+    k + r.x
+}
+pub pure fn bad_proj_collide(r Rec, other Rec) Int
+    requires is_good(r.x) && r.x == 1 && other.x == 99
+{
+    callee_rec(r.x, other)
+}
+"""
+    let r10 = PureVerifier.check_source(proj_collide_bad, false)
+    testing.assert_true(!r10.ok && r10.has_code(DiagCode.E0411), "Codex Item 10: caller r.x MUST NOT overwrite callee r.x (other.x == 99)")
+
+    // Item 11: Disjunction elimination MUST NOT re-evaluate `return x` after `defer { x = 1 }`!
+    let defer_disj_bad = """
+pub fn bad_defer_disj(inout x Int) Int
+    requires x == 0 || x == 0
+    ensures result == 1
+{
+    defer { x = 1 }
+    return x
+}
+"""
+    let r11 = PureVerifier.check_source(defer_disj_bad, false)
+    testing.assert_true(!r11.ok && (r11.has_code(DiagCode.E0411) || r11.has_code(DiagCode.E0414)), "Codex Item 11: return x with defer { x = 1 } MUST NOT prove result == 1")
+
+    // Item 12: Block-scope commit MUST scrub `ext` for `inout` calls inside blocks!
+    let block_inout_disj_bad = """
+pub pure fn ok_w(w Int) Bool { w == 8 || w == 16 }
+pub pure fn need_w(w Int) Int requires ok_w(w) { w }
+pub fn clobber(inout v Int) { v = 7 }
+pub fn bad_block_inout(w_in Int, flag Bool) Int {
+    var w = w_in
+    if !ok_w(w) { return 0 }
+    if flag {
+        clobber(inout w)
+    }
+    need_w(w)
+}
+"""
+    let r12 = PureVerifier.check_source(block_inout_disj_bad, false)
+    testing.assert_true(!r12.ok && r12.has_code(DiagCode.E0411), "Codex Item 12: block inout call MUST scrub AssumedDisj on w")
+
+    // Item 13: Compound condition `b && clear_and_return_true(b)` MUST NOT reinstate `b == true`!
+    let cond_side_eff_bad = """
+pub fn clear_ret_true(inout b Bool) Bool { b = false; true }
+pub fn bad_cond_eff(inout b Bool) Bool
+    ensures result == true
+{
+    if b && clear_ret_true(inout b) {
+        return b
+    }
+    true
+}
+"""
+    let r13 = PureVerifier.check_source(cond_side_eff_bad, false)
+    testing.assert_true(!r13.ok && r13.has_code(DiagCode.E0411), "Codex Item 13: b && clear_ret_true(inout b) MUST NOT reinstate b == true")
+
+    // Item 14: Narrow `wrapping { 255u8 + 1u8 }` MUST NOT linearize to `256`!
+    let wrap_u8_bad = """
+pub pure fn bad_wrap_u8(x UInt8) Int
+    requires x == 255u8
+    ensures result == 256
+{
+    let y = wrapping { x + 1u8 }
+    y.as(Int)
+}
+"""
+    let r14 = PureVerifier.check_source(wrap_u8_bad, false)
+    testing.assert_true(!r14.ok && (r14.has_code(DiagCode.E0411) || r14.has_code(DiagCode.E0414)), "Codex Item 14: narrow UInt8 wrapping +1 MUST NOT linearize to 256")
+
+    // Item 15: Float NaN ordering `!(x < y)` MUST NOT flip to `x >= y`!
+    let float_nan_ord_bad = """
+pub pure fn bad_nan_ord(x Float, y Float) Bool
+    ensures result == true
+{
+    if x < y { return true }
+    x >= y
+}
+"""
+    let r15 = PureVerifier.check_source(float_nan_ord_bad, false)
+    testing.assert_true(!r15.ok && r15.has_code(DiagCode.E0411), "Codex Item 15: Float !(x < y) MUST NOT prove x >= y (NaN)")
+
+    // Item 16a: Return-type checking inside `if` branch (`if c { return "wrong" } else { 0 }`)!
+    let if_ret_ty_bad = """
+pub pure fn bad_if_ret_ty(c Bool) Int {
+    if c { return "wrong" } else { 0 }
+}
+"""
+    let r16a = PureVerifier.check_source(if_ret_ty_bad, false)
+    testing.assert_true(!r16a.ok && r16a.has_code(DiagCode.E0205), "Codex Item 16a: return mismatch inside if branch MUST emit E0205")
+
+    // Item 16b: Custom enum named `Some`/`None`/`Third` MUST NOT be treated as exhaustive!
+    let custom_enum_bad = """
+pub enum Tri { Some, None, Third }
+pub pure fn bad_tri(t Tri) Int {
+    let x = if true {
+        match t {
+            Tri.Some => { return 1 }
+            Tri.None => { return 2 }
+        }
+    } else {
+        0
+    }
+    x
+}
+"""
+    let r16b = PureVerifier.check_source(custom_enum_bad, false)
+    testing.assert_true(!r16b.ok && r16b.has_code(DiagCode.E0301), "Codex Item 16b: non-exhaustive 3-variant enum with Some/None MUST fail E0301")
+
+    // Item 16d: `-0x8000000000000000` parses cleanly to VERIFY_I64_MIN
+    testing.assert_true(
+        match parse_int_lit("-0x8000000000000000") { Some(v) => v == VERIFY_I64_MIN, None => false },
+        "Codex Item 16d: parse_int_lit(-0x8000000000000000) == VERIFY_I64_MIN"
+    )
+    testing.assert_true(
+        parse_int_lit("0x8000000000000000").is_none(),
+        "Codex Item 16d: positive 0x8000000000000000 overflows signed Int64"
+    )
+
+    // Item 17: Negated `forall` MUST check witness range `lo <= k < hi` (out-of-range witness at k=5 MUST NOT refute 0..3!)
+    let oob_witness_bad = """
+pub pure fn bad_oob_witness(a List[Int], b List[Int]) Bool
+    requires len(a) == 6 && len(b) == 6
+    ensures result => !(forall k in 0..3 { a[k] == b[k] })
+{
+    let idx = 5
+    if a[idx] != b[idx] { return true }
+    false
+}
+"""
+    let r17 = PureVerifier.check_source(oob_witness_bad, false)
+    testing.assert_true(!r17.ok && r17.has_code(DiagCode.E0411), "Codex Item 17: witness k=5 MUST NOT refute forall k in 0..3")
+
+    // Item 18: Wrapping multiplication `mod_zero` with non-power-of-2 modulus MUST fail closed!
+    let wrap_mod_bad = """
+pub pure fn bad_wrap_mod(x Int) Int
+    ensures result % 3 == 0
+{
+    let prod = wrapping { x * 3 }
+    prod
+}
+"""
+    let r18 = PureVerifier.check_source(wrap_mod_bad, false)
+    testing.assert_true(!r18.ok && r18.has_code(DiagCode.E0411), "Codex Item 18: let prod = wrapping { x * 3 }; prod % 3 == 0 MUST fail closed")
+
+    // Item 19: `else` inside countdown loop overwriting `i = a.len()` MUST NOT preserve `lt_len(i, a)`!
+    let dec_else_bad = """
+pub pure fn bad_dec_else(a List[Int], flag Bool) Int
+    requires len(a) > 0
+{
+    var i = len(a) - 1
+    var acc = 0
+    while i >= 0 {
+        acc = wrapping { acc + a[i] }
+        if flag { i -= 1 } else { i = len(a) }
+    }
+    acc
+}
+"""
+    let r19 = PureVerifier.check_source(dec_else_bad, false)
+    testing.assert_true(!r19.ok && r19.has_code(DiagCode.E0410), "Codex Item 19: else branch setting i = len(a) MUST fail a[i] with E0410")
+
+    // Item 20: Array-equality countdown induction with `i -= 2` MUST fail closed!
+    let step2_forall_bad = """
+pub pure fn bad_step2_forall(a List[Int], b List[Int]) Int
+    ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
+{
+    let la = len(a)
+    let lb = len(b)
+    if la != lb { return 1 }
+    var i = la - 1
+    while i >= 0
+        invariant -2 <= i && i < la
+        invariant forall k in (i + 1)..la { a[k] == b[k] }
+    {
+        if a[i] != b[i] { return 1 }
+        i -= 2
+    }
+    0
+}
+"""
+    let r20 = PureVerifier.check_source(step2_forall_bad, false)
+    testing.assert_true(!r20.ok && r20.has_code(DiagCode.E0411), "Codex Item 20: countdown forall with i -= 2 skips elements and MUST fail E0411")
+
+    // Item 21: Public `inout self` preserving `self.items.len()` MUST NOT resurrect mutated `self.cursor < len(self.items)`!
+    let self_cursor_bad = """
+pub record Cursor {
+    pub items List[Int]
+    pub cursor Int
+}
+impl Cursor {
+    pub fn bump(inout self)
+        ensures self.items.len() == old(self.items.len())
+    {
+        self.cursor = self.items.len() + 10
+    }
+}
+pub fn bad_cursor_use(inout c Cursor) Int
+    requires 0 <= c.cursor && c.cursor < c.items.len()
+{
+    c.bump()
+    c.items[c.cursor]
+}
+"""
+    let r21 = PureVerifier.check_source(self_cursor_bad, false)
+    testing.assert_true(!r21.ok && r21.has_code(DiagCode.E0410), "Codex Item 21: mutated self.cursor MUST NOT retain lt_len after c.bump() (E0410)")
+}
+
+@test
+fn test_codex_435_r2_18_verifier_soundness_controls() {
+    // R2 Item 1: custom `.len() UInt8` MUST NOT get 63-bit shift budget
+    let r2_1_src = """
+pub record SmallLen { pub n UInt8 }
+impl SmallLen {
+    pub pure fn len(self) UInt8 { self.n }
+}
+pub pure fn bad_custom_len_shift(s SmallLen) Int
+    requires s.n >= 0u8 && s.n <= 200u8
+    ensures ((result >> 1) & 255) == s.n.as(Int)
+{
+    let v = s.len()
+    let sh = wrapping { v << 1u8 }
+    sh.as(Int)
+}
+"""
+    let r2_1 = PureVerifier.check_source(r2_1_src, false)
+    testing.assert_true(!r2_1.ok && r2_1.has_code(DiagCode.E0411), "R2 Item 1: custom .len() UInt8 MUST fail E0411")
+
+    // R2 Item 3: `rows[i].ok || flag` MUST invalidate when index `i` is reassigned
+    let r2_3_src = """
+pub record Row { pub ok Int }
+pub pure fn bad_idx_disj(rows List[Row], k Int) Int
+    requires len(rows) == 2
+    ensures result == 1
+{
+    var i = 0
+    if !(rows[i].ok == 1 || k == 1) { return 1 }
+    i = 1
+    if k == 1 { return 1 }
+    rows[i].ok
+}
+"""
+    let r2_3 = PureVerifier.check_source(r2_3_src, false)
+    testing.assert_true(!r2_3.ok && r2_3.has_code(DiagCode.E0411), "R2 Item 3: reassigning index i MUST scrub rows[i].ok AssumedDisj (E0411)")
+
+    // R2 Item 4: Implication replay MUST NOT skip explicit returns inside match arms
+    let r2_4_src = """
+pub pure fn bad_match_replay(b Bool) Int
+    ensures true => result == 1
+{
+    match b {
+        true => { return 0 }
+        false => { return 0 }
+    }
+}
+"""
+    let r2_4 = PureVerifier.check_source(r2_4_src, false)
+    testing.assert_true(!r2_4.ok && (r2_4.has_code(DiagCode.E0411) || r2_4.has_code(DiagCode.E0414)), "R2 Item 4: returning match arm in implication replay MUST fail closed")
+
+    // R2 Item 5: `let x = if ... { 1 } else { return 0 }` MUST NOT bypass return verification
+    let r2_5_src = """
+pub pure fn bad_let_if_ret(c Bool) Int
+    ensures true => result == 1
+{
+    let x = if c { 1 } else { return 0 }
+    x
+}
+"""
+    let r2_5 = PureVerifier.check_source(r2_5_src, false)
+    testing.assert_true(!r2_5.ok && (r2_5.has_code(DiagCode.E0411) || r2_5.has_code(DiagCode.E0414)), "R2 Item 5: let-if with embedded return MUST NOT bypass ensures")
+
+    // R2 Item 7: Mutated local in `result => Q` MUST fail closed
+    let r2_7_src = """
+pub fn bad_mut_local_imp(flag Bool) Bool
+    ensures result => flag
+{
+    var b = flag
+    b = true
+    b
+}
+"""
+    let r2_7 = PureVerifier.check_source(r2_7_src, false)
+    testing.assert_true(!r2_7.ok && r2_7.has_code(DiagCode.E0411), "R2 Item 7: mutated local b MUST NOT assume flag on result => flag")
+
+    // R2 Item 8: Bare `return` in non-Unit function MUST emit E0205
+    let r2_8_src = """
+pub pure fn bad_bare_ret() Int {
+    return
+}
+"""
+    let r2_8 = PureVerifier.check_source(r2_8_src, false)
+    testing.assert_true(!r2_8.ok && r2_8.has_code(DiagCode.E0205), "R2 Item 8: bare return in Int fn MUST emit E0205")
+
+    // R2 Item 9: Float affine cancellation `x - x <= y - y` MUST fail closed (NaN!)
+    let r2_9_src = """
+pub pure fn bad_float_cancel(x Float, y Float) Int
+    ensures x - x <= y - y
+{
+    0
+}
+"""
+    let r2_9 = PureVerifier.check_source(r2_9_src, false)
+    testing.assert_true(!r2_9.ok && r2_9.has_code(DiagCode.E0411), "R2 Item 9: Float x - x <= y - y MUST fail closed (NaN)")
+
+    // R2 Item 12: Refutable `Some(0)` + `None` MUST NOT be treated as exhaustive
+    let r2_12_src = """
+pub pure fn bad_refutable_opt(opt Option[Int]) Int {
+    let x = if true {
+        match opt {
+            Some(0) => { return 1 }
+            None => { return 2 }
+        }
+    } else {
+        0
+    }
+    x
+}
+"""
+    let r2_12 = PureVerifier.check_source(r2_12_src, false)
+    testing.assert_true(!r2_12.ok && r2_12.has_code(DiagCode.E0301), "R2 Item 12: Some(0) + None MUST fail exhaustiveness E0301")
+
+    // R2 Item 14 & 15: Container-mutator-named method & static method `inout` args MUST NOT be missed!
+    let r2_14_src = """
+pub record Ops { pub v Int }
+impl Ops {
+    pub fn clear(self, inout out Int) { out = 999 }
+    pub fn reset(inout out Int, k Int) { out = k }
+}
+pub fn bad_static_reset_count(n Int) Int
+    requires n >= 2
+{
+    var lim = n
+    var xs List[Int] = []
+    var i = 0
+    while i < lim {
+        xs.push(i)
+        Ops.reset(inout lim, 0)
+        i += 1
+    }
+    xs[n - 1]
+}
+pub fn bad_mutator_name_inout(a List[Int], op Ops) Int
+    requires len(a) > 0
+{
+    var i = len(a) - 1
+    var acc = 0
+    while i >= 0 {
+        acc = wrapping { acc + a[i] }
+        op.clear(inout i)
+        i -= 1
+    }
+    acc
+}
+"""
+    let r2_14 = PureVerifier.check_source(r2_14_src, false)
+    testing.assert_true(!r2_14.ok && r2_14.has_code(DiagCode.E0410), "R2 Items 14-16: Ops.reset(inout lim) & op.clear(inout i) MUST fail closed E0410")
+
+    // R2 Item 17: Countdown loop enclosed in `wrapping { ... }` MUST fail closed (wraps I64_MIN -> I64_MAX)!
+    let r2_17_src = """
+pub pure fn bad_wrap_enclosing_dec(a List[Int]) Int
+    requires len(a) > 0
+{
+    var i = len(a) - 1
+    var acc = 0
+    wrapping {
+        while i != 99999 {
+            if i >= 0 {
+                acc = acc + a[i]
+            }
+            i -= 1
+        }
+    }
+    acc
+}
+"""
+    let r2_17 = PureVerifier.check_source(r2_17_src, false)
+    testing.assert_true(!r2_17.ok && r2_17.has_code(DiagCode.E0410), "R2 Item 17: countdown inside enclosing wrapping block MUST fail E0410")
+}

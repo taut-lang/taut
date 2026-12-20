@@ -17,6 +17,11 @@ pub record L0Verifier {
     pub source              Text
     pub const_inits         List[ConstInitEntry]
     pub pos_dec_fns         List[Text]
+    pub unit_inc_fns        List[Text]
+    pub pure_bool_fns       List[Int]
+    pub non_inout_fns       List[Text]
+    pub has_inout_fns       List[Text]
+    pub any_record_where    Bool
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
@@ -36,6 +41,7 @@ pub record L0Verifier {
     pub active_var_names      List[Text]
     pub active_var_tys        List[Text]
     pub active_var_elems      List[Text]
+    pub active_var_tids       List[SemTypeId]
     pub active_fn_inouts      List[FnParamInoutEntry]
     pub active_tparam_names   List[Text]
     pub active_tparam_bounds  List[Text]
@@ -76,6 +82,11 @@ impl L0Verifier {
             source = source
             const_inits = []
             pos_dec_fns = []
+            unit_inc_fns = []
+            pure_bool_fns = []
+            non_inout_fns = []
+            has_inout_fns = []
+            any_record_where = false
             frame_summaries = []
             private_summaries = []
             defer_helper_ovf = false
@@ -95,6 +106,7 @@ impl L0Verifier {
             active_var_names = []
             active_var_tys = []
             active_var_elems = []
+            active_var_tids = []
             active_fn_inouts = []
             active_tparam_names = []
             active_tparam_bounds = []
@@ -404,6 +416,20 @@ impl L0Verifier {
         types TypeTable
     ) {
         self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
+        self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
+        self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)
+        let mut_tbl = precompute_call_mut_tables(arena)
+        self.non_inout_fns = mut_tbl.0
+        self.has_inout_fns = mut_tbl.1
+        self.any_record_where = false
+        var rwi = 0
+        while rwi < len(types.records) {
+            if len(types.records[rwi].where_exprs) > 0 {
+                self.any_record_where = true
+                break
+            }
+            rwi = v_inc(rwi)
+        }
         if len(self.frame_summaries) == 0 {
             self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
         }
@@ -469,12 +495,18 @@ impl L0Verifier {
         }
         var env = L0Env.new()
         env.has_user_raw_override = program_has_user_raw_method(self.frame_summaries, types)
+        self.seed_nominal_from_types(types, env)
+        env.ext.pure_bool_seeded = true
+        env.ext.pure_bool_decls = self.pure_bool_fns
+        env.ext.non_inout_fns = self.non_inout_fns
+        env.ext.has_inout_fns = self.has_inout_fns
         self.seed_const_lengths(arena, env)
         self.active_non_refl = []
         self.active_finite_vars = []
         self.active_var_names = []
         self.active_var_tys = []
         self.active_var_elems = []
+        self.active_var_tids = []
         self.active_fn_inouts = []
         self.active_tparam_names = []
         self.active_tparam_bounds = []
@@ -500,7 +532,10 @@ impl L0Verifier {
                 inout_params.push(p.name)
             }
             let raw_ty_name = self.ast_type_head_name(arena, p.ty)
-            var pty_id = self.resolve_param_ty(arena, p.ty, types)
+            var pty_id = types.lookup_ast_type(arena, p.ty, 0)
+            if pty_id.raw() == 0 {
+                pty_id = self.resolve_param_ty(arena, p.ty, types)
+            }
             if p.name == "self" && !self.active_self_ty.is_empty() {
                 let st_name = self.active_self_ty
                 self.set_active_var_ty("self", st_name)
@@ -513,8 +548,8 @@ impl L0Verifier {
             }
             let pty = types.get(pty_id)
             if p.name != "self" || self.active_self_ty.is_empty() {
-                if !pty.name.is_empty() && pty.name != "Any" {
-                    self.set_active_var_ty(p.name, pty.name)
+                if pty_id.raw() > 0 {
+                    self.set_active_var_tid(p.name, pty_id, types)
                 } else if !raw_ty_name.is_empty() {
                     self.set_active_var_ty(p.name, raw_ty_name)
                 }
@@ -540,7 +575,11 @@ impl L0Verifier {
                 }
             }
             var piv = self.initial_interval_for_ty(pty, types)
-            let p_under = unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+            let p_under = if p.ty.is_some() {
+                unwrap_underlying_int_head_tid(arena, types, p.ty, 0)
+            } else {
+                unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
+            }
             if is_narrow_int_type_head(p_under) {
                 piv = piv.intersect(int_width_bounds_for_head(p_under))
             }
@@ -571,16 +610,65 @@ impl L0Verifier {
                 }
             }
             env.set(p.name, piv)
+            let p_direct_list = raw_ty_name == "List"
+                && types.find_distinct("List").is_none()
+                && types.find_record("List").is_none()
+                && types.find_enum("List").is_none()
+            let p_is_list = pty.kind.tag() == TyKind.TyList.tag() || p_direct_list
+            let p_resolved_elem = if pty.kind.tag() == TyKind.TyList.tag() {
+                if pty.elem.raw() > 0 {
+                    let el_nm = types.get(pty.elem).name
+                    let u_el = unwrap_underlying_int_head_name(arena, types, el_nm, 0)
+                    if !u_el.is_empty() { u_el } else { el_nm }
+                } else {
+                    ""
+                }
+            } else if p_direct_list && p.ty.is_some() {
+                let tidx = p.ty.raw() - 1
+                if tidx >= 0 && tidx < len(arena.types) && len(arena.types[tidx].args) == 1 {
+                    let a0 = arena.types[tidx].args[0]
+                    let u_el = unwrap_underlying_int_head_tid(arena, types, a0, 0)
+                    if !u_el.is_empty() {
+                        u_el
+                    } else {
+                        let raw_a0 = self.ast_type_head_name(arena, a0)
+                        if raw_a0.match("Float" | "Float64" | "Float32")
+                            && types.find_distinct(raw_a0).is_none() {
+                            raw_a0
+                        } else {
+                            ""
+                        }
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+            let p_is_int = pty.is_int_scalar() || is_scalar_int_type_head(p_under, types)
+            let p_is_i64 = (p_under == "Int" || p_under == "Int64")
+                || (p_under.is_empty() && pty.kind.match(TyKind.TyInt | TyKind.TyInt64))
+            let p_is_int_arr = pty.kind.tag() == TyKind.TyBytes.tag()
+                || (p_is_list && is_scalar_int_type_head(p_resolved_elem, types))
+            let p_is_non_int = pty.kind.is_float_scalar() || list_has_text(self.active_non_refl, p.name)
+            env.record_var_type_tags(p.name, p_is_int, p_is_i64, p_is_int_arr, p_is_non_int)
             if !effective_tn.is_empty() {
                 let rec_tn = unwrap_underlying_int_head_name(arena, types, effective_tn, 0)
                 match types.find_record(rec_tn) {
                     Some(rinfo) => {
+                        self.seed_record_field_type_tags(arena, types, rec_tn, p.name, env, 0)
                         var rfi = 0
                         while rfi < len(rinfo.fields) {
                             let fname = rinfo.fields[rfi].name
+                            let fty = types.get(rinfo.fields[rfi].ty)
                             let fb = record_field_decl_bounds(arena, types, rec_tn, fname)
+                            let fk = p.name ++ "." ++ fname
                             if !fb.is_top() && !fb.empty {
-                                env.set(p.name ++ "." ++ fname, fb)
+                                env.set(fk, fb)
+                            }
+                            if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes) {
+                                env.set_len(fk, Interval.non_neg())
+                                env.add_eq_len("#old_len:" ++ fk, fk)
                             }
                             rfi = v_inc(rfi)
                         }
@@ -611,8 +699,17 @@ impl L0Verifier {
                     None => {}
                 }
             }
-            if pty.kind.match(TyKind.TyList | TyKind.TyBytes) {
-                env.set_len(p.name, Interval.non_neg())
+            if p_is_list || pty.kind.tag() == TyKind.TyBytes.tag() {
+                // Only `List[T]` whose RESOLVED element type is an 8-byte scalar satisfies the physical
+                // object-size invariant `len * 8 <= isize::MAX`; all other containers remain `[0, I64_MAX]`.
+                let is_8b_list = p_is_list
+                    && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
+                if is_8b_list {
+                    let max_8b = if self.ptr_width_bits == 32 { 268435455 } else { 1152921504606846975 }
+                    env.set_len(p.name, Interval.range(0, max_8b))
+                } else {
+                    env.set_len(p.name, Interval.non_neg())
+                }
             }
             if pty.is_int_scalar() || pty.is_distinct() {
                 int_params.push(p.name)
@@ -630,7 +727,7 @@ impl L0Verifier {
                 ens_clauses.push(cid)
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
-                refine_env_from_cond(arena, cid, true, env, 0)
+                refine_env_from_cond_subst(arena, cid, true, [], [], all_params, [], env, 0)
                 self.collect_finite_from_requires(arena, cid, env, 0)
             }
             ci = v_inc(ci)
@@ -639,6 +736,9 @@ impl L0Verifier {
         let ret_ty_id = self.resolve_param_ty(arena, d.ret_ty, types)
         let ret_ty = types.get(ret_ty_id)
         let ret_head = self.ast_type_head_name(arena, d.ret_ty)
+        if !ret_head.is_empty() && is_unoverridden_nominal_raw(ret_head, types, self.frame_summaries) {
+            env.add_nominal_raw_var("result")
+        }
         var ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
         if ret_bounds.is_top() {
             if ret_head == "NonNegative" {
@@ -720,10 +820,12 @@ impl L0Verifier {
 
         if !stmt_list_returns_all_paths(arena, d.body, 0) && !env.is_unreachable() {
             var exit_env = env.clone_env()
+            let tail_stale = self.ret_expr_invalidated_by_defers(arena, tail_eid, exit_env.defers)
             self.apply_env_defers(arena, exit_env, types, true)
             self.check_active_inout_record_wheres(arena, exit_env, true, types, d.span)
             L0Verifier.snapshot_ret_lengths(arena, tail_eid, env, exit_env)
             self.snapshot_ret_finite(arena, tail_eid, env, exit_env)
+            let eff_tail_eid = if !tail_is_branching && tail_stale { syntax.ExprId.none() } else { tail_eid }
             if !ret_bounds.is_top() {
                 self.check_return_refinement(
                     arena,
@@ -731,7 +833,7 @@ impl L0Verifier {
                     ret_ty.display_name(),
                     ret_bounds,
                     res_iv,
-                    tail_eid,
+                    eff_tail_eid,
                     exit_env,
                     d.span
                 )
@@ -746,7 +848,7 @@ impl L0Verifier {
                     d.name,
                     d.body,
                     ens_env,
-                    tail_eid,
+                    eff_tail_eid,
                     res_iv,
                     true,
                     types,
@@ -1127,6 +1229,10 @@ impl L0Verifier {
                     )
                 }
             }
+            if !self.in_wrapping && !r.overflow_ok && !a.empty && !b.empty && a.lo >= 0 && b.lo >= 0 {
+                let sat_lo = v_checked_mul(a.lo, b.lo) ?? a.lo
+                return Interval.range(sat_lo, VERIFY_I64_MAX)
+            }
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinDiv.tag() || op.tag() == syntax.BinOpKind.BinRem.tag() {
@@ -1227,6 +1333,10 @@ impl L0Verifier {
                     if env.is_finite_var(en.text) {
                         return false
                     }
+                    if en.text == "result" {
+                        return self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
+                            || list_has_text(self.active_tparam_names, self.active_ret_ty_name)
+                    }
                     if list_has_text(self.active_non_refl, en.text) {
                         return true
                     }
@@ -1262,135 +1372,4 @@ impl L0Verifier {
         }
         false
     }
-}
-
-/// D-80 helper: scans `src` starting at function decl span `sp` to extract the
-/// trait-bound substring for generic type parameter `tp`.
-pub pure fn extract_tparam_bounds_text(src Text, sp syntax.Span, tp Text) Text {
-    let slen = src.len()
-    let st = sp.start.raw()
-    if slen <= 0 || st < 0 || st >= slen || tp.is_empty() {
-        return ""
-    }
-    let max_scan = if slen > 256 && st < slen - 256 { st + 256 } else { slen }
-    var p = st
-    var lb = -1
-    while p >= 0 && p < max_scan && p < slen {
-        let ch = src.byte_at(p)
-        if ch == b'[' {
-            lb = p
-            break
-        }
-        if ch == b'(' || ch == b'{' {
-            return ""
-        }
-        p = v_inc(p)
-    }
-    if lb < 0 {
-        return ""
-    }
-    var depth = 0
-    var rb = -1
-    var q = lb
-    while q >= 0 && q < max_scan && q < slen {
-        let ch = src.byte_at(q)
-        if ch == b'[' {
-            depth = v_inc(depth)
-        } else if ch == b']' {
-            depth = v_dec(depth)
-            if depth == 0 {
-                rb = q
-                break
-            }
-        }
-        q = v_inc(q)
-    }
-    if rb <= lb {
-        return ""
-    }
-    var seg_start = v_inc(lb)
-    var cur = seg_start
-    var nested = 0
-    while cur >= 0 && cur <= rb && cur <= slen {
-        let at_end = cur == rb
-        let is_comma = if !at_end && cur < slen {
-            src.byte_at(cur) == b',' && nested == 0
-        } else {
-            false
-        }
-        if !at_end && cur < slen {
-            let cch = src.byte_at(cur)
-            if cch == b'[' {
-                nested = v_inc(nested)
-            } else if cch == b']' && nested > 0 {
-                nested = v_dec(nested)
-            }
-        }
-        if at_end || is_comma {
-            var ws = seg_start
-            while ws >= 0 && ws < cur && ws < slen {
-                let wch = src.byte_at(ws)
-                if wch == b' ' || wch == b'\t' || wch == b'\n' || wch == b'\r' {
-                    ws = v_inc(ws)
-                } else {
-                    break
-                }
-            }
-            var id_end = ws
-            while id_end >= 0 && id_end < cur && id_end < slen {
-                if is_ascii_ident_byte(src.byte_at(id_end)) {
-                    id_end = v_inc(id_end)
-                } else {
-                    break
-                }
-            }
-            if ws >= 0 && id_end > ws && id_end <= slen && cur <= slen && id_end <= cur {
-                if src.slice(ws, id_end) == tp {
-                    return src.slice(id_end, cur)
-                }
-            }
-            seg_start = v_inc(cur)
-        }
-        if at_end {
-            break
-        }
-        cur = v_inc(cur)
-    }
-    ""
-}
-
-pub pure fn text_contains_word(s Text, word Text) Bool {
-    let slen = s.len()
-    if slen <= 0 || word.is_empty() {
-        return false
-    }
-    var i = 0
-    while i >= 0 && i < slen {
-        if is_ascii_ident_byte(s.byte_at(i)) {
-            let start = i
-            while i >= 0 && i < slen && is_ascii_ident_byte(s.byte_at(i)) {
-                i = v_inc(i)
-            }
-            if start >= 0 && i >= start && i <= slen {
-                if s.slice(start, i) == word {
-                    return true
-                }
-            }
-        } else {
-            i = v_inc(i)
-        }
-    }
-    false
-}
-
-pub pure fn tparam_bounds_imply_unsigned(bounds Text) Bool {
-    text_contains_word(bounds, "UnsignedInt")
-}
-
-pub pure fn tparam_bounds_imply_eq(bounds Text) Bool {
-    text_contains_word(bounds, "Eq")
-        || text_contains_word(bounds, "Ord")
-        || text_contains_word(bounds, "Integer")
-        || text_contains_word(bounds, "SignedInt")
-        || text_contains_word(bounds, "UnsignedInt")
 }

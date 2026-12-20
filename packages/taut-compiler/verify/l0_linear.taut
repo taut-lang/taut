@@ -116,6 +116,18 @@ impl LinExpr {
         false
     }
 
+    /// True iff any term overlaps bidirectionally with `target` (`a` overlaps `a[0]` and vice versa).
+    pub pure fn mentions_overlapping(self, target Text) Bool {
+        var i = 0
+        while i < len(self.terms) {
+            if env_key_overlaps(self.terms[i].name, target) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pub pure fn mentions_any(self, names List[Text]) Bool {
         var i = 0
         while i < len(names) {
@@ -455,37 +467,44 @@ impl L0Env {
             self.mutated_vars.push(name)
         }
         self.remove_finite(name)
-        var kept_sym List[SymLinBinding] = []
-        var i = 0
-        while i < len(self.sym_lin) {
-            let b = self.sym_lin[i]
-            if !env_key_is_or_under(b.name, name) && !b.lin.mentions_or_under(name) {
-                kept_sym.push(b)
+        if len(self.sym_lin) > 0 {
+            var kept_sym List[SymLinBinding] = []
+            var i = 0
+            while i < len(self.sym_lin) {
+                let b = self.sym_lin[i]
+                if !env_key_is_or_under(b.name, name) && !b.lin.mentions_or_under(name) {
+                    kept_sym.push(b)
+                }
+                i = v_inc(i)
             }
-            i = v_inc(i)
+            self.sym_lin = kept_sym
         }
-        self.sym_lin = kept_sym
-        var kept_rel List[RelDiffBound] = []
-        var j = 0
-        while j < len(self.rel_le) {
-            let r = self.rel_le[j]
-            if !env_key_is_or_under(r.lhs, name) && !env_key_is_or_under(r.rhs, name) {
-                kept_rel.push(r)
+        if len(self.rel_le) > 0 {
+            var kept_rel List[RelDiffBound] = []
+            var j = 0
+            while j < len(self.rel_le) {
+                let r = self.rel_le[j]
+                if !env_key_is_or_under(r.lhs, name) && !env_key_is_or_under(r.rhs, name) {
+                    kept_rel.push(r)
+                }
+                j = v_inc(j)
             }
-            j = v_inc(j)
+            self.rel_le = kept_rel
         }
-        self.rel_le = kept_rel
-        var kept_ne List[VarNeConst] = []
-        var k = 0
-        while k < len(self.ne_consts) {
-            let nc = self.ne_consts[k]
-            if !env_key_is_or_under(nc.name, name) {
-                kept_ne.push(nc)
+        if len(self.ne_consts) > 0 {
+            var kept_ne List[VarNeConst] = []
+            var k = 0
+            while k < len(self.ne_consts) {
+                let nc = self.ne_consts[k]
+                if !env_key_is_or_under(nc.name, name) {
+                    kept_ne.push(nc)
+                }
+                k = v_inc(k)
             }
-            k = v_inc(k)
+            self.ne_consts = kept_ne
         }
-        self.ne_consts = kept_ne
         self.clear_where_preserved_for(name)
+        self.ext.clear_for_key(name, true, false, true)
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
@@ -537,6 +556,13 @@ impl L0Env {
         if self.is_mutated(lhs) || self.is_mutated(rhs) {
             return
         }
+        match self.best_diff_le(rhs, lhs) {
+            Some(rev) => match v_checked_add(max_diff, rev) {
+                Some(cyc) => { if cyc < 0 { self.unreachable = true } }
+                None => {}
+            }
+            None => {}
+        }
         var i = 0
         while i < len(self.rel_le) {
             if self.rel_le[i].lhs == lhs && self.rel_le[i].rhs == rhs {
@@ -552,6 +578,9 @@ impl L0Env {
     /// Returns tightest known upper bound `c` for `lhs - rhs <= c` (direct, reflexive, 1-hop, or interval).
     pub pure fn best_diff_le(self, lhs Text, rhs Text) Option[Int] {
         if lhs == rhs {
+            if list_has_text(self.ext.non_int_vars, key_root_ident(lhs)) {
+                return None
+            }
             return Some(0)
         }
         var best_has = false
@@ -866,6 +895,9 @@ pub pure fn expr_to_lin(
                     None => Some(LinExpr.var_term("$result"))
                 }
             }
+            if list_has_text(env.ext.non_int_vars, en.text) {
+                return None
+            }
             match env.get_sym_lin(en.text) {
                 Some(sl) => { return Some(sl) }
                 None => {}
@@ -877,6 +909,9 @@ pub pure fn expr_to_lin(
         }
         ExField => match extract_field_path_key(arena, eid) {
             Some(fp) => {
+                if list_has_text(env.ext.non_int_vars, fp.key) || list_has_text(env.ext.non_int_vars, fp.root) {
+                    return None
+                }
                 match env.get_sym_lin(fp.key) {
                     Some(sl) => { return Some(sl) }
                     None => {}
@@ -898,6 +933,8 @@ pub pure fn expr_to_lin(
         ExMethodCall => {
             if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
+            } else if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
+                expr_to_lin(arena, en.args[0], env, ret_lin_opt, allow_result, v_inc(depth))
             } else {
                 None
             }
@@ -939,9 +976,68 @@ pub pure fn expr_to_lin(
                 None => None
             }
         }
+        ExWrapping => {
+            // Sound non-overflowing `wrapping { a + b }` / `wrapping { a - b }`: ONLY admit as exact
+            // mathematical affine expression when BOTH operands are proven 64-bit signed `Int`/`Int64`
+            // (never narrow `UInt8`/`Int32`/etc.) AND operand intervals PROVE zero 64-bit wraparound!
+            if len(en.stmts) == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(ws) => {
+                        if ws.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            match arena_get_expr(arena, ws.expr) {
+                                Some(we) => {
+                                    if we.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                        && we.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub)
+                                        && expr_is_proven_i64_in_env(arena, we.lhs, env, 0)
+                                        && expr_is_proven_i64_in_env(arena, we.rhs, env, 0) {
+                                        let la = expr_to_lin(
+                                            arena,
+                                            we.lhs,
+                                            env,
+                                            ret_lin_opt,
+                                            allow_result,
+                                            v_inc(depth)
+                                        )
+                                        let rb = expr_to_lin(
+                                            arena,
+                                            we.rhs,
+                                            env,
+                                            ret_lin_opt,
+                                            allow_result,
+                                            v_inc(depth)
+                                        )
+                                        match la {
+                                            Some(a) => match rb {
+                                                Some(b) => {
+                                                    let aiv = a.eval_interval(env)
+                                                    let biv = b.eval_interval(env)
+                                                    if we.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
+                                                        && aiv.add(biv).overflow_ok {
+                                                        return a.add(b)
+                                                    }
+                                                    if we.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+                                                        && aiv.sub(biv).overflow_ok {
+                                                        return a.sub(b)
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None
+        }
         ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast
             | ExCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
-            | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping
+            | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe
             | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => None
     }
 }
@@ -1335,46 +1431,4 @@ pub pure fn extract_result_bitfield_slice(
         None => {}
     }
     None
-}
-
-/// Returns true iff every execution path through `stmts` terminates via `return`.
-pub pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if depth > 16 || len(stmts) == 0 {
-        return false
-    }
-    let last_i = v_dec(len(stmts))
-    if last_i >= len(stmts) {
-        return false
-    }
-    match arena_get_stmt(arena, stmts[last_i]) {
-        Some(last_st) => {
-            if last_st.kind.tag() == syntax.StmtKind.StReturn.tag() {
-                return true
-            }
-            if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                return expr_returns_all_paths(arena, last_st.expr, v_inc(depth))
-            }
-            false
-        }
-        None => false
-    }
-}
-
-pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if depth > 16 {
-        return false
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
-            }
-            if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
-                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
-                    && expr_returns_all_paths(arena, en.rhs, v_inc(depth))
-            }
-            false
-        }
-        None => false
-    }
 }

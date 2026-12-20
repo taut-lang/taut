@@ -44,8 +44,11 @@ impl StdDiscovery {
     ///   3. Upward walk from `project_dir` and `cwd` for `<ancestor>/std/text/text.taut`
     ///   4. `$HOME/.local/share/taut/std`
     pub fn find_std_root(project_dir Text, override_dir Text) Text {
-        if StdDiscovery.is_valid_std_dir(override_dir) {
-            return PathUtil.normalize(override_dir)
+        if !override_dir.is_empty() {
+            if StdDiscovery.is_valid_std_dir(override_dir) {
+                return PathUtil.normalize(override_dir)
+            }
+            return ""
         }
         match env.Env.get("TAUT_STD_PATH") {
             Some(p) => {
@@ -82,6 +85,21 @@ impl StdDiscovery {
             }
             cur = par
             step = sat_inc(step)
+        }
+        // Walk upward from current working directory (supports temp workspaces tested inside a Taut repo)
+        var cwd_cur = PathUtil.normalize(env.Env.cwd())
+        var cstep = 0
+        while cstep < 10 && !cwd_cur.is_empty() && cwd_cur != "." {
+            let cand = PathUtil.join(cwd_cur, "std")
+            if StdDiscovery.is_valid_std_dir(cand) {
+                return cand
+            }
+            let par = PathUtil.parent_dir(cwd_cur)
+            if par == cwd_cur {
+                break
+            }
+            cwd_cur = par
+            cstep = sat_inc(cstep)
         }
         match env.Env.get("HOME") {
             Some(h) => {

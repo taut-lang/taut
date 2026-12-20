@@ -47,12 +47,27 @@ pub record L0Env {
     pub has_user_raw_override Bool
     pub nominal_raw_vars      List[Text]
     pub where_preserved       List[Text]
+    pub ext                   L0EnvExt
     pub unreachable           Bool
 }
 
 /// True iff `key` equals `target` or is nested beneath `target` (`target.*` or `target[...]`).
 pub pure fn env_key_is_or_under(key Text, target Text) Bool {
-    key == target || key.starts_with(target ++ ".") || key.starts_with(target ++ "[")
+    let klen = key.len()
+    let tlen = target.len()
+    if klen < tlen {
+        return false
+    }
+    if klen == tlen {
+        return key == target
+    }
+    let ch = key.byte_at(tlen)
+    (ch == b'.' || ch == b'[') && key.starts_with(target)
+}
+
+/// True iff `a` and `b` overlap in either direction (`a` is/under `b` OR `b` is/under `a`).
+pub pure fn env_key_overlaps(a Text, b Text) Bool {
+    env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
 }
 
 impl L0Env {
@@ -74,6 +89,7 @@ impl L0Env {
             has_user_raw_override = false
             nominal_raw_vars = []
             where_preserved = []
+            ext = L0EnvExt.new()
             unreachable = false
         }
     }
@@ -511,6 +527,7 @@ impl L0Env {
             has_user_raw_override = self.has_user_raw_override
             nominal_raw_vars = nrvs
             where_preserved = wps
+            ext = self.ext.clone_ext()
             unreachable = self.unreachable
         }
     }
@@ -636,11 +653,12 @@ impl L0Env {
         }
         self.finite_vars = kept_fin
         self.clear_where_preserved_for(target)
+        self.ext.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
     }
 
     /// Single canonical variable/path invalidation entry point: marks `name` mutated and
-    /// atomically scrubs ALL 9 fact tables (`bindings`, `len_map`, `lt_len`, `le_len`, `eq_len`,
-    /// `sym_lin`, `rel_le`, `ne_consts`, `finite_vars`) for `name` and all nested paths under it.
+    /// atomically scrubs ALL fact tables (`bindings`, `len_map`, `lt_len`, `le_len`, `eq_len`,
+    /// `sym_lin`, `rel_le`, `ne_consts`, `finite_vars`, and `ext`) for `name` and all nested paths.
     pub pure fn invalidate_var(inout self, name Text) {
         self.mark_mutated(name)
         self.clear_facts_for_key(name, true, true, true)
@@ -763,6 +781,18 @@ impl L0Env {
                     }
                     ej = v_inc(ej)
                 }
+                // Sound 1-step transitivity: `idx < len(arr_var) == len_v <= len(peer)` => `idx < len(peer)`!
+                var ek = 0
+                while ek < len(self.le_len) {
+                    if self.le_len[ek].idx_var == len_v {
+                        let peer2 = self.le_len[ek].arr_var
+                        if !self.has_lt_len(idx_var, peer2) {
+                            self.lt_len.push(SymLenBound { idx_var = idx_var, arr_var = peer2 })
+                        }
+                        self.add_le_len(idx_var, peer2)
+                    }
+                    ek = v_inc(ek)
+                }
             }
             ei = v_inc(ei)
         }
@@ -773,6 +803,16 @@ impl L0Env {
             self.eq_len.push(SymLenBound { idx_var = len_var, arr_var = arr_var })
         }
         self.add_le_len(len_var, arr_var)
+        if !len_var.starts_with("#") {
+            let aiv = self.get_len(arr_var)
+            let lv = self.get(len_var).intersect(aiv)
+            if lv.empty {
+                self.unreachable = true
+            } else {
+                self.set(len_var, lv)
+                self.set_len(arr_var, lv)
+            }
+        }
     }
 
     pub pure fn has_eq_len(self, len_var Text, arr_var Text) Bool {
@@ -797,6 +837,7 @@ impl L0Env {
             i = v_inc(i)
         }
         self.eq_len = n_eq
+        self.ext.clear_for_key(arr_var, false, true, false)
     }
 
     pub pure fn has_lt_len(self, idx_var Text, arr_var Text) Bool {
@@ -884,9 +925,24 @@ impl L0Env {
             k = v_inc(k)
         }
         self.eq_len = n_eq
+        self.ext.clear_for_key(name, false, true, true)
+    }
+
+    /// Drops all `eq_len` relations involving `idx_var` (used by monotone +/- step updates).
+    pure fn clear_eq_len_for_idx(inout self, idx_var Text) {
+        var kept_eq List[SymLenBound] = []
+        var k = 0
+        while k < len(self.eq_len) {
+            if self.eq_len[k].idx_var != idx_var && !eqlen_token_mentions_or_under(self.eq_len[k].idx_var, idx_var) {
+                kept_eq.push(self.eq_len[k])
+            }
+            k = v_inc(k)
+        }
+        self.eq_len = kept_eq
     }
 
     /// Sound monotone decrement: if `idx <= len(arr)` and `idx -= d` with `d >= 1`, then `idx < len(arr)`.
+    /// Strictly drops any stale `eq_len(idx, arr)` so `idx == 0` at loop exit can NEVER force `len(arr) == 0`!
     pub pure fn promote_le_to_lt_on_dec(inout self, idx_var Text) {
         var i = 0
         while i < len(self.le_len) {
@@ -898,9 +954,10 @@ impl L0Env {
             }
             i = v_inc(i)
         }
+        self.clear_eq_len_for_idx(idx_var)
     }
 
-    /// Sound monotone +1 step: `idx < len(arr)` becomes `idx <= len(arr)`; `idx <= len(arr)` is dropped.
+    /// Sound monotone +1 step: `idx < len(arr)` becomes `idx <= len(arr)`; `idx <= len(arr)` and `eq_len` are dropped.
     pub pure fn demote_lt_to_le_on_inc(inout self, idx_var Text) {
         var kept_lt List[SymLenBound] = []
         var new_le List[SymLenBound] = []
@@ -922,6 +979,7 @@ impl L0Env {
         }
         self.lt_len = kept_lt
         self.le_len = new_le
+        self.clear_eq_len_for_idx(idx_var)
     }
 
     /// Invalidates all symbolic bounds referencing `arr_var` (or any nested field/element under it)
@@ -1031,7 +1089,7 @@ impl L0Env {
         while i > 0 {
             let idx = v_dec(i)
             if self.len_map[idx].name == name {
-                return self.len_map[idx].iv
+                return self.len_map[idx].iv.intersect(Interval.non_neg())
             }
             i = idx
         }
@@ -1125,6 +1183,7 @@ impl L0Env {
             k = v_inc(k)
         }
         self.eq_len = n_eq
+        self.ext.clear_for_key(base, false, false, true)
     }
 
     pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
@@ -1198,6 +1257,7 @@ impl L0Env {
         out.has_user_raw_override = self.has_user_raw_override || other.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, other.nominal_raw_vars)
         out.where_preserved = intersect_text_lists(self.where_preserved, other.where_preserved)
+        out.ext = self.ext.join(other.ext, out.mutated_vars)
         out.unreachable = false
         out
     }
@@ -1238,6 +1298,7 @@ impl L0Env {
         out.has_user_raw_override = self.has_user_raw_override || next.has_user_raw_override
         out.nominal_raw_vars = intersect_text_lists(self.nominal_raw_vars, next.nominal_raw_vars)
         out.where_preserved = intersect_text_lists(self.where_preserved, next.where_preserved)
+        out.ext = self.ext.join(next.ext, out.mutated_vars)
         out.unreachable = self.unreachable && next.unreachable
         out
     }

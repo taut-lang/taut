@@ -789,14 +789,22 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
         }
-        match self.expect(TokKind.Eq, "`=`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
+        var has_embed = false
+        var ai = 0
+        while ai < len(attrs) {
+            if attrs[ai].path == "embed" || attrs[ai].path == "embed_dir" || attrs[ai].path == "embed_file" {
+                has_embed = true
+            }
+            ai = step_inc(ai)
         }
-        self.skip_newlines()
-        let val_expr = match self.parse_expr() {
-            Ok(e) => e
-            Err(e) => { return Err(e) }
+        var val_expr = ExprId.none()
+        if self.at(TokKind.Eq) || !has_embed {
+            match self.expect(TokKind.Eq, "`=`") {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            self.skip_newlines()
+            val_expr = self.parse_expr()?
         }
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkConst, vis, attrs, name_tok.text, start_sp.merge(name_tok.span))

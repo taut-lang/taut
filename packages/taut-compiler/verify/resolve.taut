@@ -23,6 +23,7 @@ pub record Resolver {
     pub const_inits   List[ConstInitEntry]
     pub imported_mods List[Text]
     pub drop_types    List[Text]
+    pub active_ret_ty SemTypeId
 }
 
 impl Resolver {
@@ -36,6 +37,7 @@ impl Resolver {
             const_inits = []
             imported_mods = []
             drop_types = []
+            active_ret_ty = SemTypeId.from(0)
         }
     }
 
@@ -697,7 +699,10 @@ impl Resolver {
             i = v_inc(i)
         }
         let ret_ty = if d.ret_ty.is_some() { self.types.resolve_ast_type(arena, d.ret_ty) } else { self.types.ty_unit() }
+        let prev_ret_ty = self.active_ret_ty
+        self.active_ret_ty = ret_ty
         let body_ty = self.check_stmt_list(arena, owner, d.body, ret_ty, 0)
+        self.active_ret_ty = prev_ret_ty
         if !self.types_compatible(ret_ty, body_ty) {
             self.add_diag(
                 DiagCode.E0205,
@@ -830,7 +835,16 @@ impl Resolver {
                             }
                             last_ty = rty
                         } else {
-                            last_ty = self.types.ty_unit()
+                            let uty = self.types.ty_unit()
+                            if !self.types_compatible(ret_ty, uty) {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "return value mismatch: expected `" ++ self.types.get(ret_ty).display_name() ++ "`, found `Unit`",
+                                    "",
+                                    st.span
+                                )
+                            }
+                            last_ty = uty
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
                         let cond_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
@@ -847,7 +861,17 @@ impl Resolver {
                     } else if st.kind.tag() == syntax.StmtKind.StFor.tag() {
                         let iter_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
                         let iter_t = self.types.get(iter_ty)
-                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() { iter_t.elem } else { self.types.ty_int() }
+                        let is_range = match arena_get_expr(arena, st.expr) {
+                            Some(ie) => ie.kind.tag() == syntax.ExprKind.ExRange.tag()
+                            None => false
+                        }
+                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() {
+                            iter_t.elem
+                        } else if iter_t.kind.tag() == TyKind.TyUnknown.tag() && !is_range {
+                            self.types.ty_unknown()
+                        } else {
+                            self.types.ty_int()
+                        }
                         let fmark = len(self.syms.entries)
                         let fsc = self.syms.enter_scope()
                         if st.pat.is_some() {

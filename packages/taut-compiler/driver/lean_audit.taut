@@ -1,0 +1,831 @@
+// packages/taut-compiler/driver/lean_audit.taut
+// Gate C3 Pure Static & Cryptographic Proof Bundle Auditor (zero OS/subprocess deps):
+//   - Single unified Unicode & char-literal-aware Lean 4 tokenizer (`LeanStaticAuditor`)
+//   - Forbidden-construct scanner & exact theorem-proposition extractor
+//   - Full canonical `manifest.json` SHA-256 seal & `files` table integrity validator
+//   - Real mathematical `taut-kernel` certificate binding verifier (`verify_kernel_certs_binding`)
+//   - `receipt.json` provenance verifier, exact `#print axioms` parser, and `taut-lean` JSON checker
+
+import taut_kernel
+import std.encoding.json
+import std.text
+import taut_verify_pure
+
+// ============================================================================
+// Single Unified Lean 4 Tokenizer, Forbidden-Construct Auditor & Prop Extractor
+// ============================================================================
+
+pub record LeanLexTok {
+    pub is_ident Bool
+    pub text     Text
+}
+
+pub record LeanStaticAuditor {
+    pub strict Bool
+}
+
+pure fn utf8_decode_cp(src Text, i Int) (Int, Int) {
+    let n = src.len()
+    if i < 0 || i >= n {
+        return (0, 1)
+    }
+    let b0 = src.byte_at(i)
+    if b0 < 128 {
+        return (b0, 1)
+    }
+    if b0 >= 192 && b0 <= 223 && d_inc(i) < n {
+        let b1 = src.byte_at(d_inc(i))
+        if b1 >= 128 && b1 <= 191 {
+            return (((b0 - 192) * 64) + (b1 - 128), 2)
+        }
+    }
+    if b0 >= 224 && b0 <= 239 && d_add(i, 2) < n {
+        let b1 = src.byte_at(d_inc(i))
+        let b2 = src.byte_at(d_add(i, 2))
+        if b1 >= 128 && b1 <= 191 && b2 >= 128 && b2 <= 191 {
+            return (((b0 - 224) * 4096) + ((b1 - 128) * 64) + (b2 - 128), 3)
+        }
+    }
+    if b0 >= 240 && b0 <= 247 && d_add(i, 3) < n {
+        let b1 = src.byte_at(d_inc(i))
+        let b2 = src.byte_at(d_add(i, 2))
+        let b3 = src.byte_at(d_add(i, 3))
+        if b1 >= 128 && b1 <= 191 && b2 >= 128 && b2 <= 191 && b3 >= 128 && b3 <= 191 {
+            return (((b0 - 240) * 262144) + ((b1 - 128) * 4096) + ((b2 - 128) * 64) + (b3 - 128), 4)
+        }
+    }
+    (b0, 1)
+}
+
+pure fn lean_is_ident_cp_start(cp Int) Bool {
+    (cp >= b'a' && cp <= b'z')
+        || (cp >= b'A' && cp <= b'Z')
+        || cp == b'_'
+        || (cp >= 192 && cp <= 214)
+        || (cp >= 216 && cp <= 246)
+        || (cp >= 248 && cp <= 767)
+        || (cp >= 880 && cp <= 1023 && cp != 894)
+        || (cp >= 1024 && cp <= 8191)
+        || (cp >= 8448 && cp <= 8527)
+        || (cp >= 19968 && cp <= 40959)
+}
+
+pure fn lean_is_ident_cp_cont(cp Int) Bool {
+    lean_is_ident_cp_start(cp)
+        || (cp >= b'0' && cp <= b'9')
+        || cp.match(b'\'' | 178 | 179 | 185)
+        || (cp >= 8304 && cp <= 8348)
+}
+
+pure fn is_forbidden_lean_token(tok Text) Bool {
+    tok.match(
+        "sorry"
+        | "admit"
+        | "axiom"
+        | "unsafe"
+        | "implemented_by"
+        | "native_decide"
+        | "sorryAx"
+        | "extern"
+        | "ofReduceBool"
+        | "trustCompiler"
+    )
+}
+
+pure fn lean_text_list_contains(xs List[Text], target Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == target {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+impl LeanStaticAuditor {
+    pub pure fn new() LeanStaticAuditor {
+        LeanStaticAuditor { strict = true }
+    }
+
+    /// Rejects path traversal, empty names, leading `/`, or Windows backslashes in manifest file refs.
+    pub pure fn is_safe_rel_filename(name Text) Bool {
+        if name.is_empty() || name.starts_with("/") || name.contains("..")
+            || name.contains("/") || name.contains("\\") {
+            return false
+        }
+        true
+    }
+
+    /// Single canonical Lean 4 tokenizer stripping `--` line comments and nested `/- ... -/`
+    /// block comments, handling `"..."` string literals and `'...'` char literals (including `'"'`
+    /// and `'\''`), and honoring Unicode identifier boundaries (e.g. `foo_α` vs `foo`, `¬sorry`).
+    pub pure fn tokenize(src Text) Result[List[LeanLexTok], Text] {
+        let n = src.len()
+        var toks List[LeanLexTok] = []
+        var i = 0
+        var block_depth = 0
+        while i < n {
+            let b = src.byte_at(i)
+            if block_depth > 0 {
+                if b == b'/' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'-' {
+                    block_depth = d_inc(block_depth)
+                    i = d_add(i, 2)
+                    continue
+                }
+                if b == b'-' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'/' {
+                    block_depth = d_dec(block_depth)
+                    i = d_add(i, 2)
+                    continue
+                }
+                i = d_inc(i)
+                continue
+            }
+            if b.match(b' ' | b'\t' | b'\r' | b'\n') {
+                i = d_inc(i)
+                continue
+            }
+            // Line comment `-- ...`
+            if b == b'-' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'-' {
+                i = d_add(i, 2)
+                while i < n && src.byte_at(i) != b'\n' {
+                    i = d_inc(i)
+                }
+                continue
+            }
+            // Nested block comment `/- ... -/`
+            if b == b'/' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'-' {
+                block_depth = 1
+                i = d_add(i, 2)
+                continue
+            }
+            // String literal `"..."`
+            if b == b'"' {
+                let start = i
+                i = d_inc(i)
+                var escaped = false
+                var closed = false
+                while i < n {
+                    let sb = src.byte_at(i)
+                    if escaped {
+                        escaped = false
+                    } else if sb == b'\\' {
+                        escaped = true
+                    } else if sb == b'"' {
+                        i = d_inc(i)
+                        closed = true
+                        break
+                    }
+                    i = d_inc(i)
+                }
+                if !closed {
+                    return Err("unclosed Lean 4 string literal rejected fail-closed")
+                }
+                toks.push(LeanLexTok { is_ident = false, text = src[start..i] })
+                continue
+            }
+            // Char literal `'c'`, `'"'`, `'\''`, `'\\'` (outside identifier suffix)
+            if b == b'\'' {
+                let start = i
+                i = d_inc(i)
+                var closed = false
+                if i < n && src.byte_at(i) == b'\\' {
+                    i = d_inc(i)
+                    if i < n && src.byte_at(i) != b'\n' && src.byte_at(i) != b'\r' {
+                        i = d_inc(i)
+                        var scan_lim = 0
+                        while i < n && scan_lim < 10 {
+                            let cb = src.byte_at(i)
+                            if cb == b'\'' {
+                                i = d_inc(i)
+                                closed = true
+                                break
+                            }
+                            if cb == b'\n' || cb == b'\r' {
+                                break
+                            }
+                            i = d_inc(i)
+                            scan_lim = d_inc(scan_lim)
+                        }
+                    }
+                } else if i < n && src.byte_at(i) != b'\n' && src.byte_at(i) != b'\r' && src.byte_at(i) != b'\'' {
+                    let (_, clen) = utf8_decode_cp(src, i)
+                    i = d_add(i, clen)
+                    if i < n && src.byte_at(i) == b'\'' {
+                        i = d_inc(i)
+                        closed = true
+                    }
+                }
+                if !closed {
+                    return Err("unclosed or malformed Lean 4 char literal rejected fail-closed")
+                }
+                toks.push(LeanLexTok { is_ident = false, text = src[start..i] })
+                continue
+            }
+            // Identifier (ASCII + Unicode letter boundaries; excludes mathematical operators like `¬`, `≤`, `→`)
+            let (cp, cplen) = utf8_decode_cp(src, i)
+            if lean_is_ident_cp_start(cp) {
+                let start = i
+                i = d_add(i, cplen)
+                while i < n {
+                    let (ncp, nlen) = utf8_decode_cp(src, i)
+                    if !lean_is_ident_cp_cont(ncp) {
+                        break
+                    }
+                    i = d_add(i, nlen)
+                }
+                toks.push(LeanLexTok { is_ident = true, text = src[start..i] })
+                continue
+            }
+            // Numeric literal
+            if b >= b'0' && b <= b'9' {
+                let start = i
+                i = d_inc(i)
+                while i < n {
+                    let nb = src.byte_at(i)
+                    if (nb >= b'0' && nb <= b'9') || (nb >= b'a' && nb <= b'f')
+                        || (nb >= b'A' && nb <= b'F') || nb.match(b'x' | b'X' | b'_') {
+                        i = d_inc(i)
+                    } else {
+                        break
+                    }
+                }
+                toks.push(LeanLexTok { is_ident = false, text = src[start..i] })
+                continue
+            }
+            // Two-char punctuation tokens (`:=`, `->`, `<=`, `>=`, `==`, `!=`, `&&`, `||`)
+            if d_inc(i) < n {
+                let nb = src.byte_at(d_inc(i))
+                let two = if b == b':' && nb == b'=' {
+                    ":="
+                } else if b == b'-' && nb == b'>' {
+                    "->"
+                } else if b == b'<' && nb == b'=' {
+                    "<="
+                } else if b == b'>' && nb == b'=' {
+                    ">="
+                } else if b == b'=' && nb == b'=' {
+                    "=="
+                } else if b == b'!' && nb == b'=' {
+                    "!="
+                } else if b == b'&' && nb == b'&' {
+                    "&&"
+                } else if b == b'|' && nb == b'|' {
+                    "||"
+                } else {
+                    ""
+                }
+                if !two.is_empty() {
+                    toks.push(LeanLexTok { is_ident = false, text = two })
+                    i = d_add(i, 2)
+                    continue
+                }
+            }
+            let end_p = d_add(i, cplen)
+            if end_p <= n {
+                toks.push(LeanLexTok { is_ident = false, text = src[i..end_p] })
+            }
+            i = end_p
+        }
+        if block_depth > 0 {
+            return Err("unclosed Lean 4 block comment `/-` rejected fail-closed")
+        }
+        Ok(toks)
+    }
+
+    /// Audits an already-tokenized Lean 4 stream for forbidden constructs.
+    pub pure fn scan_forbidden_tokens(toks List[LeanLexTok]) Option[Text] {
+        var i = 0
+        while i < len(toks) {
+            if toks[i].is_ident && is_forbidden_lean_token(toks[i].text) {
+                return Some("forbidden Lean 4 construct `" ++ toks[i].text ++ "` rejected fail-closed")
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Scans Lean 4 source via the unified tokenizer, returning `Some(reason)` on ANY
+    /// forbidden construct or unclosed comment/string/char literal.
+    pub pure fn scan_forbidden_constructs(src Text) Option[Text] {
+        match LeanStaticAuditor.tokenize(src) {
+            Err(e) => Some(e)
+            Ok(toks) => LeanStaticAuditor.scan_forbidden_tokens(toks)
+        }
+    }
+
+    /// Extracts the canonical normalized proposition tokens between `theorem|lemma <thm_name>`
+    /// and the top-level proof delimiter `:=` (tracking nested brackets and `let ... :=` /
+    /// `have ... :=` binders so `let result := ...` NEVER truncates the proposition!).
+    /// Fails closed if missing, empty, unbalanced, or declared more than once!
+    pub pure fn extract_theorem_prop_from_tokens(
+        toks List[LeanLexTok],
+        thm_name Text
+    ) Result[Text, Text] {
+        if thm_name.is_empty() {
+            return Err("empty theorem name")
+        }
+        var found_prop = ""
+        var count = 0
+        var i = 0
+        while i < len(toks) {
+            if toks[i].is_ident && (toks[i].text == "theorem" || toks[i].text == "lemma") {
+                let ni = d_inc(i)
+                if ni < len(toks) && toks[ni].is_ident && toks[ni].text == thm_name {
+                    let b = text.TextBuilder.new()
+                    var j = d_inc(ni)
+                    var saw_assign = false
+                    var depth = 0
+                    var pending_let = 0
+                    while j < len(toks) {
+                        let tj = toks[j]
+                        if !tj.is_ident && tj.text.match("(" | "[" | "{") {
+                            depth = d_inc(depth)
+                        } else if !tj.is_ident && tj.text.match(")" | "]" | "}") {
+                            if depth > 0 {
+                                depth = d_dec(depth)
+                            }
+                        } else if depth == 0 && tj.is_ident && (tj.text == "let" || tj.text == "have") {
+                            pending_let = d_inc(pending_let)
+                        } else if depth == 0 && !tj.is_ident && tj.text == ":=" {
+                            if pending_let > 0 {
+                                pending_let = d_dec(pending_let)
+                            } else {
+                                saw_assign = true
+                                break
+                            }
+                        }
+                        if j > d_inc(ni) {
+                            b.push(" ")
+                        }
+                        b.push(tj.text)
+                        j = d_inc(j)
+                    }
+                    if !saw_assign || depth != 0 || pending_let != 0 {
+                        return Err("theorem `" ++ thm_name ++ "` missing or unbalanced `:=` proof delimiter")
+                    }
+                    let prop = b.finish()
+                    if prop.is_empty() {
+                        return Err("theorem `" ++ thm_name ++ "` has empty proposition")
+                    }
+                    found_prop = prop
+                    count = d_inc(count)
+                    i = j
+                    continue
+                }
+            }
+            i = d_inc(i)
+        }
+        if count == 0 {
+            return Err("missing declared theorem `" ++ thm_name ++ "`")
+        }
+        if count > 1 {
+            return Err("duplicate declaration of theorem `" ++ thm_name ++ "`")
+        }
+        Ok(found_prop)
+    }
+
+    /// Collects all top-level `theorem` / `lemma` names declared in a Lean 4 token stream.
+    pub pure fn collect_declared_theorem_names(toks List[LeanLexTok]) List[Text] {
+        var out List[Text] = []
+        var depth = 0
+        var i = 0
+        while i < len(toks) {
+            let ti = toks[i]
+            if !ti.is_ident && ti.text.match("(" | "[" | "{") {
+                depth = d_inc(depth)
+            } else if !ti.is_ident && ti.text.match(")" | "]" | "}") {
+                if depth > 0 {
+                    depth = d_dec(depth)
+                }
+            } else if depth == 0 && ti.is_ident && (ti.text == "theorem" || ti.text == "lemma") {
+                let ni = d_inc(i)
+                if ni < len(toks) && toks[ni].is_ident {
+                    out.push(toks[ni].text)
+                }
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Verifies that `toks` declares the EXACT set of theorem names `expected`
+    /// (zero missing, zero surplus, zero duplicate declarations).
+    pub pure fn verify_exact_declared_theorems(
+        toks List[LeanLexTok],
+        expected List[Text],
+        file_label Text
+    ) Result[Bool, Text] {
+        let decls = LeanStaticAuditor.collect_declared_theorem_names(toks)
+        if len(decls) != len(expected) {
+            return Err(
+                file_label ++ ": declared theorem root count mismatch (expected "
+                ++ text.from_int(len(expected)) ++ ", found " ++ text.from_int(len(decls)) ++ ")"
+            )
+        }
+        var di = 0
+        while di < len(decls) {
+            if !lean_text_list_contains(expected, decls[di]) {
+                return Err(file_label ++ ": unexpected surplus theorem root `" ++ decls[di] ++ "`")
+            }
+            di = d_inc(di)
+        }
+        var ei = 0
+        while ei < len(expected) {
+            if !lean_text_list_contains(decls, expected[ei]) {
+                return Err(file_label ++ ": missing expected theorem root `" ++ expected[ei] ++ "`")
+            }
+            ei = d_inc(ei)
+        }
+        Ok(true)
+    }
+
+    /// Convenience wrapper checking theorem declaration via the unified tokenizer.
+    pub pure fn file_declares_theorem(src Text, thm_name Text) Bool {
+        match LeanStaticAuditor.tokenize(src) {
+            Err(_) => false
+            Ok(toks) => LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm_name).is_ok()
+        }
+    }
+}
+
+/// Computes canonical SHA-256 seal over the ENTIRE Lean 4 export manifest body (excluding
+/// `manifest_sha256`), covering schema, source provenance, spec/kernel/receipt digests,
+/// every obligation's id/fn/theorem/file/sha256/proposition_sha256, AND the `files` array!
+pure fn compute_lean_manifest_seal(
+    source_path Text,
+    source_sha256 Text,
+    spec_file Text,
+    spec_sha256 Text,
+    kernel_file Text,
+    kernel_sha256 Text,
+    receipt_file Text,
+    receipt_sha256 Text,
+    obl_ids List[Text],
+    obl_fns List[Text],
+    obl_thms List[Text],
+    obl_files List[Text],
+    obl_shas List[Text],
+    obl_prop_shas List[Text],
+    file_paths List[Text],
+    file_shas List[Text]
+) Text {
+    let b = text.TextBuilder.new()
+    b.push("taut-lean4-manifest-v1\n")
+    b.push("source=")
+    b.push(source_path)
+    b.push(":")
+    b.push_line(source_sha256)
+    b.push("spec=")
+    b.push(spec_file)
+    b.push(":")
+    b.push_line(spec_sha256)
+    b.push("kernel=")
+    b.push(kernel_file)
+    b.push(":")
+    b.push_line(kernel_sha256)
+    b.push("receipt=")
+    b.push(receipt_file)
+    b.push(":")
+    b.push_line(receipt_sha256)
+    var i = 0
+    while i < len(obl_ids) && i < len(obl_fns) && i < len(obl_thms)
+        && i < len(obl_files) && i < len(obl_shas) && i < len(obl_prop_shas) {
+        b.push("obl=")
+        b.push(obl_ids[i])
+        b.push("|")
+        b.push(obl_fns[i])
+        b.push("|")
+        b.push(obl_thms[i])
+        b.push("|")
+        b.push(obl_files[i])
+        b.push("|")
+        b.push(obl_shas[i])
+        b.push("|")
+        b.push_line(obl_prop_shas[i])
+        i = d_inc(i)
+    }
+    var fi = 0
+    while fi < len(file_paths) && fi < len(file_shas) {
+        b.push("file=")
+        b.push(file_paths[fi])
+        b.push("|")
+        b.push_line(file_shas[fi])
+        fi = d_inc(fi)
+    }
+    CompilerPipeline.sha256_hex_bytes(b.finish().to_bytes())
+}
+
+/// Returns `true` ONLY for real mathematical `taut-kernel` proof rules (NEVER `smt_cert_integrity`!).
+pure fn is_real_math_kernel_rule(step json.JsonValue) Bool {
+    match step.get_str("rule") {
+        Some(r) => {
+            return r.match(
+                "farkas_unsat"
+                | "euf_unsat"
+                | "bv_bounds_unsat"
+                | "resolution_unsat"
+                | "interval_contains"
+                | "interval_add"
+                | "congruence_add"
+                | "linear_combination"
+                | "bounds_index_safe"
+                | "octagon_triangle"
+                | "induction_termination"
+                | "equal_subst"
+            )
+        }
+        None => {}
+    }
+    step.get("FarkasUnsat").is_some()
+        || step.get("EufUnsat").is_some()
+        || step.get("BvBoundsUnsat").is_some()
+        || step.get("ResolutionUnsat").is_some()
+        || step.get("IntervalContains").is_some()
+        || step.get("IntervalAdd").is_some()
+        || step.get("CongruenceAdd").is_some()
+        || step.get("LinearCombination").is_some()
+        || step.get("BoundsIndexSafe").is_some()
+        || step.get("OctagonTriangle").is_some()
+        || step.get("InductionTermination").is_some()
+        || step.get("EqualSubst").is_some()
+}
+
+/// Builds a cryptographically signed `taut-kernel-proof-cert-v1` bundle embedding REAL
+/// verifier-produced mathematical proof steps (`FarkasUnsat`/`EqualSubst`/`EufUnsat`/`ResolutionUnsat`)
+/// PLUS `SmtCertIntegrity` binding every obligation's `obligation_id`, `proposition_sha256`,
+/// `smt_file`, and `sha256`. Fails closed (`Err`) if ANY obligation has 0 real math steps or
+/// malformed step JSON (NEVER silently discards steps or emits integrity-only certificates!).
+pure fn build_signed_kernel_cert_bundle(
+    obls List[taut_verify_pure.LeanExportObligation],
+    obl_shas List[Text],
+    obl_prop_shas List[Text]
+) Result[Text, Text] {
+    if len(obls) != len(obl_shas) || len(obls) != len(obl_prop_shas) {
+        return Err("FAIL-CLOSED: obligation/digest vector length mismatch building kernel_certs.json")
+    }
+    var certs List[json.JsonValue] = []
+    var i = 0
+    while i < len(obls) {
+        var steps List[json.JsonValue] = []
+        match json.JsonValue.parse(obls[i].kernel_steps_json) {
+            Ok(json.JArr(ms)) => {
+                if len(ms) == 0 {
+                    return Err(
+                        "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                        ++ "` produced 0 mathematical kernel proof steps"
+                    )
+                }
+                var mi = 0
+                while mi < len(ms) {
+                    if !is_real_math_kernel_rule(ms[mi]) {
+                        return Err(
+                            "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                            ++ "` emitted non-mathematical kernel step at index " ++ text.from_int(mi)
+                        )
+                    }
+                    steps.push(ms[mi])
+                    mi = d_inc(mi)
+                }
+            }
+            Ok(_) | Err(_) => {
+                return Err(
+                    "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
+                    ++ "` emitted malformed kernel_steps_json"
+                )
+            }
+        }
+        let step_integrity = json.JsonValue.object()
+        .set("rule", json.JStr("smt_cert_integrity"))
+        .set("smt_file", json.JStr(obls[i].file_name))
+        .set("sha256", json.JStr(obl_shas[i]))
+        .set("obligation_id", json.JStr(obls[i].id))
+        .set("proposition_sha256", json.JStr(obl_prop_shas[i]))
+        steps.push(step_integrity)
+        let cert = taut_kernel.ReceiptAuditor.build_signed_cert(
+            i,
+            obls[i].theorem_name,
+            "L0Fast",
+            json.JArr(steps)
+        )
+        certs.push(cert)
+        i = d_inc(i)
+    }
+    Ok(taut_kernel.ReceiptAuditor.build_kernel_bundle_json(certs))
+}
+
+/// Strictly verifies `#print axioms` output from official `lean`: rejects `sorryAx` /
+/// `unknown constant` / any non-standard axiom, AND requires EVERY expected theorem name in
+/// `expected_thms` to appear explicitly with clean standard axioms (no truncated/partial pass!).
+pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) Bool {
+    if len(expected_thms) == 0 || stdout.contains("sorryAx")
+        || stdout.contains("unknown constant") || stdout.contains("error:") {
+        return false
+    }
+    let lines = stdout.lines()
+    var verified_thms List[Text] = []
+    var i = 0
+    while i < len(lines) {
+        let t = lines[i].trim()
+        if t.starts_with("'") && t.len() > 2 {
+            let tail = t[1..t.len()]
+            match tail.find("'") {
+                Some(qpos) => {
+                    let thm_nm = tail[0..qpos]
+                    let rest_start = d_inc(qpos)
+                    let rest = if rest_start < tail.len() { tail[rest_start..tail.len()] } else { "" }
+                    if rest == " does not depend on any axioms" {
+                        if !lean_text_list_contains(verified_thms, thm_nm) {
+                            verified_thms.push(thm_nm)
+                        }
+                    } else if rest.starts_with(" depends on axioms: [") && rest.ends_with("]") {
+                        let inner = rest[21..(rest.len() - 1)]
+                        let parts = inner.split(",")
+                        var all_std = true
+                        var pi = 0
+                        while pi < len(parts) {
+                            let ax = parts[pi].trim()
+                            if !ax.is_empty() && !ax.match("propext" | "Classical.choice" | "Quot.sound") {
+                                all_std = false
+                            }
+                            pi = d_inc(pi)
+                        }
+                        if !all_std {
+                            return false
+                        }
+                        if !lean_text_list_contains(verified_thms, thm_nm) {
+                            verified_thms.push(thm_nm)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        i = d_inc(i)
+    }
+    var ei = 0
+    while ei < len(expected_thms) {
+        if !lean_text_list_contains(verified_thms, expected_thms[ei]) {
+            return false
+        }
+        ei = d_inc(ei)
+    }
+    true
+}
+
+/// Validates `files` manifest array matches exact expected `{spec, kernel, receipt} ∪ obl_files`
+/// with zero duplicates, zero extra entries, zero missing entries, and exact matching SHA-256s.
+pure fn validate_manifest_files_table(
+    file_paths List[Text],
+    file_shas List[Text],
+    spec_file Text,
+    spec_sha Text,
+    kernel_file Text,
+    kernel_sha Text,
+    receipt_file Text,
+    receipt_sha Text,
+    obl_files List[Text],
+    obl_shas List[Text]
+) Result[Bool, Text] {
+    var exp_paths List[Text] = [spec_file, kernel_file, receipt_file]
+    var exp_shas List[Text] = [spec_sha, kernel_sha, receipt_sha]
+    var oi = 0
+    while oi < len(obl_files) && oi < len(obl_shas) {
+        exp_paths.push(obl_files[oi])
+        exp_shas.push(obl_shas[oi])
+        oi = d_inc(oi)
+    }
+    if len(file_paths) != len(exp_paths) {
+        return Err("manifest.json `files` array length mismatch")
+    }
+    var ei = 0
+    while ei < len(exp_paths) {
+        var matched = false
+        var fi = 0
+        while fi < len(file_paths) && fi < len(file_shas) {
+            if file_paths[fi] == exp_paths[ei] {
+                if file_shas[fi] != exp_shas[ei] {
+                    return Err("manifest.json `files` SHA-256 mismatch for `" ++ exp_paths[ei] ++ "`")
+                }
+                matched = true
+                break
+            }
+            fi = d_inc(fi)
+        }
+        if !matched {
+            return Err("manifest.json `files` missing required entry `" ++ exp_paths[ei] ++ "`")
+        }
+        ei = d_inc(ei)
+    }
+    Ok(true)
+}
+
+/// Validates `receipt.json` provenance against manifest `source_path`, unconditional
+/// `source_sha256` equality, and exported contract fns.
+pure fn verify_receipt_provenance(
+    receipt_src Text,
+    src_path Text,
+    src_sha Text,
+    obl_fns List[Text],
+    obl_thms List[Text]
+) Result[Bool, Text] {
+    let rjv = match json.JsonValue.parse(receipt_src) {
+        Ok(v) => v
+        Err(_) => { return Err("invalid JSON in receipt.json") }
+    }
+    let rec_target = rjv.get_str("target") ?? ""
+    if rec_target != src_path {
+        return Err(
+            "receipt.json `target` mismatch: expected `" ++ src_path ++ "`, got `" ++ rec_target ++ "`"
+        )
+    }
+    let rec_src_sha = rjv.get_str("source_sha256") ?? ""
+    if rec_src_sha != src_sha {
+        return Err(
+            "receipt.json `source_sha256` mismatch: expected `" ++ src_sha ++ "`, got `" ++ rec_src_sha ++ "`"
+        )
+    }
+    var surface_syms List[Text] = []
+    match rjv.get("spec_surface") {
+        Some(json.JArr(entries)) => {
+            var ei = 0
+            while ei < len(entries) {
+                let sym = entries[ei].get_str("symbol") ?? ""
+                if !sym.is_empty() {
+                    surface_syms.push(sym)
+                }
+                ei = d_inc(ei)
+            }
+        }
+        Some(_) | None => {
+            return Err("receipt.json missing `spec_surface` array")
+        }
+    }
+    var oi = 0
+    while oi < len(obl_fns) && oi < len(obl_thms) {
+        // Non-frame contract obligations (`fn_name != theorem_name`) must appear in `spec_surface`
+        if obl_fns[oi] != obl_thms[oi] && !lean_text_list_contains(surface_syms, obl_fns[oi]) {
+            return Err("receipt.json `spec_surface` missing exported contract fn `" ++ obl_fns[oi] ++ "`")
+        }
+        oi = d_inc(oi)
+    }
+    Ok(true)
+}
+
+/// Checks a single `taut-lean verify-file --strict --json` execution strictly:
+/// requires `verdict == VERIFIED`, `open_goals == 0`, `kernel_mode == strict-zero-axiom`,
+/// clean standard axioms, AND EXACT `replayed_roots == total_roots == expected_roots`!
+pure fn check_taut_lean_json_output(
+    file_label Text,
+    stdout Text,
+    expected_roots Int
+) Result[Bool, Text] {
+    let jv = match json.JsonValue.parse(stdout) {
+        Ok(v) => v
+        Err(_) => { return Err("taut-lean returned non-JSON output on `" ++ file_label ++ "`") }
+    }
+    let verdict = jv.get_str("verdict") ?? ""
+    let ax_ok = match jv.get("axiom_policy_compliance") {
+        Some(ax_obj) => {
+            let st_ok = (ax_obj.get_str("status") ?? "") == "compliant"
+            let trans_ok = match ax_obj.get("transitive_axioms") {
+                Some(json.JArr(xs)) => {
+                    var ok_a = true
+                    var ai = 0
+                    while ai < len(xs) {
+                        let an = xs[ai].as_str() ?? ""
+                        if !an.match("propext" | "Classical.choice" | "Quot.sound") {
+                            ok_a = false
+                        }
+                        ai = d_inc(ai)
+                    }
+                    ok_a
+                }
+                Some(_) => false
+                None => true
+            }
+            st_ok && trans_ok
+        }
+        None => false
+    }
+    let goals_ok = match jv.get("source_tactic_synthesis") {
+        Some(st_obj) => (st_obj.get_int("open_goals") ?? -1) == 0
+        None => false
+    }
+    let replay_ok = match jv.get("proof_term_replay") {
+        Some(rp_obj) => {
+            let rr = rp_obj.get_int("replayed_roots") ?? -1
+            let tr = rp_obj.get_int("total_roots") ?? -1
+            let km = rp_obj.get_str("kernel_mode") ?? ""
+            tr == expected_roots && rr == tr && km == "strict-zero-axiom"
+        }
+        None => false
+    }
+    if verdict != "VERIFIED" || !ax_ok || !goals_ok || !replay_ok {
+        return Err(
+            "taut-lean strict JSON check failed on `" ++ file_label
+            ++ "` (verdict=" ++ verdict ++ ", expected_roots=" ++ text.from_int(expected_roots) ++ ")"
+        )
+    }
+    Ok(true)
+}

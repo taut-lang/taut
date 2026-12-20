@@ -425,10 +425,12 @@ impl Parser {
         Ok(self.arena.alloc_stmt(node))
     }
 
-    pure fn parse_loop_clauses(inout self) Result[Bool, SyntaxError] {
+    pure fn parse_loop_clauses(inout self) Result[List[ExprId], SyntaxError] {
+        var invs List[ExprId] = []
         while !self.at_eof() {
             let nxt = self.peek_non_nl()
             if nxt.is_kind(TokKind.Ident) && (nxt.text == "invariant" || nxt.text == "decreases") {
+                let is_inv = nxt.text == "invariant"
                 self.skip_newlines()
                 discard self.bump()
                 let prev_nsl = self.no_struct_lit
@@ -436,14 +438,18 @@ impl Parser {
                 let res = self.parse_expr()
                 self.no_struct_lit = prev_nsl
                 match res {
-                    Ok(_) => {}
+                    Ok(eid) => {
+                        if is_inv {
+                            invs.push(eid)
+                        }
+                    }
                     Err(e) => { return Err(e) }
                 }
                 continue
             }
             break
         }
-        Ok(true)
+        Ok(invs)
     }
 
     pure fn parse_while_stmt(inout self, label Text, start_sp Span) Result[StmtId, SyntaxError] {
@@ -467,10 +473,7 @@ impl Parser {
             Ok(e) => e
             Err(e) => { return Err(e) }
         }
-        match self.parse_loop_clauses() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let invs = self.parse_loop_clauses()?
         self.skip_newlines()
         let body = match self.parse_block_stmts() {
             Ok(s) => s
@@ -481,6 +484,7 @@ impl Parser {
         node.pat = pat
         node.expr = cond
         node.body = body
+        node.invariants = invs
         node.label = label
         Ok(self.arena.alloc_stmt(node))
     }
@@ -533,10 +537,7 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
         }
-        match self.parse_loop_clauses() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let invs = self.parse_loop_clauses()?
         self.skip_newlines()
         let body = match self.parse_block_stmts() {
             Ok(s) => s
@@ -547,6 +548,7 @@ impl Parser {
         node.pat = pat
         node.expr = iter_expr
         node.body = body
+        node.invariants = invs
         node.label = label
         Ok(self.arena.alloc_stmt(node))
     }

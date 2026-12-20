@@ -601,6 +601,14 @@ impl ExpandFmt {
                     b.push(" = ")
                 }
                 ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                var ii = 0
+                while ii < len(s.invariants) {
+                    b.push("\n")
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push("invariant ")
+                    ExpandFmt.fmt_expr(arena, s.invariants[ii], b, indent, ct_step_inc(depth))
+                    ii = ct_step_inc(ii)
+                }
                 b.push(" {\n")
                 ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
                 ExpandFmt.push_indent(b, indent)
@@ -620,6 +628,14 @@ impl ExpandFmt {
                 }
                 b.push(" in ")
                 ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                var ii = 0
+                while ii < len(s.invariants) {
+                    b.push("\n")
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push("invariant ")
+                    ExpandFmt.fmt_expr(arena, s.invariants[ii], b, indent, ct_step_inc(depth))
+                    ii = ct_step_inc(ii)
+                }
                 b.push(" {\n")
                 ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
                 ExpandFmt.push_indent(b, indent)
@@ -1026,8 +1042,29 @@ impl ExpandFmt {
             DkTypeAlias => {
                 b.push(if d.is_distinct { "type " } else { "alias " })
                 b.push(d.name)
-                b.push(" = ")
-                ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                if len(d.type_params) > 0 {
+                    b.push("[")
+                    var tpi = 0
+                    while tpi < len(d.type_params) {
+                        if tpi > 0 { b.push(", ") }
+                        b.push(d.type_params[tpi])
+                        tpi = ct_step_inc(tpi)
+                    }
+                    b.push("]")
+                }
+                if len(d.supertraits) > 0 {
+                    b.push(": ")
+                    var bi = 0
+                    while bi < len(d.supertraits) {
+                        if bi > 0 { b.push(" + ") }
+                        b.push(d.supertraits[bi])
+                        bi = ct_step_inc(bi)
+                    }
+                }
+                if d.ret_ty.is_some() {
+                    b.push(" = ")
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
                 if len(d.clauses) > 0 {
                     b.push(" where ")
                     ExpandFmt.fmt_expr(arena, d.clauses[0], b, indent, 0)
@@ -1042,8 +1079,10 @@ impl ExpandFmt {
                     b.push(" ")
                     ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
                 }
-                b.push(" = ")
-                ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                if d.expr.is_some() {
+                    b.push(" = ")
+                    ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                }
                 b.push("\n")
             }
             DkStaticVar => {

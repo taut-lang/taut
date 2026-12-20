@@ -62,6 +62,7 @@ pub record LevelNode {
 
 pub record LevelArena {
     nodes List[LevelNode]
+    where nodes.len() >= 1
 }
 
 impl LevelArena {

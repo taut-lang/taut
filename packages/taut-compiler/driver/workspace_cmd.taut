@@ -1,0 +1,1128 @@
+// packages/taut-compiler/driver/workspace_cmd.taut
+// Gate C2-B: Multi-Package `taut.toml` Workspace & AST/Token-Aware Directory-Package Bundler,
+// `tautc-pure check <pkg|workspace>`, `tautc-pure build <pkg>`, and `tautc-pure test <file|pkg>`.
+// Strictly respects `D-26` (1 Directory = 1 Package: sibling `.taut` files share package-private symbols)
+// and fails closed on cross-package symbol collisions, private cross-package accesses, qualifier
+// shadowing, wildcard/selective inlined imports, and f-string qualifier interpolations!
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+pub record BundledPackage {
+    pub pkg_name       Text
+    pub files_bundled  Int
+    pub modules_loaded Int
+    pub source         Text
+}
+
+record ModSymEntry {
+    mod_key  Text
+    sym_name Text
+    is_pub   Bool
+}
+
+record QualTarget {
+    qual       Text
+    target_mod Text
+}
+
+record ByteCut {
+    start Int
+    end   Int
+}
+
+pure fn should_inline_std_module(mod_key Text) Bool {
+    mod_key == "std.math.bigint"
+}
+
+pure fn module_key_default_alias(mod_key Text) Text {
+    match mod_key.rfind(".") {
+        Some(pos) => {
+            let st = d_inc(pos)
+            if st < mod_key.len() { mod_key[st..mod_key.len()] } else { mod_key }
+        }
+        None => mod_key
+    }
+}
+
+pure fn ws_text_list_has(xs List[Text], item Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == item { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) Int {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].mod_key == mod_key && syms[i].sym_name == sym_name {
+            return i
+        }
+        i = d_inc(i)
+    }
+    -1
+}
+
+pure fn ws_find_sym_other_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod {
+            return syms[i].mod_key
+        }
+        i = d_inc(i)
+    }
+    ""
+}
+
+pure fn ws_find_qual_target(qts List[QualTarget], qual Text) Text {
+    var i = 0
+    while i < len(qts) {
+        if qts[i].qual == qual {
+            return qts[i].target_mod
+        }
+        i = d_inc(i)
+    }
+    ""
+}
+
+pure fn ws_push_sym_checked(
+    inout syms List[ModSymEntry],
+    mod_key Text,
+    sym_name Text,
+    is_pub Bool
+) Result[Bool, Text] {
+    if sym_name.is_empty() {
+        return Ok(true)
+    }
+    let other_mod = ws_find_sym_other_mod(syms, mod_key, sym_name)
+    if !other_mod.is_empty() {
+        return Err(
+            "error[E0104]: ambiguous top-level symbol `" ++ sym_name
+            ++ "` declared in both `" ++ other_mod ++ "` and `" ++ mod_key
+            ++ "` cannot be soundly flattened"
+        )
+    }
+    let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
+    if existing < 0 {
+        syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub })
+    } else if is_pub && !syms[existing].is_pub {
+        syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true }
+    }
+    Ok(true)
+}
+
+/// Collects all top-level declared symbols (and `pub` visibility) of a parsed file,
+/// failing closed on any cross-package top-level symbol collision (`E0104`).
+pure fn collect_file_top_level_syms(
+    mod_key Text,
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    inout syms List[ModSymEntry]
+) Result[Bool, Text] {
+    var i = 0
+    while i < len(prog.decls) {
+        let did = prog.decls[i].raw()
+        if did > 0 && did <= len(arena.decls) {
+            let d = arena.decls[did - 1]
+            let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+            let dk = d.kind.tag()
+            if dk == syntax.DeclKind.DkFn.tag()
+                || dk == syntax.DeclKind.DkRecord.tag()
+                || dk == syntax.DeclKind.DkEnum.tag()
+                || dk == syntax.DeclKind.DkTrait.tag()
+                || dk == syntax.DeclKind.DkTypeAlias.tag()
+                || dk == syntax.DeclKind.DkConst.tag()
+                || dk == syntax.DeclKind.DkStaticVar.tag()
+                || dk == syntax.DeclKind.DkMacro.tag() {
+                ws_push_sym_checked(syms, mod_key, d.name, is_pub)?
+            } else if dk == syntax.DeclKind.DkExtern.tag() {
+                var mi = 0
+                while mi < len(d.methods) {
+                    let mdid = d.methods[mi].raw()
+                    if mdid > 0 && mdid <= len(arena.decls) {
+                        let md = arena.decls[mdid - 1]
+                        let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
+                        ws_push_sym_checked(syms, mod_key, md.name, m_pub)?
+                    }
+                    mi = d_inc(mi)
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    Ok(true)
+}
+
+/// Collects all top-level declaration names, parameter names, `let`/`var`/`for` bindings,
+/// pattern bindings, and lambda parameters declared in a file (to detect qualifier shadowing).
+pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
+    var out List[Text] = []
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() != syntax.DeclKind.DkImport.tag()
+            && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
+            && !d.name.is_empty() && !ws_text_list_has(out, d.name) {
+            out.push(d.name)
+        }
+        var pi = 0
+        while pi < len(d.params) {
+            let pn = d.params[pi].name
+            if !pn.is_empty() && !ws_text_list_has(out, pn) {
+                out.push(pn)
+            }
+            pi = d_inc(pi)
+        }
+        di = d_inc(di)
+    }
+    var si = 0
+    while si < len(arena.stmts) {
+        let st = arena.stmts[si]
+        let sk = st.kind.tag()
+        if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
+            || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+            if !ws_text_list_has(out, st.name) {
+                out.push(st.name)
+            }
+        }
+        si = d_inc(si)
+    }
+    var pai = 0
+    while pai < len(arena.pats) {
+        let pt = arena.pats[pai]
+        let pk = pt.kind.tag()
+        if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
+            && !pt.name.is_empty() {
+            if !ws_text_list_has(out, pt.name) {
+                out.push(pt.name)
+            }
+        }
+        pai = d_inc(pai)
+    }
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let en = arena.exprs[ei]
+        if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var ai = 0
+            while ai < len(en.arg_names) {
+                let an = en.arg_names[ai]
+                if !an.is_empty() && !ws_text_list_has(out, an) {
+                    out.push(an)
+                }
+                ai = d_inc(ai)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    out
+}
+
+pure fn ws_is_trivia_tok(tok syntax.Token) Bool {
+    tok.is_kind(syntax.TokKind.Newline) || tok.is_kind(syntax.TokKind.DocComment)
+}
+
+pure fn ws_pos_in_cuts(cuts List[ByteCut], pos Int) Bool {
+    var i = 0
+    while i < len(cuts) {
+        if pos >= cuts[i].start && pos < cuts[i].end {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn ws_apply_byte_cuts(src Text, cuts List[ByteCut]) Text {
+    if len(cuts) == 0 {
+        return src
+    }
+    // Insertion-sort cuts by start offset
+    var sorted List[ByteCut] = []
+    var i = 0
+    while i < len(cuts) {
+        sorted.push(cuts[i])
+        i = d_inc(i)
+    }
+    var j = 1
+    while j < len(sorted) {
+        let key = sorted[j]
+        var k = j
+        while k > 0 && k < len(sorted) && key.start < sorted[k - 1].start {
+            sorted[k] = sorted[k - 1]
+            k = d_dec(k)
+        }
+        if k >= 0 && k < len(sorted) {
+            sorted[k] = key
+        }
+        j = d_inc(j)
+    }
+    let n = src.len()
+    let b = text.TextBuilder.new()
+    var cursor = 0
+    var ci = 0
+    while ci < len(sorted) {
+        let s = if sorted[ci].start < cursor { cursor } else if sorted[ci].start > n { n } else { sorted[ci].start }
+        let e = if sorted[ci].end < s { s } else if sorted[ci].end > n { n } else { sorted[ci].end }
+        if s > cursor {
+            b.push(src[cursor..s])
+        }
+        cursor = e
+        ci = d_inc(ci)
+    }
+    if cursor < n {
+        b.push(src[cursor..n])
+    }
+    b.finish()
+}
+
+/// Extracts all `{ ... }` interpolation expression bodies from a raw `TokKind.FStrLit` token,
+/// properly skipping `\\` escapes, `{{`/`}}` literal braces, and nested strings/braces.
+pure fn extract_fstr_interpolation_spans(raw Text) List[Text] {
+    var out List[Text] = []
+    let n = raw.len()
+    var i = 0
+    // Skip leading `f"` or `f"""` and trailing `"` or `"""` if present on token text
+    var end_lim = n
+    if raw.starts_with("f\"\"\"") && n >= 7 && raw.ends_with("\"\"\"") {
+        i = 4
+        end_lim = n - 3
+    } else if raw.starts_with("f\"") && n >= 3 && raw.ends_with("\"") {
+        i = 2
+        end_lim = n - 1
+    }
+    while i < end_lim {
+        let ch = raw.byte_at(i)
+        if ch == b'\\' && d_inc(i) < end_lim {
+            i = d_add(i, 2)
+            continue
+        }
+        if ch == b'{' {
+            if d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'{' {
+                i = d_add(i, 2)
+                continue
+            }
+            let expr_start = d_inc(i)
+            var j = expr_start
+            var depth = 1
+            var in_str = false
+            var str_esc = false
+            while j < end_lim && depth > 0 {
+                let cb = raw.byte_at(j)
+                if in_str {
+                    if str_esc {
+                        str_esc = false
+                    } else if cb == b'\\' {
+                        str_esc = true
+                    } else if cb == b'"' {
+                        in_str = false
+                    }
+                } else {
+                    if cb == b'"' {
+                        in_str = true
+                    } else if cb == b'{' {
+                        depth = d_inc(depth)
+                    } else if cb == b'}' {
+                        depth = d_dec(depth)
+                        if depth == 0 {
+                            break
+                        }
+                    }
+                }
+                j = d_inc(j)
+            }
+            if depth == 0 && j >= expr_start {
+                out.push(raw[expr_start..j])
+                i = d_inc(j)
+            } else {
+                break
+            }
+            continue
+        }
+        if ch == b'}' && d_inc(i) < end_lim && raw.byte_at(d_inc(i)) == b'}' {
+            i = d_add(i, 2)
+            continue
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+/// Checks whether `sym_name` is a private (`!pub`) top-level symbol owned by another module.
+pure fn ws_find_foreign_private_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod && !syms[i].is_pub {
+            return syms[i].mod_key
+        }
+        i = d_inc(i)
+    }
+    ""
+}
+
+/// Collects every parameter, type parameter, and local binding (`let`/`var`/`for`/pattern/lambda)
+/// declared anywhere inside a single top-level declaration's AST span `[decl_start, decl_end]`.
+pure fn collect_decl_local_bindings(
+    arena syntax.AstArena,
+    decl_start Int,
+    decl_end Int
+) List[Text] {
+    var out List[Text] = []
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        let ds = d.span.start.raw()
+        if ds >= decl_start && ds <= decl_end {
+            var tpi = 0
+            while tpi < len(d.type_params) {
+                let tn = d.type_params[tpi]
+                if !tn.is_empty() && !ws_text_list_has(out, tn) { out.push(tn) }
+                tpi = d_inc(tpi)
+            }
+            var pi = 0
+            while pi < len(d.params) {
+                let pn = d.params[pi].name
+                if !pn.is_empty() && !ws_text_list_has(out, pn) { out.push(pn) }
+                pi = d_inc(pi)
+            }
+            var fi = 0
+            while fi < len(d.fields) {
+                let fnm = d.fields[fi].name
+                if !fnm.is_empty() && !ws_text_list_has(out, fnm) { out.push(fnm) }
+                fi = d_inc(fi)
+            }
+            var vi = 0
+            while vi < len(d.variants) {
+                let vnm = d.variants[vi].name
+                if !vnm.is_empty() && !ws_text_list_has(out, vnm) { out.push(vnm) }
+                vi = d_inc(vi)
+            }
+        }
+        di = d_inc(di)
+    }
+    var si = 0
+    while si < len(arena.stmts) {
+        let st = arena.stmts[si]
+        let ss = st.span.start.raw()
+        if ss >= decl_start && ss <= decl_end {
+            let sk = st.kind.tag()
+            if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
+                || sk == syntax.StmtKind.StFor.tag()) && !st.name.is_empty() {
+                if !ws_text_list_has(out, st.name) { out.push(st.name) }
+            }
+        }
+        si = d_inc(si)
+    }
+    var pai = 0
+    while pai < len(arena.pats) {
+        let pt = arena.pats[pai]
+        let ps = pt.span.start.raw()
+        if ps >= decl_start && ps <= decl_end {
+            let pk = pt.kind.tag()
+            if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
+                && !pt.name.is_empty() {
+                if !ws_text_list_has(out, pt.name) { out.push(pt.name) }
+            }
+        }
+        pai = d_inc(pai)
+    }
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let en = arena.exprs[ei]
+        let es = en.span.start.raw()
+        if es >= decl_start && es <= decl_end && en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var ai = 0
+            while ai < len(en.arg_names) {
+                let an = en.arg_names[ai]
+                if !an.is_empty() && !ws_text_list_has(out, an) { out.push(an) }
+                ai = d_inc(ai)
+            }
+        }
+        ei = d_inc(ei)
+    }
+    out
+}
+
+/// Finds the enclosing top-level declaration span `(start, end)` containing byte offset `pos`.
+pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode, pos Int) (Int, Int) {
+    var i = 0
+    while i < len(prog.decls) {
+        let did = prog.decls[i].raw()
+        if did > 0 && did <= len(arena.decls) {
+            let d = arena.decls[did - 1]
+            let s = d.span.start.raw()
+            let e = d.span.end.raw()
+            if pos >= s && pos <= e {
+                return (s, e)
+            }
+        }
+        i = d_inc(i)
+    }
+    (-1, -1)
+}
+
+/// Validates a single f-string interpolation expression via real `syntax.Lexer` tokens:
+/// rejects inlined module qualifier access AND bare foreign private symbol references!
+pure fn check_fstr_interp_tokens(
+    cur_mod Text,
+    fpath Text,
+    interp_src Text,
+    qts List[QualTarget],
+    all_syms List[ModSymEntry],
+    local_binds List[Text]
+) Result[Bool, Text] {
+    let itoks = match syntax.Lexer.tokenize(interp_src) {
+        Ok(ts) => ts
+        Err(se) => {
+            return Err(
+                "error[E0104]: malformed f-string interpolation in `" ++ fpath ++ "`: " ++ se.message
+            )
+        }
+    }
+    var prev_dot = false
+    var i = 0
+    while i < len(itoks) {
+        let t = itoks[i]
+        if ws_is_trivia_tok(t) {
+            i = d_inc(i)
+            continue
+        }
+        if !prev_dot && t.is_kind(syntax.TokKind.Ident) {
+            let target_mod = ws_find_qual_target(qts, t.text)
+            if !target_mod.is_empty() {
+                var di = d_inc(i)
+                while di < len(itoks) && ws_is_trivia_tok(itoks[di]) { di = d_inc(di) }
+                if di < len(itoks) && itoks[di].is_kind(syntax.TokKind.Dot) {
+                    return Err(
+                        "error[E0104]: f-string interpolation referencing inlined module qualifier `"
+                        ++ t.text ++ ".` in `" ++ fpath ++ "` cannot be soundly flattened"
+                    )
+                }
+            }
+            if !ws_text_list_has(local_binds, t.text) {
+                let fpriv = ws_find_foreign_private_mod(all_syms, cur_mod, t.text)
+                if !fpriv.is_empty() {
+                    return Err(
+                        "error[E0104]: f-string interpolation in `" ++ fpath
+                        ++ "` references private symbol `" ++ t.text ++ "` from `" ++ fpriv ++ "`"
+                    )
+                }
+            }
+        }
+        prev_dot = t.is_kind(syntax.TokKind.Dot)
+        i = d_inc(i)
+    }
+    Ok(true)
+}
+
+/// Token-aware rewriting of a single source file using the real `syntax.Lexer` & parsed AST:
+///   - Deletes exact `DkImport` AST byte spans (safe for multiline imports & multiline strings!)
+///   - Strips validated `qual.` prefixes ONLY on real `[Ident(qual), Dot, Ident(member)]` tokens
+///     NOT preceded by `Dot`, never touching strings/multiline strings/comments
+///   - Fails closed on shadowed qualifiers, local/parameter capture of rewritten `qual.EXPORT`,
+///     bare unqualified references to another package's private (`!pub`) symbols, unresolved or
+///     private qualified cross-package symbols, and lexed `{...}` f-string qualifier interpolations!
+pure fn rewrite_inlined_file_ast_aware(
+    cur_mod Text,
+    lf loader.LoadedFile,
+    qts List[QualTarget],
+    all_syms List[ModSymEntry]
+) Result[Text, Text] {
+    // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
+    if len(qts) > 0 {
+        let bound = collect_file_bound_names(lf.arena)
+        var qi = 0
+        while qi < len(qts) {
+            if ws_text_list_has(bound, qts[qi].qual) {
+                return Err(
+                    "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
+                    ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
+                )
+            }
+            qi = d_inc(qi)
+        }
+    }
+
+    // 2. Collect exact byte spans of every top-level `DkImport` declaration (handles multiline imports!)
+    var cuts List[ByteCut] = []
+    var di = 0
+    while di < len(lf.program.decls) {
+        let did = lf.program.decls[di].raw()
+        if did > 0 && did <= len(lf.arena.decls) {
+            let d = lf.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                let s = d.span.start.raw()
+                let e = d.span.end.raw()
+                if s >= 0 && e > s && e <= lf.source.len() {
+                    cuts.push(ByteCut { start = s, end = e })
+                }
+            }
+        }
+        di = d_inc(di)
+    }
+
+    // Check if any foreign module symbols exist (needed to reject bare cross-package private refs even if `len(qts) == 0`)
+    var has_foreign_private = false
+    var fsi = 0
+    while fsi < len(all_syms) {
+        if all_syms[fsi].mod_key != cur_mod && !all_syms[fsi].is_pub {
+            has_foreign_private = true
+            break
+        }
+        fsi = d_inc(fsi)
+    }
+    if len(qts) == 0 && !has_foreign_private {
+        return Ok(ws_apply_byte_cuts(lf.source, cuts))
+    }
+
+    // 3. Tokenize with the real `syntax.Lexer` (immune to strings, multiline `"""..."""`, comments!)
+    let toks = match syntax.Lexer.tokenize(lf.source) {
+        Ok(ts) => ts
+        Err(se) => { return Err("error[" ++ se.code ++ "] " ++ lf.path ++ ": " ++ se.message) }
+    }
+
+    var prev_non_trivia_dot = false
+    var prev_decl_intro = false
+    var ti = 0
+    while ti < len(toks) {
+        let tok = toks[ti]
+        let tstart = tok.span.start.raw()
+        if ws_is_trivia_tok(tok) || ws_pos_in_cuts(cuts, tstart) {
+            ti = d_inc(ti)
+            continue
+        }
+        if tok.is_kind(syntax.TokKind.FStrLit) {
+            let interps = extract_fstr_interpolation_spans(tok.text)
+            if len(interps) > 0 {
+                let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
+                let locals = if ds >= 0 { collect_decl_local_bindings(lf.arena, ds, de) } else { [] }
+                var ii = 0
+                while ii < len(interps) {
+                    discard check_fstr_interp_tokens(cur_mod, lf.path, interps[ii], qts, all_syms, locals)?
+                    ii = d_inc(ii)
+                }
+            }
+        }
+        if !prev_non_trivia_dot && tok.is_kind(syntax.TokKind.Ident) {
+            let target_mod = ws_find_qual_target(qts, tok.text)
+            if !target_mod.is_empty() {
+                var dot_i = d_inc(ti)
+                while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+                    dot_i = d_inc(dot_i)
+                }
+                if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+                    var mem_i = d_inc(dot_i)
+                    while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                        mem_i = d_inc(mem_i)
+                    }
+                    if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                        let mem_name = toks[mem_i].text
+                        let sym_idx = ws_find_sym_in_mod(all_syms, target_mod, mem_name)
+                        if sym_idx < 0 {
+                            return Err(
+                                "error[E0104]: unresolved cross-package symbol `"
+                                ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
+                                ++ "` (referenced from `" ++ lf.path ++ "`)"
+                            )
+                        }
+                        if target_mod != cur_mod && !all_syms[sym_idx].is_pub {
+                            return Err(
+                                "error[E0104]: cross-package access `"
+                                ++ tok.text ++ "." ++ mem_name ++ "` references private symbol in `"
+                                ++ target_mod ++ "` (from `" ++ lf.path ++ "`)"
+                            )
+                        }
+                        // Reject parameter/local variable capture of the rewritten `mem_name` identifier!
+                        let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
+                        if ds >= 0 {
+                            let locals = collect_decl_local_bindings(lf.arena, ds, de)
+                            if ws_text_list_has(locals, mem_name) {
+                                return Err(
+                                    "error[E0104]: rewriting `" ++ tok.text ++ "." ++ mem_name
+                                    ++ "` would be captured by local binding `" ++ mem_name
+                                    ++ "` in `" ++ lf.path ++ "`"
+                                )
+                            }
+                        }
+                        cuts.push(ByteCut { start = tstart, end = toks[dot_i].span.end.raw() })
+                        prev_non_trivia_dot = false
+                        prev_decl_intro = false
+                        ti = d_inc(dot_i)
+                        continue
+                    }
+                }
+            }
+            // Reject bare unqualified references to another package's private (`!pub`) symbols!
+            if has_foreign_private && !prev_decl_intro {
+                let fpriv_mod = ws_find_foreign_private_mod(all_syms, cur_mod, tok.text)
+                if !fpriv_mod.is_empty() {
+                    // Skip struct-literal / named-arg labels (`name = ...`) and record field declarations
+                    var nxt_i = d_inc(ti)
+                    while nxt_i < len(toks) && ws_is_trivia_tok(toks[nxt_i]) {
+                        nxt_i = d_inc(nxt_i)
+                    }
+                    let is_label_assign = nxt_i < len(toks) && toks[nxt_i].is_kind(syntax.TokKind.Eq)
+                    if !is_label_assign {
+                        let (ds, de) = find_enclosing_decl_span(lf.arena, lf.program, tstart)
+                        let locals = if ds >= 0 { collect_decl_local_bindings(lf.arena, ds, de) } else { [] }
+                        let is_own_sym = ws_find_sym_in_mod(all_syms, cur_mod, tok.text) >= 0
+                        if !is_own_sym && !ws_text_list_has(locals, tok.text) {
+                            return Err(
+                                "error[E0104]: bare reference `" ++ tok.text
+                                ++ "` accesses private symbol in `" ++ fpriv_mod
+                                ++ "` (from `" ++ lf.path ++ "`)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        prev_non_trivia_dot = tok.is_kind(syntax.TokKind.Dot)
+        prev_decl_intro = tok.is_kind(syntax.TokKind.KwFn)
+            || tok.is_kind(syntax.TokKind.KwRecord)
+            || tok.is_kind(syntax.TokKind.KwEnum)
+            || tok.is_kind(syntax.TokKind.KwTrait)
+            || tok.is_kind(syntax.TokKind.KwType)
+            || tok.is_kind(syntax.TokKind.KwConst)
+            || tok.is_kind(syntax.TokKind.KwLet)
+            || tok.is_kind(syntax.TokKind.KwVar)
+            || tok.is_kind(syntax.TokKind.KwFor)
+        ti = d_inc(ti)
+    }
+
+    Ok(ws_apply_byte_cuts(lf.source, cuts))
+}
+
+/// Token-aware helper stripping `<qual>.` ONLY on real `[Ident(qual), Dot, Ident]` lexer tokens
+/// (immune to comments, strings, and multiline `"""..."""` literals!).
+pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text] {
+    if qual.is_empty() {
+        return Ok(src)
+    }
+    let toks = match syntax.Lexer.tokenize(src) {
+        Ok(ts) => ts
+        Err(se) => { return Err("error[" ++ se.code ++ "]: " ++ se.message) }
+    }
+    var cuts List[ByteCut] = []
+    var prev_dot = false
+    var ti = 0
+    while ti < len(toks) {
+        let tok = toks[ti]
+        if ws_is_trivia_tok(tok) {
+            ti = d_inc(ti)
+            continue
+        }
+        if !prev_dot && tok.is_kind(syntax.TokKind.Ident) && tok.text == qual {
+            var dot_i = d_inc(ti)
+            while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+                dot_i = d_inc(dot_i)
+            }
+            if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+                var mem_i = d_inc(dot_i)
+                while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                    mem_i = d_inc(mem_i)
+                }
+                if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                    cuts.push(ByteCut { start = tok.span.start.raw(), end = toks[dot_i].span.end.raw() })
+                    prev_dot = false
+                    ti = d_inc(dot_i)
+                    continue
+                }
+            }
+        }
+        prev_dot = tok.is_kind(syntax.TokKind.Dot)
+        ti = d_inc(ti)
+    }
+    Ok(ws_apply_byte_cuts(src, cuts))
+}
+
+/// Discovers all 0-parameter `@test` function names in a parsed program in source order.
+pub pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(prog.decls) {
+        let did = prog.decls[i].raw()
+        if did > 0 && did <= len(arena.decls) {
+            let d = arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.params) == 0 {
+                var has_test = false
+                var ai = 0
+                while ai < len(d.attrs) {
+                    if d.attrs[ai].path == "test" { has_test = true }
+                    ai = d_inc(ai)
+                }
+                if has_test && !ws_text_list_has(out, d.name) {
+                    out.push(d.name)
+                }
+            }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+/// Strips a top-level `fn main(...)` / `pub fn main(...)` declaration so a test harness can supply its own `main`.
+pure fn strip_top_level_main_fn(src Text) Text {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => { return src }
+    }
+    var main_start = -1
+    var main_end = -1
+    var i = 0
+    while i < len(parsed.program.decls) {
+        let did = parsed.program.decls[i].raw()
+        if did > 0 && did <= len(parsed.arena.decls) {
+            let d = parsed.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
+                main_start = d.span.start.raw()
+                main_end = d.span.end.raw()
+                break
+            }
+        }
+        i = d_inc(i)
+    }
+    if main_start >= 0 && main_end > main_start && main_end <= src.len() {
+        return src[0..main_start] ++ "\n" ++ src[main_end..src.len()]
+    }
+    src
+}
+
+impl CompilerPipeline {
+    /// Soundly bundles a directory package (`D-26`) + its transitive path/workspace dependencies
+    /// (and pure inlinable `std.math.bigint`) in deterministic topological order using real
+    /// AST/Lexer spans, failing closed on collisions, private accesses, and shadowed qualifiers!
+    pub fn bundle_package_dir(
+        pkg_dir Text,
+        std_override Text,
+        include_tests Bool
+    ) Result[BundledPackage, Text] {
+        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
+        if !proj.is_ok() {
+            let eb = text.TextBuilder.new()
+            var ei = 0
+            while ei < len(proj.errors) {
+                if ei > 0 { eb.push("\n") }
+                eb.push(proj.errors[ei].display())
+                ei = d_inc(ei)
+            }
+            return Err(eb.finish())
+        }
+
+        // 1. Collect modules & files to inline in topological order + build cross-package symbol table
+        var inlined_mod_keys List[Text] = []
+        var ordered_file_ids List[Int] = []
+        var ordered_file_mods List[Text] = []
+        var all_syms List[ModSymEntry] = []
+        var oi = 0
+        while oi < len(proj.topo_order) {
+            let mid = proj.topo_order[oi].raw()
+            if mid >= 0 && mid < len(proj.modules) {
+                let lm = proj.modules[mid]
+                let is_non_std = lm.origin.tag() != loader.DepOrigin.OriginStd.tag()
+                if is_non_std || should_inline_std_module(lm.key) {
+                    inlined_mod_keys.push(lm.key)
+                    var fi = 0
+                    while fi < len(lm.file_ids) {
+                        let fid = lm.file_ids[fi].raw()
+                        if fid >= 0 && fid < len(proj.files) {
+                            let lf = proj.files[fid]
+                            collect_file_top_level_syms(lm.key, lf.arena, lf.program, all_syms)?
+                            ordered_file_ids.push(fid)
+                            ordered_file_mods.push(lm.key)
+                        }
+                        fi = d_inc(fi)
+                    }
+                }
+            }
+            oi = d_inc(oi)
+        }
+        if len(ordered_file_ids) == 0 {
+            return Err("error[E0101]: no `.taut` source files found in package `" ++ pkg_dir ++ "`")
+        }
+
+        // 2. Collect validated per-file qualifier mappings & hoisted external `std.*` imports
+        var seen_imports List[Text] = []
+        var file_qual_targets List[List[QualTarget]] = []
+        var fi = 0
+        while fi < len(ordered_file_ids) {
+            let fid = ordered_file_ids[fi]
+            var qts List[QualTarget] = []
+            if fid >= 0 && fid < len(proj.files) {
+                let lf = proj.files[fid]
+                var ii = 0
+                while ii < len(lf.imports) {
+                    let imp = lf.imports[ii]
+                    let mk = imp.module_key
+                    if ws_text_list_has(inlined_mod_keys, mk) {
+                        if imp.raw_path.contains(".*") || imp.raw_path.contains("{") {
+                            return Err(
+                                "error[E0104]: unsupported wildcard/selective import `"
+                                ++ imp.raw_path ++ "` on inlined package `" ++ mk
+                                ++ "` in `" ++ lf.path ++ "`"
+                            )
+                        }
+                        let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
+                        if !q.is_empty() {
+                            let prev_t = ws_find_qual_target(qts, q)
+                            if !prev_t.is_empty() && prev_t != mk {
+                                return Err(
+                                    "error[E0104]: ambiguous import qualifier `" ++ q
+                                    ++ "` maps to both `" ++ prev_t ++ "` and `" ++ mk
+                                    ++ "` in `" ++ lf.path ++ "`"
+                                )
+                            }
+                            if prev_t.is_empty() {
+                                qts.push(QualTarget { qual = q, target_mod = mk })
+                            }
+                        }
+                    } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                        let imp_stmt = if !imp.alias.is_empty() {
+                            "import " ++ mk ++ " as " ++ imp.alias
+                        } else {
+                            "import " ++ mk
+                        }
+                        if !ws_text_list_has(seen_imports, imp_stmt) {
+                            seen_imports.push(imp_stmt)
+                        }
+                    }
+                    ii = d_inc(ii)
+                }
+            }
+            file_qual_targets.push(qts)
+            fi = d_inc(fi)
+        }
+
+        // 3. Emit hoisted external imports followed by AST/token-rewritten bodies in topological order
+        let b = text.TextBuilder.new()
+        var si = 0
+        while si < len(seen_imports) {
+            b.push_line(seen_imports[si])
+            si = d_inc(si)
+        }
+        if len(seen_imports) > 0 {
+            b.push_line("")
+        }
+
+        fi = 0
+        while fi < len(ordered_file_ids) && fi < len(ordered_file_mods) && fi < len(file_qual_targets) {
+            let fid = ordered_file_ids[fi]
+            if fid >= 0 && fid < len(proj.files) {
+                let lf = proj.files[fid]
+                let rewritten = rewrite_inlined_file_ast_aware(
+                    ordered_file_mods[fi],
+                    lf,
+                    file_qual_targets[fi],
+                    all_syms
+                )?
+                b.push(rewritten)
+                b.push_line("")
+            }
+            fi = d_inc(fi)
+        }
+
+        Ok(BundledPackage {
+                pkg_name = proj.manifest.name.replace_all("-", "_")
+                files_bundled = len(ordered_file_ids)
+                modules_loaded = len(proj.modules)
+                source = b.finish()
+        })
+    }
+
+    /// Checks a single directory package OR a multi-member `[workspace]` directory (`taut.toml`).
+    pub fn check_workspace_or_package(
+        dir Text,
+        strict_overflow Bool,
+        std_override Text
+    ) CheckSummary {
+        let norm_dir = loader.PathUtil.normalize(dir)
+        let man = match loader.ManifestParser.load_dir(norm_dir) {
+            Ok(m) => m
+            Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
+        }
+        if len(man.members) > 0 {
+            let member_dirs = match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
+                Ok(ds) => ds
+                Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
+            }
+            var total_files = 0
+            var total_mods = 0
+            var total_l0 = 0
+            var total_fk = 0
+            var total_bv = 0
+            var total_cp = 0
+            var total_cr = 0
+            var total_cu = 0
+            var all_ok = true
+            var all_msgs List[Text] = []
+            var mi = 0
+            while mi < len(member_dirs) {
+                let msum = CompilerPipeline.check_single_package_dir(member_dirs[mi], strict_overflow, std_override)
+                total_files = d_add(total_files, msum.files_checked)
+                total_mods = d_add(total_mods, msum.modules_loaded)
+                total_l0 = d_add(total_l0, msum.l0_proofs.raw())
+                total_fk = d_add(total_fk, msum.farkas_certified.raw())
+                total_bv = d_add(total_bv, msum.bv_certified.raw())
+                total_cp = d_add(total_cp, msum.clauses_proved.raw())
+                total_cr = d_add(total_cr, msum.clauses_refuted.raw())
+                total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
+                if !msum.ok {
+                    all_ok = false
+                    var di = 0
+                    while di < len(msum.messages) {
+                        all_msgs.push(member_dirs[mi] ++ ": " ++ msum.messages[di])
+                        di = d_inc(di)
+                    }
+                }
+                mi = d_inc(mi)
+            }
+            let jb = text.TextBuilder.new()
+            jb.push("{\"ok\":")
+            jb.push(if all_ok { "true" } else { "false" })
+            jb.push(",\"workspace_members\":")
+            jb.push_int(len(member_dirs))
+            jb.push(",\"modules\":")
+            jb.push_int(total_mods)
+            jb.push(",\"files_checked\":")
+            jb.push_int(total_files)
+            jb.push(",\"l0_proofs\":")
+            jb.push_int(total_l0)
+            jb.push(",\"farkas_certified\":")
+            jb.push_int(total_fk)
+            jb.push(",\"bv_certified\":")
+            jb.push_int(total_bv)
+            jb.push(",\"clauses_proved\":")
+            jb.push_int(total_cp)
+            jb.push(",\"diagnostics\":")
+            jb.push_int(len(all_msgs))
+            jb.push("}")
+            let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
+            let c_fk = if total_fk < 0 { 0 } else { total_fk }
+            let c_bv = if total_bv < 0 { 0 } else { total_bv }
+            let c_cp = if total_cp < 0 { 0 } else { total_cp }
+            let c_cr = if total_cr < 0 { 0 } else { total_cr }
+            let c_cu = if total_cu < 0 { 0 } else { total_cu }
+            return CheckSummary {
+                ok = all_ok && len(all_msgs) == 0 && c_cr == 0 && c_cu == 0
+                files_checked = total_files
+                modules_loaded = total_mods
+                l0_proofs = ProofTotal.from(c_l0)
+                farkas_certified = ProofTotal.from(c_fk)
+                bv_certified = ProofTotal.from(c_bv)
+                clauses_proved = ProofTotal.from(c_cp)
+                clauses_refuted = DiagTotal.from(c_cr)
+                clauses_unsupported = DiagTotal.from(c_cu)
+                diag_count = DiagTotal.from(len(all_msgs))
+                messages = all_msgs
+                json_body = jb.finish()
+            }
+        }
+        CompilerPipeline.check_single_package_dir(norm_dir, strict_overflow, std_override)
+    }
+
+    pure fn check_bundled_source_summary(
+        bp BundledPackage,
+        strict_overflow Bool
+    ) CheckSummary {
+        let base = CompilerPipeline.check_source(bp.source, strict_overflow)
+        CheckSummary {
+            ok = base.ok
+            files_checked = bp.files_bundled
+            modules_loaded = bp.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = base.diag_count
+            messages = base.messages
+            json_body = base.json_body
+        }
+    }
+
+    fn check_single_package_dir(dir Text, strict_overflow Bool, std_override Text) CheckSummary {
+        match CompilerPipeline.bundle_package_dir(dir, std_override, false) {
+            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+            Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+        }
+    }
+
+    /// Runs `tautc-pure test <file|pkg_dir>`: discovers `@test` functions, compiles fail-closed
+    /// through `comptime` -> `verify` -> `mir` -> Kova `-O2`, executes the native binary, and reports results!
+    pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text] {
+        let bundled = if fs.is_dir(path) {
+            let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, true)?
+            bp.source
+        } else {
+            CompilerPipeline.bundle_source_with_local_imports(path)?
+        }
+        let expanded = CompilerPipeline.expand_source_for_pipeline(path, bundled)?
+        let parsed = match syntax.Parser.parse_source(expanded) {
+            Ok(p) => p
+            Err(pe) => { return Err("error[E0100]: parse error in `" ++ path ++ "`: " ++ pe.message) }
+        }
+        let tests = discover_test_fn_names(parsed.arena, parsed.program)
+        if len(tests) == 0 {
+            return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
+        }
+
+        // Synthesize deterministic native test harness `pub fn main() Int`
+        let base_no_main = strip_top_level_main_fn(expanded)
+        let hb = text.TextBuilder.new()
+        hb.push_line(base_no_main)
+        hb.push_line("")
+        hb.push_line("pub fn main() Int {")
+        var ti = 0
+        while ti < len(tests) {
+            let tn = tests[ti]
+            hb.push("    ")
+            hb.push(tn)
+            hb.push_line("()")
+            hb.push("    println(\"  test ")
+            hb.push(tn)
+            hb.push_line(" ... ok\")")
+            ti = d_inc(ti)
+        }
+        hb.push("    println(\"test result: ok. ")
+        hb.push_int(len(tests))
+        hb.push_line(" passed; 0 failed\")")
+        hb.push_line("    0")
+        hb.push_line("}")
+        let harness_src = hb.finish()
+
+        // Unique per-invocation isolated temp directory (OS CSPRNG + atomic mkdir; zero cross-run collisions!)
+        let mod_name = CompilerPipeline.module_name_from_path(path)
+        let tmp_run_dir = make_unique_temp_dir("tautc_pure_test_" ++ mod_name)?
+        let harness_src_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_harness.taut")
+        let harness_bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
+        match fs.write(harness_src_path, harness_src) {
+            Ok(_) => {}
+            Err(e) => {
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Err("failed to write test harness: " ++ e.message())
+            }
+        }
+
+        var bopts = opts
+        bopts.out_path = harness_bin_path
+        let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
+        let art = match build_res {
+            Ok(a) => a
+            Err(e) => {
+                discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                return Err(e)
+            }
+        }
+        let run_res = process.Process.spawn_capture(art.out_path, [])
+        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+        Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr))
+    }
+}

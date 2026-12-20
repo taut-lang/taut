@@ -475,6 +475,23 @@ impl L0Verifier {
                 }
                 None => {}
             }
+            if self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
+                && !expr_mentions_ident(arena, ret_eid, "result", 0) {
+                let r_chk = self.verify_pred_expr(
+                    arena,
+                    ret_eid,
+                    polarity,
+                    env,
+                    syntax.ExprId.none(),
+                    Interval.top(),
+                    false,
+                    types,
+                    1
+                )
+                if r_chk.status.tag() != ClauseStatus.Unsupported.tag() {
+                    return r_chk
+                }
+            }
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
         // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
@@ -531,10 +548,12 @@ impl L0Verifier {
                                                 let saved_vn = self.active_var_names
                                                 let saved_vt = self.active_var_tys
                                                 let saved_ve = self.active_var_elems
+                                                let saved_vtid = self.active_var_tids
                                                 let saved_nr = self.active_non_refl
                                                 self.active_var_names = if !p0_ty_nm.is_empty() { [p0] } else { [] }
                                                 self.active_var_tys = if !p0_ty_nm.is_empty() { [p0_ty_nm] } else { [] }
                                                 self.active_var_elems = if !p0_ty_nm.is_empty() { [""] } else { [] }
+                                                self.active_var_tids = if !p0_ty_nm.is_empty() { [SemTypeId.from(0)] } else { [] }
                                                 self.active_non_refl = if p0_non_refl { [p0] } else { [] }
                                                 var reqs_ok = true
                                                 var rqi = 0
@@ -573,12 +592,14 @@ impl L0Verifier {
                                                     self.active_var_names = saved_vn
                                                     self.active_var_tys = saved_vt
                                                     self.active_var_elems = saved_ve
+                                                    self.active_var_tids = saved_vtid
                                                     self.active_non_refl = saved_nr
                                                     return ures
                                                 }
                                                 self.active_var_names = saved_vn
                                                 self.active_var_tys = saved_vt
                                                 self.active_var_elems = saved_ve
+                                                self.active_var_tids = saved_vtid
                                                 self.active_non_refl = saved_nr
                                             }
                                         }
@@ -621,6 +642,7 @@ impl L0Verifier {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
                     ens_eval_env.restore_len_under(pname, self.active_entry_env)
                     ens_eval_env.clear_ne_consts(pname)
+                    ens_eval_env.ext.clear_for_key(pname, true, true, true)
                     if self.active_entry_env.is_finite_var(pname) {
                         ens_eval_env.add_finite(pname)
                     } else {
@@ -642,6 +664,9 @@ impl L0Verifier {
             L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
             ens_eval_env.clear_ne_consts("result")
             ens_eval_env.clear_sym_lin("result")
+            if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
+                ens_eval_env.record_var_type_tags("result", false, false, false, true)
+            }
         }
 
         // 1. Pure structural AST equivalence
@@ -654,7 +679,7 @@ impl L0Verifier {
             None => false
         }
         let eq_struct = if lhs_is_res && rhs_is_res {
-            ret_eid.is_some()
+            true
         } else if lhs_is_res && ret_eid.is_some() {
             !expr_mentions_ident(arena, en.rhs, "result", 0)
                 && expr_struct_eq_pure(arena, ret_eid, en.rhs, env, 0)
@@ -697,12 +722,23 @@ impl L0Verifier {
             return AtomicCheckRes.refuted("pure structural equivalence contradicts strict inequality/disequality")
         }
 
-        // 1b. `D-27` `pack_bits[T]` mutual-inverse bitfield extraction proof
+        // 1b. `D-27` `pack_bits[T]` & `D-21` disjoint KnownBits bitpack mutual-inverse extraction proof
         if allow_result && ret_eid.is_some() && op_tag == syntax.BinOpKind.BinEq.tag() {
             match self.verify_pack_bits_mutual_inverse(arena, ret_eid, en.lhs, en.rhs, env, types) {
                 Some(pb_res) => { return pb_res }
                 None => {}
             }
+            match self.verify_bitpack_extract_eq(arena, ret_eid, en.lhs, en.rhs, env, types) {
+                Some(bp_res) => { return bp_res }
+                None => {}
+            }
+        }
+        // 1c. Positive-constant Euclidean division, alignment & modulo-zero (`DivFact` / `ModZeroFact` / `DivUbFact`)
+        match self.verify_div_mod_alignment_pred(
+            arena, en.lhs, en.rhs, op_tag, ens_eval_env, ret_eid, allow_result, types
+        ) {
+            Some(dm_res) => { return dm_res }
+            None => {}
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
@@ -787,15 +823,31 @@ impl L0Verifier {
             }
         }
 
-        // 3. Exact affine linear expression difference (`LinExpr`: constant, relational `rel_le`, interval, exact Z sign)
-        let ret_lin_opt = if allow_result && ret_eid.is_some() {
+        // 3. Exact affine linear expression difference (`LinExpr`: strictly gated on proven integer domain!)
+        let ret_under_int = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
+        let ret_is_int_dom = allow_result && (is_scalar_int_type_head(ret_under_int, types)
+            || is_scalar_int_type_head(self.active_ret_ty_name, types))
+        var lin_env = if allow_result { ens_eval_env.clone_env() } else { env.clone_env() }
+        if allow_result && is_unoverridden_nominal_raw(self.active_ret_ty_name, types, self.frame_summaries) {
+            lin_env.add_nominal_raw_var("result")
+        }
+        let lin_int_ok = expr_is_proven_int_for_lin(arena, en.lhs, lin_env, ret_is_int_dom, 0)
+            && expr_is_proven_int_for_lin(arena, en.rhs, lin_env, ret_is_int_dom, 0)
+        let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
             expr_to_lin(arena, ret_eid, env, None, false, 0)
         } else {
             None
         }
-        let lin_env = if allow_result { ens_eval_env } else { env }
-        let l_lin_opt = expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
-        let r_lin_opt = expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
+        let l_lin_opt = if lin_int_ok {
+            expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
+        } else {
+            None
+        }
+        let r_lin_opt = if lin_int_ok {
+            expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
+        } else {
+            None
+        }
         match l_lin_opt {
             Some(ll) => match r_lin_opt {
                 Some(rl) => match ll.sub(rl) {
@@ -845,6 +897,10 @@ impl L0Verifier {
                                     None => {}
                                 }
                             }
+                            None => {}
+                        }
+                        match diff.verify_le_sum_or_fact(op_tag, lin_env) {
+                            Some(lr) => { return lr }
                             None => {}
                         }
                         let d_iv = diff.eval_interval(env_with_res)
@@ -1088,6 +1144,20 @@ impl L0Verifier {
                 v_inc(depth)
             )
         }
+        // Implication (`P => Q`) and conditional (`if C { P } else { Q }`) contracts
+        match self.verify_implies_or_if_pred(
+            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+        ) {
+            Some(ir) => { return ir }
+            None => {}
+        }
+        // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
+        match self.verify_bool_bicond_or_pred_call(
+            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+        ) {
+            Some(br) => { return br }
+            None => {}
+        }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 let a = self.verify_pred_expr(
@@ -1162,7 +1232,17 @@ impl L0Verifier {
                     types,
                     v_inc(depth)
                 )
-                return combine_disj_status(a, b)
+                let direct = combine_disj_status(a, b)
+                if direct.status.tag() == ClauseStatus.Proved.tag() {
+                    return direct
+                }
+                match self.verify_via_assumed_disj_split(
+                    arena, eid, true, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                ) {
+                    Some(sr) => { return sr }
+                    None => {}
+                }
+                return direct
             }
             if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 let a = self.verify_pred_expr(
@@ -1187,10 +1267,26 @@ impl L0Verifier {
                     types,
                     v_inc(depth)
                 )
-                return combine_disj_status(a, b)
+                let direct = combine_disj_status(a, b)
+                if direct.status.tag() == ClauseStatus.Proved.tag() { return direct }
+                match self.verify_via_assumed_disj_split(
+                    arena, eid, false, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                ) {
+                    Some(sr) => { return sr }
+                    None => { return direct }
+                }
             }
         }
-        self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
+        let atom = self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
+        if atom.status.tag() == ClauseStatus.Unsupported.tag() {
+            match self.verify_via_assumed_disj_split(
+                arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+            ) {
+                Some(sr) => { return sr }
+                None => {}
+            }
+        }
+        atom
     }
 
     /// Sound `D-27` `pack_bits[T]` mutual-inverse proof.
@@ -1273,120 +1369,5 @@ impl L0Verifier {
             }
         }
         None
-    }
-
-    pub pure fn try_prove_runtime_assert(
-        inout self,
-        arena syntax.AstArena,
-        expr_id syntax.ExprId,
-        env L0Env,
-        types TypeTable
-    ) Bool {
-        let res = self.verify_pred_expr(
-            arena,
-            expr_id,
-            true,
-            env,
-            syntax.ExprId.none(),
-            Interval.top(),
-            false,
-            types,
-            0
-        )
-        res.status.tag() == ClauseStatus.Proved.tag()
-    }
-
-    pub pure fn check_assert_block(
-        inout self,
-        arena syntax.AstArena,
-        body List[syntax.StmtId],
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) Bool {
-        if self.suppress_diags {
-            return true
-        }
-        let n = len(body)
-        if n == 0 {
-            return true
-        }
-        var b_env = env.clone_env()
-        let prev_ghost = self.in_ghost
-        self.in_ghost = true
-        let last_idx = v_dec(n)
-        if last_idx > 0 {
-            var prefix List[syntax.StmtId] = []
-            var i = 0
-            while i < last_idx && i < len(body) {
-                prefix.push(body[i])
-                i = v_inc(i)
-            }
-            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
-        }
-        var ok = false
-        match arena_get_stmt(arena, body[last_idx]) {
-            Some(last_st) => {
-                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                    ok = self.check_assert_clause(arena, last_st.expr, b_env, types, sp)
-                } else {
-                    let fn_nm = self.active_fn_name
-                    let msg = "scoped `assert { ... }` in `" ++ fn_nm ++ "` missing trailing predicate"
-                    self.add_diag(DiagCode.E0411, msg, "end `assert { ... }` with a boolean predicate", sp)
-                    self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, msg, sp)
-                }
-            }
-            None => {}
-        }
-        self.in_ghost = prev_ghost
-        ok
-    }
-
-    pub pure fn check_assert_clause(
-        inout self,
-        arena syntax.AstArena,
-        expr_id syntax.ExprId,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) Bool {
-        if self.suppress_diags {
-            return true
-        }
-        let fn_nm = self.active_fn_name
-        let res = self.verify_pred_expr(
-            arena,
-            expr_id,
-            true,
-            env,
-            syntax.ExprId.none(),
-            Interval.top(),
-            false,
-            types,
-            0
-        )
-        if res.status.tag() == ClauseStatus.Proved.tag() {
-            self.add_proof(res.tier, "`assert` in `" ++ fn_nm ++ "` (" ++ res.detail ++ ")", sp)
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Proved, res.detail, sp)
-            return true
-        }
-        if res.status.tag() == ClauseStatus.Refuted.tag() {
-            self.add_diag(
-                DiagCode.E0414,
-                "`assert` in `" ++ fn_nm ++ "` refuted: " ++ res.detail,
-                "assertion is statically violated",
-                sp
-            )
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Refuted, res.detail, sp)
-            return false
-        }
-        self.add_diag(
-            DiagCode.E0411,
-            "`assert` in `" ++ fn_nm ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
-            "establish assertion facts before `assert`",
-            sp
-        )
-        self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
-        false
     }
 }

@@ -51,8 +51,19 @@ inductive DriverCmd where
   | CmdBootstrapCheck
   | CmdSelfTest
   | CmdUnknown
+  | CmdExpand
+  | CmdTest
+  | CmdVerifyProofs
   deriving Inhabited, DecidableEq
 open DriverCmd
+
+inductive ProofSolver where
+  | SolverKernel
+  | SolverTautLean
+  | SolverLean4
+  | SolverUnknown
+  deriving Inhabited, DecidableEq
+open ProofSolver
 
 inductive OptLevel where
   | OptO0
@@ -75,33 +86,70 @@ inductive DdcStatus where
   deriving Inhabited, DecidableEq
 open DdcStatus
 
-def DriverCmd_tag (self : DriverCmd) : Int :=
-  (match self with | DriverCmd.CmdHelp => 0 | DriverCmd.CmdCheck => 1 | DriverCmd.CmdBuild => 2 | DriverCmd.CmdRun => 3 | DriverCmd.CmdFmt => 4 | DriverCmd.CmdLsp => 5 | DriverCmd.CmdVerifyReceipt => 6 | DriverCmd.CmdBootstrapCheck => 7 | DriverCmd.CmdSelfTest => 8 | DriverCmd.CmdUnknown => 9)
+def DriverCmd_name (self : DriverCmd) : String :=
+  (match self with | DriverCmd.CmdHelp => "CmdHelp" | DriverCmd.CmdCheck => "CmdCheck" | DriverCmd.CmdBuild => "CmdBuild" | DriverCmd.CmdRun => "CmdRun" | DriverCmd.CmdFmt => "CmdFmt" | DriverCmd.CmdLsp => "CmdLsp" | DriverCmd.CmdVerifyReceipt => "CmdVerifyReceipt" | DriverCmd.CmdBootstrapCheck => "CmdBootstrapCheck" | DriverCmd.CmdSelfTest => "CmdSelfTest" | DriverCmd.CmdUnknown => "CmdUnknown" | DriverCmd.CmdExpand => "CmdExpand" | DriverCmd.CmdTest => "CmdTest" | DriverCmd.CmdVerifyProofs => "CmdVerifyProofs")
 
--- Taut Obligation: DriverCmd_tag::ensures_0 [ensures] sha256=e98cea363d6e8eaf
-theorem taut_obl_DriverCmd_tag_ensures_0 (self : DriverCmd) : (let result := (DriverCmd_tag self); ((result ≥ 0) ∧ (result ≤ 9))) := by
-  cases self <;> decide
+def ProofSolver_name (self : ProofSolver) : String :=
+  (match self with | ProofSolver.SolverKernel => "SolverKernel" | ProofSolver.SolverTautLean => "SolverTautLean" | ProofSolver.SolverLean4 => "SolverLean4" | ProofSolver.SolverUnknown => "SolverUnknown")
+
+def OptLevel_name (self : OptLevel) : String :=
+  (match self with | OptLevel.OptO0 => "OptO0" | OptLevel.OptO2 => "OptO2" | OptLevel.OptO3 => "OptO3")
+
+def GateVerdict_name (self : GateVerdict) : String :=
+  (match self with | GateVerdict.GateBlocked => "GateBlocked" | GateVerdict.GatePassed => "GatePassed" | GateVerdict.GateSkipped => "GateSkipped")
+
+def DdcStatus_name (self : DdcStatus) : String :=
+  (match self with | DdcStatus.DdcUnchecked => "DdcUnchecked" | DdcStatus.DdcDiverged => "DdcDiverged" | DdcStatus.DdcBitExact => "DdcBitExact")
+
+def DriverCmd_tag (self : DriverCmd) : Int :=
+  (match self with | DriverCmd.CmdHelp => 0 | DriverCmd.CmdCheck => 1 | DriverCmd.CmdBuild => 2 | DriverCmd.CmdRun => 3 | DriverCmd.CmdFmt => 4 | DriverCmd.CmdLsp => 5 | DriverCmd.CmdVerifyReceipt => 6 | DriverCmd.CmdBootstrapCheck => 7 | DriverCmd.CmdSelfTest => 8 | DriverCmd.CmdUnknown => 9 | DriverCmd.CmdExpand => 10 | DriverCmd.CmdTest => 11 | DriverCmd.CmdVerifyProofs => 12)
+
+-- Taut Obligation: DriverCmd_tag::ensures_0 [ensures] sha256=a673195285c9c13b
+theorem taut_obl_DriverCmd_tag_ensures_0 (self : DriverCmd) : (let result := (DriverCmd_tag self); ((result ≥ 0) ∧ (result ≤ 12))) := by
+  cases self <;> dsimp only [DriverCmd_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def DriverCmd_from_tag (v : Int) : (Option DriverCmd) :=
+  (match v with | 0 => (Option.some DriverCmd.CmdHelp) | 1 => (Option.some DriverCmd.CmdCheck) | 2 => (Option.some DriverCmd.CmdBuild) | 3 => (Option.some DriverCmd.CmdRun) | 4 => (Option.some DriverCmd.CmdFmt) | 5 => (Option.some DriverCmd.CmdLsp) | 6 => (Option.some DriverCmd.CmdVerifyReceipt) | 7 => (Option.some DriverCmd.CmdBootstrapCheck) | 8 => (Option.some DriverCmd.CmdSelfTest) | 9 => (Option.some DriverCmd.CmdUnknown) | 10 => (Option.some DriverCmd.CmdExpand) | 11 => (Option.some DriverCmd.CmdTest) | 12 => (Option.some DriverCmd.CmdVerifyProofs) | _ => Option.none)
+
+def ProofSolver_tag (self : ProofSolver) : Int :=
+  (match self with | ProofSolver.SolverKernel => 0 | ProofSolver.SolverTautLean => 1 | ProofSolver.SolverLean4 => 2 | ProofSolver.SolverUnknown => 3)
+
+-- Taut Obligation: ProofSolver_tag::ensures_0 [ensures] sha256=a831c6b72b5ee6be
+theorem taut_obl_ProofSolver_tag_ensures_0 (self : ProofSolver) : (let result := (ProofSolver_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [ProofSolver_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def ProofSolver_from_tag (v : Int) : (Option ProofSolver) :=
+  (match v with | 0 => (Option.some ProofSolver.SolverKernel) | 1 => (Option.some ProofSolver.SolverTautLean) | 2 => (Option.some ProofSolver.SolverLean4) | 3 => (Option.some ProofSolver.SolverUnknown) | _ => Option.none)
 
 def OptLevel_tag (self : OptLevel) : Int :=
   (match self with | OptLevel.OptO0 => 0 | OptLevel.OptO2 => 1 | OptLevel.OptO3 => 2)
 
 -- Taut Obligation: OptLevel_tag::ensures_0 [ensures] sha256=0821459e1e1fdfc6
 theorem taut_obl_OptLevel_tag_ensures_0 (self : OptLevel) : (let result := (OptLevel_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
-  cases self <;> decide
+  cases self <;> dsimp only [OptLevel_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptLevel_from_tag (v : Int) : (Option OptLevel) :=
+  (match v with | 0 => (Option.some OptLevel.OptO0) | 1 => (Option.some OptLevel.OptO2) | 2 => (Option.some OptLevel.OptO3) | _ => Option.none)
 
 def GateVerdict_tag (self : GateVerdict) : Int :=
   (match self with | GateVerdict.GateBlocked => 0 | GateVerdict.GatePassed => 1 | GateVerdict.GateSkipped => 2)
 
 -- Taut Obligation: GateVerdict_tag::ensures_0 [ensures] sha256=8f8d3f3d9f1f2cac
 theorem taut_obl_GateVerdict_tag_ensures_0 (self : GateVerdict) : (let result := (GateVerdict_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
-  cases self <;> decide
+  cases self <;> dsimp only [GateVerdict_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def GateVerdict_from_tag (v : Int) : (Option GateVerdict) :=
+  (match v with | 0 => (Option.some GateVerdict.GateBlocked) | 1 => (Option.some GateVerdict.GatePassed) | 2 => (Option.some GateVerdict.GateSkipped) | _ => Option.none)
 
 def DdcStatus_tag (self : DdcStatus) : Int :=
   (match self with | DdcStatus.DdcUnchecked => 0 | DdcStatus.DdcDiverged => 1 | DdcStatus.DdcBitExact => 2)
 
 -- Taut Obligation: DdcStatus_tag::ensures_0 [ensures] sha256=e027ac6eff5d90fd
 theorem taut_obl_DdcStatus_tag_ensures_0 (self : DdcStatus) : (let result := (DdcStatus_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
-  cases self <;> decide
+  cases self <;> dsimp only [DdcStatus_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def DdcStatus_from_tag (v : Int) : (Option DdcStatus) :=
+  (match v with | 0 => (Option.some DdcStatus.DdcUnchecked) | 1 => (Option.some DdcStatus.DdcDiverged) | 2 => (Option.some DdcStatus.DdcBitExact) | _ => Option.none)
 
 def verify_gate_allows_emit (verify_ok : Bool) (skip_verify : Bool) : Bool :=
   (verify_ok || skip_verify)
@@ -116,6 +164,13 @@ def verify_gate_fail_closed (verify_ok : Bool) : Bool :=
 -- Taut Obligation: verify_gate_fail_closed::ensures_0 [ensures] sha256=384fa343983fd033
 theorem taut_obl_verify_gate_fail_closed_ensures_0 (verify_ok : Bool) : (let result := (verify_gate_fail_closed verify_ok); (result = verify_ok)) := by
   first | rfl | (dsimp only [verify_gate_fail_closed]; rfl)
+
+def verify_gate_all_clauses_proved (verify_ok : Bool) (refuted_count : Int) (unsupported_count : Int) : Bool :=
+  ((verify_ok && (refuted_count == 0)) && (unsupported_count == 0))
+
+-- Taut Obligation: verify_gate_all_clauses_proved::ensures_0 [ensures] sha256=6e156cdc3ddf9388
+theorem taut_obl_verify_gate_all_clauses_proved_ensures_0 (verify_ok : Bool) (refuted_count : Int) (unsupported_count : Int) : (let result := (verify_gate_all_clauses_proved verify_ok refuted_count unsupported_count); (result = ((verify_ok && (refuted_count == 0)) && (unsupported_count == 0)))) := by
+  first | rfl | (dsimp only [verify_gate_all_clauses_proved]; rfl)
 
 def ddc_hashes_match (h_kova_ok : Bool) (h_llvm_ok : Bool) (hashes_eq : Bool) : Bool :=
   ((h_kova_ok && h_llvm_ok) && hashes_eq)
@@ -136,9 +191,8 @@ def stage_monotonic_advance (stage : Int) : Int :=
 
 -- Taut Obligation: stage_monotonic_advance::ensures_0 [ensures] sha256=41ea13a27ee04a74
 theorem taut_obl_stage_monotonic_advance_ensures_0 (stage : Int) (h_req_0 : ((stage ≥ 0) ∧ (stage ≤ 3))) : (let result := (stage_monotonic_advance stage); ((result ≥ stage) ∧ (result ≤ 3))) := by
-  dsimp only [stage_monotonic_advance]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
-  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+  dsimp only [stage_monotonic_advance] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def sha256_hex_len_ok (n : Int) : Bool :=
   (n == 64)
@@ -147,37 +201,23 @@ def sha256_hex_len_ok (n : Int) : Bool :=
 theorem taut_obl_sha256_hex_len_ok_ensures_0 (n : Int) : (let result := (sha256_hex_len_ok n); (result = (n == 64))) := by
   first | rfl | (dsimp only [sha256_hex_len_ok]; rfl)
 
+def proof_bundle_gate_ok (manifest_ok : Bool) (hashes_ok : Bool) (axioms_clean : Bool) (solver_ok : Bool) (non_empty : Bool) : Bool :=
+  ((((manifest_ok && hashes_ok) && axioms_clean) && solver_ok) && non_empty)
+
+-- Taut Obligation: proof_bundle_gate_ok::ensures_0 [ensures] sha256=afc59634c5592455
+theorem taut_obl_proof_bundle_gate_ok_ensures_0 (manifest_ok : Bool) (hashes_ok : Bool) (axioms_clean : Bool) (solver_ok : Bool) (non_empty : Bool) : (let result := (proof_bundle_gate_ok manifest_ok hashes_ok axioms_clean solver_ok non_empty); (result = ((((manifest_ok && hashes_ok) && axioms_clean) && solver_ok) && non_empty))) := by
+  first | rfl | (dsimp only [proof_bundle_gate_ok]; rfl)
+
 def DriverCmd_parse (word : String) : DriverCmd :=
-  (if (((word = "--help") ∨ (word = "-h")) ∨ (word = "help")) then DriverCmd.CmdHelp else (if (word = "check") then DriverCmd.CmdCheck else (if (word = "build") then DriverCmd.CmdBuild else (if (word = "run") then DriverCmd.CmdRun else (if (word = "fmt") then DriverCmd.CmdFmt else (if (word = "lsp") then DriverCmd.CmdLsp else (if (word = "verify-receipt") then DriverCmd.CmdVerifyReceipt else (if (word = "bootstrap-check") then DriverCmd.CmdBootstrapCheck else (if ((word = "--self-test") ∨ (word = "self-test")) then DriverCmd.CmdSelfTest else DriverCmd.CmdUnknown)))))))))
+  (if (((word = "--help") ∨ (word = "-h")) ∨ (word = "help")) then DriverCmd.CmdHelp else (if (word = "check") then DriverCmd.CmdCheck else (if (word = "build") then DriverCmd.CmdBuild else (if (word = "run") then DriverCmd.CmdRun else (if (word = "test") then DriverCmd.CmdTest else (if (word = "fmt") then DriverCmd.CmdFmt else (if (word = "lsp") then DriverCmd.CmdLsp else (if (word = "verify-receipt") then DriverCmd.CmdVerifyReceipt else (if (word = "verify-proofs") then DriverCmd.CmdVerifyProofs else (if (word = "bootstrap-check") then DriverCmd.CmdBootstrapCheck else (if (word = "expand") then DriverCmd.CmdExpand else (if ((word = "--self-test") ∨ (word = "self-test")) then DriverCmd.CmdSelfTest else DriverCmd.CmdUnknown))))))))))))
+
+def ProofSolver_parse (s : String) : ProofSolver :=
+  (if ((s = "kernel") ∨ (s = "taut-kernel")) then ProofSolver.SolverKernel else (if ((s = "taut-lean") ∨ (s = "taut_lean")) then ProofSolver.SolverTautLean else (if ((s = "lean4") ∨ (s = "lean")) then ProofSolver.SolverLean4 else ProofSolver.SolverUnknown)))
 
 def OptLevel_parse (s : String) : OptLevel :=
   (if ((s = "O0") ∨ (s = "-O0")) then OptLevel.OptO0 else (if ((s = "O3") ∨ (s = "-O3")) then OptLevel.OptO3 else OptLevel.OptO2))
 
 def OptLevel_kova_flag (self : OptLevel) : String :=
-  (match self with | OptO0 => "" | OptO2 => "-O2" | OptO3 => "-O3")
-
-def DriverCmd_name (self : DriverCmd) : String :=
-  (match self with | DriverCmd.CmdHelp => "CmdHelp" | DriverCmd.CmdCheck => "CmdCheck" | DriverCmd.CmdBuild => "CmdBuild" | DriverCmd.CmdRun => "CmdRun" | DriverCmd.CmdFmt => "CmdFmt" | DriverCmd.CmdLsp => "CmdLsp" | DriverCmd.CmdVerifyReceipt => "CmdVerifyReceipt" | DriverCmd.CmdBootstrapCheck => "CmdBootstrapCheck" | DriverCmd.CmdSelfTest => "CmdSelfTest" | DriverCmd.CmdUnknown => "CmdUnknown")
-
-def OptLevel_name (self : OptLevel) : String :=
-  (match self with | OptLevel.OptO0 => "OptO0" | OptLevel.OptO2 => "OptO2" | OptLevel.OptO3 => "OptO3")
-
-def GateVerdict_name (self : GateVerdict) : String :=
-  (match self with | GateVerdict.GateBlocked => "GateBlocked" | GateVerdict.GatePassed => "GatePassed" | GateVerdict.GateSkipped => "GateSkipped")
-
-def DdcStatus_name (self : DdcStatus) : String :=
-  (match self with | DdcStatus.DdcUnchecked => "DdcUnchecked" | DdcStatus.DdcDiverged => "DdcDiverged" | DdcStatus.DdcBitExact => "DdcBitExact")
-
-def DriverCmd_from_tag (v : Int) : (Option DriverCmd) :=
-  (match v with | 0 => (Option.some DriverCmd.CmdHelp) | 1 => (Option.some DriverCmd.CmdCheck) | 2 => (Option.some DriverCmd.CmdBuild) | 3 => (Option.some DriverCmd.CmdRun) | 4 => (Option.some DriverCmd.CmdFmt) | 5 => (Option.some DriverCmd.CmdLsp) | 6 => (Option.some DriverCmd.CmdVerifyReceipt) | 7 => (Option.some DriverCmd.CmdBootstrapCheck) | 8 => (Option.some DriverCmd.CmdSelfTest) | 9 => (Option.some DriverCmd.CmdUnknown) | _ => Option.none)
-
-def OptLevel_from_tag (v : Int) : (Option OptLevel) :=
-  (match v with | 0 => (Option.some OptLevel.OptO0) | 1 => (Option.some OptLevel.OptO2) | 2 => (Option.some OptLevel.OptO3) | _ => Option.none)
-
-def GateVerdict_from_tag (v : Int) : (Option GateVerdict) :=
-  (match v with | 0 => (Option.some GateVerdict.GateBlocked) | 1 => (Option.some GateVerdict.GatePassed) | 2 => (Option.some GateVerdict.GateSkipped) | _ => Option.none)
-
-def DdcStatus_from_tag (v : Int) : (Option DdcStatus) :=
-  (match v with | 0 => (Option.some DdcStatus.DdcUnchecked) | 1 => (Option.some DdcStatus.DdcDiverged) | 2 => (Option.some DdcStatus.DdcBitExact) | _ => Option.none)
+  (match self with | OptLevel.OptO0 => "" | OptLevel.OptO2 => "-O2" | OptLevel.OptO3 => "-O3")
 
 end spec
