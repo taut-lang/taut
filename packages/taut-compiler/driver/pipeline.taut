@@ -6,6 +6,7 @@
 import taut_kernel
 import std.collections
 import std.crypto
+import std.encoding.json
 import std.os.env
 import std.os.fs
 import std.os.process
@@ -676,14 +677,37 @@ impl CompilerPipeline {
             }
         }
         if opts.strict_coverage && !rec.strict_gate_passed {
-            summary.ok = false
-            summary.messages.push(
-                "strict-coverage gate rejected `" ++ path
+            let strict_msg = "strict-coverage gate rejected `" ++ path
                 ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
                 ++ ", functional=" ++ rec.functional_spec_verdict.label()
                 ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns))
-            )
+            summary.ok = false
+            summary.messages.push(strict_msg)
             summary.diag_count = DiagTotal.from(len(summary.messages))
+            var diag_arr List[json.JsonValue] = []
+            var mi = 0
+            while mi < len(summary.messages) {
+                let code_str = if mi + 1 == len(summary.messages) { "E0790" } else { "E0414" }
+                diag_arr.push(
+                    json.JsonValue.object()
+                    .set("code", json.JStr(code_str))
+                    .set("message", json.JStr(summary.messages[mi]))
+                )
+                mi = d_inc(mi)
+            }
+            summary.json_body = json.JsonValue.object()
+            .set("ok", json.JBool(false))
+            .set("strict_coverage_failed", json.JBool(true))
+            .set("safety_lowering_verdict", json.JStr(rec.safety_lowering_verdict.label()))
+            .set("functional_spec_verdict", json.JStr(rec.functional_spec_verdict.label()))
+            .set("l0_proofs", json.JInt(summary.l0_proofs.raw()))
+            .set("farkas_certified", json.JInt(summary.farkas_certified.raw()))
+            .set("bv_certified", json.JInt(summary.bv_certified.raw()))
+            .set("clauses_proved", json.JInt(summary.clauses_proved.raw()))
+            .set("clauses_refuted", json.JInt(summary.clauses_refuted.raw()))
+            .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
+            .set("diagnostics", json.JArr(diag_arr))
+            .stringify()
         }
         Ok((summary, rec))
     }

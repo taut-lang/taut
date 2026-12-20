@@ -109,6 +109,8 @@ pub record LocalFnAlias {
     pub target_fns         List[Text]
     pub lambda_effects     EffectMask
     pub lambda_used_params List[Int]
+    pub lambda_mutated     List[Text]
+    pub has_inout_param    Bool
     pub is_capturing       Bool
     pub is_mut             Bool
 }
@@ -123,6 +125,8 @@ impl LocalFnAlias {
             target_fns = []
             lambda_effects = EffectMask.empty()
             lambda_used_params = []
+            lambda_mutated = []
+            has_inout_param = false
             is_capturing = false
             is_mut = false
         }
@@ -137,12 +141,21 @@ impl LocalFnAlias {
             target_fns = []
             lambda_effects = EffectMask.empty()
             lambda_used_params = []
+            lambda_mutated = []
+            has_inout_param = false
             is_capturing = false
             is_mut = false
         }
     }
 
-    pub pure fn to_lambda(var_name Text, eff EffectMask, used_params List[Int], is_cap Bool) LocalFnAlias {
+    pub pure fn to_lambda(
+        var_name Text,
+        eff EffectMask,
+        used_params List[Int],
+        mutated List[Text],
+        has_inout Bool,
+        is_cap Bool
+    ) LocalFnAlias {
         LocalFnAlias {
             var_name = var_name
             kind = AliasKind.AliasLambda
@@ -151,6 +164,8 @@ impl LocalFnAlias {
             target_fns = []
             lambda_effects = eff
             lambda_used_params = used_params
+            lambda_mutated = mutated
+            has_inout_param = has_inout
             is_capturing = is_cap
             is_mut = false
         }
@@ -165,6 +180,8 @@ impl LocalFnAlias {
             target_fns = []
             lambda_effects = EffectMask.all()
             lambda_used_params = []
+            lambda_mutated = []
+            has_inout_param = true
             is_capturing = false
             is_mut = false
         }
@@ -175,11 +192,13 @@ impl LocalFnAlias {
             && self.kind.tag() == other.kind.tag()
             && self.target_fn == other.target_fn
             && self.param_idx == other.param_idx
+            && self.has_inout_param == other.has_inout_param
             && self.is_capturing == other.is_capturing
             && self.is_mut == other.is_mut
             && self.lambda_effects.equals(other.lambda_effects)
             && effect_text_lists_equal(self.target_fns, other.target_fns)
             && effect_int_lists_equal(self.lambda_used_params, other.lambda_used_params)
+            && effect_text_lists_equal(self.lambda_mutated, other.lambda_mutated)
     }
 
     /// Sound join semilattice across conditional/match branches: fails closed to `AliasUnknown`
@@ -191,17 +210,20 @@ impl LocalFnAlias {
         if a.kind.tag() == b.kind.tag()
             && a.target_fn == b.target_fn
             && a.param_idx == b.param_idx
+            && a.has_inout_param == b.has_inout_param
             && a.is_capturing == b.is_capturing
             && a.lambda_effects.equals(b.lambda_effects)
             && effect_text_lists_equal(a.target_fns, b.target_fns)
-            && effect_int_lists_equal(a.lambda_used_params, b.lambda_used_params) {
+            && effect_int_lists_equal(a.lambda_used_params, b.lambda_used_params)
+            && effect_text_lists_equal(a.lambda_mutated, b.lambda_mutated) {
             return a
         }
         var fns List[Text] = []
         var params List[Int] = []
+        var mutated List[Text] = []
         var mask = EffectMask.empty()
-        effect_absorb_alias_into_choice(a, fns, params, mask)
-        effect_absorb_alias_into_choice(b, fns, params, mask)
+        effect_absorb_alias_into_choice(a, fns, params, mutated, mask)
+        effect_absorb_alias_into_choice(b, fns, params, mutated, mask)
         LocalFnAlias {
             var_name = a.var_name
             kind = AliasKind.AliasChoice
@@ -210,6 +232,8 @@ impl LocalFnAlias {
             target_fns = fns
             lambda_effects = mask
             lambda_used_params = params
+            lambda_mutated = mutated
+            has_inout_param = a.has_inout_param || b.has_inout_param
             is_capturing = a.is_capturing || b.is_capturing
             is_mut = a.is_mut || b.is_mut
         }
@@ -334,6 +358,24 @@ record TraitMethodInfo {
     method_name  Text
     is_no_heap   Bool
     is_checkfree Bool
+    is_pure      Bool
+}
+
+record TraitImplMethodInfo {
+    trait_name   Text
+    method_name  Text
+    impl_fn_name Text
+}
+
+record TypeAliasInfo {
+    alias_name  Text
+    target_head Text
+    is_fn       Bool
+}
+
+record LambdaHeaderInfo {
+    params     List[Text]
+    inout_idxs List[Int]
 }
 
 record VarTyEntry {
@@ -423,8 +465,16 @@ pure fn effect_absorb_alias_into_choice(
     al LocalFnAlias,
     inout fns List[Text],
     inout params List[Int],
+    inout mutated List[Text],
     inout mask EffectMask
 ) {
+    var mi = 0
+    while mi < len(al.lambda_mutated) {
+        if !list_has_text(mutated, al.lambda_mutated[mi]) {
+            mutated.push(al.lambda_mutated[mi])
+        }
+        mi = v_inc(mi)
+    }
     match al.kind {
         AliasKind.AliasFn => {
             if !al.target_fn.is_empty() && !list_has_text(fns, al.target_fn) {
@@ -543,59 +593,186 @@ pure fn effect_add_for_names(raw Text, inout dst List[Text]) {
     }
 }
 
-/// Extracts parameter names from `|p1, p2|` / `|inout a Int, b Int|` / `||` in `src` at `start_off`.
-pure fn effect_extract_lambda_params(src Text, start_off Int) List[Text] {
-    var out List[Text] = []
+/// Advances `pos` past ASCII whitespace, `// ...` line comments, and nested `/* ... */` block comments.
+pure fn effect_skip_ws_comments(src Text, pos Int) Int {
     let n = src.len()
-    if start_off < 0 || start_off >= n || src.byte_at(start_off) != b'|' {
-        return out
-    }
-    var i = v_inc(start_off)
-    if i < n && src.byte_at(i) == b'|' {
-        return out
-    }
-    var pdepth = 0
-    var bdepth = 0
-    var expect_name = true
+    var i = pos
     while i < n {
         let ch = src.byte_at(i)
+        if ch.match(b' ' | b'\t' | b'\n' | b'\r') {
+            i = v_inc(i)
+        } else if ch == b'/' && v_inc(i) < n && src.byte_at(v_inc(i)) == b'/' {
+            i = v_inc(v_inc(i))
+            while i < n && src.byte_at(i) != b'\n' {
+                i = v_inc(i)
+            }
+        } else if ch == b'/' && v_inc(i) < n && src.byte_at(v_inc(i)) == b'*' {
+            i = v_inc(v_inc(i))
+            var cdepth = 1
+            while i < n && cdepth > 0 {
+                let c0 = src.byte_at(i)
+                if c0 == b'/' && v_inc(i) < n && src.byte_at(v_inc(i)) == b'*' {
+                    cdepth = v_inc(cdepth)
+                    i = v_inc(v_inc(i))
+                } else if c0 == b'*' && v_inc(i) < n && src.byte_at(v_inc(i)) == b'/' {
+                    cdepth = v_dec(cdepth)
+                    i = v_inc(v_inc(i))
+                } else {
+                    i = v_inc(i)
+                }
+            }
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Lexes a lambda parameter header (`|...|`, `||`, `pure |...|`, `async |...|`) using
+/// `syntax.Lexer.tokenize` so comments (`/* ... */`, `// ...`) and `pure`/`async`/`inout`
+/// prefixes match the parser 100%.
+pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
+    var empty = LambdaHeaderInfo { params = [], inout_idxs = [] }
+    let n = src.len()
+    if start_off < 0 || start_off >= n {
+        return empty
+    }
+    var i = effect_skip_ws_comments(src, start_off)
+    if i >= n {
+        return empty
+    }
+    // Optional `pure` or `async` prefix before `|` / `||`
+    if effect_is_ident_start(src.byte_at(i)) {
+        let ws = i
+        var we = v_inc(i)
+        while we < n && effect_is_ident_cont(src.byte_at(we)) {
+            we = v_inc(we)
+        }
+        if ws >= 0 && we <= n {
+            let kw = src[ws..we]
+            if kw == "pure" || kw == "async" {
+                i = effect_skip_ws_comments(src, we)
+            } else {
+                return empty
+            }
+        }
+    }
+    if i >= n || src.byte_at(i) != b'|' {
+        return empty
+    }
+    let open_pipe = i
+    if v_inc(open_pipe) < n && src.byte_at(v_inc(open_pipe)) == b'|' {
+        return empty
+    }
+    // Find matching closing `|` skipping comments, strings, and nested `()`/`[]`
+    var j = v_inc(open_pipe)
+    var pdepth = 0
+    var bdepth = 0
+    var close_pipe = -1
+    while j < n {
+        j = effect_skip_ws_comments(src, j)
+        if j >= n {
+            break
+        }
+        let ch = src.byte_at(j)
+        if ch == b'"' {
+            j = v_inc(j)
+            while j < n {
+                let sc = src.byte_at(j)
+                if sc == b'\\' {
+                    j = v_inc(v_inc(j))
+                } else if sc == b'"' {
+                    j = v_inc(j)
+                    break
+                } else {
+                    j = v_inc(j)
+                }
+            }
+            continue
+        }
         if pdepth == 0 && bdepth == 0 && ch == b'|' {
+            close_pipe = j
             break
         }
         if ch == b'(' {
             pdepth = v_inc(pdepth)
-            i = v_inc(i)
         } else if ch == b')' {
             pdepth = v_dec(pdepth)
-            i = v_inc(i)
         } else if ch == b'[' {
             bdepth = v_inc(bdepth)
-            i = v_inc(i)
         } else if ch == b']' {
             bdepth = v_dec(bdepth)
-            i = v_inc(i)
-        } else if pdepth == 0 && bdepth == 0 && ch == b',' {
-            expect_name = true
-            i = v_inc(i)
-        } else if pdepth == 0 && bdepth == 0 && expect_name && effect_is_ident_start(ch) {
-            let s = i
-            var j = v_inc(i)
-            while j < n && effect_is_ident_cont(src.byte_at(j)) {
-                j = v_inc(j)
-            }
-            let word = src[s..j]
-            if word != "inout" {
-                if word != "_" && !list_has_text(out, word) {
-                    out.push(word)
-                }
-                expect_name = false
-            }
-            i = j
-        } else {
-            i = v_inc(i)
         }
+        j = v_inc(j)
     }
-    out
+    if close_pipe < open_pipe || v_inc(close_pipe) > n || open_pipe < 0 {
+        return empty
+    }
+    let hdr_slice = src[open_pipe..v_inc(close_pipe)]
+    let toks = match syntax.Lexer.tokenize(hdr_slice) {
+        Ok(ts) => ts
+        Err(_) => { return empty }
+    }
+    var params List[Text] = []
+    var inout_idxs List[Int] = []
+    var ti = 0
+    while ti < len(toks) && !toks[ti].is_kind(syntax.TokKind.Pipe) {
+        if toks[ti].is_kind(syntax.TokKind.PipePipe) {
+            return empty
+        }
+        ti = v_inc(ti)
+    }
+    if ti >= len(toks) {
+        return empty
+    }
+    ti = v_inc(ti)
+    var tpdepth = 0
+    var tbdepth = 0
+    var expect_name = true
+    var cur_inout = false
+    var pidx = 0
+    while ti < len(toks) {
+        let tok = toks[ti]
+        if tok.is_kind(syntax.TokKind.Newline) || tok.is_kind(syntax.TokKind.Eof) {
+            ti = v_inc(ti)
+            continue
+        }
+        if tpdepth == 0 && tbdepth == 0 && tok.is_kind(syntax.TokKind.Pipe) {
+            break
+        }
+        if tok.is_kind(syntax.TokKind.LParen) {
+            tpdepth = v_inc(tpdepth)
+        } else if tok.is_kind(syntax.TokKind.RParen) {
+            tpdepth = v_dec(tpdepth)
+        } else if tok.is_kind(syntax.TokKind.LBracket) {
+            tbdepth = v_inc(tbdepth)
+        } else if tok.is_kind(syntax.TokKind.RBracket) {
+            tbdepth = v_dec(tbdepth)
+        } else if tpdepth == 0 && tbdepth == 0 && tok.is_kind(syntax.TokKind.Comma) {
+            expect_name = true
+            cur_inout = false
+        } else if tpdepth == 0 && tbdepth == 0 && expect_name {
+            if tok.is_kind(syntax.TokKind.KwInout) {
+                cur_inout = true
+            } else if tok.is_kind(syntax.TokKind.Ident) {
+                if tok.text != "_" && !list_has_text(params, tok.text) {
+                    params.push(tok.text)
+                }
+                if cur_inout && !effect_int_list_has(inout_idxs, pidx) {
+                    inout_idxs.push(pidx)
+                }
+                pidx = v_inc(pidx)
+                expect_name = false
+                cur_inout = false
+            }
+        }
+        ti = v_inc(ti)
+    }
+    LambdaHeaderInfo { params = params, inout_idxs = inout_idxs }
+}
+
+pure fn effect_extract_lambda_params(src Text, start_off Int) List[Text] {
+    effect_extract_lambda_header(src, start_off).params
 }
 
 /// Returns `true` iff lambda `en` captures any variable from `outer_scope` not shadowed by `lam_params` / inner decls.
@@ -771,7 +948,8 @@ pure fn effect_expr_captures(
 }
 
 /// Merges outer variable mutations from a child branch back into `dst`:
-/// only widens `dst.aliases[i]` when `var_name` was mutated (NOT merely shadowed by an inner `let`).
+/// UNCONDITIONALLY invalidates `dst.aliases[i]` when `var_name` was recorded in `branch.mutated`,
+/// so an inner `var f = good` shadow after `f = bad` / `swap(f)` NEVER masks the outer mutation!
 pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_decls List[Text]) {
     var mi = 0
     while mi < len(branch.mutated) {
@@ -780,24 +958,31 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
         var i = 0
         while i < len(dst.aliases) {
             if dst.aliases[i].var_name == mname {
-                match EffectAnalyzer.lookup_alias(branch.aliases, mname) {
-                    Some(ba) => {
-                        if !ba.equals(dst.aliases[i]) {
-                            var unk = LocalFnAlias.unknown(mname)
-                            unk.is_mut = dst.aliases[i].is_mut
-                            dst.aliases[i] = unk
-                        }
-                    }
-                    None => {
-                        var unk = LocalFnAlias.unknown(mname)
-                        unk.is_mut = dst.aliases[i].is_mut
-                        dst.aliases[i] = unk
-                    }
-                }
+                var unk = LocalFnAlias.unknown(mname)
+                unk.is_mut = dst.aliases[i].is_mut
+                dst.aliases[i] = unk
             }
             i = v_inc(i)
         }
         mi = v_inc(mi)
+    }
+}
+
+pure fn effect_invalidate_named_vars(names List[Text], inout env EffectEnv, outer_decls List[Text]) {
+    var ni = 0
+    while ni < len(names) {
+        let nm = names[ni]
+        env.record_outer_mutation(nm, outer_decls)
+        var i = 0
+        while i < len(env.aliases) {
+            if env.aliases[i].var_name == nm {
+                var unk = LocalFnAlias.unknown(nm)
+                unk.is_mut = env.aliases[i].is_mut
+                env.aliases[i] = unk
+            }
+            i = v_inc(i)
+        }
+        ni = v_inc(ni)
     }
 }
 
@@ -899,14 +1084,67 @@ pure fn effect_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
     }
 }
 
-pure fn effect_infer_local_ty(arena syntax.AstArena, tid syntax.TypeId, eid syntax.ExprId) Text {
+pure fn effect_resolve_alias_head(aliases List[TypeAliasInfo], ty_name Text) Text {
+    var cur = ty_name
+    var step = 0
+    while step < 8 && !cur.is_empty() {
+        var found = false
+        var i = 0
+        while i < len(aliases) {
+            if aliases[i].alias_name == cur {
+                if aliases[i].is_fn {
+                    return "fn"
+                }
+                if !aliases[i].target_head.is_empty() && aliases[i].target_head != cur {
+                    cur = aliases[i].target_head
+                    found = true
+                }
+                break
+            }
+            i = v_inc(i)
+        }
+        if !found {
+            break
+        }
+        step = v_inc(step)
+    }
+    cur
+}
+
+pure fn effect_type_is_fn_expanded(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Bool {
+    if !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
+        return true
+    }
+    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+        return effect_resolve_alias_head(aliases, tn.name) == "fn"
+    }
+    false
+}
+
+pure fn effect_is_builtin_container_ty(ty_name Text) Bool {
+    ty_name.match("List" | "Option" | "Result" | "Map" | "Set" | "Deque" | "Bytes" | "Text" | "TextBuilder" |
+        "Channel" | "Mutex" | "AtomicInt" | "Weak" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" |
+        "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Bool")
+}
+
+pure fn effect_infer_local_ty(arena syntax.AstArena, tid syntax.TypeId, eid syntax.ExprId, env EffectEnv) Text {
     let from_ty = effect_type_head_name(arena, tid)
     if !from_ty.is_empty() {
         return from_ty
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                env.lookup_var_ty(en.text)
+            } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
                 en.text
             } else if en.kind.tag() == syntax.ExprKind.ExList.tag() {
                 "List"

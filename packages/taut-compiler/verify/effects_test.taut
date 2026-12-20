@@ -678,3 +678,162 @@ pub fn caller_io(x Int, c Bool) Int { hop2(x, c, io_cb) }
         None => testing.assert_true(false, "missing caller_io summary")
     }
 }
+
+@test
+fn test_codex_432_all_8_soundness_and_regression_fixes() {
+    let hdr = "pub pure fn good(x Int) Int { x }\npub fn bad(x Int) Int { discard len([x]); x + 1 }\n"
+    let anns = "@verify.checkfree\n@mem.no_heap\n"
+
+    // 1. Unqualified method name collisions MUST NOT override builtin container methods (push/unwrap/map/alias)
+    let r_push = PureVerifier.check_source(
+        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn push(self, x Int) Int { 1 } }\n"
+        ++ anns ++ "pub fn probe(inout xs List[Int], x Int) Int { xs.push(x); x }\n",
+        false
+    )
+    testing.assert_true(!r_push.ok && r_push.has_code(DiagCode.E0701), "X.push must not shadow List.push E0701")
+
+    let r_unwrap = PureVerifier.check_source(
+        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn unwrap(self) Int { 1 } }\n"
+        ++ anns ++ "pub fn probe(xs Option[Int]) Int { xs.unwrap() }\n",
+        false
+    )
+    testing.assert_true(!r_unwrap.ok && r_unwrap.has_code(DiagCode.E0622), "X.unwrap must not shadow Option.unwrap E0622")
+
+    let r_map = PureVerifier.check_source(
+        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn map(self, f fn(Int) Int) Int { 0 } }\n"
+        ++ anns ++ "pub fn probe(xs List[Int]) List[Int] { xs.map(bad) }\n",
+        false
+    )
+    testing.assert_true(!r_map.ok && r_map.has_code(DiagCode.E0701) && r_map.has_code(DiagCode.E0622), "X.map must not shadow List.map")
+
+    let r_map_opt = PureVerifier.check_source(
+        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn map(self, f fn(Int) Int) Int { 0 } }\n"
+        ++ anns ++ "pub fn probe(xs Option[Int]) Option[Int] { xs.map(bad) }\n",
+        false
+    )
+    testing.assert_true(!r_map_opt.ok && r_map_opt.has_code(DiagCode.E0701) && r_map_opt.has_code(DiagCode.E0622), "X.map must not shadow Option.map")
+
+    let r_map_alias = PureVerifier.check_source(
+        hdr ++ "alias Numbers = List[Int]\n" ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
+        false
+    )
+    testing.assert_true(!r_map_alias.ok && r_map_alias.has_code(DiagCode.E0701), "alias Numbers = List[Int] must catch List.map heap alloc")
+
+    // 2. Block/loop inner `var f = good` shadow MUST NOT clobber preceding outer `f = bad` / `swap(f)` mutation
+    let r_sh = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; if c { f = bad; var f = good; discard f(x) }; f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_sh.ok && r_sh.has_code(DiagCode.E0701) && r_sh.has_code(DiagCode.E0622), "if { f = bad; var f = good } must keep outer f mutated")
+
+    let r_swap = PureVerifier.check_source(
+        hdr ++ "pub fn swap(inout f fn(Int) Int) { f = bad }\n"
+        ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; if c { swap(f); var f = good; discard f(x) }; f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_swap.ok && r_swap.has_code(DiagCode.E0701) && r_swap.has_code(DiagCode.E0622), "if { swap(f); var f = good } must keep outer f mutated")
+
+    let r_loop = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; for i in 0..2 { discard f(x); f = bad; var f = good; discard f(x) }; 0 }\n",
+        false
+    )
+    testing.assert_true(!r_loop.ok && r_loop.has_code(DiagCode.E0701) && r_loop.has_code(DiagCode.E0622), "loop { discard f(x); f = bad; var f = good } must fail closed")
+
+    let r_capmut = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; let g = || { f = bad }; g(); f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_capmut.ok && r_capmut.has_code(DiagCode.E0701) && r_capmut.has_code(DiagCode.E0622), "captured mutation || { f = bad } must invalidate f on call")
+
+    // 3. `dyn Trait` receiver aliasing (`let t = b`), trait contract enforcement on `impl`, and `Io`
+    let r_dyn_alias = PureVerifier.check_source(
+        hdr ++ "pub trait Run { fn get(self, x Int) Int }\n"
+        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { let t = b; t.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_dyn_alias.ok && r_dyn_alias.has_code(DiagCode.E0701) && r_dyn_alias.has_code(DiagCode.E0622), "let t = b; t.get(x) must preserve dyn Run")
+
+    let r_dyn2 = PureVerifier.check_source(
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X { pub v Int }\nimpl Run for X { pub fn get(self, x Int) Int { bad(x) } }\n"
+        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_dyn2.ok && r_dyn2.has_code(DiagCode.E0701) && r_dyn2.has_code(DiagCode.E0622), "impl Run for X violating trait @verify.checkfree/@mem.no_heap must fail")
+
+    let r_dyn_io = PureVerifier.check_source(
+        "pub trait Run { fn go(self, x Int) Int }\npub fn probe(d dyn Run, x Int) Int { d.go(x) }\n",
+        false
+    )
+    match r_dyn_io.hir.find_effect("probe") {
+        Some(ef) => testing.assert_true(ef.direct_effects.heap_alloc && ef.direct_effects.may_trap && ef.direct_effects.io, "unannotated dyn Run.go must include HeapAlloc+MayTrap+Io")
+        None => testing.assert_true(false, "missing dyn_io probe summary")
+    }
+
+    // 4. Aliased & generic callable record fields (`alias Callback = fn(Int) Int`, `record Box[T] { pub get T }`)
+    let r_fa = PureVerifier.check_source(
+        hdr ++ "alias Callback = fn(Int) Int\npub record Box { pub get Callback }\n"
+        ++ anns ++ "pub fn probe(x Int, b Box) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_fa.ok && r_fa.has_code(DiagCode.E0701) && r_fa.has_code(DiagCode.E0622), "aliased callable field b.get(x) must fail closed")
+
+    let r_fg = PureVerifier.check_source(
+        hdr ++ "pub record Box[T] { pub get T }\n"
+        ++ anns ++ "pub fn probe(x Int, b Box[fn(Int) Int]) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_fg.ok && r_fg.has_code(DiagCode.E0701) && r_fg.has_code(DiagCode.E0622), "generic callable field Box[T].get(x) must fail closed")
+
+    // 5. Lambda comment & `pure |...|` header lexing (`|/* x */ v Int| x`, `|/* ignored */ good|`, `pure |good|`)
+    let r_lcap = PureVerifier.check_source(
+        "@mem.no_heap\npub fn probe(x Int) Int { let g = |/* x */ v Int| x; g(0) }\n",
+        false
+    )
+    testing.assert_true(!r_lcap.ok && r_lcap.has_code(DiagCode.E0701), "|/* x */ v Int| x must still capture x and fail E0701")
+
+    let r_lglob = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let g = |/* ignored */ good| good(5); g(bad) }\n",
+        false
+    )
+    testing.assert_true(!r_lglob.ok && r_lglob.has_code(DiagCode.E0701) && r_lglob.has_code(DiagCode.E0622), "|/* ignored */ good| must shadow global good")
+
+    let r_lpref = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let g = pure |good| good(5); g(bad) }\n",
+        false
+    )
+    testing.assert_true(!r_lpref.ok && r_lpref.has_code(DiagCode.E0701) && r_lpref.has_code(DiagCode.E0622), "pure |good| must shadow global good")
+
+    // 6. `wrapping { |v| v + 1 }` MUST NOT leak wrapping into closure body
+    let r_wrap = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let f = wrapping { |v| v + 1 }; f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_wrap.ok && r_wrap.has_code(DiagCode.E0622), "wrapping { |v| v + 1 } must NOT suppress trap inside closure")
+
+    // 7. `defer` runs at scope exit AFTER later mutations (`f = bad`)
+    let r_defer = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; defer { discard f(x) }; f = bad; x }\n",
+        false
+    )
+    testing.assert_true(!r_defer.ok && r_defer.has_code(DiagCode.E0701) && r_defer.has_code(DiagCode.E0622), "defer { discard f(x) } before f = bad must see mutated f")
+
+    // 8. Callee-before-args order & branch-choice `inout` lambda invalidation
+    let r_sc1 = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; ({ f = bad; good })(f(x)) }\n",
+        false
+    )
+    testing.assert_true(!r_sc1.ok && r_sc1.has_code(DiagCode.E0701) && r_sc1.has_code(DiagCode.E0622), "({ f = bad; good })(f(x)) must run callee before args")
+
+    let r_sc2 = PureVerifier.check_source(
+        hdr ++ "pub fn swap(inout f fn(Int) Int) { f = bad }\n"
+        ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; ({ swap(f); good })(f(x)) }\n",
+        false
+    )
+    testing.assert_true(!r_sc2.ok && r_sc2.has_code(DiagCode.E0701) && r_sc2.has_code(DiagCode.E0622), "({ swap(f); good })(f(x)) must run callee before args")
+
+    let r_slc2 = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; let act = if c { |inout g fn(Int) Int| { g = bad } } else { |inout g fn(Int) Int| { println(\"yes\") } }; act(f); f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_slc2.ok && r_slc2.has_code(DiagCode.E0701) && r_slc2.has_code(DiagCode.E0622), "AliasChoice with inout lambda arm must invalidate f")
+}

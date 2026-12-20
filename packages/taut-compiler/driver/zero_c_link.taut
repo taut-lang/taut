@@ -122,6 +122,57 @@ impl ZeroCRuntimeLinker {
         Ok(crypto.crypto_sha256_hex(b.finish()))
     }
 
+    /// Extracts and normalizes an undefined symbol name from one `nm -u` output line across
+    /// BOTH macOS Mach-O (`_taut_*`, `_kova_taut_*`) and Linux ELF64 (`U taut_*`, `U kova_taut_*`,
+    /// `w taut_*`, or `<addr> U taut_*`), stripping a single optional leading `_`.
+    pub pure fn normalize_nm_undef_symbol(raw_line Text) Text {
+        let trimmed = raw_line.trim()
+        if trimmed.is_empty() || trimmed.ends_with(":") {
+            return ""
+        }
+        var last_ws Int = -1
+        var j = 0
+        while j < trimmed.len() {
+            let b = trimmed.byte_at(j)
+            if b == b' ' || b == b'\t' {
+                last_ws = j
+            }
+            j = j + 1
+        }
+        let start Int = if last_ws >= 0 && last_ws + 1 < trimmed.len() { last_ws + 1 } else { 0 }
+        let tok = if start >= 0 && start < trimmed.len() { trimmed[start..trimmed.len()] } else { trimmed }
+        if tok.starts_with("_") && tok.len() > 1 {
+            tok[1..tok.len()]
+        } else {
+            tok
+        }
+    }
+
+    /// Audits raw `nm -u` stdout text for ZERO undefined `taut_*` / `kova_taut_*` runtime symbols
+    /// across both Mach-O (`_taut_*`) and ELF64 (`U taut_*`) formats.
+    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[Int, Text] {
+        let lines = nm_stdout.lines()
+        var total_undefs = 0
+        var i = 0
+        while i < len(lines) {
+            let norm = ZeroCRuntimeLinker.normalize_nm_undef_symbol(lines[i])
+            if !norm.is_empty() {
+                total_undefs = d_inc(total_undefs)
+                if norm.starts_with("taut_") || norm.starts_with("kova_taut_") {
+                    return Err(
+                        "FAIL-CLOSED Zero-C11 audit: unexpected runtime undef `"
+                        ++ lines[i].trim()
+                        ++ "` in `"
+                        ++ label
+                        ++ "`"
+                    )
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(total_undefs)
+    }
+
     /// Verifies via `nm -u <obj>` that a Kova-compiled Pure-Taut runtime object has
     /// ZERO undefined `taut_*` / `kova_taut_*` C11 or Rust runtime symbols.
     pub fn audit_zero_c_undefs(obj_path Text) Result[Int, Text] {
@@ -129,21 +180,7 @@ impl ZeroCRuntimeLinker {
         if !nm.is_ok() {
             return Err("`nm -u` failed on `" ++ obj_path ++ "`: " ++ nm.stderr)
         }
-        let lines = nm.stdout.lines()
-        var total_undefs = 0
-        var i = 0
-        while i < len(lines) {
-            let sym = lines[i].trim()
-            if !sym.is_empty() {
-                total_undefs = d_inc(total_undefs)
-                if sym.starts_with("_taut_") || sym.starts_with("taut_")
-                    || sym.starts_with("_kova_taut_") || sym.starts_with("kova_taut_") {
-                    return Err("FAIL-CLOSED Zero-C11 audit: unexpected runtime undef `" ++ sym ++ "` in `" ++ obj_path ++ "`")
-                }
-            }
-            i = d_inc(i)
-        }
-        Ok(total_undefs)
+        ZeroCRuntimeLinker.audit_nm_undef_output(nm.stdout, obj_path)
     }
 
     /// Compiles `packages/taut-rt/zero_c/` directly via Kova (`--backend kova --lib obj --no-runtime`)

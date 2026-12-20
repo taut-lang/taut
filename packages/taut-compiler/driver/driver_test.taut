@@ -454,9 +454,9 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
     let s1_fnv = driver_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
-    // 2. Self-compile ALL 54 pure production compiler+verifier+loader+driver modules (`11 syntax` +
-    //    `12 mir` + `26 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
-    //    `EffectAnalyzer` + `effects_types` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
+    // 2. Self-compile ALL 55 pure production compiler+verifier+loader+driver modules (`11 syntax` +
+    //    `12 mir` + `27 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
+    //    `EffectAnalyzer` + `effects_types` + `effects_calls` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
     //    (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact DDC (`S2A == S2B` `.kbc` & `.o`),
     //    AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
@@ -469,7 +469,7 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
             assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK modules=54 fns="
+            let expected_banner = "SELFHOST_COMPILER_OK modules=55 fns="
                 ++ text.from_int(2 + mir.KBC_RT_HELPER_COUNT)
                 ++ " rc_plans=2 kbc_bytes="
                 ++ text.from_int(s1_kbc_len)
@@ -685,6 +685,140 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert TautcDriver.run_argv(["verify-receipt", tmp_zero_rec]) == 0
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", tmp_zero_rec]) == 1
 
+    // 6. Codex #432 receipt regressions:
+    //    6a. `check --strict-coverage --json` MUST emit `"ok":false` with diagnostic when strict gate rejects!
+    var strict_json_opts = CompileOptions.default()
+    strict_json_opts.strict_coverage = true
+    strict_json_opts.json_output = true
+    match CompilerPipeline.check_file_with_receipt(tmp_zero_src, strict_json_opts) {
+        Ok(res) => {
+            let sum = res.0
+            assert !sum.ok
+            assert sum.json_body.contains("\"ok\":false")
+            assert sum.json_body.contains("\"strict_coverage_failed\":true")
+            assert sum.json_body.contains("E0790")
+            match json.JsonValue.parse(sum.json_body) {
+                Ok(jv) => {
+                    assert jv.get_bool("ok") == Some(false)
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    //    6b. `unsafe` in match guards & transitive `unsafe`/`extern "C"` assumptions MUST be recorded!
+    let guard_src = "pub fn probe(x Int) Int ensures result == 0 { match x { _ if unsafe { true } => 0, _ => 0 } }\n"
+    let r_guard = ReceiptEmitter.emit_source_receipt(
+        "guard.taut",
+        guard_src,
+        taut_verify_pure.PureVerifier.check_source(guard_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_guard.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_guard.receipt_json.contains("\"unsafe_block\"")
+    assert aud.audit_json_strict(r_guard.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let indirect_src = "fn inner() Int { discard unsafe { true }; 0 }\npub fn probe(x Int) Int ensures result == 0 { discard inner(); 0 }\n"
+    let r_ind = ReceiptEmitter.emit_source_receipt(
+        "indirect.taut",
+        indirect_src,
+        taut_verify_pure.PureVerifier.check_source(indirect_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_ind.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_ind.receipt_json.contains("\"symbol\":\"probe\",\"target_symbol\":\"inner\",\"transitive\":true")
+        || (r_ind.receipt_json.contains("\"transitive\":true") && r_ind.receipt_json.contains("\"target_symbol\":\"inner\""))
+    assert aud.audit_json_strict(r_ind.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let ext_src = "extern \"C\" { fn my_func() Int }\npub fn probe() Int ensures result == 0 { discard my_func(); 0 }\n"
+    let r_ext = ReceiptEmitter.emit_source_receipt(
+        "ext.taut",
+        ext_src,
+        taut_verify_pure.PureVerifier.check_source(ext_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_ext.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_ext.receipt_json.contains("\"extern_ffi\"") && r_ext.receipt_json.contains("\"transitive\":true")
+    assert aud.audit_json_strict(r_ext.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    //    6c. `spec_surface_sha256` & `receipt_sha256` MUST change on postcondition, const, and helper edits!
+    let p1_src = "pub fn probe() Int ensures result == 1 { 1 }\n"
+    let p2_src = "pub fn probe() Int ensures result == 2 { 2 }\n"
+    let rp1 = ReceiptEmitter.emit_source_receipt(
+        "p.taut",
+        p1_src,
+        taut_verify_pure.PureVerifier.check_source(p1_src, false),
+        false,
+        true,
+        false
+    )
+    let rp2 = ReceiptEmitter.emit_source_receipt(
+        "p.taut",
+        p2_src,
+        taut_verify_pure.PureVerifier.check_source(p2_src, false),
+        false,
+        true,
+        false
+    )
+    assert rp1.receipt_json != rp2.receipt_json
+    let jp1 = match json.JsonValue.parse(rp1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jp2 = match json.JsonValue.parse(rp2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jp1.get_str("spec_surface_sha256") != jp2.get_str("spec_surface_sha256")
+    assert jp1.get_str("receipt_sha256") != jp2.get_str("receipt_sha256")
+
+    let c1_src = "const K Int = 1\npub fn probe() Int ensures result <= K { 0 }\n"
+    let c2_src = "const K Int = 2\npub fn probe() Int ensures result <= K { 0 }\n"
+    let rc1 = ReceiptEmitter.emit_source_receipt(
+        "c.taut",
+        c1_src,
+        taut_verify_pure.PureVerifier.check_source(c1_src, false),
+        false,
+        true,
+        false
+    )
+    let rc2 = ReceiptEmitter.emit_source_receipt(
+        "c.taut",
+        c2_src,
+        taut_verify_pure.PureVerifier.check_source(c2_src, false),
+        false,
+        true,
+        false
+    )
+    let jc1 = match json.JsonValue.parse(rc1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jc2 = match json.JsonValue.parse(rc2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jc1.get_str("spec_surface_sha256") != jc2.get_str("spec_surface_sha256")
+    assert jc1.get_str("receipt_sha256") != jc2.get_str("receipt_sha256")
+
+    let h1_src = "pure fn limit() Int { 1 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
+    let h2_src = "pure fn limit() Int { 2 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
+    let rh1 = ReceiptEmitter.emit_source_receipt(
+        "h.taut",
+        h1_src,
+        taut_verify_pure.PureVerifier.check_source(h1_src, false),
+        false,
+        false,
+        false
+    )
+    let rh2 = ReceiptEmitter.emit_source_receipt(
+        "h.taut",
+        h2_src,
+        taut_verify_pure.PureVerifier.check_source(h2_src, false),
+        false,
+        false,
+        false
+    )
+    let jh1 = match json.JsonValue.parse(rh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jh2 = match json.JsonValue.parse(rh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jh1.get_str("spec_surface_sha256") != jh2.get_str("spec_surface_sha256")
+    assert jh1.get_str("receipt_sha256") != jh2.get_str("receipt_sha256")
+
     discard fs.remove_file(tmp_cov_src)
     discard fs.remove_file(tmp_cov_rec)
     discard fs.remove_file(tmp_zero_src)
@@ -744,4 +878,13 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
     assert cli_exec.exit_code == 0
     assert cli_exec.stdout.contains("ZERO_C_KOVA_OK sum=150 slab=1 live_peak=2 live=0")
     discard fs.remove_file(cli_bin)
+
+    // Codex #432 regression: `nm -u` symbol audit catches BOTH Mach-O (`_taut_*`) AND ELF64 (`U taut_*`, `U kova_taut_*`)!
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_free\n_mmap\n_write\n", "macho_ok").is_ok()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U free\n                 U mmap\n", "elf_ok").is_ok()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_taut_review_missing\n", "macho_bad1").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_kova_taut_review_missing\n", "macho_bad2").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U taut_review_missing\n", "elf_bad1").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U kova_taut_review_missing\n", "elf_bad2").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("0000000000000000 U taut_alloc\n", "elf_bad3").is_err()
 }
