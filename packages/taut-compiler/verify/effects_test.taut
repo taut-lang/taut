@@ -4,6 +4,7 @@
 // Lexical/Match/Lambda Shadowing, and Capturing vs Zero-Capture Closures (`E0701` / `E0622`).
 
 import std.testing
+import std.text
 
 @test
 fn test_t3a_indirect_callable_calls_fail_closed() {
@@ -999,4 +1000,122 @@ fn test_codex_432_r2_all_5_effect_edge_case_families() {
         false
     )
     testing.assert_true(!r_lnp.ok && r_lnp.has_code(DiagCode.E0701) && r_lnp.has_code(DiagCode.E0622), "nested comments containing | must not break lambda header parsing")
+}
+
+@test
+fn test_codex_432_r3_all_6_structural_fixes() {
+    let hdr = "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { let xs = [x]; xs[0] + 1 }\n"
+    let anns = "@verify.checkfree\n@mem.no_heap\n"
+
+    // 1a. Generic field substitution `Box[dyn Run]` and `Box[X]` + NO builtin `get` whitelist leak on `Box[T]`!
+    let r_box_dyn = PureVerifier.check_source(
+        hdr ++ "pub trait Run { fn get(self, x Int) Int }\npub record X {}\nimpl Run for X { pub fn get(self, x Int) Int { bad(x) } }\npub record Box[T] { pub b T }\n"
+        ++ anns ++ "pub fn probe(box Box[dyn Run], x Int) Int { box.b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_box_dyn.ok && r_box_dyn.has_code(DiagCode.E0701) && r_box_dyn.has_code(DiagCode.E0622), "Box[dyn Run] box.b.get(x) must substitute T -> dyn Run and reject")
+
+    let r_box_x = PureVerifier.check_source(
+        hdr ++ "pub record X {}\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\npub record Box[T] { pub b T }\n"
+        ++ anns ++ "pub fn probe(box Box[X], x Int) Int { box.b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_box_x.ok && r_box_x.has_code(DiagCode.E0701) && r_box_x.has_code(DiagCode.E0622), "Box[X] box.b.get(x) must substitute T -> X and reject")
+
+    let r_box_gen = PureVerifier.check_source(
+        hdr ++ "pub record Box[T] { pub b T }\n"
+        ++ anns ++ "pub fn probe[T](box Box[T], x Int) Int { box.b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_box_gen.ok && r_box_gen.has_code(DiagCode.E0701) && r_box_gen.has_code(DiagCode.E0622), "unresolved generic receiver T must NOT hit builtin get whitelist")
+
+    let r_box_lit = PureVerifier.check_source(
+        hdr ++ "pub trait Run { fn get(self, x Int) Int }\npub record Box[T] { pub b T }\n"
+        ++ anns ++ "pub fn probe(runner dyn Run, x Int) Int { let box = Box { b = runner }; box.b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_box_lit.ok && r_box_lit.has_code(DiagCode.E0701) && r_box_lit.has_code(DiagCode.E0622), "inferred Box { b = runner } must propagate dyn Run")
+
+    // 1b. `self.get(x)` inside annotated trait default method calling unannotated sibling trait method!
+    let r_trait_self = PureVerifier.check_source(
+        hdr ++ "pub trait Run {\n" ++ anns ++ "fn wrapper(self, x Int) Int { self.get(x) }\nfn get(self, x Int) Int\n}\n",
+        false
+    )
+    testing.assert_true(!r_trait_self.ok && r_trait_self.has_code(DiagCode.E0701) && r_trait_self.has_code(DiagCode.E0622), "trait default calling unannotated self.get(x) must bind self to dyn Run and reject")
+
+    // 2a. Enclosing generic param `T` takes strict precedence over global `alias T = Int`!
+    let r_gen_prec = PureVerifier.check_source(
+        hdr ++ "alias T = Int\npub record Box[T] { pub get T }\n"
+        ++ anns ++ "pub fn probe(b Box[fn(Int) Int], x Int) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_gen_prec.ok && r_gen_prec.has_code(DiagCode.E0701) && r_gen_prec.has_code(DiagCode.E0622), "enclosing generic param T must shadow global alias T = Int")
+
+    // 2b. 33-level alias chain MUST fail closed (sentinel, NEVER empty type head)!
+    var deep33 = "alias F0 = fn(Int) Int\n"
+    var di = 1
+    while di <= 33 {
+        deep33 = deep33 ++ "alias F" ++ text.from_int(di) ++ " = F" ++ text.from_int(di - 1) ++ "\n"
+        di = v_inc(di)
+    }
+    let r_deep33 = PureVerifier.check_source(
+        hdr ++ deep33 ++ "pub record Box { pub get F33 }\n"
+        ++ anns ++ "pub fn probe(b Box, x Int) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(!r_deep33.ok && r_deep33.has_code(DiagCode.E0701) && r_deep33.has_code(DiagCode.E0622), "33-level alias chain must fail closed instead of dropping callable classification")
+
+    // 3. Nested shadowed branches MUST preserve captured closure mutations (`run(g)` AND direct `g()`)!
+    let r_nest_run = PureVerifier.check_source(
+        hdr ++ "pub fn run[effect E](cb fn() Int / E) Int / E { cb() }\n@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard run(g) } }; f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_nest_run.ok && r_nest_run.has_code(DiagCode.E0622), "nested shadowed branch with { discard run(g) } must preserve captured mutation of outer f")
+
+    let r_nest_dir = PureVerifier.check_source(
+        hdr ++ "@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard g() } }; f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_nest_dir.ok && r_nest_dir.has_code(DiagCode.E0622), "nested shadowed branch with { discard g() } must preserve captured mutation of outer f")
+
+    // 4. Monotonic `BindingId` for `defer` replay: later `let f = good` MUST NOT suppress inter-defer mutation!
+    let r_def_id = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; defer { f = bad }; let f = good; x }\n",
+        false
+    )
+    testing.assert_true(!r_def_id.ok && r_def_id.has_code(DiagCode.E0701) && r_def_id.has_code(DiagCode.E0622), "subsequent let f = good must NOT suppress inter-defer mutation on shared outer BindingId")
+
+    // Positive contrast: mutating a LATER shadowed `var f` MUST NOT falsely invalidate earlier `defer` on outer `var f`!
+    let r_def_pos = PureVerifier.check_source(
+        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; var f = good; f = bad; x }\n",
+        false
+    )
+    testing.assert_true(r_def_pos.ok, "mutating later shadowed var f must NOT falsely taint earlier defer bound to outer BindingId")
+
+    // 5 (P2). Declaration-order independence (`D-76`): explicit `impl Run for X` must NOT taint unrelated inherent `impl X`!
+    let r_ord1 = PureVerifier.check_source(
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X {}\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\nimpl Run for X { pub fn get(self, x Int) Int { x } }\n"
+        ++ anns ++ "pub fn probe(b dyn Run, x Int) Int { b.get(x) }\n",
+        false
+    )
+    let r_ord2 = PureVerifier.check_source(
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X {}\nimpl Run for X { pub fn get(self, x Int) Int { x } }\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\n"
+        ++ anns ++ "pub fn probe(b dyn Run, x Int) Int { b.get(x) }\n",
+        false
+    )
+    testing.assert_true(r_ord1.ok && r_ord2.ok, "explicit impl Run for X must be declaration-order independent per D-76")
+
+    // 6 (P2). Zero false-positive capture invalidation when a known callee NEVER invokes or escapes its callback!
+    let r_no_fp = PureVerifier.check_source(
+        hdr ++ "pub fn ignore_cb(cb fn() Int) Int { 0 }\n@verify.checkfree\npub fn probe(x Int) Int { var f = good; let g = || { f = bad; 0 }; discard ignore_cb(g); f(x) }\n",
+        false
+    )
+    testing.assert_true(r_no_fp.ok, "known callee ignore_cb(g) that neither invokes nor escapes cb must NOT falsely invalidate f")
+
+    // Contrast: known callee that DOES escape its callback (`Box { f = cb }`) MUST still fail closed!
+    let r_esc_neg = PureVerifier.check_source(
+        hdr ++ "pub record Holder { pub cb fn() Int }\npub fn store_cb(cb fn() Int) Holder { Holder { cb = cb } }\n@verify.checkfree\npub fn probe(x Int) Int { var f = good; let g = || { f = bad; 0 }; discard store_cb(g); f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_esc_neg.ok && r_esc_neg.has_code(DiagCode.E0622), "known callee store_cb(g) that escapes cb into record must fail closed")
 }

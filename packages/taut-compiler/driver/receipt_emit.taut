@@ -49,6 +49,19 @@ record ReceiptAssumpRec {
     detail        Text
 }
 
+record ReceiptImplLink {
+    owner            Text
+    trait_name       Text
+    explicit_methods List[Text]
+    explicit_syms    List[Text]
+}
+
+record ReceiptTraitMethodMeta {
+    trait_name    Text
+    method_name   Text
+    has_param_def Bool
+}
+
 pub record ReceiptEmitter {}
 
 impl ReceiptEmitter {
@@ -93,6 +106,8 @@ impl ReceiptEmitter {
         var syms List[ReceiptSymInfo] = []
         var direct_assumps List[ReceiptAssumpRec] = []
         var unspec_pub_fns List[Text] = []
+        var impl_links List[ReceiptImplLink] = []
+        var trait_method_metas List[ReceiptTraitMethodMeta] = []
         var total_ensures_clauses = 0
 
         var di = 0
@@ -116,7 +131,21 @@ impl ReceiptEmitter {
                             )
                         }
                         syntax.DeclKind.DkImpl => {
-                            let owner = d.name
+                            let owner = if !d.name.is_empty() {
+                                d.name
+                            } else if d.ret_ty.is_some() {
+                                let tidx = d.ret_ty.raw() - 1
+                                if tidx >= 0 && tidx < len(parsed.arena.types) {
+                                    parsed.arena.types[tidx].name
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                            let trait_nm = d.target_name
+                            var expl_methods List[Text] = []
+                            var expl_syms List[Text] = []
                             var mi = 0
                             while mi < len(d.methods) {
                                 let mdid = d.methods[mi]
@@ -125,7 +154,15 @@ impl ReceiptEmitter {
                                     if midx >= 0 && midx < len(parsed.arena.decls) {
                                         let md = parsed.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                            let qn = if owner.is_empty() { md.name } else { owner ++ "." ++ md.name }
+                                            let qn = if !trait_nm.is_empty() && !owner.is_empty() {
+                                                trait_nm ++ "::" ++ owner ++ "." ++ md.name
+                                            } else if owner.is_empty() {
+                                                md.name
+                                            } else {
+                                                owner ++ "." ++ md.name
+                                            }
+                                            expl_methods.push(md.name)
+                                            expl_syms.push(qn)
                                             ReceiptEmitter.collect_fn_surface(
                                                 parsed.arena,
                                                 src,
@@ -140,6 +177,14 @@ impl ReceiptEmitter {
                                     }
                                 }
                                 mi = d_inc(mi)
+                            }
+                            if !owner.is_empty() {
+                                impl_links.push(ReceiptImplLink {
+                                        owner = owner
+                                        trait_name = trait_nm
+                                        explicit_methods = expl_methods
+                                        explicit_syms = expl_syms
+                                })
                             }
                         }
                         syntax.DeclKind.DkExtern => {
@@ -160,6 +205,31 @@ impl ReceiptEmitter {
                                                 detail = "extern \"C\" fn `" ++ md.name ++ "`"
                                             }
                                         )
+                                        var erefs List[Text] = []
+                                        var epi = 0
+                                        while epi < len(md.params) {
+                                            if md.params[epi].has_def && md.params[epi].def_expr.is_some() {
+                                                receipt_collect_expr_refs(
+                                                    parsed.arena,
+                                                    md.params[epi].def_expr,
+                                                    erefs,
+                                                    0
+                                                )
+                                                if receipt_expr_has_unsafe(parsed.arena, md.params[epi].def_expr, 0) {
+                                                    receipt_push_assump(
+                                                        direct_assumps,
+                                                        ReceiptAssumpRec {
+                                                            kind = "unsafe_block"
+                                                            symbol = md.name
+                                                            target_symbol = md.name
+                                                            transitive = false
+                                                            detail = "parameter default contains `unsafe { ... }` block in `" ++ md.name ++ "`"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            epi = d_inc(epi)
+                                        }
                                         var eb = text.TextBuilder.new()
                                         eb.push("extern:")
                                         eb.push(md.name)
@@ -170,7 +240,7 @@ impl ReceiptEmitter {
                                                 is_pub = false
                                                 spec_sha = ""
                                                 def_digest = crypto.crypto_sha256_hex(eb.finish())
-                                                refs = []
+                                                refs = erefs
                                         })
                                     }
                                 }
@@ -219,12 +289,29 @@ impl ReceiptEmitter {
                             var trefs List[Text] = []
                             receipt_collect_type_refs(parsed.arena, d.ret_ty, trefs, 0)
                             var fi = 0
+                            var t_unsafe = false
                             while fi < len(d.fields) {
                                 tb.push("|f:")
                                 tb.push(d.fields[fi].name)
                                 tb.push(":")
                                 receipt_ser_type(parsed.arena, d.fields[fi].ty, tb, 0)
                                 receipt_collect_type_refs(parsed.arena, d.fields[fi].ty, trefs, 0)
+                                if d.fields[fi].def_expr.is_some() {
+                                    tb.push("=")
+                                    receipt_ser_expr(parsed.arena, d.fields[fi].def_expr, tb, 0)
+                                    receipt_collect_expr_refs(parsed.arena, d.fields[fi].def_expr, trefs, 0)
+                                    if receipt_expr_has_unsafe(parsed.arena, d.fields[fi].def_expr, 0) {
+                                        t_unsafe = true
+                                    }
+                                }
+                                if d.fields[fi].has_pred && d.fields[fi].pred.is_some() {
+                                    tb.push("|fp:")
+                                    receipt_ser_expr(parsed.arena, d.fields[fi].pred, tb, 0)
+                                    receipt_collect_expr_refs(parsed.arena, d.fields[fi].pred, trefs, 0)
+                                    if receipt_expr_has_unsafe(parsed.arena, d.fields[fi].pred, 0) {
+                                        t_unsafe = true
+                                    }
+                                }
                                 fi = d_inc(fi)
                             }
                             var ci = 0
@@ -232,7 +319,22 @@ impl ReceiptEmitter {
                                 tb.push("|w:")
                                 receipt_ser_expr(parsed.arena, d.clauses[ci], tb, 0)
                                 receipt_collect_expr_refs(parsed.arena, d.clauses[ci], trefs, 0)
+                                if receipt_expr_has_unsafe(parsed.arena, d.clauses[ci], 0) {
+                                    t_unsafe = true
+                                }
                                 ci = d_inc(ci)
+                            }
+                            if t_unsafe {
+                                receipt_push_assump(
+                                    direct_assumps,
+                                    ReceiptAssumpRec {
+                                        kind = "unsafe_block"
+                                        symbol = d.name
+                                        target_symbol = d.name
+                                        transitive = false
+                                        detail = "contains `unsafe { ... }` block in type `" ++ d.name ++ "`"
+                                    }
+                                )
                             }
                             syms.push(ReceiptSymInfo {
                                     name = d.name
@@ -263,13 +365,31 @@ impl ReceiptEmitter {
                                             mb.push(qn)
                                             receipt_ser_fn_sig(parsed.arena, md, mb)
                                             var mrefs List[Text] = []
+                                            var m_unsafe_cl = false
+                                            var m_has_pdef = false
                                             var mpi = 0
                                             while mpi < len(md.params) {
                                                 receipt_collect_type_refs(parsed.arena, md.params[mpi].ty, mrefs, 0)
+                                                if md.params[mpi].has_def && md.params[mpi].def_expr.is_some() {
+                                                    m_has_pdef = true
+                                                    receipt_collect_expr_refs(
+                                                        parsed.arena,
+                                                        md.params[mpi].def_expr,
+                                                        mrefs,
+                                                        0
+                                                    )
+                                                    if receipt_expr_has_unsafe(parsed.arena, md.params[mpi].def_expr, 0) {
+                                                        m_unsafe_cl = true
+                                                    }
+                                                }
                                                 mpi = d_inc(mpi)
                                             }
+                                            trait_method_metas.push(ReceiptTraitMethodMeta {
+                                                    trait_name = d.name
+                                                    method_name = md.name
+                                                    has_param_def = m_has_pdef
+                                            })
                                             receipt_collect_type_refs(parsed.arena, md.ret_ty, mrefs, 0)
-                                            var m_unsafe_cl = false
                                             var mci = 0
                                             while mci < len(md.clauses) {
                                                 mb.push("|c:")
@@ -342,6 +462,75 @@ impl ReceiptEmitter {
                 }
             }
             di = d_inc(di)
+        }
+
+        // Post-Pass-1: Wire `impl` methods & inherited trait default methods / trait param defaults
+        // into implementing type `X` (and explicit trait impls into `Trait`) — declaration-order independent!
+        var ili = 0
+        while ili < len(impl_links) {
+            let link = impl_links[ili]
+            var oidx = receipt_find_sym_idx(syms, link.owner)
+            if oidx < 0 {
+                syms.push(ReceiptSymInfo {
+                        name = link.owner
+                        is_fn = false
+                        is_pub = false
+                        spec_sha = ""
+                        def_digest = crypto.crypto_sha256_hex("impl_owner:" ++ link.owner)
+                        refs = []
+                })
+                oidx = len(syms) - 1
+            }
+            if oidx >= 0 && oidx < len(syms) {
+                var ob = text.TextBuilder.new()
+                ob.push(syms[oidx].def_digest)
+                var esi = 0
+                while esi < len(link.explicit_syms) {
+                    let esym = link.explicit_syms[esi]
+                    receipt_push_unique_ref(syms[oidx].refs, esym)
+                    ob.push("|m:")
+                    ob.push(esym)
+                    ob.push("=")
+                    ob.push(receipt_find_sym_digest(syms, esym))
+                    esi = d_inc(esi)
+                }
+                if !link.trait_name.is_empty() {
+                    var tmi2 = 0
+                    while tmi2 < len(trait_method_metas) {
+                        let tm = trait_method_metas[tmi2]
+                        if tm.trait_name == link.trait_name {
+                            let is_inherited = !receipt_text_has(link.explicit_methods, tm.method_name)
+                            if is_inherited || tm.has_param_def {
+                                let tm_sym = link.trait_name ++ "." ++ tm.method_name
+                                receipt_push_unique_ref(syms[oidx].refs, tm_sym)
+                                ob.push("|inh:")
+                                ob.push(tm_sym)
+                                ob.push("=")
+                                ob.push(receipt_find_sym_digest(syms, tm_sym))
+                            }
+                        }
+                        tmi2 = d_inc(tmi2)
+                    }
+                    let tr_idx = receipt_find_sym_idx(syms, link.trait_name)
+                    if tr_idx >= 0 && tr_idx < len(syms) {
+                        var trb = text.TextBuilder.new()
+                        trb.push(syms[tr_idx].def_digest)
+                        var esi2 = 0
+                        while esi2 < len(link.explicit_syms) {
+                            let esym = link.explicit_syms[esi2]
+                            receipt_push_unique_ref(syms[tr_idx].refs, esym)
+                            trb.push("|impl:")
+                            trb.push(esym)
+                            trb.push("=")
+                            trb.push(receipt_find_sym_digest(syms, esym))
+                            esi2 = d_inc(esi2)
+                        }
+                        syms[tr_idx].def_digest = crypto.crypto_sha256_hex(trb.finish())
+                    }
+                }
+                syms[oidx].def_digest = crypto.crypto_sha256_hex(ob.finish())
+            }
+            ili = d_inc(ili)
         }
 
         // Build full `spec_surface` with transitive `spec_cone_deps` + `spec_cone_sha256`
@@ -645,14 +834,20 @@ impl ReceiptEmitter {
         receipt_ser_fn_sig(arena, d, sig_b)
 
         var refs List[Text] = []
+        var has_unsafe_clause = false
         var pi = 0
         while pi < len(d.params) {
             receipt_collect_type_refs(arena, d.params[pi].ty, refs, 0)
+            if d.params[pi].has_def && d.params[pi].def_expr.is_some() {
+                receipt_collect_expr_refs(arena, d.params[pi].def_expr, refs, 0)
+                if receipt_expr_has_unsafe(arena, d.params[pi].def_expr, 0) {
+                    has_unsafe_clause = true
+                }
+            }
             pi = d_inc(pi)
         }
         receipt_collect_type_refs(arena, d.ret_ty, refs, 0)
 
-        var has_unsafe_clause = false
         var ci = 0
         while ci < len(d.clauses) {
             let cid = d.clauses[ci]
@@ -863,6 +1058,10 @@ pure fn receipt_ser_fn_sig(arena syntax.AstArena, d syntax.DeclNode, inout b tex
         b.push(d.params[pi].name)
         b.push(":")
         receipt_ser_type(arena, d.params[pi].ty, b, 0)
+        if d.params[pi].has_def && d.params[pi].def_expr.is_some() {
+            b.push("=")
+            receipt_ser_expr(arena, d.params[pi].def_expr, b, 0)
+        }
         pi = d_inc(pi)
     }
     b.push(")->")

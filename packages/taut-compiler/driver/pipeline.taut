@@ -742,11 +742,14 @@ impl CompilerPipeline {
         var stage = StageId.s0()
         stage = stage.next()
         let mod_name = CompilerPipeline.module_name_from_path(target_path)
+        let path_hash = crypto.crypto_sha256_hex(target_path)
+        let path_tag = if path_hash.len() >= 12 { path_hash[0..12] } else { path_hash }
+        let ddc_key = mod_name ++ "_" ++ path_tag
 
         var opts_a = opts
-        opts_a.out_path = "/tmp/tautc_ddc_s2a_" ++ mod_name
-        opts_a.emit_kbc_path = "/tmp/tautc_ddc_s2a_" ++ mod_name ++ ".kbc"
-        opts_a.emit_obj_path = "/tmp/tautc_ddc_s2a_" ++ mod_name ++ ".o"
+        opts_a.out_path = "/tmp/tautc_ddc_s2a_" ++ ddc_key
+        opts_a.emit_kbc_path = "/tmp/tautc_ddc_s2a_" ++ ddc_key ++ ".kbc"
+        opts_a.emit_obj_path = "/tmp/tautc_ddc_s2a_" ++ ddc_key ++ ".o"
         let art_a = match CompilerPipeline.compile_file_to_native(target_path, opts_a) {
             Ok(a) => a
             Err(e) => { return Err("DDC S2A compile failed: " ++ e) }
@@ -754,9 +757,9 @@ impl CompilerPipeline {
         stage = stage.next()
 
         var opts_b = opts
-        opts_b.out_path = "/tmp/tautc_ddc_s2b_" ++ mod_name
-        opts_b.emit_kbc_path = "/tmp/tautc_ddc_s2b_" ++ mod_name ++ ".kbc"
-        opts_b.emit_obj_path = "/tmp/tautc_ddc_s2b_" ++ mod_name ++ ".o"
+        opts_b.out_path = "/tmp/tautc_ddc_s2b_" ++ ddc_key
+        opts_b.emit_kbc_path = "/tmp/tautc_ddc_s2b_" ++ ddc_key ++ ".kbc"
+        opts_b.emit_obj_path = "/tmp/tautc_ddc_s2b_" ++ ddc_key ++ ".o"
         let art_b = match CompilerPipeline.compile_file_to_native(target_path, opts_b) {
             Ok(b) => b
             Err(e) => {
@@ -774,9 +777,9 @@ impl CompilerPipeline {
         var peer_obj_sha = ""
         var s1_equiv = true
         if !opts.peer_compiler.is_empty() {
-            let pkbc = "/tmp/tautc_ddc_peer_" ++ mod_name ++ ".kbc"
-            let pobj = "/tmp/tautc_ddc_peer_" ++ mod_name ++ ".o"
-            let pbin = "/tmp/tautc_ddc_peer_" ++ mod_name
+            let pkbc = "/tmp/tautc_ddc_peer_" ++ ddc_key ++ ".kbc"
+            let pobj = "/tmp/tautc_ddc_peer_" ++ ddc_key ++ ".o"
+            let pbin = "/tmp/tautc_ddc_peer_" ++ ddc_key
             var pargs List[Text] = ["build", target_path, "-o", pbin, "--emit-kbc", pkbc, "--emit-obj", pobj]
             if opts.strict_overflow {
                 pargs.push("--strict-overflow")

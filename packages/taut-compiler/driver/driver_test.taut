@@ -846,6 +846,65 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_tu.receipt_json.contains("\"unsafe_block\"") && r_tu.receipt_json.contains("\"Run.get\"")
     assert aud.audit_json_strict(r_tu.receipt_json).status() == taut_kernel.AuditStatus.Verified
 
+    //    6e. Codex R3 receipt regressions:
+    //        (1) Trait/fn parameter default `x Int = unsafe { 7 }` MUST record `unsafe_block` & perturb `spec_surface_sha256`!
+    let pdef1_src = "pub trait Run { fn get(self, x Int = unsafe { 7 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
+    let pdef2_src = "pub trait Run { fn get(self, x Int = unsafe { 8 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
+    let r_pd1 = ReceiptEmitter.emit_source_receipt(
+        "pdef.taut",
+        pdef1_src,
+        taut_verify_pure.PureVerifier.check_source(pdef1_src, false),
+        false,
+        true,
+        false
+    )
+    let r_pd2 = ReceiptEmitter.emit_source_receipt(
+        "pdef.taut",
+        pdef2_src,
+        taut_verify_pure.PureVerifier.check_source(pdef2_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_pd1.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_pd1.receipt_json.contains("\"unsafe_block\"") && r_pd1.receipt_json.contains("\"Run.get\"")
+    assert aud.audit_json_strict(r_pd1.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    let jpd1 = match json.JsonValue.parse(r_pd1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jpd2 = match json.JsonValue.parse(r_pd2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jpd1.get_str("spec_surface_sha256") != jpd2.get_str("spec_surface_sha256")
+
+    //        (2) Concrete receiver `probe(x X)` using inherited trait default `unsafe { foreign() }` MUST include
+    //            `Run.get` & `foreign` in `spec_cone_deps`, BOTH transitive assumptions, AND change `spec_surface_sha256` on edit!
+    let inh1_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { unsafe { foreign() } } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
+    let inh2_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { 0 } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
+    let r_inh1 = ReceiptEmitter.emit_source_receipt(
+        "inh.taut",
+        inh1_src,
+        taut_verify_pure.PureVerifier.check_source(inh1_src, false),
+        false,
+        true,
+        false
+    )
+    let r_inh2 = ReceiptEmitter.emit_source_receipt(
+        "inh.taut",
+        inh2_src,
+        taut_verify_pure.PureVerifier.check_source(inh2_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_inh1.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_inh1.receipt_json.contains("\"unsafe_block\"")
+    assert r_inh1.receipt_json.contains("\"extern_ffi\"")
+    assert r_inh1.receipt_json.contains("\"Run.get\"")
+    assert r_inh1.receipt_json.contains("\"foreign\"")
+    assert r_inh1.receipt_json.contains("\"transitive\":true")
+    assert aud.audit_json_strict(r_inh1.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    let jinh1 = match json.JsonValue.parse(r_inh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jinh2 = match json.JsonValue.parse(r_inh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jinh1.get_str("spec_surface_sha256") != jinh2.get_str("spec_surface_sha256")
+    assert jinh1.get_str("receipt_sha256") != jinh2.get_str("receipt_sha256")
+
     discard fs.remove_file(tmp_cov_src)
     discard fs.remove_file(tmp_cov_rec)
     discard fs.remove_file(tmp_zero_src)

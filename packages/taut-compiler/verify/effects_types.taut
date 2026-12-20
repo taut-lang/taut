@@ -9,6 +9,12 @@ import taut_compiler.syntax
 pub const EFFECT_MAX_DEPTH Int = 64
 pub const EFFECT_MAX_FIXPOINT_ITERS Int = 64
 
+/// Fail-closed sentinel returned when alias expansion exceeds 32 hops or encounters a cycle.
+/// Function (not `const Text`) so Stage-2 `mir/lower.taut` lowers it as a valid string literal.
+pub pure fn effect_unknown_alias_sentinel() Text {
+    "__unknown_alias__"
+}
+
 // ============================================================================
 // 1. Canonical Effect Mask, Callable Alias Semilattice & Function Summaries
 // ============================================================================
@@ -113,6 +119,7 @@ pub record LocalFnAlias {
     pub has_inout_param    Bool
     pub is_capturing       Bool
     pub is_mut             Bool
+    pub binding_id         Int
 }
 
 impl LocalFnAlias {
@@ -129,6 +136,7 @@ impl LocalFnAlias {
             has_inout_param = false
             is_capturing = false
             is_mut = false
+            binding_id = 0
         }
     }
 
@@ -145,6 +153,7 @@ impl LocalFnAlias {
             has_inout_param = false
             is_capturing = false
             is_mut = false
+            binding_id = 0
         }
     }
 
@@ -168,6 +177,7 @@ impl LocalFnAlias {
             has_inout_param = has_inout
             is_capturing = is_cap
             is_mut = false
+            binding_id = 0
         }
     }
 
@@ -184,6 +194,7 @@ impl LocalFnAlias {
             has_inout_param = true
             is_capturing = false
             is_mut = false
+            binding_id = 0
         }
     }
 
@@ -236,6 +247,7 @@ impl LocalFnAlias {
             has_inout_param = a.has_inout_param || b.has_inout_param
             is_capturing = a.is_capturing || b.is_capturing
             is_mut = a.is_mut || b.is_mut
+            binding_id = a.binding_id
         }
     }
 }
@@ -245,6 +257,7 @@ pub record FnEffectSummary {
     pub is_no_heap         Bool
     pub is_checkfree       Bool
     pub is_pure            Bool
+    pub fn_type_params     List[Text]
     pub effect_params      List[Text]
     pub declared_effects   List[Text]
     pub all_param_names    List[Text]
@@ -255,6 +268,7 @@ pub record FnEffectSummary {
     pub fn_param_idxs      List[Int]
     pub fn_param_eff_vars  List[Text]
     pub invoked_param_idxs List[Int]
+    pub escaped_param_idxs List[Int]
     pub direct_effects     EffectMask
     pub total_effects      EffectMask
     pub is_nounwind        Bool
@@ -268,6 +282,7 @@ impl FnEffectSummary {
             is_no_heap = false
             is_checkfree = false
             is_pure = false
+            fn_type_params = []
             effect_params = []
             declared_effects = []
             all_param_names = []
@@ -278,6 +293,7 @@ impl FnEffectSummary {
             fn_param_idxs = []
             fn_param_eff_vars = []
             invoked_param_idxs = []
+            escaped_param_idxs = []
             direct_effects = EffectMask.empty()
             total_effects = EffectMask.empty()
             is_nounwind = false
@@ -314,30 +330,48 @@ impl FnEffectSummary {
         self.invoked_param_idxs.push(pidx)
         true
     }
+
+    pub pure fn add_escaped_param(inout self, pidx Int) Bool {
+        if pidx < 0 {
+            return false
+        }
+        var i = 0
+        while i < len(self.escaped_param_idxs) {
+            if self.escaped_param_idxs[i] == pidx {
+                return false
+            }
+            i = v_inc(i)
+        }
+        self.escaped_param_idxs.push(pidx)
+        true
+    }
 }
 
 pub record ExprEffectRes {
-    pub mask        EffectMask
-    pub used_params List[Int]
+    pub mask           EffectMask
+    pub used_params    List[Int]
+    pub escaped_params List[Int]
 }
 
 impl ExprEffectRes {
     pub pure fn empty() ExprEffectRes {
-        ExprEffectRes { mask = EffectMask.empty(), used_params = [] }
+        ExprEffectRes { mask = EffectMask.empty(), used_params = [], escaped_params = [] }
     }
 
     pub pure fn add_param(inout self, pidx Int) {
         if pidx < 0 {
             return
         }
-        var i = 0
-        while i < len(self.used_params) {
-            if self.used_params[i] == pidx {
-                return
-            }
-            i = v_inc(i)
+        if !effect_int_list_has(self.used_params, pidx) {
+            self.used_params.push(pidx)
         }
-        self.used_params.push(pidx)
+        self.add_escaped_param(pidx)
+    }
+
+    pub pure fn add_escaped_param(inout self, pidx Int) {
+        if pidx >= 0 && !effect_int_list_has(self.escaped_params, pidx) {
+            self.escaped_params.push(pidx)
+        }
     }
 
     pub pure fn merge_with(inout self, other ExprEffectRes) {
@@ -346,6 +380,11 @@ impl ExprEffectRes {
         while i < len(other.used_params) {
             self.add_param(other.used_params[i])
             i = v_inc(i)
+        }
+        var ei = 0
+        while ei < len(other.escaped_params) {
+            self.add_escaped_param(other.escaped_params[ei])
+            ei = v_inc(ei)
         }
     }
 }
@@ -359,6 +398,11 @@ record RecordFieldTyInfo {
     rec_name   Text
     field_name Text
     field_ty   Text
+}
+
+record RecordTypeParams {
+    rec_name    Text
+    type_params List[Text]
 }
 
 record TraitMethodInfo {
@@ -379,8 +423,9 @@ record TraitImplMethodInfo {
 }
 
 record TraitImplPair {
-    trait_name Text
-    type_name  Text
+    trait_name       Text
+    type_name        Text
+    explicit_methods List[Text]
 }
 
 record TypeAliasInfo {
@@ -390,12 +435,12 @@ record TypeAliasInfo {
 }
 
 record DeferredEntry {
-    stmt           syntax.StmtNode
-    snap_aliases   List[LocalFnAlias]
-    snap_var_tys   List[VarTyEntry]
-    snap_scope     List[Text]
-    shadowed_after List[Text]
-    mutated_after  List[Text]
+    stmt             syntax.StmtNode
+    snap_aliases     List[LocalFnAlias]
+    snap_var_tys     List[VarTyEntry]
+    snap_scope       List[Text]
+    mutated_bindings List[Int]
+    mutated_captured List[Text]
 }
 
 record LambdaHeaderInfo {
@@ -410,15 +455,32 @@ record VarTyEntry {
 
 /// Mutable per-block environment threaded through statement/expression analysis.
 record EffectEnv {
-    aliases    List[LocalFnAlias]
-    var_tys    List[VarTyEntry]
-    scope_vars List[Text]
-    mutated    List[Text]
+    aliases          List[LocalFnAlias]
+    var_tys          List[VarTyEntry]
+    scope_vars       List[Text]
+    mutated          List[Text]
+    mutated_ids      List[Int]
+    captured_mutated List[Text]
+    next_binding_id  Int
 }
 
 impl EffectEnv {
     pure fn new() EffectEnv {
-        EffectEnv { aliases = [], var_tys = [], scope_vars = [], mutated = [] }
+        EffectEnv {
+            aliases = []
+            var_tys = []
+            scope_vars = []
+            mutated = []
+            mutated_ids = []
+            captured_mutated = []
+            next_binding_id = 1
+        }
+    }
+
+    pure fn alloc_binding_id(inout self) Int {
+        let id = self.next_binding_id
+        self.next_binding_id = v_inc(self.next_binding_id)
+        id
     }
 
     pure fn clone_env(self) EffectEnv {
@@ -427,6 +489,15 @@ impl EffectEnv {
             var_tys = effect_clone_var_tys(self.var_tys)
             scope_vars = effect_clone_texts(self.scope_vars)
             mutated = []
+            mutated_ids = []
+            captured_mutated = []
+            next_binding_id = self.next_binding_id
+        }
+    }
+
+    pure fn record_mutated_binding(inout self, bid Int) {
+        if bid > 0 && !effect_int_list_has(self.mutated_ids, bid) {
+            self.mutated_ids.push(bid)
         }
     }
 
@@ -477,7 +548,9 @@ impl EffectEnv {
             local_decls.push(name)
         }
         self.add_scope_var(name)
-        EffectAnalyzer.set_alias(self.aliases, LocalFnAlias.unknown(name))
+        var unk = LocalFnAlias.unknown(name)
+        unk.binding_id = self.alloc_binding_id()
+        EffectAnalyzer.set_alias(self.aliases, unk)
         self.set_var_ty(name, "")
     }
 }
@@ -973,9 +1046,13 @@ pure fn effect_expr_captures(
 }
 
 /// Merges outer variable mutations from a child branch back into `dst`:
-/// UNCONDITIONALLY invalidates `dst.aliases[i]` when `var_name` was recorded in `branch.mutated`,
-/// so an inner `var f = good` shadow after `f = bad` / `swap(f)` NEVER masks the outer mutation!
+///   - `branch.mutated` & `branch.mutated_ids`: outer variable / `BindingId` mutations
+///   - `branch.captured_mutated`: closure-captured mutations propagated UNCONDITIONALLY past
+///     any intermediate `var f = good` shadows (`if flag { var f = good; { run(g) } }`)!
 pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_decls List[Text]) {
+    if branch.next_binding_id > dst.next_binding_id {
+        dst.next_binding_id = branch.next_binding_id
+    }
     var mi = 0
     while mi < len(branch.mutated) {
         let mname = branch.mutated[mi]
@@ -985,47 +1062,70 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
             if dst.aliases[i].var_name == mname {
                 var unk = LocalFnAlias.unknown(mname)
                 unk.is_mut = dst.aliases[i].is_mut
+                unk.binding_id = dst.aliases[i].binding_id
                 dst.aliases[i] = unk
             }
             i = v_inc(i)
         }
         mi = v_inc(mi)
     }
-}
-
-pure fn effect_invalidate_named_vars(names List[Text], inout env EffectEnv, outer_decls List[Text]) {
-    var ni = 0
-    while ni < len(names) {
-        let nm = names[ni]
-        env.record_outer_mutation(nm, outer_decls)
+    var bi = 0
+    while bi < len(branch.mutated_ids) {
+        let bid = branch.mutated_ids[bi]
+        dst.record_mutated_binding(bid)
         var i = 0
-        while i < len(env.aliases) {
-            if env.aliases[i].var_name == nm {
-                var unk = LocalFnAlias.unknown(nm)
-                unk.is_mut = env.aliases[i].is_mut
-                env.aliases[i] = unk
+        while i < len(dst.aliases) {
+            if dst.aliases[i].binding_id == bid {
+                var unk = LocalFnAlias.unknown(dst.aliases[i].var_name)
+                unk.is_mut = dst.aliases[i].is_mut
+                unk.binding_id = bid
+                dst.aliases[i] = unk
             }
             i = v_inc(i)
         }
-        ni = v_inc(ni)
+        bi = v_inc(bi)
+    }
+    var ci = 0
+    while ci < len(branch.captured_mutated) {
+        let cm = branch.captured_mutated[ci]
+        if !cm.is_empty() && !list_has_text(dst.captured_mutated, cm) {
+            dst.captured_mutated.push(cm)
+        }
+        var i = 0
+        while i < len(dst.aliases) {
+            if dst.aliases[i].var_name == cm {
+                var unk = LocalFnAlias.unknown(cm)
+                unk.is_mut = dst.aliases[i].is_mut
+                unk.binding_id = dst.aliases[i].binding_id
+                dst.aliases[i] = unk
+            }
+            i = v_inc(i)
+        }
+        ci = v_inc(ci)
     }
 }
 
 /// Propagates mutations performed by a captured closure (`al.lambda_mutated`):
-/// ALWAYS records `nm` in `env.mutated` even when an inner block locally shadowed `nm`
-/// (`var f = good; g()`), so the outer captured `var f` is invalidated on branch exit!
+/// ALWAYS records `nm` in `env.captured_mutated` (never filtered by intermediate `var f` shadows)
+/// AND invalidates matching `env.aliases[nm]`.
 pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
     var ni = 0
     while ni < len(names) {
         let nm = names[ni]
-        if !nm.is_empty() && !list_has_text(env.mutated, nm) {
-            env.mutated.push(nm)
+        if !nm.is_empty() {
+            if !list_has_text(env.captured_mutated, nm) {
+                env.captured_mutated.push(nm)
+            }
+            if !list_has_text(env.mutated, nm) {
+                env.mutated.push(nm)
+            }
         }
         var i = 0
         while i < len(env.aliases) {
             if env.aliases[i].var_name == nm {
                 var unk = LocalFnAlias.unknown(nm)
                 unk.is_mut = env.aliases[i].is_mut
+                unk.binding_id = env.aliases[i].binding_id
                 env.aliases[i] = unk
             }
             i = v_inc(i)
@@ -1034,27 +1134,27 @@ pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
     }
 }
 
-pure fn effect_defer_mark_shadowed(inout defers List[DeferredEntry], name Text) {
-    if name.is_empty() || name == "_" {
+pure fn effect_defer_mark_binding(inout defers List[DeferredEntry], bid Int) {
+    if bid <= 0 {
         return
     }
     var i = 0
     while i < len(defers) {
-        if !list_has_text(defers[i].shadowed_after, name) {
-            defers[i].shadowed_after.push(name)
+        if !effect_int_list_has(defers[i].mutated_bindings, bid) {
+            defers[i].mutated_bindings.push(bid)
         }
         i = v_inc(i)
     }
 }
 
-pure fn effect_defer_mark_mutated(inout defers List[DeferredEntry], name Text) {
+pure fn effect_defer_mark_captured(inout defers List[DeferredEntry], name Text) {
     if name.is_empty() {
         return
     }
     var i = 0
     while i < len(defers) {
-        if !list_has_text(defers[i].shadowed_after, name) && !list_has_text(defers[i].mutated_after, name) {
-            defers[i].mutated_after.push(name)
+        if !list_has_text(defers[i].mutated_captured, name) {
+            defers[i].mutated_captured.push(name)
         }
         i = v_inc(i)
     }
@@ -1075,8 +1175,10 @@ pure fn effect_invalidate_mut_arg_idents(
                         Some(cur) => {
                             if cur.is_mut {
                                 env.record_outer_mutation(an.text, outer_decls)
+                                env.record_mutated_binding(cur.binding_id)
                                 var unk = LocalFnAlias.unknown(an.text)
                                 unk.is_mut = true
+                                unk.binding_id = cur.binding_id
                                 EffectAnalyzer.set_alias(env.aliases, unk)
                             }
                         }
@@ -1156,76 +1258,6 @@ pure fn effect_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
         syntax.TypeKind.TyFn => "fn"
         syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyInferred => ""
     }
-}
-
-/// Recursively expands parameterized and chained transparent type aliases up to depth 32,
-/// substituting `type_params` (`alias Id[T] = T` -> `Id[List[Int]]` == `"List"`,
-/// `Id[fn(Int) Int]` == `"fn"`, `Id[dyn Run]` == `"dyn Run"`, `Id[T]` == `"T"`).
-pure fn effect_expand_type_head(
-    aliases List[TypeAliasInfo],
-    arena syntax.AstArena,
-    tid syntax.TypeId,
-    subst_names List[Text],
-    subst_heads List[Text],
-    depth Int
-) Text {
-    if !tid.is_some() || depth > 32 {
-        return ""
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
-        return ""
-    }
-    let tn = arena.types[idx]
-    match tn.kind {
-        syntax.TypeKind.TyFn => "fn"
-        syntax.TypeKind.TyDyn => "dyn " ++ tn.name
-        syntax.TypeKind.TyNamed => {
-            // 1. Check active type-parameter substitution from enclosing generic alias
-            var si = 0
-            while si < len(subst_names) && si < len(subst_heads) {
-                if subst_names[si] == tn.name {
-                    return subst_heads[si]
-                }
-                si = v_inc(si)
-            }
-            // 2. Check transparent type alias table
-            var ai = 0
-            while ai < len(aliases) {
-                let al = aliases[ai]
-                if al.alias_name == tn.name {
-                    var next_names List[Text] = []
-                    var next_heads List[Text] = []
-                    var pi = 0
-                    while pi < len(al.type_params) && pi < len(tn.args) {
-                        next_names.push(al.type_params[pi])
-                        next_heads.push(
-                            effect_expand_type_head(aliases, arena, tn.args[pi], subst_names, subst_heads, v_inc(depth))
-                        )
-                        pi = v_inc(pi)
-                    }
-                    return effect_expand_type_head(aliases, arena, al.target_ty, next_names, next_heads, v_inc(depth))
-                }
-                ai = v_inc(ai)
-            }
-            tn.name
-        }
-        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyInferred => ""
-    }
-}
-
-pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Text {
-    effect_expand_type_head(aliases, arena, tid, [], [], 0)
-}
-
-pure fn effect_type_is_fn_expanded(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Bool {
-    effect_resolve_type_head(aliases, arena, tid) == "fn"
-}
-
-pure fn effect_is_builtin_container_ty(ty_name Text) Bool {
-    ty_name.match("List" | "Option" | "Result" | "Map" | "Set" | "Deque" | "Bytes" | "Text" | "TextBuilder" |
-        "Channel" | "Mutex" | "AtomicInt" | "Weak" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" |
-        "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Bool")
 }
 
 pure fn effect_expr_is_num_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
