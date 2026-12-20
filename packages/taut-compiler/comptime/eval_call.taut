@@ -497,6 +497,12 @@ impl ComptimeEvaluator {
         var static_owner_pkg = ""
         match recv_node_opt {
             Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.is_shadowed_by_runtime(env, rn.text) {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ rn.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
                 if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none() {
                     // Reject runtime param/local shadowing a package or type (`R3 shadowp`: `fn f(a Int) { comptime { a.foo() } }`)!
                     if list_contains_name(self.runtime_locals, rn.text) {
@@ -518,6 +524,12 @@ impl ComptimeEvaluator {
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
                     || self.ctx.lookup_record(rn.text).is_some()) {
                     let qbase = self.ctx.expr_to_str(rn.lhs)
+                    if !qbase.is_empty() && self.is_shadowed_by_runtime(env, qbase) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ qbase ++ "` at comptime",
+                                e.span
+                        ))
+                    }
                     if !qbase.is_empty() && env.lookup(qbase).is_none() {
                         if list_contains_name(self.runtime_locals, qbase) {
                             return CtFlow.fail(ComptimeError.eval_err(

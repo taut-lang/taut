@@ -593,4 +593,27 @@ fn test_codex_r7_1_and_2_comptime_control_hygiene_and_live_inout_iter() {
         "let k = 10"
     )
     assert io_if.contains("(k + 1)")
+
+    // R8: Shadowed `var x = 0` passed via `resolve_place` (`bump(x)` / `s.len()` / `p.n`) inside `comptime if`,
+    // `comptime match`, `comptime for`, and match guards MUST ALL fail closed `E0900` (never mutate quoter `x`)!
+    r4_assert_err_code(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime if bump(x) == 1 { 10 } else { 20 }\n            k + unquote(x)\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            comptime for i in 0..bump(x) { discard unquote(i) }\n            unquote(x)\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime match bump(x) {\n                1 => 10\n                _ => 20\n            }\n            k\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime match 1 {\n                v if bump(x) == 1 => unquote(v)\n                _ => 0\n            }\n            k\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "comptime {\n    let s = \"hi\"\n    quote items {\n        pub fn f(s Int) Int {\n            comptime if s.len() > 0 { 1 } else { 0 }\n        }\n    }\n}",
+        "E0900"
+    )
 }

@@ -50,6 +50,13 @@ impl ComptimeEvaluator {
         }
     }
 
+    /// Returns true iff `name` is shadowed by a quoted runtime parameter/local at the current
+    /// `rt_shadow_depth`, preventing outer quoter `env` bindings from leaking through any lookup/place path (`R8`).
+    pub pure fn is_shadowed_by_runtime(self, env CtEnv, name Text) Bool {
+        self.rt_shadow_depth >= 0 && list_contains_name(self.runtime_locals, name)
+            && env.binding_depth(name) < self.rt_shadow_depth
+    }
+
     pub pure fn tick(inout self, sp syntax.Span) Result[Bool, ComptimeError] {
         if self.steps >= MAX_EVAL_STEPS {
             return Err(ComptimeError.budget_exceeded("comptime evaluation exceeded step limit", sp))
@@ -544,8 +551,7 @@ impl ComptimeEvaluator {
                 if e.text == "None" {
                     return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
                 }
-                if self.rt_shadow_depth >= 0 && list_contains_name(self.runtime_locals, e.text)
-                    && env.binding_depth(e.text) < self.rt_shadow_depth {
+                if self.is_shadowed_by_runtime(env, e.text) {
                     return CtFlow.fail(ComptimeError.eval_err(
                             "cannot evaluate runtime identifier `" ++ e.text ++ "` at comptime",
                             e.span
@@ -1216,6 +1222,12 @@ impl ComptimeEvaluator {
         // Qualified enum unit variant (`Enum.Variant` or `pkg.Enum.Variant`)
         match self.ctx.get_expr(e.lhs) {
             Some(le) => {
+                if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.is_shadowed_by_runtime(env, le.text) {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ le.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
                 if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(le.text).is_none() {
                     if list_contains_name(self.runtime_locals, le.text) {
                         return CtFlow.fail(ComptimeError.eval_err(

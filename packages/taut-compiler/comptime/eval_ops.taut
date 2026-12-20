@@ -175,6 +175,12 @@ impl ComptimeEvaluator {
         }
         match pe.kind {
             ExIdent => {
+                if self.is_shadowed_by_runtime(env, pe.text) {
+                    return Err(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ pe.text ++ "` at comptime",
+                            pe.span
+                    ))
+                }
                 match env.lookup_slot(pe.text) {
                     Some(slot) => {
                         let cur = env.get_slot(slot) ?? self.heap.alloc_unit()
@@ -199,7 +205,8 @@ impl ComptimeEvaluator {
                 let lhs_e = self.ctx.get_expr(pe.lhs)
                 match lhs_e {
                     Some(le) => {
-                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup_slot(le.text).is_none() {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && (self.is_shadowed_by_runtime(env, le.text) || env.lookup_slot(le.text).is_none()) {
                             let f = self.eval_expr(place_eid, env)
                             if !f.is_normal() {
                                 return Err(f.err)
