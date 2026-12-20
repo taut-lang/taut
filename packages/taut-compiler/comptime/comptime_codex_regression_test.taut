@@ -231,7 +231,7 @@ n.wrapping_as(Int8) } }
 pub fn wrap_add() Int { comptime { wrapping { 9223372036854775807 + 1 } } }
 """)
                             assert out.contains("pub fn checked_opt() Bool {\n    false\n}")
-                            assert out.contains("pub fn wrap_i8() Int8 {\n    0\n}")
+                            assert out.contains("pub fn wrap_i8() Int8 {\n    0i8\n}")
                             assert out.contains("-9223372036854775808")
                         }
 

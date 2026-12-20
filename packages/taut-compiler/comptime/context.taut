@@ -293,13 +293,51 @@ impl ComptimeContext {
         false
     }
 
-    pub pure fn lookup_alias_decl(self, name Text) Option[syntax.DeclNode] {
-        // Package-scoped alias lookup (R3 `astype`): handle qualified `pkg.Alias`, else active pkg -> active imports ONLY!
+    pub pure fn resolve_imported_pkg_in_file(self, scope_pkg Text, scope_file Text, qpkg Text) Option[Text] {
+        if qpkg == scope_pkg {
+            return Some(scope_pkg)
+        }
+        let imps = if scope_pkg == self.active_pkg && (scope_file.is_empty() || scope_file == self.active_file) {
+            self.active_imports
+        } else {
+            self.imports_for_file(scope_pkg, scope_file)
+        }
+        var i = 0
+        while i < len(imps) {
+            if imps[i].alias_name == qpkg || imps[i].pkg_path == qpkg {
+                return Some(imps[i].pkg_path)
+            }
+            i = ct_step_inc(i)
+        }
+        None
+    }
+
+    pub pure fn imports_for_file(self, pkg_name Text, file_path Text) List[ImportBinding] {
+        var i = 0
+        while i < len(self.file_scopes) {
+            let fs = self.file_scopes[i]
+            if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
+                return fs.imports
+            }
+            i = ct_step_inc(i)
+        }
+        []
+    }
+
+    /// Package- and file-scoped alias entry lookup (`R4 aliasCast`/`refine`/`recordLayout`):
+    /// resolves `pkg.Alias` via `(scope_pkg, scope_file)`'s imports, or unqualified `Alias`
+    /// in `scope_pkg` first then explicit glob/selective imports of `(scope_pkg, scope_file)`.
+    pub pure fn lookup_alias_entry_in_file(
+        self,
+        scope_pkg Text,
+        scope_file Text,
+        name Text
+    ) Option[IndexedDecl] {
         match name.rfind(".") {
             Some(dot) => {
                 let qpkg = name[0..dot]
                 let leaf = name[ct_step_inc(dot)..name.len()]
-                let target_pkg = match self.resolve_imported_pkg(qpkg) {
+                let target_pkg = match self.resolve_imported_pkg_in_file(scope_pkg, scope_file, qpkg) {
                     Some(p) => p
                     None => { return None }
                 }
@@ -307,7 +345,7 @@ impl ComptimeContext {
                 while ai > 0 {
                     ai = ct_step_dec(ai)
                     if self.alias_decls[ai].name == leaf && self.alias_decls[ai].pkg_name == target_pkg {
-                        return self.get_decl(self.alias_decls[ai].decl_id)
+                        return Some(self.alias_decls[ai])
                     }
                 }
                 return None
@@ -317,26 +355,38 @@ impl ComptimeContext {
         var ai = len(self.alias_decls)
         while ai > 0 {
             ai = ct_step_dec(ai)
-            if self.alias_decls[ai].name == name && self.alias_decls[ai].pkg_name == self.active_pkg {
-                return self.get_decl(self.alias_decls[ai].decl_id)
+            if self.alias_decls[ai].name == name && self.alias_decls[ai].pkg_name == scope_pkg {
+                return Some(self.alias_decls[ai])
             }
         }
+        let imps = if scope_pkg == self.active_pkg && (scope_file.is_empty() || scope_file == self.active_file) {
+            self.active_imports
+        } else {
+            self.imports_for_file(scope_pkg, scope_file)
+        }
         var ii = 0
-        while ii < len(self.active_imports) {
-            let imp = self.active_imports[ii]
-            var allowed = imp.is_glob || list_contains_name(imp.selective_names, name)
+        while ii < len(imps) {
+            let imp = imps[ii]
+            let allowed = imp.is_glob || list_contains_name(imp.selective_names, name)
             if allowed {
                 var aj = len(self.alias_decls)
                 while aj > 0 {
                     aj = ct_step_dec(aj)
                     if self.alias_decls[aj].name == name && self.alias_decls[aj].pkg_name == imp.pkg_path {
-                        return self.get_decl(self.alias_decls[aj].decl_id)
+                        return Some(self.alias_decls[aj])
                     }
                 }
             }
             ii = ct_step_inc(ii)
         }
         None
+    }
+
+    pub pure fn lookup_alias_decl(self, name Text) Option[syntax.DeclNode] {
+        match self.lookup_alias_entry_in_file(self.active_pkg, self.active_file, name) {
+            Some(entry) => self.get_decl(entry.decl_id)
+            None => None
+        }
     }
 
     /// Returns true if `name` is a known built-in type, declared type, or imported package/alias.
@@ -595,27 +645,14 @@ impl ComptimeContext {
     }
 
     pub pure fn resolve_base_ty_name(self, ty_name Text) Text {
-        var cur = ty_name
-        var visited List[Text] = []
-        var step = 0
-        while step < 64 {
-            if list_contains_name(visited, cur) {
-                break
-            }
-            visited.push(cur)
-            match self.lookup_alias_decl(cur) {
-                Some(ad) => {
-                    if !ad.is_distinct && ad.ret_ty.is_some() {
-                        cur = self.type_to_str(ad.ret_ty)
-                    } else {
-                        break
-                    }
-                }
-                None => { break }
-            }
-            step = ct_step_inc(step)
+        self.resolve_base_ty_name_in_file(self.active_pkg, self.active_file, ty_name)
+    }
+
+    pub pure fn resolve_base_ty_name_in_file(self, start_pkg Text, start_file Text, ty_name Text) Text {
+        match self.resolve_alias_chain_in_file_checked(start_pkg, start_file, ty_name, false, syntax.Span.zero()) {
+            Ok(ch) => ch.base_name
+            Err(_) => ty_name
         }
-        cur
     }
 
     pub pure fn build_attr_info_in_file(self, a syntax.AttrNode, owner_pkg Text, owner_file Text) AttrInfo {

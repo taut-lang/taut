@@ -569,7 +569,13 @@ impl ComptimeEvaluator {
                         return CtFlow.fail(ComptimeError.parse_err(se.message, sp))
                     }
                     Ok(out) => {
-                        let imported = AstCloner.import_program_decls(out.arena, out.program, self.ctx.arena)
+                        let imported = match AstCloner.import_program_decls(out.arena, out.program, self.ctx.arena) {
+                            Ok(ds) => ds
+                            Err(err) => {
+                                discard tb.finish()
+                                return CtFlow.fail(err)
+                            }
+                        }
                         if len(imported) == 1 {
                             match self.ctx.get_decl(imported[0]) {
                                 Some(cd) => {
@@ -612,7 +618,14 @@ impl ComptimeEvaluator {
                 let is_uns = int_lit_is_unsigned(e.text)
                 CtFlow.ok(self.heap.alloc_int_bits(iv, bits, is_uns))
             }
-            ExFloat => CtFlow.ok(self.heap.alloc_float(parse_float_lit_text(e.text)))
+            ExFloat => {
+                let fv = parse_float_lit_text(e.text)
+                if e.text.ends_with("f32") || e.text.ends_with("F32") {
+                    CtFlow.ok(self.heap.alloc_f32(fv))
+                } else {
+                    CtFlow.ok(self.heap.alloc_float(fv))
+                }
+            }
             ExBool => CtFlow.ok(self.heap.alloc_bool(e.text == "true"))
             ExStr | ExCStr => CtFlow.ok(self.heap.alloc_text(e.text))
             ExByteStr => CtFlow.ok(self.heap.alloc_bytes(text_to_byte_list(e.text)))
@@ -645,7 +658,7 @@ impl ComptimeEvaluator {
                             Ok(Some(cd_ref)) => {
                                 match self.ctx.get_decl(cd_ref.decl_id) {
                                     Some(cd) => {
-                                        return self.eval_const_in_scope(cd_ref, cd.expr)
+                                        return self.eval_const_in_scope(cd_ref, cd.ret_ty, cd.expr, e.span)
                                     }
                                     None => {}
                                 }
@@ -715,8 +728,12 @@ impl ComptimeEvaluator {
                 match e.un_op {
                     UnNeg => {
                         if sn.kind.tag() == CtValKind.CvFloat.tag() {
-                            // Use unary `-` (NOT `0.0 - x`) so IEEE-754 `-0.0` sign bit is preserved (R3 `ieee`)!
-                            CtFlow.ok(self.heap.alloc_float(-sn.float_val))
+                            // Use unary `-` (NOT `0.0 - x`) so IEEE-754 `-0.0` sign bit is preserved (R3 `ieee`, R4 `scalar`)!
+                            if sn.is_f32 {
+                                CtFlow.ok(self.heap.alloc_f32(-sn.float_val))
+                            } else {
+                                CtFlow.ok(self.heap.alloc_float(-sn.float_val))
+                            }
                         } else {
                             let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
                             if sn.is_unsigned {
@@ -994,6 +1011,17 @@ impl ComptimeEvaluator {
                 if e.lhs.is_some() {
                     let qstr = self.ctx.expr_to_str(e.lhs)
                     if !qstr.is_empty() {
+                        // Reject runtime/local shadowing package qualifier in record literal (`R4 shadowrecord`)!
+                        let qroot = match qstr.find(".") {
+                            Some(dot) => qstr[0..dot]
+                            None => qstr
+                        }
+                        if env.lookup(qroot).is_some() || list_contains_name(self.runtime_locals, qroot) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ qroot ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
                         match self.ctx.resolve_imported_pkg(qstr) {
                             Some(rp) => { rec_pkg = rp }
                             None => {
@@ -1151,26 +1179,78 @@ impl ComptimeEvaluator {
         Ok(true)
     }
 
-    pure fn eval_const_in_scope(inout self, cd_ref IndexedDecl, expr syntax.ExprId) CtFlow {
+    pure fn eval_const_in_scope(
+        inout self,
+        cd_ref IndexedDecl,
+        ret_ty syntax.TypeId,
+        expr syntax.ExprId,
+        sp syntax.Span
+    ) CtFlow {
         let prev_pkg = self.ctx.active_pkg
         let prev_file = self.ctx.active_file
         let prev_imps = self.ctx.active_imports
         let prev_attrs = self.ctx.active_attr_scope
         let prev_rt = self.runtime_locals
+        let prev_wrap = self.in_wrapping
         self.ctx.activate_file_scope(cd_ref.pkg_name, cd_ref.file_path)
         self.runtime_locals = []
+        self.in_wrapping = false
         var cenv = CtEnv.new()
-        let res = self.eval_expr(expr, cenv)
+        var res = self.eval_expr(expr, cenv)
+        // Tag evaluated `const` integer/float values with their explicit declared scalar width (`R4 narrowct`)!
+        if res.is_normal() && ret_ty.is_some() {
+            let rn = self.heap.get(res.val)
+            let raw_ty = self.ctx.type_to_str(ret_ty)
+            let bty = self.ctx.resolve_base_ty_name_in_file(cd_ref.pkg_name, cd_ref.file_path, raw_ty)
+            if rn.kind.tag() == CtValKind.CvInt.tag() {
+                if bty == "UInt8" || bty == "Byte" {
+                    match check_narrow_int_range(rn.int_val, 8, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt16" {
+                    match check_narrow_int_range(rn.int_val, 16, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 16, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt32" {
+                    match check_narrow_int_range(rn.int_val, 32, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 32, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt64" || bty == "USize" {
+                    res = CtFlow.ok(self.heap.alloc_int_bits(rn.int_val, 64, true))
+                } else if bty == "Int8" {
+                    match check_narrow_int_range(rn.int_val, 8, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "Int16" {
+                    match check_narrow_int_range(rn.int_val, 16, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 16, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "Int32" {
+                    match check_narrow_int_range(rn.int_val, 32, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 32, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                }
+            } else if rn.kind.tag() == CtValKind.CvFloat.tag() && bty == "Float32" {
+                res = CtFlow.ok(self.heap.alloc_f32(rn.float_val))
+            }
+        }
         self.ctx.active_pkg = prev_pkg
         self.ctx.active_file = prev_file
         self.ctx.active_imports = prev_imps
         self.ctx.active_attr_scope = prev_attrs
         self.runtime_locals = prev_rt
+        self.in_wrapping = prev_wrap
         res
     }
 
     pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
-        // `T.type` or `pkg.T.type` reflection projection (D-76): fail closed on unknown types (`badtype`: `missing.type.size`)!
+        // `T.type` or `pkg.T.type` reflection projection (D-76): fail closed on unknown/cyclic/deep types (`badtype`, R4 `cycleSize`/`65size`)!
         if e.text == "type" {
             match self.ctx.get_expr(e.lhs) {
                 Some(le) => {
@@ -1181,20 +1261,30 @@ impl ComptimeEvaluator {
                         } else {
                             self.ctx.expr_to_str(e.lhs)
                         }
+                        let troot = match tq.find(".") {
+                            Some(dot) => tq[0..dot]
+                            None => tq
+                        }
+                        if list_contains_name(self.runtime_locals, troot) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ troot ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
                         if !self.ctx.is_known_type_strict(tq) {
                             return CtFlow.fail(ComptimeError.eval_err(
                                     "unknown type `" ++ tq ++ "` in `.type` reflection",
                                     e.span
                             ))
                         }
-                        // Ensure any `comptime for`/`if`/`match` field or variant splices on `tq`
-                        // are expanded BEFORE constructing `TypeInfo` (R2 `reflect`/`reflect2`/`separate`)!
                         match self.ensure_type_splices_expanded(tq, e.span) {
                             Err(err) => { return CtFlow.fail(err) }
                             Ok(_) => {}
                         }
-                        let ti = self.ctx.build_type_info(tq)
-                        return CtFlow.ok(self.heap.box_type_info(ti))
+                        match self.ctx.build_type_info_checked(tq, e.span) {
+                            Ok(ti) => { return CtFlow.ok(self.heap.box_type_info(ti)) }
+                            Err(err) => { return CtFlow.fail(err) }
+                        }
                     }
                 }
                 None => {}
@@ -1222,7 +1312,7 @@ impl ComptimeEvaluator {
                         Ok(Some(cd_ref)) => {
                             match self.ctx.get_decl(cd_ref.decl_id) {
                                 Some(cd) => {
-                                    return self.eval_const_in_scope(cd_ref, cd.expr)
+                                    return self.eval_const_in_scope(cd_ref, cd.ret_ty, cd.expr, e.span)
                                 }
                                 None => {}
                             }

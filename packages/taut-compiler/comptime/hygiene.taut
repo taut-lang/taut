@@ -332,8 +332,7 @@ impl Hygienizer {
                 self.restore_renames(saved_len)
             }
             ExForall | ExExists => {
-                // Hygienize quantifier domains (outer scope), shadow quantifier binders, then
-                // hygienize trigger args and quantifier body (`R3 formal`/`marm`)!
+                // 1. Hygienize outer-scope domains (`x in lo..hi`) BEFORE introducing quantifier binders!
                 var bi = 0
                 while bi < len(e.args) {
                     let bname = if bi < len(e.arg_names) { e.arg_names[bi] } else { "" }
@@ -342,16 +341,36 @@ impl Hygienizer {
                     }
                     bi = ct_step_inc(bi)
                 }
+                // 2. Alpha-rename macro-introduced quantifier binders (`i` -> `__hyg_N_i`) so they
+                //    NEVER capture caller variables spliced via `unquote(x)` (`R4 qbind`/`qcapture`)!
                 let saved_len = len(self.renames)
+                var new_arg_names List[Text] = []
                 var si = 0
                 while si < len(e.arg_names) {
-                    let v = quantifier_binder_var_name(e.arg_names[si])
+                    let raw = e.arg_names[si]
+                    let v = quantifier_binder_var_name(raw)
                     if !v.is_empty() {
-                        // Shadow quantifier binder cleanly so outer macro renames do not clobber `v`
-                        self.renames.push(NameRename { from_name = v, to_name = v })
+                        let fresh = self.rename_binder(v)
+                        let suffix = if raw.len() > v.len() { raw[v.len()..raw.len()] } else { "" }
+                        new_arg_names.push(fresh ++ suffix)
+                        if si < len(e.args) && e.args[si].is_some() && !raw.ends_with(" in") {
+                            let aidx = e.args[si].raw() - 1
+                            if aidx >= 0 && aidx < len(arena.exprs) {
+                                var ae = arena.exprs[aidx]
+                                if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() && ae.text == v {
+                                    ae.text = fresh
+                                    arena.exprs[aidx] = ae
+                                }
+                            }
+                        }
+                    } else {
+                        new_arg_names.push(raw)
                     }
                     si = ct_step_inc(si)
                 }
+                e.arg_names = new_arg_names
+                arena.exprs[idx] = e
+                // 3. Hygienize trigger args and quantifier body with the fresh binder renames active!
                 var ti = 0
                 while ti < len(e.args) {
                     let bname = if ti < len(e.arg_names) { e.arg_names[ti] } else { "" }
@@ -475,9 +494,9 @@ impl Hygienizer {
         pnames List[Text],
         pargs List[syntax.ExprId],
         depth Int
-    ) {
+    ) Result[Bool, ComptimeError] {
         if depth > MAX_AST_DEPTH {
-            return
+            return Err(ComptimeError.budget_exceeded("macro parameter substitution depth exceeded", syntax.Span.zero()))
         }
         var i = 0
         while i < len(stmts) {
@@ -486,10 +505,10 @@ impl Hygienizer {
                 let idx = sid.raw() - 1
                 if idx >= 0 && idx < len(arena.stmts) {
                     let s = arena.stmts[idx]
-                    let nlhs = Hygienizer.subst_params_expr(arena, s.lhs, pnames, pargs, ct_step_inc(depth))
-                    let nexpr = Hygienizer.subst_params_expr(arena, s.expr, pnames, pargs, ct_step_inc(depth))
-                    Hygienizer.subst_params_stmts(arena, s.body, pnames, pargs, ct_step_inc(depth))
-                    Hygienizer.subst_params_stmts(arena, s.else_body, pnames, pargs, ct_step_inc(depth))
+                    let nlhs = Hygienizer.subst_params_expr(arena, s.lhs, pnames, pargs, ct_step_inc(depth))?
+                    let nexpr = Hygienizer.subst_params_expr(arena, s.expr, pnames, pargs, ct_step_inc(depth))?
+                    discard Hygienizer.subst_params_stmts(arena, s.body, pnames, pargs, ct_step_inc(depth))?
+                    discard Hygienizer.subst_params_stmts(arena, s.else_body, pnames, pargs, ct_step_inc(depth))?
                     var ns = arena.stmts[idx]
                     ns.lhs = nlhs
                     ns.expr = nexpr
@@ -498,6 +517,7 @@ impl Hygienizer {
             }
             i = ct_step_inc(i)
         }
+        Ok(true)
     }
 
     /// Substitutes macro parameter identifiers with cloned call-site argument ASTs inside an expression.
@@ -507,13 +527,16 @@ impl Hygienizer {
         pnames List[Text],
         pargs List[syntax.ExprId],
         depth Int
-    ) syntax.ExprId {
-        if !eid.is_some() || depth > MAX_AST_DEPTH {
-            return eid
+    ) Result[syntax.ExprId, ComptimeError] {
+        if !eid.is_some() {
+            return Ok(eid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("macro parameter substitution depth exceeded", syntax.Span.zero()))
         }
         let idx = eid.raw() - 1
         if idx < 0 || idx >= len(arena.exprs) {
-            return eid
+            return Ok(eid)
         }
         let e = arena.exprs[idx]
         if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -525,7 +548,7 @@ impl Hygienizer {
                 }
                 pi = ct_step_inc(pi)
             }
-            return eid
+            return Ok(eid)
         }
         // Respect lambda & quantifier binder shadowing when substituting macro params (R2 `lambda`, R3 `formal`)!
         var eff_pnames = pnames
@@ -563,9 +586,9 @@ impl Hygienizer {
                 pi = ct_step_inc(pi)
             }
         }
-        let nlhs = Hygienizer.subst_params_expr(arena, e.lhs, eff_pnames, eff_pargs, ct_step_inc(depth))
-        let nrhs = Hygienizer.subst_params_expr(arena, e.rhs, eff_pnames, eff_pargs, ct_step_inc(depth))
-        let ncond = Hygienizer.subst_params_expr(arena, e.cond, eff_pnames, eff_pargs, ct_step_inc(depth))
+        let nlhs = Hygienizer.subst_params_expr(arena, e.lhs, eff_pnames, eff_pargs, ct_step_inc(depth))?
+        let nrhs = Hygienizer.subst_params_expr(arena, e.rhs, eff_pnames, eff_pargs, ct_step_inc(depth))?
+        let ncond = Hygienizer.subst_params_expr(arena, e.cond, eff_pnames, eff_pargs, ct_step_inc(depth))?
         var nargs List[syntax.ExprId] = []
         var ai = 0
         while ai < len(e.args) {
@@ -573,19 +596,19 @@ impl Hygienizer {
                 || e.kind.tag() == syntax.ExprKind.ExExists.tag())
                 && ai < len(e.arg_names) && e.arg_names[ai].ends_with(" in")
             if is_qdom {
-                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], pnames, pargs, ct_step_inc(depth)))
+                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], pnames, pargs, ct_step_inc(depth))?)
             } else {
-                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], eff_pnames, eff_pargs, ct_step_inc(depth)))
+                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], eff_pnames, eff_pargs, ct_step_inc(depth))?)
             }
             ai = ct_step_inc(ai)
         }
-        Hygienizer.subst_params_stmts(arena, e.stmts, eff_pnames, eff_pargs, ct_step_inc(depth))
+        discard Hygienizer.subst_params_stmts(arena, e.stmts, eff_pnames, eff_pargs, ct_step_inc(depth))?
         var narms List[syntax.MatchArmNode] = []
         var mi = 0
         while mi < len(e.arms) {
             let a = e.arms[mi]
-            let ng = Hygienizer.subst_params_expr(arena, a.guard, eff_pnames, eff_pargs, ct_step_inc(depth))
-            let nb = Hygienizer.subst_params_expr(arena, a.body, eff_pnames, eff_pargs, ct_step_inc(depth))
+            let ng = Hygienizer.subst_params_expr(arena, a.guard, eff_pnames, eff_pargs, ct_step_inc(depth))?
+            let nb = Hygienizer.subst_params_expr(arena, a.body, eff_pnames, eff_pargs, ct_step_inc(depth))?
             narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
             mi = ct_step_inc(mi)
         }
@@ -596,6 +619,6 @@ impl Hygienizer {
         ne.args = nargs
         ne.arms = narms
         arena.exprs[idx] = ne
-        eid
+        Ok(eid)
     }
 }

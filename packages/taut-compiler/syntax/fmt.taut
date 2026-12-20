@@ -281,6 +281,35 @@ impl SyntaxFmt {
         }
     }
 
+    pure fn fmt_attrs(arena AstArena, attrs List[AttrNode], b text.TextBuilder, indent Int) {
+        var i = 0
+        while i < len(attrs) {
+            let a = attrs[i]
+            SyntaxFmt.push_indent(b, indent)
+            b.push("@")
+            b.push(a.path)
+            if len(a.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(a.args) {
+                    if ai > 0 {
+                        b.push(", ")
+                    }
+                    let kn = if ai < len(a.arg_names) { a.arg_names[ai] } else { "" }
+                    if !kn.is_empty() {
+                        b.push(kn)
+                        b.push(" = ")
+                    }
+                    SyntaxFmt.fmt_expr(arena, a.args[ai], b, 0)
+                    ai = step_inc(ai)
+                }
+                b.push(")")
+            }
+            b.push("\n")
+            i = step_inc(i)
+        }
+    }
+
     pure fn fmt_decl(arena AstArena, did DeclId, b text.TextBuilder, indent Int, depth Int) {
         if !did.is_some() || depth > 16 {
             return
@@ -291,14 +320,7 @@ impl SyntaxFmt {
         }
         let d = arena.decls[idx]
         SyntaxFmt.fmt_doc_lines(d.doc, b, indent)
-        var ai = 0
-        while ai < len(d.attrs) {
-            SyntaxFmt.push_indent(b, indent)
-            b.push("@")
-            b.push(d.attrs[ai].path)
-            b.push("\n")
-            ai = step_inc(ai)
-        }
+        SyntaxFmt.fmt_attrs(arena, d.attrs, b, indent)
         SyntaxFmt.push_indent(b, indent)
         let vp = SyntaxFmt.vis_prefix(d.vis)
         if !vp.is_empty() {
@@ -482,14 +504,7 @@ impl SyntaxFmt {
                     var k = 0
                     while k < len(d.fields) {
                         let f = d.fields[k]
-                        var fai = 0
-                        while fai < len(f.attrs) {
-                            SyntaxFmt.push_indent(b, step_inc(indent))
-                            b.push("@")
-                            b.push(f.attrs[fai].path)
-                            b.push("\n")
-                            fai = step_inc(fai)
-                        }
+                        SyntaxFmt.fmt_attrs(arena, f.attrs, b, step_inc(indent))
                         SyntaxFmt.fmt_doc_lines(f.doc, b, step_inc(indent))
                         SyntaxFmt.push_indent(b, step_inc(indent))
                         b.push(SyntaxFmt.vis_prefix(f.vis))

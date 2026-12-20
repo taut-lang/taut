@@ -1,11 +1,112 @@
 // packages/taut-compiler/comptime/reflect.taut
-// Strongly typed reflection info builders (`build_fn_info`, `build_field_infos`, `build_type_info`)
-// on `ComptimeContext`, with transparent type-alias unwrapping (`R3 typalias`).
+// Strongly typed reflection info builders (`build_fn_info`, `build_field_infos_in_file`,
+// `build_type_info_checked`) and defining-file-scoped alias chain resolution on `ComptimeContext`
+// (fixes R3 `typalias` & R4 `aliasCast`, `refine`, `recordLayout`, `cycleSize`, `65size`, `fields`).
 
 import std.text
 import taut_compiler.syntax
 
+pub record RefClauseWithScope {
+    pub expr_id   syntax.ExprId
+    pub pkg_name  Text
+    pub file_path Text
+}
+
+pub record ResolvedAliasChain {
+    pub base_name   Text
+    pub owner_pkg   Text
+    pub owner_file  Text
+    pub refinements List[RefClauseWithScope]
+}
+
 impl ComptimeContext {
+    /// Resolves a type alias chain starting in `(start_pkg, start_file)`, switching to EACH
+    /// alias's defining `(pkg_name, file_path)` on every hop (`R4 aliasCast`/`refine`/`recordLayout`),
+    /// failing closed with `E0900` on cycles (`cycleSize`) or `> 64` hops (`65size`)!
+    pub pure fn resolve_alias_chain_in_file_checked(
+        self,
+        start_pkg Text,
+        start_file Text,
+        raw_name Text,
+        unwrap_distinct Bool,
+        sp syntax.Span
+    ) Result[ResolvedAliasChain, ComptimeError] {
+        var cur_name = raw_name
+        var cur_pkg = start_pkg
+        var cur_file = start_file
+        var refinements List[RefClauseWithScope] = []
+        var visited_keys List[Text] = []
+        var step = 0
+        while step < 64 {
+            match self.lookup_alias_entry_in_file(cur_pkg, cur_file, cur_name) {
+                Some(entry) => {
+                    let ad = match self.get_decl(entry.decl_id) {
+                        Some(d) => d
+                        None => { break }
+                    }
+                    if ad.is_distinct && !unwrap_distinct {
+                        break
+                    }
+                    let key = entry.pkg_name ++ "::" ++ entry.name
+                    if list_contains_name(visited_keys, key) {
+                        return Err(ComptimeError.eval_err("cyclic type alias `" ++ cur_name ++ "` in comptime", sp))
+                    }
+                    visited_keys.push(key)
+                    var ci = 0
+                    while ci < len(ad.clauses) {
+                        refinements.push(RefClauseWithScope {
+                                expr_id = ad.clauses[ci]
+                                pkg_name = entry.pkg_name
+                                file_path = entry.file_path
+                        })
+                        ci = ct_step_inc(ci)
+                    }
+                    if ad.ret_ty.is_some() {
+                        cur_name = self.type_to_str(ad.ret_ty)
+                        cur_pkg = entry.pkg_name
+                        cur_file = entry.file_path
+                    } else {
+                        break
+                    }
+                }
+                None => { break }
+            }
+            step = ct_step_inc(step)
+        }
+        // Fail closed on >64-hop alias chains (`R4 65size`)!
+        match self.lookup_alias_entry_in_file(cur_pkg, cur_file, cur_name) {
+            Some(entry) => {
+                match self.get_decl(entry.decl_id) {
+                    Some(ad) => {
+                        if !ad.is_distinct || unwrap_distinct {
+                            return Err(ComptimeError.eval_err(
+                                    "type alias chain depth exceeded for `" ++ raw_name ++ "`",
+                                    sp
+                            ))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        Ok(ResolvedAliasChain {
+                base_name = cur_name
+                owner_pkg = cur_pkg
+                owner_file = cur_file
+                refinements = refinements
+        })
+    }
+
+    pub pure fn resolve_alias_chain_checked(
+        self,
+        raw_name Text,
+        unwrap_distinct Bool,
+        sp syntax.Span
+    ) Result[ResolvedAliasChain, ComptimeError] {
+        self.resolve_alias_chain_in_file_checked(self.active_pkg, self.active_file, raw_name, unwrap_distinct, sp)
+    }
+
     pub pure fn build_fn_info(self, entry IndexedDecl) FnInfo {
         let d = match self.get_decl(entry.decl_id) {
             Some(x) => x
@@ -36,7 +137,7 @@ impl ComptimeContext {
         while pi < len(d.params) {
             let pm = d.params[pi]
             let tname = if pm.ty.is_some() { self.type_to_str(pm.ty) } else { entry.owner_type }
-            let bty = self.resolve_base_ty_name(tname)
+            let bty = self.resolve_base_ty_name_in_file(entry.pkg_name, entry.file_path, tname)
             pinfos.push(ParamInfo {
                     name = pm.name
                     ty = tname
@@ -91,14 +192,21 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn build_field_infos(self, fields List[syntax.FieldNode]) List[FieldInfo] {
+    pub pure fn build_field_infos_in_file(
+        self,
+        fields List[syntax.FieldNode],
+        owner_pkg Text,
+        owner_file Text,
+        sp syntax.Span
+    ) Result[List[FieldInfo], ComptimeError] {
         var out List[FieldInfo] = []
         var offset = 0
         var i = 0
         while i < len(fields) {
             let f = fields[i]
             let ty_s = self.type_to_str(f.ty)
-            let bty = self.resolve_base_ty_name(ty_s)
+            let chain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, ty_s, false, f.span)?
+            let bty = chain.base_name
             let (sz, al) = scalar_size_align(bty)
             if al > 1 && offset % al != 0 {
                 let pad = al - (offset % al)
@@ -115,7 +223,7 @@ impl ComptimeContext {
                     vis = f.vis
                     is_ghost = f.is_ghost
                     bit_width = f.bit_w
-                    attrs = self.build_attr_infos(f.attrs)
+                    attrs = self.build_attr_infos_in_file(f.attrs, owner_pkg, owner_file)
                     has_refinement = f.has_pred
                     refinement = fref
                     has_default = f.def_expr.is_some()
@@ -131,35 +239,42 @@ impl ComptimeContext {
             }
             i = ct_step_inc(i)
         }
-        out
+        discard sp
+        Ok(out)
     }
 
-    pub pure fn build_type_info(self, raw_name Text) TypeInfo {
-        // Unwrap transparent type aliases before computing layout/fields (`R3 typalias`: `alias B = UInt8; B.type.size == 1`)!
-        let name = self.resolve_base_ty_name(raw_name)
-        var target_pkg = ""
+    pub pure fn build_type_info_checked(self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
+        // Unwrap transparent type aliases in their defining file scope & fail closed on cycles / >64 hops (`R4`)!
+        let chain = self.resolve_alias_chain_checked(raw_name, false, sp)?
+        let name = chain.base_name
+        var target_pkg = chain.owner_pkg
         var leaf_name = name
         match name.rfind(".") {
             Some(dot) => {
                 let qpkg = name[0..dot]
                 leaf_name = name[ct_step_inc(dot)..name.len()]
-                match self.resolve_imported_pkg(qpkg) {
+                match self.resolve_imported_pkg_in_file(chain.owner_pkg, chain.owner_file, qpkg) {
                     Some(rp) => { target_pkg = rp }
                     None => { target_pkg = qpkg }
                 }
             }
             None => {}
         }
-        // 1. Check records (active package -> active imports first, fallback to exact global match for whole-program reflection)
+        // 1. Check records in resolved target package first, then caller imports / global fallback
         let rec_opt = match self.lookup_record_in_scope(target_pkg, leaf_name) {
             Some(x) => Some(x)
-            None => self.lookup_record(name)
+            None => {
+                match self.lookup_record_in_scope("", leaf_name) {
+                    Some(y) => Some(y)
+                    None => self.lookup_record(name)
+                }
+            }
         }
         match rec_opt {
             Some(re) => {
                 match self.get_decl(re.decl_id) {
                     Some(d) => {
-                        let finfos = self.build_field_infos(d.fields)
+                        let finfos = self.build_field_infos_in_file(d.fields, re.pkg_name, re.file_path, sp)?
                         var sz = 0
                         var max_al = 1
                         var fi = 0
@@ -182,33 +297,38 @@ impl ComptimeContext {
                             wcs.push(self.expr_to_str(d.clauses[wi]))
                             wi = ct_step_inc(wi)
                         }
-                        return TypeInfo {
-                            name = d.name
-                            kind = "Record"
-                            is_distinct = false
-                            is_comptime = d.is_comptime
-                            is_unit_enum = false
-                            repr_ty = ""
-                            type_params = d.type_params
-                            fields = finfos
-                            variants = []
-                            attrs = self.build_attr_infos_in_file(d.attrs, re.pkg_name, re.file_path)
-                            where_clauses = wcs
-                            size = sz
-                            align = max_al
-                            doc = d.doc
-                            span = SpanInfo.from_span(0, d.span)
-                        }
+                        return Ok(TypeInfo {
+                                name = d.name
+                                kind = "Record"
+                                is_distinct = false
+                                is_comptime = d.is_comptime
+                                is_unit_enum = false
+                                repr_ty = ""
+                                type_params = d.type_params
+                                fields = finfos
+                                variants = []
+                                attrs = self.build_attr_infos_in_file(d.attrs, re.pkg_name, re.file_path)
+                                where_clauses = wcs
+                                size = sz
+                                align = max_al
+                                doc = d.doc
+                                span = SpanInfo.from_span(0, d.span)
+                        })
                     }
                     None => {}
                 }
             }
             None => {}
         }
-        // 2. Check enums (active package -> active imports first)
+        // 2. Check enums in resolved target package first
         let enum_opt = match self.lookup_enum_in_scope(target_pkg, leaf_name) {
             Some(x) => Some(x)
-            None => self.lookup_enum(name)
+            None => {
+                match self.lookup_enum_in_scope("", leaf_name) {
+                    Some(y) => Some(y)
+                    None => self.lookup_enum(name)
+                }
+            }
         }
         match enum_opt {
             Some(ee) => {
@@ -236,7 +356,7 @@ impl ComptimeContext {
                                 ptypes.push(self.type_to_str(v.payload[pi]))
                                 pi = ct_step_inc(pi)
                             }
-                            let vfields = self.build_field_infos(v.fields)
+                            let vfields = self.build_field_infos_in_file(v.fields, ee.pkg_name, ee.file_path, sp)?
                             vinfos.push(VariantInfo {
                                     name = v.name
                                     index = vi
@@ -245,7 +365,7 @@ impl ComptimeContext {
                                     payload_types = ptypes
                                     fields = vfields
                                     has_named_fields = len(v.fields) > 0
-                                    attrs = self.build_attr_infos(v.attrs)
+                                    attrs = self.build_attr_infos_in_file(v.attrs, ee.pkg_name, ee.file_path)
                                     doc = v.doc
                                     span = SpanInfo.from_span(0, v.span)
                             })
@@ -260,23 +380,23 @@ impl ComptimeContext {
                         } else {
                             (16, 8)
                         }
-                        return TypeInfo {
-                            name = d.name
-                            kind = "Enum"
-                            is_distinct = false
-                            is_comptime = false
-                            is_unit_enum = is_unit
-                            repr_ty = repr
-                            type_params = d.type_params
-                            fields = []
-                            variants = vinfos
-                            attrs = ainfos
-                            where_clauses = []
-                            size = sz
-                            align = al
-                            doc = d.doc
-                            span = SpanInfo.from_span(0, d.span)
-                        }
+                        return Ok(TypeInfo {
+                                name = d.name
+                                kind = "Enum"
+                                is_distinct = false
+                                is_comptime = false
+                                is_unit_enum = is_unit
+                                repr_ty = repr
+                                type_params = d.type_params
+                                fields = []
+                                variants = vinfos
+                                attrs = ainfos
+                                where_clauses = []
+                                size = sz
+                                align = al
+                                doc = d.doc
+                                span = SpanInfo.from_span(0, d.span)
+                        })
                     }
                     None => {}
                 }
@@ -285,29 +405,52 @@ impl ComptimeContext {
         }
         // 3. Primitive / Unknown fallback
         let (sz, al) = scalar_size_align(name)
-        TypeInfo {
-            name = name
-            kind = match name {
-                "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" => "Int"
-                "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" => "UInt"
-                "Float" | "Float32" | "Float64" => "Float"
-                "Bool" => "Bool"
-                "Text" => "Text"
-                _ => "Unknown"
+        Ok(TypeInfo {
+                name = name
+                kind = match name {
+                    "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" => "Int"
+                    "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" => "UInt"
+                    "Float" | "Float32" | "Float64" => "Float"
+                    "Bool" => "Bool"
+                    "Text" => "Text"
+                    _ => "Unknown"
+                }
+                is_distinct = false
+                is_comptime = false
+                is_unit_enum = false
+                repr_ty = ""
+                type_params = []
+                fields = []
+                variants = []
+                attrs = []
+                where_clauses = []
+                size = sz
+                align = al
+                doc = ""
+                span = SpanInfo.zero()
+        })
+    }
+
+    pub pure fn build_type_info(self, raw_name Text) TypeInfo {
+        match self.build_type_info_checked(raw_name, syntax.Span.zero()) {
+            Ok(ti) => ti
+            Err(_) => TypeInfo {
+                name = raw_name
+                kind = "Unknown"
+                is_distinct = false
+                is_comptime = false
+                is_unit_enum = false
+                repr_ty = ""
+                type_params = []
+                fields = []
+                variants = []
+                attrs = []
+                where_clauses = []
+                size = 8
+                align = 8
+                doc = ""
+                span = SpanInfo.zero()
             }
-            is_distinct = false
-            is_comptime = false
-            is_unit_enum = false
-            repr_ty = ""
-            type_params = []
-            fields = []
-            variants = []
-            attrs = []
-            where_clauses = []
-            size = sz
-            align = al
-            doc = ""
-            span = SpanInfo.zero()
         }
     }
 }

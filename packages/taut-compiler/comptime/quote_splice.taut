@@ -70,7 +70,7 @@ impl ComptimeEvaluator {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
                         let src_copy = self.ctx.arena
-                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)
+                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)?
                         match self.ctx.get_decl(cdid) {
                             Some(dn) => {
                                 let fs = self.instantiate_fields(dn.fields, env, ct_step_inc(depth))?
@@ -199,7 +199,7 @@ impl ComptimeEvaluator {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
                         let src_copy = self.ctx.arena
-                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)
+                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)?
                         match self.ctx.get_decl(cdid) {
                             Some(dn) => {
                                 let vs = self.instantiate_variants(dn.variants, env, ct_step_inc(depth))?
@@ -280,7 +280,7 @@ impl ComptimeEvaluator {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
                         let src_copy = self.ctx.arena
-                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)
+                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)?
                         match self.ctx.get_decl(cdid) {
                             Some(dn) => {
                                 let ps = self.instantiate_params(dn.params, env, ct_step_inc(depth))?
@@ -448,7 +448,7 @@ impl ComptimeEvaluator {
                             var pi = 0
                             while pi < len(mdecl.params) {
                                 let src_copy = self.ctx.arena
-                                let cloned_arg = AstCloner.clone_expr(src_copy, self.ctx.arena, be.args[pi], 0)
+                                let cloned_arg = AstCloner.clone_expr(src_copy, self.ctx.arena, be.args[pi], 0)?
                                 let pty = if mdecl.params[pi].ty.is_some() { self.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
                                 let aval = if pty.match("Text" | "Int" | "Bool" | "Float") {
                                     var aenv = CtEnv.new()
@@ -754,7 +754,7 @@ impl ComptimeEvaluator {
                                         var bi = 0
                                         while bi < len(fs.body) {
                                             let src_copy = self.ctx.arena
-                                            let csid = AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)
+                                            let csid = AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)?
                                             match self.ctx.get_stmt(csid) {
                                                 Some(st) => {
                                                     if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
@@ -893,6 +893,12 @@ impl ComptimeEvaluator {
             }
             ExLambda => {
                 let nty = self.instantiate_type(e.ty, env, ct_step_inc(depth))?
+                var nptys List[syntax.TypeId] = []
+                var pti = 0
+                while pti < len(e.param_types) {
+                    nptys.push(self.instantiate_type(e.param_types[pti], env, ct_step_inc(depth))?)
+                    pti = ct_step_inc(pti)
+                }
                 let saved_rt = self.runtime_locals
                 if !self.in_quote {
                     var lpi = 0
@@ -911,12 +917,71 @@ impl ComptimeEvaluator {
                     var ne = self.ctx.arena.exprs[idx]
                     ne.lhs = nlhs
                     ne.ty = nty
+                    ne.param_types = nptys
+                    self.ctx.arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExForall | ExExists => {
+                // Instantiate binder types & outer-scope domains first, then push quantifier binders
+                // into `runtime_locals` while instantiating triggers and body (`R4 qshadow`)!
+                var nptys List[syntax.TypeId] = []
+                var pti = 0
+                while pti < len(e.param_types) {
+                    nptys.push(self.instantiate_type(e.param_types[pti], env, ct_step_inc(depth))?)
+                    pti = ct_step_inc(pti)
+                }
+                var nargs List[syntax.ExprId] = []
+                var ai = 0
+                while ai < len(e.args) {
+                    let bname = if ai < len(e.arg_names) { e.arg_names[ai] } else { "" }
+                    if bname.ends_with(" in") {
+                        nargs.push(self.instantiate_expr(e.args[ai], env, ct_step_inc(depth))?)
+                    } else {
+                        nargs.push(e.args[ai])
+                    }
+                    ai = ct_step_inc(ai)
+                }
+                let saved_rt = self.runtime_locals
+                if !self.in_quote {
+                    var qi = 0
+                    while qi < len(e.arg_names) {
+                        let bv = quantifier_binder_var_name(e.arg_names[qi])
+                        if !bv.is_empty() {
+                            self.runtime_locals.push(bv)
+                        }
+                        qi = ct_step_inc(qi)
+                    }
+                }
+                var ti = 0
+                while ti < len(nargs) {
+                    let bname = if ti < len(e.arg_names) { e.arg_names[ti] } else { "" }
+                    if bname.starts_with("@") {
+                        match self.instantiate_expr(nargs[ti], env, ct_step_inc(depth)) {
+                            Ok(nt) => { nargs[ti] = nt }
+                            Err(err) => {
+                                self.runtime_locals = saved_rt
+                                return Err(err)
+                            }
+                        }
+                    }
+                    ti = ct_step_inc(ti)
+                }
+                let nlhs_res = self.instantiate_expr(e.lhs, env, ct_step_inc(depth))
+                self.runtime_locals = saved_rt
+                let nlhs = nlhs_res?
+                let idx = eid.raw() - 1
+                if idx >= 0 && idx < len(self.ctx.arena.exprs) {
+                    var ne = self.ctx.arena.exprs[idx]
+                    ne.lhs = nlhs
+                    ne.args = nargs
+                    ne.param_types = nptys
                     self.ctx.arena.exprs[idx] = ne
                 }
                 Ok(eid)
             }
             ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait
-                | ExTuple | ExList | ExArrayRepeat | ExOld | ExPackBits | ExForall | ExExists | ExBreak => {
+                | ExTuple | ExList | ExArrayRepeat | ExOld | ExPackBits | ExBreak => {
                 let nlhs = self.instantiate_expr(e.lhs, env, ct_step_inc(depth))?
                 let nrhs = self.instantiate_expr(e.rhs, env, ct_step_inc(depth))?
                 let ncond = self.instantiate_expr(e.cond, env, ct_step_inc(depth))?
@@ -1014,7 +1079,7 @@ impl ComptimeEvaluator {
                                         var bi = 0
                                         while bi < len(fs.body) {
                                             let src_copy = self.ctx.arena
-                                            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0))
+                                            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)?)
                                             bi = ct_step_inc(bi)
                                         }
                                         let expanded = self.instantiate_stmts(cloned, env, ct_step_inc(depth))?
@@ -1174,7 +1239,7 @@ impl ComptimeEvaluator {
                             var qi = 0
                             while qi < len(un.ast_decls) {
                                 let src_copy = self.ctx.arena
-                                out.push(AstCloner.clone_decl(src_copy, self.ctx.arena, un.ast_decls[qi], 0))
+                                out.push(AstCloner.clone_decl(src_copy, self.ctx.arena, un.ast_decls[qi], 0)?)
                                 qi = ct_step_inc(qi)
                             }
                         }
@@ -1316,7 +1381,7 @@ impl ComptimeEvaluator {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
                         let src_copy = self.ctx.arena
-                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)
+                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)?
                         let inst = self.instantiate_decls([cdid], env, ct_step_inc(depth))?
                         var di = 0
                         while di < len(inst) {
@@ -1342,7 +1407,7 @@ impl ComptimeEvaluator {
                                 Ok(p) => p
                                 Err(se) => { return Err(ComptimeError.parse_err(se.message, st.span)) }
                             }
-                            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
+                            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
                             var qi = 0
                             while qi < len(imported) {
                                 out.push(imported[qi])

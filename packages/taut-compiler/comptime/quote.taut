@@ -21,8 +21,24 @@ impl ComptimeEvaluator {
         match n.kind {
             CvInt => {
                 let nid = self.ctx.arena.alloc_node_id()
-                let lit_s = if n.is_unsigned && n.int_val < 0 {
-                    format_u64_lit(n.int_val)
+                let lit_s = if n.is_unsigned {
+                    if n.int_bits == 8 {
+                        text.from_int(n.int_val) ++ "u8"
+                    } else if n.int_bits == 16 {
+                        text.from_int(n.int_val) ++ "u16"
+                    } else if n.int_bits == 32 {
+                        text.from_int(n.int_val) ++ "u32"
+                    } else if n.int_val < 0 {
+                        format_u64_lit(n.int_val)
+                    } else {
+                        text.from_int(n.int_val) ++ "u64"
+                    }
+                } else if n.int_bits == 8 {
+                    text.from_int(n.int_val) ++ "i8"
+                } else if n.int_bits == 16 {
+                    text.from_int(n.int_val) ++ "i16"
+                } else if n.int_bits == 32 {
+                    text.from_int(n.int_val) ++ "i32"
                 } else {
                     text.from_int(n.int_val)
                 }
@@ -30,7 +46,9 @@ impl ComptimeEvaluator {
             }
             CvFloat => {
                 let nid = self.ctx.arena.alloc_node_id()
-                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExFloat, Text.from_float(n.float_val), sp)))
+                let fs = Text.from_float(n.float_val)
+                let lit_s = if n.is_f32 { fs ++ "f32" } else { fs }
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExFloat, lit_s, sp)))
             }
             CvBool => {
                 let nid = self.ctx.arena.alloc_node_id()
@@ -50,9 +68,9 @@ impl ComptimeEvaluator {
                 Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExTuple, "()", sp)))
             }
             CvQuoteExpr => {
-                // Deep-clone so every splice receives fresh distinct NodeIds
+                // Deep-clone so every splice receives fresh distinct NodeIds (fail-closed E0907 on overflow!)
                 let src_copy = self.ctx.arena
-                Ok(AstCloner.clone_expr(src_copy, self.ctx.arena, n.ast_expr, 0))
+                AstCloner.clone_expr(src_copy, self.ctx.arena, n.ast_expr, 0)
             }
             CvList => {
                 var elems List[syntax.ExprId] = []
@@ -168,8 +186,7 @@ impl ComptimeEvaluator {
                 return Err(ComptimeError.parse_err("invalid expression inside `unquote_ident(...)`: " ++ se.message, sp))
             }
         }
-        discard AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH)?
-        let decls = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
+        let decls = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
         if len(decls) != 1 {
             return Err(ComptimeError.invalid_ident("malformed `unquote_ident(...)` expression", sp))
         }
@@ -207,11 +224,10 @@ impl ComptimeEvaluator {
                     return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote items`: " ++ se.message, e.span))
                 }
             }
-            match AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH) {
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
                 Err(err) => { return CtFlow.fail(err) }
-                Ok(_) => {}
             }
-            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
             // Hygienize macro-originated quote item bodies BEFORE instantiating caller `unquote(...)` (P0-4)!
             if self.active_macro_hyg_id.is_valid() {
                 var di = 0
@@ -241,11 +257,10 @@ impl ComptimeEvaluator {
                     return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote match_arms`: " ++ se.message, e.span))
                 }
             }
-            match AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH) {
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
                 Err(err) => { return CtFlow.fail(err) }
-                Ok(_) => {}
             }
-            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
             if len(imported) == 1 {
                 match self.ctx.get_decl(imported[0]) {
                     Some(fd) => {
@@ -289,11 +304,10 @@ impl ComptimeEvaluator {
                     return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote args`: " ++ se.message, e.span))
                 }
             }
-            match AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH) {
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
                 Err(err) => { return CtFlow.fail(err) }
-                Ok(_) => {}
             }
-            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
             if len(imported) == 1 {
                 match self.ctx.get_decl(imported[0]) {
                     Some(fd) => {
@@ -330,11 +344,10 @@ impl ComptimeEvaluator {
                 return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote expr`: " ++ se.message, e.span))
             }
         }
-        match AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH) {
+        let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+            Ok(ds) => ds
             Err(err) => { return CtFlow.fail(err) }
-            Ok(_) => {}
         }
-        let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)
         if len(imported) == 1 {
             match self.ctx.get_decl(imported[0]) {
                 Some(fd) => {
@@ -427,7 +440,7 @@ impl ComptimeEvaluator {
             }
             // `unquote_path(...)` in type position: validates qualified path or clean parameterized type path!
             let parsed_ty = validate_type_path_strict(raw_ty, t.span)?
-            let imported = AstCloner.import_program_decls(parsed_ty.arena, parsed_ty.program, self.ctx.arena)
+            let imported = AstCloner.import_program_decls(parsed_ty.arena, parsed_ty.program, self.ctx.arena)?
             let ad = match self.ctx.get_decl(imported[0]) {
                 Some(d) => d
                 None => { return Err(ComptimeError.invalid_path("failed to import parsed type", t.span)) }
@@ -600,7 +613,7 @@ impl ComptimeEvaluator {
                             var qi = 0
                             while qi < len(vn.ast_exprs) {
                                 let src_copy = self.ctx.arena
-                                let cloned = AstCloner.clone_expr(src_copy, self.ctx.arena, vn.ast_exprs[qi], 0)
+                                let cloned = AstCloner.clone_expr(src_copy, self.ctx.arena, vn.ast_exprs[qi], 0)?
                                 out.push(cloned)
                                 let qnm = if qi < len(vn.ast_arg_names) { vn.ast_arg_names[qi] } else { "" }
                                 out_names.push(qnm)
@@ -726,7 +739,7 @@ impl ComptimeEvaluator {
             var bi = 0
             while bi < len(fs.body) {
                 let src_copy = self.ctx.arena
-                let cloned_st = AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)
+                let cloned_st = AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)?
                 match self.ctx.get_stmt(cloned_st) {
                     Some(st) => {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
@@ -878,7 +891,7 @@ impl ComptimeEvaluator {
             var si = 0
             while si < len(ie.stmts) {
                 let src_copy = self.ctx.arena
-                cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0))
+                cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0)?)
                 si = ct_step_inc(si)
             }
             return Ok(cloned)
@@ -893,7 +906,7 @@ impl ComptimeEvaluator {
                 var si = 0
                 while si < len(ie.stmts) {
                     let src_copy = self.ctx.arena
-                    cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0))
+                    cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0)?)
                     si = ct_step_inc(si)
                 }
                 return Ok(cloned)
@@ -917,7 +930,7 @@ impl ComptimeEvaluator {
         var si = 0
         while si < len(arm_stmts) {
             let src_copy = self.ctx.arena
-            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, arm_stmts[si], 0))
+            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, arm_stmts[si], 0)?)
             si = ct_step_inc(si)
         }
         var is_comptime_eval_block = false
@@ -995,7 +1008,7 @@ impl ComptimeEvaluator {
         depth Int
     ) Result[List[syntax.StmtId], ComptimeError] {
         let src_copy = self.ctx.arena
-        let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)
+        let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)?
         if self.is_direct_compile_error_call(cbe) {
             let ef = self.eval_expr(cbe, env)
             if !ef.is_normal() {

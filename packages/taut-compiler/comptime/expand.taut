@@ -89,8 +89,7 @@ impl ComptimeExpander {
                     return Err(ComptimeError.parse_err("parse error in `" ++ ms.file_path ++ "`: " ++ se.message, se.span))
                 }
             }
-            discard AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH)?
-            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)
+            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)?
             var imps List[ImportBinding] = []
             var di = 0
             while di < len(imported) {
@@ -450,7 +449,7 @@ impl ComptimeExpander {
                                                                     parsed.arena,
                                                                     parsed.program,
                                                                     ctx.arena
-                                                                )
+                                                                )?
                                                                 var gi = 0
                                                                 while gi < len(imp) {
                                                                     match ctx.get_decl(imp[gi]) {
@@ -735,7 +734,13 @@ impl ComptimeExpander {
         var pi = 0
         while pi < len(mdecl.params) {
             let src_copy = ev.ctx.arena
-            let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, call_expr.args[pi], 0)
+            let cloned_arg = match AstCloner.clone_expr(src_copy, ev.ctx.arena, call_expr.args[pi], 0) {
+                Ok(cid) => cid
+                Err(err) => {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(err)
+                }
+            }
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
             let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
                 var arg_env = CtEnv.new()
@@ -754,7 +759,13 @@ impl ComptimeExpander {
         var bi = 0
         while bi < len(mdecl.body) {
             let src_copy = ev.ctx.arena
-            cloned_body.push(AstCloner.clone_stmt(src_copy, ev.ctx.arena, mdecl.body[bi], 0))
+            match AstCloner.clone_stmt(src_copy, ev.ctx.arena, mdecl.body[bi], 0) {
+                Ok(cs) => { cloned_body.push(cs) }
+                Err(err) => {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(err)
+                }
+            }
             bi = ct_step_inc(bi)
         }
         // Never rename comptime local variables inside a procedural macro's control-flow body (Case 8)!
@@ -819,7 +830,13 @@ impl ComptimeExpander {
         while pi < len(mdecl.params) {
             param_names.push(mdecl.params[pi].name)
             let src_copy = ev.ctx.arena
-            let cloned_arg = AstCloner.clone_expr(src_copy, ev.ctx.arena, mc.args[pi], 0)
+            let cloned_arg = match AstCloner.clone_expr(src_copy, ev.ctx.arena, mc.args[pi], 0) {
+                Ok(cid) => cid
+                Err(err) => {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(err)
+                }
+            }
             cloned_arg_exprs.push(cloned_arg)
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
             let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
@@ -844,7 +861,13 @@ impl ComptimeExpander {
         var bi = 0
         while bi < len(mdecl.body) {
             let src_copy = ev.ctx.arena
-            cloned_body.push(AstCloner.clone_stmt(src_copy, ev.ctx.arena, mdecl.body[bi], 0))
+            match AstCloner.clone_stmt(src_copy, ev.ctx.arena, mdecl.body[bi], 0) {
+                Ok(cs) => { cloned_body.push(cs) }
+                Err(err) => {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(err)
+                }
+            }
             bi = ct_step_inc(bi)
         }
         var res_eid = syntax.ExprId.none()
@@ -881,7 +904,13 @@ impl ComptimeExpander {
             // `let x = 9`, avoiding caller-spelled names!), THEN substitute free param references with args!
             var hyg = Hygienizer.new_with_avoid(hyg_id, param_names, avoid)
             hyg.hygienize_stmts(ev.ctx.arena, cloned_body, 0)
-            Hygienizer.subst_params_stmts(ev.ctx.arena, cloned_body, param_names, cloned_arg_exprs, 0)
+            match Hygienizer.subst_params_stmts(ev.ctx.arena, cloned_body, param_names, cloned_arg_exprs, 0) {
+                Ok(_) => {}
+                Err(err) => {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(err)
+                }
+            }
             if len(cloned_body) == 1 {
                 match ev.ctx.get_stmt(cloned_body[0]) {
                     Some(st) => {
@@ -996,16 +1025,9 @@ impl ComptimeExpander {
             nvars.push(v)
             vi = ct_step_inc(vi)
         }
-        // Expand contracts (`requires`/`ensures`/`where`, Cases 33-34) & attribute args (Case 35)!
-        var nclauses List[syntax.ExprId] = []
-        var ci = 0
-        while ci < len(d.clauses) {
-            nclauses.push(ComptimeExpander.expand_in_expr(ev, m, d.clauses[ci], ct_step_inc(depth))?)
-            ci = ct_step_inc(ci)
-        }
         let nattrs = ComptimeExpander.expand_in_attrs(ev, m, d.attrs, ct_step_inc(depth))?
-        // Track enclosing function parameters as runtime locals so `comptime { param + 1 }`
-        // fails closed even if `param` shadows a module/builtin name (`R2 badident`)!
+        // Track enclosing function parameters as runtime locals BEFORE expanding contracts (`requires`/`ensures`)
+        // AND body so `fn f(x Int) Int requires comptime { x } > 0` fails closed (`R2 badident`, `R4 contr`)!
         let prev_rt = ev.runtime_locals
         var rpi = 0
         while rpi < len(nparams) {
@@ -1014,8 +1036,22 @@ impl ComptimeExpander {
             }
             rpi = ct_step_inc(rpi)
         }
-        let nbody = ComptimeExpander.expand_in_stmts(ev, m, d.body, ct_step_inc(depth))?
+        // Expand contracts (`requires`/`ensures`/`where`, Cases 33-34) with `nparams` in `runtime_locals`!
+        var nclauses List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            match ComptimeExpander.expand_in_expr(ev, m, d.clauses[ci], ct_step_inc(depth)) {
+                Ok(ceid) => { nclauses.push(ceid) }
+                Err(err) => {
+                    ev.runtime_locals = prev_rt
+                    return Err(err)
+                }
+            }
+            ci = ct_step_inc(ci)
+        }
+        let nbody_res = ComptimeExpander.expand_in_stmts(ev, m, d.body, ct_step_inc(depth))
         ev.runtime_locals = prev_rt
+        let nbody = nbody_res?
         let nexpr = ComptimeExpander.expand_in_expr(ev, m, d.expr, ct_step_inc(depth))?
         var nmeths List[syntax.DeclId] = []
         var mi = 0
@@ -1231,6 +1267,63 @@ impl ComptimeExpander {
             return Ok(eid)
         }
         let nty = ComptimeExpander.expand_in_type(ev, m, e.ty, ct_step_inc(depth))?
+        var nptys List[syntax.TypeId] = []
+        var pti = 0
+        while pti < len(e.param_types) {
+            nptys.push(ComptimeExpander.expand_in_type(ev, m, e.param_types[pti], ct_step_inc(depth))?)
+            pti = ct_step_inc(pti)
+        }
+        // Quantifiers (`forall`/`exists`): expand domains in outer scope, then push quantifier binders
+        // into `runtime_locals` while expanding triggers & body (`R4 qshadow`, `lamMacro`/`arraytyp`)!
+        if e.kind.tag() == syntax.ExprKind.ExForall.tag() || e.kind.tag() == syntax.ExprKind.ExExists.tag() {
+            var qargs List[syntax.ExprId] = []
+            var qai = 0
+            while qai < len(e.args) {
+                let bn = if qai < len(e.arg_names) { e.arg_names[qai] } else { "" }
+                if bn.ends_with(" in") {
+                    qargs.push(ComptimeExpander.expand_in_expr(ev, m, e.args[qai], ct_step_inc(depth))?)
+                } else {
+                    qargs.push(e.args[qai])
+                }
+                qai = ct_step_inc(qai)
+            }
+            let saved_qrt = ev.runtime_locals
+            var qbi = 0
+            while qbi < len(e.arg_names) {
+                let bv = quantifier_binder_var_name(e.arg_names[qbi])
+                if !bv.is_empty() {
+                    ev.runtime_locals.push(bv)
+                }
+                qbi = ct_step_inc(qbi)
+            }
+            var qti = 0
+            while qti < len(qargs) {
+                let bn = if qti < len(e.arg_names) { e.arg_names[qti] } else { "" }
+                if bn.starts_with("@") {
+                    match ComptimeExpander.expand_in_expr(ev, m, qargs[qti], ct_step_inc(depth)) {
+                        Ok(nt) => { qargs[qti] = nt }
+                        Err(err) => {
+                            ev.runtime_locals = saved_qrt
+                            return Err(err)
+                        }
+                    }
+                }
+                qti = ct_step_inc(qti)
+            }
+            let qlhs_res = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))
+            ev.runtime_locals = saved_qrt
+            let qlhs = qlhs_res?
+            let idx = eid.raw() - 1
+            if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
+                var ne = ev.ctx.arena.exprs[idx]
+                ne.ty = nty
+                ne.param_types = nptys
+                ne.lhs = qlhs
+                ne.args = qargs
+                ev.ctx.arena.exprs[idx] = ne
+            }
+            return Ok(eid)
+        }
         let saved_lam_rt = ev.runtime_locals
         if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
             var lpi = 0
@@ -1276,6 +1369,7 @@ impl ComptimeExpander {
         if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
             var ne = ev.ctx.arena.exprs[idx]
             ne.ty = nty
+            ne.param_types = nptys
             ne.lhs = nlhs
             ne.rhs = nrhs
             ne.cond = ncond
@@ -1285,151 +1379,5 @@ impl ComptimeExpander {
             ev.ctx.arena.exprs[idx] = ne
         }
         Ok(eid)
-    }
-
-    pure fn expand_in_type(
-        inout ev ComptimeEvaluator,
-        m ExpandedModule,
-        tid syntax.TypeId,
-        depth Int
-    ) Result[syntax.TypeId, ComptimeError] {
-        if !tid.is_some() {
-            return Ok(tid)
-        }
-        if depth > MAX_AST_DEPTH {
-            return Err(ComptimeError.budget_exceeded("type expansion depth exceeded", syntax.Span.zero()))
-        }
-        let t = match ev.ctx.get_type(tid) {
-            Some(x) => x
-            None => { return Ok(tid) }
-        }
-        var nargs List[syntax.TypeId] = []
-        var i = 0
-        while i < len(t.args) {
-            nargs.push(ComptimeExpander.expand_in_type(ev, m, t.args[i], ct_step_inc(depth))?)
-            i = ct_step_inc(i)
-        }
-        let nret = ComptimeExpander.expand_in_type(ev, m, t.ret_ty, ct_step_inc(depth))?
-        let nlen = ComptimeExpander.expand_in_expr(ev, m, t.arr_len, ct_step_inc(depth))?
-        let idx = tid.raw() - 1
-        if idx >= 0 && idx < len(ev.ctx.arena.types) {
-            var nt = ev.ctx.arena.types[idx]
-            nt.args = nargs
-            nt.ret_ty = nret
-            nt.arr_len = nlen
-            ev.ctx.arena.types[idx] = nt
-        }
-        Ok(tid)
-    }
-
-    pure fn expand_in_attrs(
-        inout ev ComptimeEvaluator,
-        m ExpandedModule,
-        attrs List[syntax.AttrNode],
-        depth Int
-    ) Result[List[syntax.AttrNode], ComptimeError] {
-        var out List[syntax.AttrNode] = []
-        var ai = 0
-        while ai < len(attrs) {
-            let a = attrs[ai]
-            var a_args List[syntax.ExprId] = []
-            var aj = 0
-            while aj < len(a.args) {
-                a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
-                aj = ct_step_inc(aj)
-            }
-            out.push(syntax.AttrNode {
-                    id = a.id
-                    path = a.path
-                    args = a_args
-                    arg_names = a.arg_names
-                    span = a.span
-            })
-            ai = ct_step_inc(ai)
-        }
-        Ok(out)
-    }
-
-    /// Expands `comptime for`/`if`/`match` splices inside ALL `record` (including `comptime record`!)
-    /// fields and `enum` variants whose inputs are ready. Returns true iff any declaration changed.
-    pure fn expand_record_enum_splices(
-        inout ctx ComptimeContext,
-        modules List[ExpandedModule]
-    ) Bool {
-        var changed = false
-        var mr = 0
-        while mr < len(modules) {
-            ctx.active_pkg = modules[mr].pkg_name
-            ctx.active_file = modules[mr].file_path
-            ctx.active_imports = modules[mr].imports
-            ctx.active_attr_scope = modules[mr].attr_scope
-            var di = 0
-            while di < len(modules[mr].decls) {
-                let did = modules[mr].decls[di]
-                match ctx.get_decl(did) {
-                    Some(d) => {
-                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
-                            var has_splice = false
-                            var fi = 0
-                            while fi < len(d.fields) {
-                                if d.fields[fi].comptime_expr.is_some() {
-                                    has_splice = true
-                                    break
-                                }
-                                fi = ct_step_inc(fi)
-                            }
-                            if has_splice {
-                                var ev = ComptimeEvaluator.new(ctx)
-                                var env = CtEnv.new()
-                                match ev.instantiate_fields(d.fields, env, 0) {
-                                    Ok(nf) => {
-                                        ctx = ev.ctx
-                                        let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
-                                            var nd = ctx.arena.decls[idx]
-                                            nd.fields = nf
-                                            ctx.arena.decls[idx] = nd
-                                            changed = true
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
-                            var has_vsplice = false
-                            var vi = 0
-                            while vi < len(d.variants) {
-                                if d.variants[vi].comptime_expr.is_some() {
-                                    has_vsplice = true
-                                    break
-                                }
-                                vi = ct_step_inc(vi)
-                            }
-                            if has_vsplice {
-                                var ev = ComptimeEvaluator.new(ctx)
-                                var env = CtEnv.new()
-                                match ev.instantiate_variants(d.variants, env, 0) {
-                                    Ok(nv) => {
-                                        ctx = ev.ctx
-                                        let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
-                                            var nd = ctx.arena.decls[idx]
-                                            nd.variants = nv
-                                            ctx.arena.decls[idx] = nd
-                                            changed = true
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        }
-                    }
-                    None => {}
-                }
-                di = ct_step_inc(di)
-            }
-            mr = ct_step_inc(mr)
-        }
-        changed
     }
 }

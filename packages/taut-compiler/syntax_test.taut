@@ -796,12 +796,14 @@ enum E {
         }
     }
 
-    // Codex R3 Groups 5/6/8: union field attrs, leading `unquote(...) | 6` or-pattern, array-typed lambda param
+    // Codex R3/R4 Groups 5/6/8: union field attrs WITH args, leading `unquote(...) | 6` or-pattern, array-typed lambda param
     let r3_src = """
 union Raw {
-    @tag
+    @tag(13)
     /// field doc
     x Int
+    @tag(name = "y")
+    y Int
 }
 fn check(x Int) Int {
     let g = |a [Int; 2], b Int| a[1] + b
@@ -816,12 +818,13 @@ fn check(x Int) Int {
         Err(_) => { assert false }
         Ok(p) => {
             let ud = p.arena.decls[p.program.decls[0].raw() - 1]
-            assert len(ud.fields) == 1
+            assert len(ud.fields) == 2
             assert len(ud.fields[0].attrs) == 1
             assert ud.fields[0].attrs[0].path == "tag"
             assert ud.fields[0].doc == "field doc"
             let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
-            assert fmted.contains("@tag")
+            assert fmted.contains("@tag(13)")
+            assert fmted.contains("@tag(name = \"y\")")
             assert fmted.contains("/// field doc")
         }
     }

@@ -363,6 +363,9 @@ impl ComptimeEvaluator {
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    if a.is_f32 || b.is_f32 {
+                        return CtFlow.ok(self.heap.alloc_f32((fa.as!(Float32) + fb.as!(Float32)).as(Float)))
+                    }
                     return CtFlow.ok(self.heap.alloc_float(fa + fb))
                 }
                 if self.in_wrapping {
@@ -400,6 +403,9 @@ impl ComptimeEvaluator {
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    if a.is_f32 || b.is_f32 {
+                        return CtFlow.ok(self.heap.alloc_f32((fa.as!(Float32) - fb.as!(Float32)).as(Float)))
+                    }
                     return CtFlow.ok(self.heap.alloc_float(fa - fb))
                 }
                 if self.in_wrapping {
@@ -437,6 +443,9 @@ impl ComptimeEvaluator {
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
+                    if a.is_f32 || b.is_f32 {
+                        return CtFlow.ok(self.heap.alloc_f32((fa.as!(Float32) * fb.as!(Float32)).as(Float)))
+                    }
                     return CtFlow.ok(self.heap.alloc_float(fa * fb))
                 }
                 if self.in_wrapping {
@@ -472,8 +481,9 @@ impl ComptimeEvaluator {
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
-                    if fb == 0.0 {
-                        return CtFlow.fail(ComptimeError.eval_err("comptime float division by zero", sp))
+                    // IEEE-754 float division (preserves +/-inf & NaN on +/-0.0, matching SIMD & runtime, R4 `scalar`)!
+                    if a.is_f32 || b.is_f32 {
+                        return CtFlow.ok(self.heap.alloc_f32((fa.as!(Float32) / fb.as!(Float32)).as(Float)))
                     }
                     return CtFlow.ok(self.heap.alloc_float(fa / fb))
                 }
@@ -657,40 +667,16 @@ impl ComptimeEvaluator {
         let is_checked_trap = e.text == ".as!"
         // D-08: `.as?(T)` and `.as!(T)` are ALWAYS checked; plain `.as(T)` wraps inside `wrapping {}` (`R3 wrap`)!
         let is_wrap = e.text == ".wrapping_as" || (self.in_wrapping && !is_checked_opt && !is_checked_trap)
-        // Resolve type alias / nominal `type` + collect all `where` refinement clauses (64 hops + cycle fail-closed, R3 `aliaschain`)
-        var tname = orig_tname
-        var refine_clauses List[syntax.ExprId] = []
-        var visited_aliases List[Text] = []
-        var alias_steps = 0
-        while alias_steps < 64 {
-            match self.ctx.lookup_alias_decl(tname) {
-                Some(ad) => {
-                    if list_contains_name(visited_aliases, tname) {
-                        return CtFlow.fail(ComptimeError.eval_err("cyclic type alias `" ++ tname ++ "` in comptime cast", e.span))
-                    }
-                    visited_aliases.push(tname)
-                    var ci = 0
-                    while ci < len(ad.clauses) {
-                        refine_clauses.push(ad.clauses[ci])
-                        ci = ct_step_inc(ci)
-                    }
-                    if ad.ret_ty.is_some() {
-                        tname = self.ctx.type_to_str(ad.ret_ty)
-                    } else {
-                        break
-                    }
-                }
-                None => { break }
-            }
-            alias_steps = ct_step_inc(alias_steps)
+        // Resolve type alias / nominal `type` chain in each alias's defining file scope (R4 `aliasCast`/`refine`)!
+        let chain = match self.ctx.resolve_alias_chain_checked(orig_tname, true, e.span) {
+            Ok(c) => c
+            Err(err) => { return CtFlow.fail(err) }
         }
-        if self.ctx.lookup_alias_decl(tname).is_some() {
-            return CtFlow.fail(ComptimeError.eval_err("type alias chain depth exceeded for `" ++ orig_tname ++ "`", e.span))
-        }
+        let tname = chain.base_name
+        let refine_clauses = chain.refinements
         if tname.match("Float" | "Float32" | "Float64") {
             let raw_f = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
-            let fv = if tname == "Float32" { scalar_f32_round(raw_f) } else { raw_f }
-            let out_v = self.heap.alloc_float(fv)
+            let out_v = if tname == "Float32" { self.heap.alloc_f32(raw_f) } else { self.heap.alloc_float(raw_f) }
             return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
         let iv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val.as!(Int) } else { sn.int_val }
@@ -775,16 +761,34 @@ impl ComptimeEvaluator {
     pure fn finish_cast_with_refinements(
         inout self,
         out_v CtValId,
-        clauses List[syntax.ExprId],
+        clauses List[RefClauseWithScope],
         orig_tname Text,
         is_checked_opt Bool,
         sp syntax.Span
     ) CtFlow {
         var ci = 0
         while ci < len(clauses) {
+            let cl = clauses[ci]
+            let prev_pkg = self.ctx.active_pkg
+            let prev_file = self.ctx.active_file
+            let prev_imps = self.ctx.active_imports
+            let prev_attrs = self.ctx.active_attr_scope
+            let prev_rt = self.runtime_locals
+            let prev_wrap = self.in_wrapping
+            if !cl.pkg_name.is_empty() {
+                self.ctx.activate_file_scope(cl.pkg_name, cl.file_path)
+            }
+            self.runtime_locals = []
+            self.in_wrapping = false
             var renv = CtEnv.new()
             renv.define("self", out_v)
-            let rf = self.eval_expr(clauses[ci], renv)
+            let rf = self.eval_expr(cl.expr_id, renv)
+            self.ctx.active_pkg = prev_pkg
+            self.ctx.active_file = prev_file
+            self.ctx.active_imports = prev_imps
+            self.ctx.active_attr_scope = prev_attrs
+            self.runtime_locals = prev_rt
+            self.in_wrapping = prev_wrap
             if !rf.is_normal() {
                 if is_checked_opt {
                     return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))

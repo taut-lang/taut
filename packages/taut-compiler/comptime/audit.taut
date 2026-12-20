@@ -117,12 +117,26 @@ impl ComptimeExpander {
                 j = ct_step_inc(j)
             }
             let seg = raw[i..j]
-            if seg != "inout" && seg != "dyn" && seg != "fn"
-                && ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, seg) {
-                return Err(ComptimeError.comptime_only_runtime(
-                        "`comptime record` type `" ++ seg ++ "` cannot appear in runtime code",
-                        sp
-                ))
+            if seg != "inout" && seg != "dyn" && seg != "fn" {
+                if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, seg) {
+                    return Err(ComptimeError.comptime_only_runtime(
+                            "`comptime record` type `" ++ seg ++ "` cannot appear in runtime code",
+                            sp
+                    ))
+                }
+                // Also catch `T.value()` / `pkg.T.value()` inside `[Int; T.value()]` generic args!
+                match seg.rfind(".") {
+                    Some(dot) => {
+                        let pref = seg[0..dot]
+                        if !pref.is_empty() && ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, pref) {
+                            return Err(ComptimeError.comptime_only_runtime(
+                                    "`comptime record` type `" ++ pref ++ "` cannot appear in runtime code",
+                                    sp
+                            ))
+                        }
+                    }
+                    None => {}
+                }
             }
             i = j
         }
@@ -209,6 +223,12 @@ impl ComptimeExpander {
             }
         }
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.ty, ct_step_inc(depth))?
+        // Check lambda parameter types & quantifier binder types (`|a [Int; T.value()]|`, `forall i [Int; T.value()]`, R4 `arraytyp`)!
+        var pti = 0
+        while pti < len(e.param_types) {
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.param_types[pti], ct_step_inc(depth))?
+            pti = ct_step_inc(pti)
+        }
         // Check explicit generic type args (`g[T](1)`, `x.get[T](1)`, R2 `gen`) and lambda param types (`|x T|`, R2 `lamty`)!
         if !e.raw_body.is_empty()
             && (e.kind.tag() == syntax.ExprKind.ExIdent.tag() || e.kind.tag() == syntax.ExprKind.ExField.tag()
@@ -893,6 +913,11 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
     }
     check_type_closed(arena, e.ty, ct_step_inc(depth))?
     check_pat_closed(arena, e.pat, ct_step_inc(depth))?
+    var pti = 0
+    while pti < len(e.param_types) {
+        check_type_closed(arena, e.param_types[pti], ct_step_inc(depth))?
+        pti = ct_step_inc(pti)
+    }
     check_expr_closed(arena, e.lhs, ct_step_inc(depth))?
     check_expr_closed(arena, e.rhs, ct_step_inc(depth))?
     check_expr_closed(arena, e.cond, ct_step_inc(depth))?

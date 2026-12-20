@@ -1,0 +1,250 @@
+// packages/taut-compiler/comptime/comptime_r4_regression_test.taut
+// Comprehensive FTDD regression tests covering ALL 8 Codex R4 surgical findings:
+//   1. `wrapcallee`: lexical `wrapping {}` does NOT leak into separately declared callees
+//   2. `narrowct`: folded & typed `const` declarations preserve narrow/unsigned integer width
+//   3. `shadowrecord`, `contr`, `qshadow`: runtime shadowing in record lit qualifiers, fn contracts, & quantifiers
+//   4. `aliasCast`, `refine`, `recordLayout`, `cycleSize`, `65size`, `fields`: defining-file alias/refinement/layout
+//      resolution, fail-closed cyclic & >64-hop `.type.size`, and canonicalized field attributes
+//   5. `qbind`, `qcapture`: hygienic alpha-renaming of macro-introduced quantifier binders
+//   6. `deepgen`, `arraytyp`, `lamMacro`: fail-closed `AstCloner` + string-generated decl depth precheck +
+//      lambda/quantifier array-length type expansion & `E0905`/closure audits
+//   7. `unions`, `unionattr`: full attribute arguments preserved on union fields (both orders)
+//   8. `scalar`: IEEE-754 scalar float division (`1.0f32 / -0.0f32 == -inf < 0.0f32`, `0.0 / 0.0` NaN)
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+fn r4_assert_ok_contains(src Text, needle Text) Text {
+    match expand_program_to_source(src) {
+        Ok(out) => {
+            testing.assert_true(out.contains(needle), "expected `" ++ needle ++ "` in:\n" ++ out)
+            match syntax.Parser.parse_source(out) {
+                Ok(_) => out
+                Err(se) => {
+                    testing.assert_true(false, "reparse failed: " ++ se.message ++ "\n" ++ out)
+                    out
+                }
+            }
+        }
+        Err(err) => {
+            testing.assert_true(false, err.format("r4"))
+            ""
+        }
+    }
+}
+
+fn r4_assert_err_code(src Text, expected_code Text) {
+    match expand_program_to_source(src) {
+        Ok(out) => { testing.assert_true(false, "expected error " ++ expected_code ++ ", got:\n" ++ out) }
+        Err(e) => { testing.assert_true(e.code == expected_code, "expected " ++ expected_code ++ ", got " ++ e.format("r4")) }
+    }
+}
+
+@test
+fn test_codex_r4_1_and_2_wrapping_callee_isolation_and_narrow_const_folding() {
+    // R4-1 (`wrapcallee`): `wrapping {}` is strictly lexical and MUST NOT leak into callees!
+    r4_assert_err_code(
+        "fn cast(x Int) Int { x.as(UInt8).as(Int) }\nconst A Int = comptime { wrapping { cast(256) } }",
+        "E0900"
+    )
+    // Callee with its OWN `wrapping {}` succeeds cleanly
+    discard r4_assert_ok_contains(
+        "fn cast_wrap(x Int) Int { wrapping { x.as(UInt8).as(Int) } }\nconst A Int = comptime { cast_wrap(256) }",
+        "const A Int = 0"
+    )
+    // Caller's `wrapping {}` still applies after callee returns!
+    discard r4_assert_ok_contains(
+        "fn id(x Int) Int { x }\nconst A Int = comptime { wrapping { id(256).as(UInt8).as(Int) } }",
+        "const A Int = 0"
+    )
+
+    // R4-2 (`narrowct`): folded `const A UInt8` preserves `u8` suffix & width -> `A + A` overflows UInt8!
+    let a_out = r4_assert_ok_contains("const A UInt8 = comptime { 255u8 / 1u8 }", "const A UInt8 = 255u8")
+    assert a_out.contains("255u8")
+    r4_assert_err_code(
+        "const A UInt8 = comptime { 255u8 / 1u8 }\nconst B Int = comptime { (A + A).as(Int) }",
+        "E0900"
+    )
+    // Explicit narrow `const` type with unsuffixed literal also tags narrow width!
+    r4_assert_err_code(
+        "const A UInt8 = 255\nconst B Int = comptime { (A + A).as(Int) }",
+        "E0900"
+    )
+    discard r4_assert_ok_contains(
+        "const A UInt8 = comptime { 255u8 / 1u8 }\nconst B Int = comptime { wrapping { (A + A).as(Int) } }",
+        "const B Int = 254"
+    )
+}
+
+@test
+fn test_codex_r4_3_shadowing_in_record_lits_contracts_and_quantifiers() {
+    // R4-3a (`shadowrecord`): runtime local `a` shadows `import a` in `a.R { x = 9 }.x`!
+    let m_sr = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub record R {\n    pub x Int\n}"),
+            ModuleSource.new(
+                "main",
+                "main.taut",
+                "import a\nfn f(y Int) Int {\n    let a = y\n    comptime { a.R { x = 9 }.x }\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_sr {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
+
+    // R4-3b (`contr`): function param `x` shadows `const x = 99` inside `requires`/`ensures` contracts!
+    r4_assert_err_code(
+        "const x Int = 99\nfn f(x Int) Int\n    requires comptime { x } > 0\n{\n    x\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "const x Int = 99\nfn f(x Int) Int\n    ensures result >= comptime { x }\n{\n    x\n}",
+        "E0900"
+    )
+
+    // R4-3c (`qshadow`): quantifier binder `i` shadows `const i = 99` inside body & triggers!
+    r4_assert_err_code(
+        "const i Int = 99\nfn f() {\n    assert exists i Int => comptime { i } == i\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "const i Int = 99\nfn p(v Int) Int { v }\nfn f() {\n    assert forall i Int @verify.trigger(p(comptime { i })) { i == i }\n}",
+        "E0900"
+    )
+}
+
+@test
+fn test_codex_r4_4_defining_scope_aliases_refinements_layout_cycles_and_field_attrs() {
+    // R4-4a (`aliasCast`, `refine`, `recordLayout`): `a` defines `alias U = UInt8`, `const LIMIT = 10`,
+    // `pub alias A = U`, `pub alias Small = Int where self < LIMIT`, `pub record R { x U }`;
+    // `b` shadows `alias U = UInt16` and `const LIMIT = 100` — ALL three MUST resolve in `a`'s defining file scope!
+    let m_scope = expand_modules_to_sources(
+        [
+            ModuleSource.new(
+                "a",
+                "a.taut",
+                "alias U = UInt8\nconst LIMIT Int = 10\npub alias A = U\npub alias Small = Int where self < LIMIT\npub record R {\n    pub x U\n}"
+            ),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a\nalias U = UInt16\nconst LIMIT Int = 100\nconst C1 Bool = comptime { 256.as?(a.A).is_some() }\nconst C2 Bool = comptime { 42.as?(a.Small).is_some() }\nconst SZ Int = comptime { a.R.type.size }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_scope {
+        Ok(mods) => {
+            assert mods[1].source.contains("const C1 Bool = false")
+            assert mods[1].source.contains("const C2 Bool = false")
+            assert mods[1].source.contains("const SZ Int = 1")
+        }
+        Err(err) => { testing.assert_true(false, err.format("r4_scope")) }
+    }
+
+    // R4-4b (`cycleSize` & `65size`): cyclic and >64-hop alias chains MUST fail closed `E0900` on `.type.size`!
+    r4_assert_err_code("alias C0 = C1\nalias C1 = C0\nconst SZ Int = comptime { C0.type.size }", "E0900")
+    let ab = text.TextBuilder.new()
+    var ai = 0
+    while ai < 65 {
+        ab.push("alias A")
+        ab.push_int(ai)
+        ab.push(" = A")
+        ab.push_int(ai + 1)
+        ab.push("\n")
+        ai += 1
+    }
+    ab.push("alias A65 = UInt8\nconst SZ Int = comptime { A0.type.size }\n")
+    r4_assert_err_code(ab.finish(), "E0900")
+
+    // R4-4c (`fields`): field attributes on `b.R` with `import a as z; @z.tool` canonicalize to `"a.tool"`!
+    let m_fields = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub attr tool(name Text)"),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a as z\npub record R {\n    @z.tool(\"f\")\n    pub x Int\n}"
+            ),
+            ModuleSource.new(
+                "c",
+                "c.taut",
+                "import b\nconst ATTR Text = comptime { b.R.type.fields[0].attrs[0] }\nconst ATTR2 Text = comptime { b.R.type.fields[0].attr_entries[0].name }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_fields {
+        Ok(mods) => {
+            assert mods[2].source.contains("const ATTR Text = \"a.tool\"")
+            assert mods[2].source.contains("const ATTR2 Text = \"a.tool\"")
+        }
+        Err(err) => { testing.assert_true(false, err.format("r4_fields")) }
+    }
+}
+
+@test
+fn test_codex_r4_5_6_7_8_quantifier_hygiene_deepgen_array_types_union_attrs_and_scalar_f32() {
+    // R4-5 (`qbind`, `qcapture`): macro-introduced quantifier binders MUST NOT capture caller `i`!
+    let qb_out = r4_assert_ok_contains(
+        "macro m(x) {\n    quote expr {\n        assert forall i Int => unquote(x) == i\n        1\n    }\n}\nfn f(i Int) Int {\n    m!(i)\n}",
+        "assert forall __hyg_1_i Int => (i == __hyg_1_i)"
+    )
+    assert !qb_out.contains("(i == i)")
+
+    let qc_out = r4_assert_ok_contains(
+        "fn p(v Int) Int { v }\nmacro m(x) {\n    quote expr {\n        assert exists i Int @verify.trigger(p(i)) { unquote(x) != i }\n        1\n    }\n}\nfn f(i Int) Int {\n    m!(i)\n}",
+        "assert exists __hyg_1_i Int @verify.trigger(p(__hyg_1_i))"
+    )
+    assert qc_out.contains("(i != __hyg_1_i)")
+
+    // R4-6a (`deepgen`): string-generated comptime declaration with >256-deep expression fails closed `E0907`!
+    r4_assert_err_code(
+        "comptime {\n    var s = \"const X Int = 1\"\n    var i = 0\n    while i < 290 {\n        s = s ++ \" + 1\"\n        i += 1\n    }\n    s\n}",
+        "E0907"
+    )
+
+    // R4-6b (`arraytyp`, `lamMacro`): lambda param & quantifier binder array-length types expand macros AND catch `E0905`!
+    r4_assert_err_code(
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() {\n    let g = |a [Int; T.value()], b Int| b\n    discard g\n}",
+        "E0905"
+    )
+    r4_assert_err_code(
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() {\n    assert forall i [Int; T.value()] => true\n}",
+        "E0905"
+    )
+    r4_assert_err_code(
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() Int { g[[Int; T.value()]](1) }",
+        "E0905"
+    )
+    r4_assert_err_code("fn f() {\n    let g = |a [Int; missing!()], b Int| b\n    discard g\n}", "E0904")
+    discard r4_assert_ok_contains(
+        "macro two() { 2 }\nfn f() Int {\n    let g = |a [Int; two!()], b Int| a[1] + b\n    g([1, 2], 3)\n}",
+        "|a [Int; 2], b Int|"
+    )
+    discard r4_assert_ok_contains(
+        "macro two() { 2 }\nfn f() {\n    assert forall i [Int; two!()] => true\n}",
+        "assert forall i [Int; 2] => true"
+    )
+
+    // R4-7 (`unions`, `unionattr`): full attribute arguments preserved on union fields (both attr-before-doc & doc-before-attr)!
+    let u_out = r4_assert_ok_contains(
+        "union U {\n    @tag(13)\n    /// first\n    a Int\n    /// second\n    @tag(name = \"b\")\n    b Int\n}",
+        "@tag(13)"
+    )
+    assert u_out.contains("@tag(name = \"b\")")
+    assert u_out.contains("/// first")
+    assert u_out.contains("/// second")
+
+    // R4-8 (`scalar`): IEEE-754 scalar float division (`1.0f32 / -0.0f32 == -inf < 0.0f32`, `0.0 / 0.0` NaN)!
+    let f_out = r4_assert_ok_contains(
+        "const NEG_F32 Bool = comptime { 1.0f32 / -0.0f32 < 0.0f32 }\nconst POS_F64 Bool = comptime { 1.0 / 0.0 > 0.0 }\nconst NAN_F64 Bool = comptime {\n    let r = 0.0 / 0.0\n    r != r\n}",
+        "const NEG_F32 Bool = true"
+    )
+    assert f_out.contains("const POS_F64 Bool = true")
+    assert f_out.contains("const NAN_F64 Bool = true")
+}

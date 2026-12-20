@@ -376,7 +376,7 @@ impl ExpandFmt {
             ExLambda => {
                 b.push("|")
                 if len(e.arg_names) > 0 {
-                    // Format from live `e.arg_names` (updated by `Hygienizer`!) + `"\n"`-delimited `e.raw_body` param specs (R3 `larr`/`tag`)
+                    // Format from live `e.arg_names` (updated by `Hygienizer`!) + live `e.param_types` (updated by expansion, R4 `lamMacro`)!
                     let specs = e.raw_body.split("\n")
                     var pi = 0
                     while pi < len(e.arg_names) {
@@ -384,20 +384,17 @@ impl ExpandFmt {
                             b.push(", ")
                         }
                         let spec = if pi < len(specs) { specs[pi].trim() } else { "" }
-                        if spec == "inout" {
+                        let has_inout = spec == "inout" || spec.starts_with("inout ")
+                        if has_inout {
                             b.push("inout ")
-                            b.push(e.arg_names[pi])
-                        } else if spec.starts_with("inout ") {
-                            b.push("inout ")
-                            b.push(e.arg_names[pi])
+                        }
+                        b.push(e.arg_names[pi])
+                        if pi < len(e.param_types) && e.param_types[pi].is_some() {
                             b.push(" ")
-                            b.push(spec[6..spec.len()].trim())
-                        } else {
-                            b.push(e.arg_names[pi])
-                            if !spec.is_empty() {
-                                b.push(" ")
-                                b.push(spec)
-                            }
+                            ExpandFmt.fmt_type(arena, e.param_types[pi], b, ct_step_inc(depth))
+                        } else if !spec.is_empty() && spec != "inout" {
+                            b.push(" ")
+                            b.push(if has_inout { spec[6..spec.len()].trim() } else { spec })
                         }
                         pi = ct_step_inc(pi)
                     }
@@ -424,6 +421,11 @@ impl ExpandFmt {
                             b.push(bname)
                             b.push(" ")
                             ExpandFmt.fmt_expr(arena, e.args[bi], b, indent, ct_step_inc(depth))
+                        } else if bi < len(e.param_types) && e.param_types[bi].is_some() {
+                            let bv = quantifier_binder_var_name(bname)
+                            b.push(bv)
+                            b.push(" ")
+                            ExpandFmt.fmt_type(arena, e.param_types[bi], b, ct_step_inc(depth))
                         } else if !bname.is_empty() {
                             b.push(bname)
                         } else {

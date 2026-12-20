@@ -41,6 +41,7 @@ pub record CtValNode {
     pub int_bits      Int
     pub is_unsigned   Bool
     pub float_val     Float
+    pub is_f32        Bool
     pub bool_val      Bool
     pub text_val      Text
     pub pkg_name      Text
@@ -69,6 +70,7 @@ impl CtValNode {
             int_bits = 64
             is_unsigned = false
             float_val = 0.0
+            is_f32 = false
             bool_val = false
             text_val = ""
             pkg_name = ""
@@ -151,6 +153,14 @@ impl CtHeap {
     pub pure fn alloc_float(inout self, v Float) CtValId {
         var n = CtValNode.empty(CtValKind.CvFloat)
         n.float_val = v
+        n.is_f32 = false
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_f32(inout self, v Float) CtValId {
+        var n = CtValNode.empty(CtValKind.CvFloat)
+        n.float_val = scalar_f32_round(v)
+        n.is_f32 = true
         self.alloc_node(n)
     }
 
