@@ -100,17 +100,17 @@ fn ensure_trace_tls_key_raw(out_key MutPtr[UInt64]) Bool {
     let key_p = unsafe { static_addr(g_zc_trace_tls_key) }
     let st = unsafe { atomic_load_raw(st_p, 1) }
     if st == 2 {
-        unsafe { discard ptr_write(out_key, atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
+        unsafe { out_key.write(atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
         return true
     }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let dtor = unsafe { c_fn_ptr(zc_trace_tls_dtor) }
         var created UInt64 = 0u64
-        if pal_tls_key_create_raw(dtor, unsafe { mut_ptr_of(created) }) {
+        if pal_tls_key_create_raw(dtor, unsafe { MutPtr.of(created) }) {
             unsafe {
                 discard atomic_store_raw(key_p, created.wrapping_as(Int), 2)
                 discard atomic_store_raw(st_p, 2, 2)
-                discard ptr_write(out_key, created)
+                out_key.write(created)
             }
             return true
         }
@@ -119,7 +119,7 @@ fn ensure_trace_tls_key_raw(out_key MutPtr[UInt64]) Bool {
     }
     while unsafe { atomic_load_raw(st_p, 1) } == 1 {}
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
-        unsafe { discard ptr_write(out_key, atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
+        unsafe { out_key.write(atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
         true
     } else {
         false
@@ -128,7 +128,7 @@ fn ensure_trace_tls_key_raw(out_key MutPtr[UInt64]) Bool {
 
 fn current_tls_block() VirtAddr {
     var raw_k UInt64 = 0u64
-    if !ensure_trace_tls_key_raw(unsafe { mut_ptr_of(raw_k) }) {
+    if !ensure_trace_tls_key_raw(unsafe { MutPtr.of(raw_k) }) {
         return null_virt_addr()
     }
     let key = OsTlsKey.from(raw_k)

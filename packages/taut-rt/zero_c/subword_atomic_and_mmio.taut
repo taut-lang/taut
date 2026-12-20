@@ -10,10 +10,18 @@
 //     `taut_volatile_write`)
 //
 // Mechanized Lean 4 proofs in `packages/taut-rt/proofs/ZeroCSubwordAtomic.lean` (0 `sorry`):
-//   - `thm_subword_no_boundary_cross`: aligned 8/16/32-bit access never crosses a 64-bit word
+//   - `thm_subword_no_boundary_cross` & `thm_subword_within_enclosing_word64`
 //   - `thm_subword_mask_preserve_outside` & `thm_subword_adjacent_bit_preserved`
 //   - `thm_subword_read_after_write` & `thm_subword_cas_idempotent`
 //   - `thm_sext8_bitvec_exact`, `thm_sext16_bitvec_exact`, `thm_sext32_bitvec_exact`
+//
+// Enclosing 64-Bit Word Container Safety Contract:
+//   Stage-0 only exposes native 64-bit word atomics (`atomic_{load,cas_val}_raw`). Accordingly,
+//   `SubwordAtomic` and `taut_zc_os_atomic_sub_{load,store,cas}_abi` require the caller's
+//   enclosing 8-byte aligned word `[addr & ~7, (addr & ~7) + 8)` to be valid, mapped, and owned
+//   (guaranteed for all Taut 8-byte-word-padded heap objects and `AtomicWord64` containers).
+//   Standalone unpadded 1/2/4-byte C allocations (e.g., `calloc(1, 1|2|4)` under ASAN) require
+//   native sub-word KIR `OpAtomic{Load,Store,Cas}{8,16,32}` lowering in Wave T3 (`crates/` frozen).
 
 import std.ffi
 import std.verify
@@ -349,10 +357,79 @@ fn mmio_write_raw(addr VirtAddr, val Int, width Int) Bool {
 }
 
 // =========================================================================
-// 4. Canonical OOP `SubwordAtomic`, `PreemptFlag` & `MmioAccess` APIs
+// 4. Canonical OOP `AtomicWord64`, `SubwordAtomic`, `PreemptFlag` & `MmioAccess`
 // =========================================================================
 
+/// Type-safe 8-byte-aligned atomic container guaranteeing the enclosing 64-bit word invariant
+/// (`ZeroCSubwordAtomic.lean#thm_subword_within_enclosing_word64`, 100% ASAN-clean for all
+/// 8/16/32-bit sub-word lanes inside `[0, 8)`).
+@ffi.repr(C)
+@ffi.align(8)
+pub record AtomicWord64 {
+    word UInt64
+}
+
+impl AtomicWord64 {
+    @verify.checkfree
+    pub pure fn new(initial UInt64 = 0u64) AtomicWord64 {
+        AtomicWord64 { word = initial }
+    }
+
+    pub fn raw(inout self) UInt64 {
+        let p = unsafe { MutPtr.of(self).as(MutPtr[Int]) }
+        unsafe { atomic_load_raw(p, 4) }.wrapping_as(UInt64)
+    }
+
+    @verify.checkfree
+    pub pure fn is_valid_lane(byte_offset Int, width SubwordWidth) Bool {
+        let w = width.bytes()
+        0 <= byte_offset && byte_offset <= 8 - w && (byte_offset % w) == 0
+    }
+
+    pub fn load_lane(inout self, byte_offset Int, width SubwordWidth) Option[UInt64] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_load_raw(base.add_offset(byte_offset), width))
+    }
+
+    pub fn load_lane_signed(inout self, byte_offset Int, width SubwordWidth) Option[Int] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_sign_extend_i64(subword_load_raw(base.add_offset(byte_offset), width), width))
+    }
+
+    pub fn store_lane(inout self, byte_offset Int, width SubwordWidth, val UInt64) Bool {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return false
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        subword_store_raw(base.add_offset(byte_offset), width, val)
+        true
+    }
+
+    pub fn cas_lane(
+        inout self,
+        byte_offset Int,
+        width SubwordWidth,
+        expected UInt64,
+        desired UInt64,
+    ) Option[UInt64] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_cas_raw(base.add_offset(byte_offset), width, expected, desired))
+    }
+}
+
 /// Lock-free 8/16/32-bit atomic operations built strictly on aligned 64-bit word CAS.
+/// SAFETY CONTRACT: Caller must ensure the enclosing 8-byte aligned word `[addr & ~7, (addr & ~7) + 8)`
+/// is valid, mapped, and owned (e.g., an `AtomicWord64` container or 8-byte-padded Taut heap object).
+/// Prefer `AtomicWord64` for safe Taut code; unpadded 1/2/4-byte allocations require Wave T3 KIR atomics.
 pub record SubwordAtomic {
     addr VirtAddr
     width SubwordWidth

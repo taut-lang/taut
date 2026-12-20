@@ -161,35 +161,35 @@ impl VirtAddr {
     }
 
     pub fn read_i64(self) Int {
-        unsafe { ptr_read(self.as_ptr_i64()) }
+        unsafe { self.as_ptr_i64().read() }
     }
 
     pub fn write_i64(self, val Int) {
-        unsafe { discard ptr_write(self.as_mut_i64(), val) }
+        unsafe { self.as_mut_i64().write(val) }
     }
 
     pub fn read_u64(self) UInt64 {
-        unsafe { ptr_read(self.as_ptr_u64()) }
+        unsafe { self.as_ptr_u64().read() }
     }
 
     pub fn write_u64(self, val UInt64) {
-        unsafe { discard ptr_write(self.as_mut_u64(), val) }
+        unsafe { self.as_mut_u64().write(val) }
     }
 
     pub fn read_u32(self) UInt32 {
-        unsafe { ptr_read(self.raw().as(Ptr[UInt32])) }
+        unsafe { self.raw().as(Ptr[UInt32]).read() }
     }
 
     pub fn write_u32(self, val UInt32) {
-        unsafe { discard ptr_write(self.raw().as(MutPtr[UInt32]), val) }
+        unsafe { self.raw().as(MutPtr[UInt32]).write(val) }
     }
 
     pub fn read_u8(self) UInt8 {
-        unsafe { ptr_read(self.as_ptr_u8()) }
+        unsafe { self.as_ptr_u8().read() }
     }
 
     pub fn write_u8(self, val UInt8) {
-        unsafe { discard ptr_write(self.as_mut_u8(), val) }
+        unsafe { self.as_mut_u8().write(val) }
     }
 }
 
@@ -314,7 +314,7 @@ impl AppendFile {
     pub fn open(path CStr) Option[AppendFile] {
         var fd Int32 = -1i32
         var wh WinHandle = WinHandle.from(null_cvoid())
-        if !pal_append_open_raw(path, unsafe { mut_ptr_of(fd) }, unsafe { mut_ptr_of(wh) }) {
+        if !pal_append_open_raw(path, unsafe { MutPtr.of(fd) }, unsafe { MutPtr.of(wh) }) {
             return None
         }
         Some(AppendFile {
@@ -531,7 +531,7 @@ fn pal_install_shutdown_handlers() Bool {
         sa_mask = 0u32,
         sa_flags = 0i32,
     }
-    let sa_ptr = unsafe { mut_ptr_of(sa).as(Ptr[CVoid]) }
+    let sa_ptr = unsafe { MutPtr.of(sa).as(Ptr[CVoid]) }
     let r1 = unsafe { sigaction(PosixSignal.SigInt.tag(), sa_ptr, null_cvoid()) }
     let r2 = unsafe { sigaction(PosixSignal.SigTerm.tag(), sa_ptr, null_cvoid()) }
     r1 == 0i32 && r2 == 0i32
@@ -573,8 +573,8 @@ fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle
         return false
     }
     unsafe {
-        discard ptr_write(out_fd, fd)
-        discard ptr_write(out_win, WinHandle.from(null_cvoid()))
+        out_fd.write(fd)
+        out_win.write(WinHandle.from(null_cvoid()))
     }
     true
 }
@@ -632,7 +632,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     var out = null_cvoid()
-    let rc = unsafe { posix_memalign(mut_ptr_of(out), 64usize, req) }
+    let rc = unsafe { posix_memalign(MutPtr.of(out), 64usize, req) }
     if rc != 0i32 {
         return null_cvoid()
     }
@@ -669,9 +669,9 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 @target(os = "macos")
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     var k UInt64 = 0u64
-    let rc = unsafe { pthread_key_create(mut_ptr_of(k), dtor) }
+    let rc = unsafe { pthread_key_create(MutPtr.of(k), dtor) }
     if rc == 0i32 {
-        unsafe { discard ptr_write(out_key, k) }
+        unsafe { out_key.write(k) }
         true
     } else {
         false
@@ -742,8 +742,35 @@ extern "C" fn getenv(name CStr) CStr
 @target(os = "linux")
 extern "C" fn atexit(cb Ptr[CVoid]) CInt
 
+/// Linux glibc/musl `struct sigaction` (152 bytes on `x86_64`, 144+8 pad on `aarch64`):
+/// `+0 sa_handler`, `+8 sa_mask[16]`, `+136 sa_flags`, `+144 sa_restorer`.
 @target(os = "linux")
-extern "C" fn signal(sig CInt, handler Ptr[CVoid]) Ptr[CVoid]
+@ffi.repr(C)
+record LinuxSigAction {
+    pub sa_handler Ptr[CVoid]
+    pub sa_mask0 UInt64
+    pub sa_mask1 UInt64
+    pub sa_mask2 UInt64
+    pub sa_mask3 UInt64
+    pub sa_mask4 UInt64
+    pub sa_mask5 UInt64
+    pub sa_mask6 UInt64
+    pub sa_mask7 UInt64
+    pub sa_mask8 UInt64
+    pub sa_mask9 UInt64
+    pub sa_mask10 UInt64
+    pub sa_mask11 UInt64
+    pub sa_mask12 UInt64
+    pub sa_mask13 UInt64
+    pub sa_mask14 UInt64
+    pub sa_mask15 UInt64
+    pub sa_flags Int32
+    pub sa_pad Int32
+    pub sa_restorer Ptr[CVoid]
+}
+
+@target(os = "linux")
+extern "C" fn sigaction(sig CInt, act Ptr[CVoid], oact MutPtr[CVoid]) CInt
 
 @target(os = "linux")
 extern "C" fn pthread_key_create(key MutPtr[UInt32], dtor Ptr[CVoid]) CInt
@@ -788,10 +815,33 @@ pub pure fn pal_active_platform() TargetPlatform {
 
 @target(os = "linux")
 fn pal_install_shutdown_handlers() Bool {
-    let cb = unsafe { c_fn_ptr(zc_posix_shutdown_handler) }
-    let r1 = unsafe { signal(PosixSignal.SigInt.tag(), cb).as(ISize) }
-    let r2 = unsafe { signal(PosixSignal.SigTerm.tag(), cb).as(ISize) }
-    r1 != -1isize && r2 != -1isize
+    // Matches Darwin & `taut_os.c`: POSIX `sigaction` with empty `sa_mask` and `sa_flags = 0` (no `SA_RESTART`).
+    var sa = LinuxSigAction {
+        sa_handler = unsafe { c_fn_ptr(zc_posix_shutdown_handler) },
+        sa_mask0 = 0u64,
+        sa_mask1 = 0u64,
+        sa_mask2 = 0u64,
+        sa_mask3 = 0u64,
+        sa_mask4 = 0u64,
+        sa_mask5 = 0u64,
+        sa_mask6 = 0u64,
+        sa_mask7 = 0u64,
+        sa_mask8 = 0u64,
+        sa_mask9 = 0u64,
+        sa_mask10 = 0u64,
+        sa_mask11 = 0u64,
+        sa_mask12 = 0u64,
+        sa_mask13 = 0u64,
+        sa_mask14 = 0u64,
+        sa_mask15 = 0u64,
+        sa_flags = 0i32,
+        sa_pad = 0i32,
+        sa_restorer = null_const_cvoid(),
+    }
+    let sa_ptr = unsafe { MutPtr.of(sa).as(Ptr[CVoid]) }
+    let r1 = unsafe { sigaction(PosixSignal.SigInt.tag(), sa_ptr, null_cvoid()) }
+    let r2 = unsafe { sigaction(PosixSignal.SigTerm.tag(), sa_ptr, null_cvoid()) }
+    r1 == 0i32 && r2 == 0i32
 }
 
 @target(os = "linux")
@@ -832,8 +882,8 @@ fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle
         return false
     }
     unsafe {
-        discard ptr_write(out_fd, rc.wrapping_as(Int32))
-        discard ptr_write(out_win, WinHandle.from(null_cvoid()))
+        out_fd.write(rc.wrapping_as(Int32))
+        out_win.write(WinHandle.from(null_cvoid()))
     }
     true
 }
@@ -903,7 +953,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
 fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
     let req = if bytes == 0usize { 64usize } else { bytes }
     var out = null_cvoid()
-    let rc = unsafe { posix_memalign(mut_ptr_of(out), 64usize, req) }
+    let rc = unsafe { posix_memalign(MutPtr.of(out), 64usize, req) }
     if rc != 0i32 {
         return null_cvoid()
     }
@@ -954,9 +1004,9 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 @target(os = "linux")
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     var k UInt32 = 0u32
-    let rc = unsafe { pthread_key_create(mut_ptr_of(k), dtor) }
+    let rc = unsafe { pthread_key_create(MutPtr.of(k), dtor) }
     if rc == 0i32 {
-        unsafe { discard ptr_write(out_key, k.as(UInt64)) }
+        unsafe { out_key.write(k.as(UInt64)) }
         true
     } else {
         false

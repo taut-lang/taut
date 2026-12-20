@@ -138,12 +138,12 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
     ensures 4 <= result && result <= 44
 {
     var rev_buf = CovRevScratch24 { w0 = 0u64, w1 = 0u64, w2 = 0u64 }
-    let rev = unsafe { mut_ptr_of(rev_buf).as(MutPtr[UInt8]) }
+    let rev = unsafe { MutPtr.of(rev_buf).as(MutPtr[UInt8]) }
     var pos = 0
 
     // 1. Decimal `site_id` (0 <= site_id < 4_194_304 -> 1..=7 digits)
     var s = site_id
-    unsafe { discard ptr_write(ptr_add(rev, 0), (48 + (s % 10)).wrapping_as(UInt8)) }
+    unsafe { rev.add(0).write((48 + (s % 10)).wrapping_as(UInt8)) }
     s = s / 10
     var s_digits = 1
     while s > 0 && s_digits < 12
@@ -151,7 +151,7 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
         invariant 0 <= s
     {
         let d = s % 10
-        unsafe { discard ptr_write(ptr_add(rev, s_digits), (48 + d).wrapping_as(UInt8)) }
+        unsafe { rev.add(s_digits).write((48 + d).wrapping_as(UInt8)) }
         s = s / 10
         s_digits += 1
     }
@@ -162,25 +162,25 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
         invariant pos + si == s_digits - 1
         invariant 0 <= pos && pos <= s_digits
     {
-        unsafe { discard ptr_write(ptr_add(out, pos), ptr_read(ptr_add(rev, si).as(Ptr[UInt8]))) }
+        unsafe { out.add(pos).write(rev.add(si).as(Ptr[UInt8]).read()) }
         pos += 1
         si -= 1
     }
 
     // 2. Single ASCII space ' '
-    unsafe { discard ptr_write(ptr_add(out, pos), 32u8) }
+    unsafe { out.add(pos).write(32u8) }
     pos += 1
 
     // 3. Decimal `count` (UInt64 -> 1..=20 digits)
     var c = count
-    unsafe { discard ptr_write(ptr_add(rev, 0), 48u8.wrapping_add((c % 10u64).wrapping_as(UInt8))) }
+    unsafe { rev.add(0).write(48u8.wrapping_add((c % 10u64).wrapping_as(UInt8))) }
     c = c / 10u64
     var c_digits = 1
     while c > 0u64 && c_digits < 20
         invariant 1 <= c_digits && c_digits <= 20
     {
         let d = (c % 10u64).wrapping_as(UInt8)
-        unsafe { discard ptr_write(ptr_add(rev, c_digits), 48u8.wrapping_add(d)) }
+        unsafe { rev.add(c_digits).write(48u8.wrapping_add(d)) }
         c = c / 10u64
         c_digits += 1
     }
@@ -193,13 +193,13 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
         invariant pos == base_pos + (c_digits - 1 - ci)
         invariant base_pos <= pos && pos <= base_pos + c_digits
     {
-        unsafe { discard ptr_write(ptr_add(out, pos), ptr_read(ptr_add(rev, ci).as(Ptr[UInt8]))) }
+        unsafe { out.add(pos).write(rev.add(ci).as(Ptr[UInt8]).read()) }
         pos += 1
         ci -= 1
     }
 
     // 4. Trailing newline '\n'
-    unsafe { discard ptr_write(ptr_add(out, pos), 10u8) }
+    unsafe { out.add(pos).write(10u8) }
     pos += 1
     pos
 }
@@ -321,7 +321,7 @@ fn cov_flush_path_raw(path CStr) Bool {
     if (path.as(USize)) == 0usize {
         return false
     }
-    if unsafe { ptr_read(path.as(Ptr[UInt8])) } == 0u8 {
+    if unsafe { path.as(Ptr[UInt8]).read() } == 0u8 {
         return false
     }
     let dir = cov_load_dir()
@@ -330,7 +330,7 @@ fn cov_flush_path_raw(path CStr) Bool {
     }
     var fd Int32 = -1i32
     var wh WinHandle = WinHandle.from(null_cvoid())
-    if !pal_append_open_raw(path, unsafe { mut_ptr_of(fd) }, unsafe { mut_ptr_of(wh) }) {
+    if !pal_append_open_raw(path, unsafe { MutPtr.of(fd) }, unsafe { MutPtr.of(wh) }) {
         return false
     }
     cov_spin_lock()
@@ -363,7 +363,7 @@ fn cov_flush_path_raw(path CStr) Bool {
                     let cnt = unsafe { atomic_load_raw(counter_p, 1) }.wrapping_as(UInt64)
                     if cnt > 0u64 {
                         let site_id = cov_reconstruct_site(c, i)
-                        let line_ptr = unsafe { mut_ptr_of(line_buf).as(MutPtr[UInt8]) }
+                        let line_ptr = unsafe { MutPtr.of(line_buf).as(MutPtr[UInt8]) }
                         let n = cov_format_line(line_ptr, site_id, cnt)
                         if !pal_append_write_raw(fd, wh, line_ptr.as(Ptr[UInt8]), n.wrapping_as(USize)) {
                             ok = false

@@ -34,6 +34,22 @@ theorem thm_subword_bit_range_within_64 (off width : Nat)
     off * 8 + width * 8 ≤ 64 := by
   rcases hw with rfl | rfl | rfl <;> omega
 
+/-- Enclosing 64-bit word container safety (`AtomicWord64`): for any 8-byte-aligned container
+    `base` (`base % 8 = 0`) and valid lane `off + width ≤ 8` with `off % width = 0`, the
+    enclosing 8-byte aligned word accessed by `subword_{load,store,cas}_raw` is IDENTICAL to
+    `[base, base + 8)` — zero out-of-bounds read/write past the 8-byte container.
+    (Note: standalone unpadded 1/2/4-byte C allocations require native sub-word KIR `OpAtomic*`
+    lowering in Wave T3 rather than 64-bit word CAS emulation.) -/
+theorem thm_subword_within_enclosing_word64 (base off width : Nat)
+    (hbase : base % 8 = 0)
+    (hw : width = 1 ∨ width = 2 ∨ width = 4)
+    (hoff_bound : off + width ≤ 8)
+    (hoff_align : off % width = 0) :
+    ((base + off) / 8) * 8 = base ∧
+    (base + off) % width = 0 ∧
+    ((base + off) % 8) + width ≤ 8 := by
+  rcases hw with rfl | rfl | rfl <;> omega
+
 -- =========================================================================
 -- 2. 64-Bit Word CAS Bitmask Preservation & Read-After-Write (`BitVec 64`)
 -- =========================================================================

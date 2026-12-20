@@ -178,21 +178,21 @@ impl Win32KernelPal {
     pub fn read_handle(self, h WinHandle, buf MutPtr[UInt8], cap UInt32) Option[UInt32] {
         discard self.ready
         var got UInt32 = 0u32
-        let ok = unsafe { ReadFile(h, buf.as(MutPtr[CVoid]), cap, mut_ptr_of(got), null_cvoid()) }
+        let ok = unsafe { ReadFile(h, buf.as(MutPtr[CVoid]), cap, MutPtr.of(got), null_cvoid()) }
         if ok != 0i32 { Some(got) } else { None }
     }
 
     pub fn write_handle(self, h WinHandle, buf Ptr[UInt8], count UInt32) Option[UInt32] {
         discard self.ready
         var wrote UInt32 = 0u32
-        let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), count, mut_ptr_of(wrote), null_cvoid()) }
+        let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), count, MutPtr.of(wrote), null_cvoid()) }
         if ok != 0i32 { Some(wrote) } else { None }
     }
 
     pub fn truncate_handle(self, h WinHandle, size Int64) Bool {
         discard self.ready
         var out_pos Int64 = 0i64
-        let seek_ok = unsafe { SetFilePointerEx(h, size, mut_ptr_of(out_pos), 0u32) }
+        let seek_ok = unsafe { SetFilePointerEx(h, size, MutPtr.of(out_pos), 0u32) }
         if seek_ok == 0i32 {
             return false
         }
@@ -224,7 +224,7 @@ fn pal_write_stderr_bytes(buf Ptr[UInt8], n USize) ISize {
     let h = unsafe { GetStdHandle(0xFFFFFFF4u32) }
     let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(UInt32) }
     var wrote UInt32 = 0u32
-    let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), chunk, mut_ptr_of(wrote), null_cvoid()) }
+    let ok = unsafe { WriteFile(h, buf.as(Ptr[CVoid]), chunk, MutPtr.of(wrote), null_cvoid()) }
     if ok != 0i32 { wrote.as(ISize) } else { -1isize }
 }
 
@@ -286,8 +286,8 @@ fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle
         return false
     }
     unsafe {
-        discard ptr_write(out_fd, -1i32)
-        discard ptr_write(out_win, h)
+        out_fd.write(-1i32)
+        out_win.write(h)
     }
     true
 }
@@ -300,7 +300,7 @@ fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n 
     }
     let chunk = if n > 0x7FFFFFFFusize { 0x7FFFFFFFu32 } else { n.wrapping_as(UInt32) }
     var wrote UInt32 = 0u32
-    let ok = unsafe { WriteFile(win_handle, buf.as(Ptr[CVoid]), chunk, mut_ptr_of(wrote), null_cvoid()) }
+    let ok = unsafe { WriteFile(win_handle, buf.as(Ptr[CVoid]), chunk, MutPtr.of(wrote), null_cvoid()) }
     ok != 0i32 && wrote == chunk
 }
 
@@ -343,8 +343,8 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     while i < n {
         let idx = i.wrapping_as(Int)
         unsafe {
-            let b = ptr_read(ptr_add(s, idx))
-            discard ptr_write(ptr_add(d, idx), b)
+            let b = s.add(idx).read()
+            d.add(idx).write(b)
         }
         i = i.wrapping_add(1usize)
     }
@@ -355,7 +355,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     var i USize = 0usize
     while i < n {
-        unsafe { discard ptr_write(ptr_add(d, i.wrapping_as(Int)), 0u8) }
+        unsafe { d.add(i.wrapping_as(Int)).write(0u8) }
         i = i.wrapping_add(1usize)
     }
 }
@@ -394,7 +394,7 @@ fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     if idx == 0xFFFFFFFFu32 {
         false
     } else {
-        unsafe { discard ptr_write(out_key, idx.as(UInt64)) }
+        unsafe { out_key.write(idx.as(UInt64)) }
         true
     }
 }
@@ -539,8 +539,8 @@ fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
     while i < n {
         let idx = i.wrapping_as(Int)
         unsafe {
-            let b = ptr_read(ptr_add(s, idx))
-            discard ptr_write(ptr_add(d, idx), b)
+            let b = s.add(idx).read()
+            d.add(idx).write(b)
         }
         i = i.wrapping_add(1usize)
     }
@@ -551,7 +551,7 @@ fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
     let d = dst.as(MutPtr[UInt8])
     var i USize = 0usize
     while i < n {
-        unsafe { discard ptr_write(ptr_add(d, i.wrapping_as(Int)), 0u8) }
+        unsafe { d.add(i.wrapping_as(Int)).write(0u8) }
         i = i.wrapping_add(1usize)
     }
 }
@@ -578,7 +578,7 @@ fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     let p = unsafe { static_addr(g_wasm_tls_key_next) }
     let id = unsafe { atomic_fetch_add_raw(p, 1, 0) }
     if id >= 1 && id <= 4 {
-        unsafe { discard ptr_write(out_key, id.wrapping_as(UInt64)) }
+        unsafe { out_key.write(id.wrapping_as(UInt64)) }
         true
     } else {
         false

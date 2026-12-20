@@ -44,14 +44,14 @@ fn ascii_bytes_match(buf Ptr[UInt8], len Int, expected CStr) Bool {
     while i < len
         invariant 0 <= i && i <= len
     {
-        let a = unsafe { ptr_read(ptr_add(buf, i)) }
-        let b = unsafe { ptr_read(ptr_add(exp_p, i)) }
+        let a = unsafe { buf.add(i).read() }
+        let b = unsafe { exp_p.add(i).read() }
         if b == 0u8 || a != b {
             return false
         }
         i += 1
     }
-    unsafe { ptr_read(ptr_add(exp_p, len)) == 0u8 }
+    unsafe { exp_p.add(len).read() == 0u8 }
 }
 
 // =========================================================================
@@ -196,15 +196,15 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
         }
     }
     testing.assert_false((s7_g1.as(USize)) == 0usize, "slot 7 valid")
-    testing.assert_eq_int(unsafe { ptr_read(s0_g1.as(Ptr[Int])) }, 111, "slot 0 init == 111")
-    testing.assert_eq_int(unsafe { ptr_read(s7_g1.as(Ptr[Int])) }, 777, "slot 7 init == 777")
-    testing.assert_eq_int(unsafe { ptr_read(s255_g1.as(Ptr[Int])) }, 999, "slot 255 init == 999")
+    testing.assert_eq_int(unsafe { s0_g1.as(Ptr[Int]).read() }, 111, "slot 0 init == 111")
+    testing.assert_eq_int(unsafe { s7_g1.as(Ptr[Int]).read() }, 777, "slot 7 init == 777")
+    testing.assert_eq_int(unsafe { s255_g1.as(Ptr[Int]).read() }, 999, "slot 255 init == 999")
 
     // Mutate slot 7, verify same generation keeps mutated value
-    unsafe { discard ptr_write(s7_g1, 424242) }
+    unsafe { s7_g1.write(424242) }
     let s7_again = zc_jit_tls_slot_addr((1 << 8) | 7, -1)
     testing.assert_eq_int(
-        unsafe { ptr_read(s7_again.as(Ptr[Int])) },
+        unsafe { s7_again.as(Ptr[Int]).read() },
         424242,
         "same generation preserves mutation",
     )
@@ -212,17 +212,17 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     // Bump generation on slot 7 -> re-initializes slot 7 ONLY, leaving slot 0 & 255 untouched!
     let s7_g2 = zc_jit_tls_slot_addr((2 << 8) | 7, 8888)
     testing.assert_eq_int(
-        unsafe { ptr_read(s7_g2.as(Ptr[Int])) },
+        unsafe { s7_g2.as(Ptr[Int]).read() },
         8888,
         "new generation re-initializes slot 7",
     )
     testing.assert_eq_int(
-        unsafe { ptr_read(s0_g1.as(Ptr[Int])) },
+        unsafe { s0_g1.as(Ptr[Int]).read() },
         111,
         "slot 0 untouched by slot 7 gen bump",
     )
     testing.assert_eq_int(
-        unsafe { ptr_read(s255_g1.as(Ptr[Int])) },
+        unsafe { s255_g1.as(Ptr[Int]).read() },
         999,
         "slot 255 untouched by slot 7 gen bump",
     )
@@ -241,7 +241,7 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     }
     testing.assert_eq_int(tr.depth(), 263, "depth tracks >256 pushes accurately")
     testing.assert_eq_int(
-        unsafe { ptr_read(s0_g1.as(Ptr[Int])) },
+        unsafe { s0_g1.as(Ptr[Int]).read() },
         111,
         "trace overflow did NOT clobber JIT TLS slot 0",
     )
@@ -356,7 +356,7 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
 @test
 fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     var word UInt64 = 0x1122334455667788u64
-    let base = VirtAddr.from_mut_cvoid(unsafe { mut_ptr_of(word).as(MutPtr[CVoid]) })
+    let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(word).as(MutPtr[CVoid]) })
 
     // 1. Misalignment rejection
     testing.assert_true(SubwordAtomic.at(base.add_offset(1), SubwordWidth.W2).is_none(), "W2 odd rejected")
@@ -443,6 +443,23 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     testing.assert_eq_int(subword_sign_extend_i64(0x80000000u64, SubwordWidth.W4), -2147483648, "i32 min")
     testing.assert_eq_int(subword_sign_extend_i64(0xFFFFFFFFu64, SubwordWidth.W4), -1, "i32 -1")
 
+    // 5b. Type-safe `AtomicWord64` 8-byte aligned container (ASAN-safe for all valid sub-word lanes)
+    testing.assert_eq_int(AtomicWord64.type.size, 8, "AtomicWord64 size == 8")
+    var aw = AtomicWord64.new(0x1122334455667788u64)
+    testing.assert_true(aw.load_lane(1, SubwordWidth.W2).is_none(), "AtomicWord64 rejects misaligned W2")
+    testing.assert_true(aw.load_lane(6, SubwordWidth.W4).is_none(), "AtomicWord64 rejects oob W4")
+    testing.assert_true(aw.load_lane(8, SubwordWidth.W1).is_none(), "AtomicWord64 rejects oob W1")
+    match aw.cas_lane(2, SubwordWidth.W2, 0x5566u64, 0xBEEFu64) {
+        Some(prev) => testing.assert_true(prev == 0x5566u64, "AtomicWord64 W2 CAS returns old")
+        None => testing.assert_true(false, "AtomicWord64 valid W2 CAS failed")
+    }
+    testing.assert_true(aw.raw() == 0x11223344BEEF7788u64, "AtomicWord64 W2 CAS preserves neighbors")
+    testing.assert_true(aw.store_lane(0, SubwordWidth.W1, 0xFEu64), "AtomicWord64 W1 store")
+    match aw.load_lane_signed(0, SubwordWidth.W1) {
+        Some(sv) => testing.assert_eq_int(sv, -2, "AtomicWord64 signed W1 load == -2")
+        None => testing.assert_true(false, "AtomicWord64 signed W1 load failed")
+    }
+
     // 6. PreemptFlag & MMIO volatile read/write across all 7 access kinds
     let pf = PreemptFlag.global()
     pf.set(true)
@@ -452,7 +469,7 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     testing.assert_false(pf.is_set(), "PreemptFlag cleared")
 
     var mmio_slot Int = 0
-    let mmio_addr = VirtAddr.from_mut_cvoid(unsafe { mut_ptr_of(mmio_slot).as(MutPtr[CVoid]) })
+    let mmio_addr = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(mmio_slot).as(MutPtr[CVoid]) })
     testing.assert_eq_int(zc_volatile_write(mmio_addr, -42, 1), 0, "mmio write i8")
     testing.assert_eq_int(zc_volatile_read(mmio_addr, -1), -42, "mmio read i8 signed")
     testing.assert_eq_int(zc_volatile_read(mmio_addr, 1), 214, "mmio read u8 unsigned")
@@ -596,7 +613,7 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
         w4 = 0u64,
         w5 = 0u64,
     }
-    let fp = unsafe { mut_ptr_of(fbuf).as(MutPtr[UInt8]) }
+    let fp = unsafe { MutPtr.of(fbuf).as(MutPtr[UInt8]) }
     let n_nan = zc_float_fmt_large_abi(0x7FF8000000000000u64, 2, fp, 48usize)
     testing.assert_true(ascii_bytes_match(fp.as(Ptr[UInt8]), n_nan, c"NaN"), "fmt NaN")
     let n_inf = zc_float_fmt_large_abi(0xFFF0000000000000u64, 2, fp, 48usize)
@@ -631,7 +648,7 @@ fn zc_mt_tls_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     let slot0_u = slot0.as(USize)
     arg.add_offset(16).write_i64(slot0_u.wrapping_as(Int))
     var ok = 1
-    if slot0_u == 0usize || unsafe { ptr_read(slot0.as(Ptr[Int])) } != 5555 {
+    if slot0_u == 0usize || unsafe { slot0.as(Ptr[Int]).read() } != 5555 {
         ok = 0
     }
     zc_trace_pop()
@@ -654,7 +671,7 @@ fn zc_mt_tls_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
 fn test_zero_c_multithreaded_os_tls_and_remote_slab_free() {
     let main_tr = zc_rt_trace_buf_abi().raw().as(USize).wrapping_as(Int)
     let main_s0 = zc_jit_tls_slot_addr((1 << 8) | 0, 1234)
-    unsafe { discard ptr_write(main_s0, 98765) }
+    unsafe { main_s0.write(98765) }
     let main_tid = zc_tls_owner_tid_abi().as(Int)
 
     let shared_obj = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 2, 2)
@@ -668,13 +685,13 @@ fn test_zero_c_multithreaded_os_tls_and_remote_slab_free() {
         w4 = 0u64,
         w5 = 0u64,
     }
-    let arg_ptr = unsafe { mut_ptr_of(arg_buf).as(MutPtr[CVoid]) }
+    let arg_ptr = unsafe { MutPtr.of(arg_buf).as(MutPtr[CVoid]) }
     let entry = unsafe { c_fn_ptr(zc_mt_tls_worker) }
     var tid UInt64 = 0u64
-    let rc_create = unsafe { pthread_create(mut_ptr_of(tid), null_const_cvoid(), entry, arg_ptr) }
+    let rc_create = unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, arg_ptr) }
     testing.assert_eq_int(rc_create.as(Int), 0, "pthread_create succeeded")
     var ret = null_cvoid()
-    let rc_join = unsafe { pthread_join(tid, mut_ptr_of(ret)) }
+    let rc_join = unsafe { pthread_join(tid, MutPtr.of(ret)) }
     testing.assert_eq_int(rc_join.as(Int), 0, "pthread_join succeeded")
 
     let av = VirtAddr.from_mut_cvoid(arg_ptr)
@@ -686,12 +703,141 @@ fn test_zero_c_multithreaded_os_tls_and_remote_slab_free() {
     )
     testing.assert_true(av.add_offset(24).read_i64() != main_tid, "worker had distinct Perceus owner_tid")
     testing.assert_eq_int(
-        unsafe { ptr_read(main_s0.as(Ptr[Int])) },
+        unsafe { main_s0.as(Ptr[Int]).read() },
         98765,
         "main thread JIT TLS slot 0 uncorrupted",
     )
     // Worker thread destructor folded `live_delta = -1` into `g_zc_live` -> exact `0` live objects!
     testing.assert_eq_int(zc_rt_live_objects(), 0, "cross-thread remote free + TLS dtor -> live=0")
+}
+
+// =========================================================================
+// 6b. Worker-Exit Slab Page Reclamation & Abandoned Cross-Thread Free
+// =========================================================================
+
+// Worker A: allocates 16 slab objects, frees all 16, records live page count during run, then exits.
+fn zc_worker_alloc_free_all(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    var ok = 1
+    var pages_during = 0
+    var i = 0
+    while i < 16
+        invariant 0 <= i && i <= 16
+    {
+        let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 3, 3)
+        if zc_slab_is_slab_ptr_abi(o.raw()) != 1 {
+            ok = 0
+        }
+        if i == 0 {
+            pages_during = zc_slab_os_pages_live_abi()
+        }
+        zc_rc_dec(o)
+        i += 1
+    }
+    arg.write_i64(pages_during)
+    arg.add_offset(8).write_i64(ok)
+    null_cvoid()
+}
+
+// Worker B: allocates 4 slab objects, frees 2 locally, hands 2 live objects to main thread, then exits!
+// Exiting worker MUST abandon the page (`owner_tid = 0`, `TF_ABANDONED_BIT = 1`) without UAF;
+// main thread later frees both objects, reclaiming the 64 KiB OS page cleanly to exact baseline.
+fn zc_worker_handoff_and_exit(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    let keep0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+    let tmp0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+    let keep1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+    let tmp1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+
+    // Write sentinel payload words so main thread verifies zero corruption / zero UAF after worker exit.
+    VirtAddr.from_mut_cvoid(keep0.raw()).add_offset(OBJ_HDR_BYTES).write_i64(0x1111222233334444)
+    VirtAddr.from_mut_cvoid(keep1.raw()).add_offset(OBJ_HDR_BYTES).write_i64(0x5555666677778888)
+    zc_rc_dec(tmp0)
+    zc_rc_dec(tmp1)
+
+    arg.write_i64(keep0.raw().as(USize).wrapping_as(Int))
+    arg.add_offset(8).write_i64(keep1.raw().as(USize).wrapping_as(Int))
+    let ok = if zc_slab_is_slab_ptr_abi(keep0.raw()) == 1 && zc_slab_is_slab_ptr_abi(keep1.raw()) == 1 {
+        1
+    } else {
+        0
+    }
+    arg.add_offset(16).write_i64(ok)
+    null_cvoid()
+}
+
+@test
+fn test_zero_c_worker_exit_slab_reclamation_and_abandoned_free() {
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    // (a) Empty worker exit: all worker-allocated OS slab pages immediately munmapped -> baseline restored!
+    var arg_a = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let pa = unsafe { MutPtr.of(arg_a).as(MutPtr[CVoid]) }
+    var tid_a UInt64 = 0u64
+    testing.assert_eq_int(
+        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), c_fn_ptr(zc_worker_alloc_free_all), pa) }.as(Int),
+        0,
+        "spawn worker A",
+    )
+    var ret_a = null_cvoid()
+    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(Int), 0, "join worker A")
+    let ava = VirtAddr.from_mut_cvoid(pa)
+    testing.assert_eq_int(ava.add_offset(8).read_i64(), 1, "worker A alloc/free succeeded")
+    testing.assert_true(ava.read_i64() > pages_base, "worker A allocated a fresh 64 KiB OS slab page")
+    testing.assert_eq_int(
+        zc_slab_os_pages_live_abi(),
+        pages_base,
+        "exiting empty worker immediately reclaimed OS slab page (0 leak)",
+    )
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after worker A exit")
+
+    // (b) Abandoned worker exit + main-thread delayed free: zero UAF, final free reclaims OS page!
+    var arg_b = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
+    let pb = unsafe { MutPtr.of(arg_b).as(MutPtr[CVoid]) }
+    var tid_b UInt64 = 0u64
+    testing.assert_eq_int(
+        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), c_fn_ptr(zc_worker_handoff_and_exit), pb) }.as(Int),
+        0,
+        "spawn worker B",
+    )
+    var ret_b = null_cvoid()
+    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(Int), 0, "join worker B")
+    let avb = VirtAddr.from_mut_cvoid(pb)
+    testing.assert_eq_int(avb.add_offset(16).read_i64(), 1, "worker B handoff succeeded")
+    testing.assert_eq_int(zc_rt_live_objects(), 2, "2 handed-off objects still live after worker B exit")
+    testing.assert_eq_int(
+        zc_slab_os_pages_live_abi(),
+        pages_base + 1,
+        "abandoned slab page remains mapped while live objects exist",
+    )
+
+    let keep0 = ObjPtr.from(avb.read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+    let keep1 = ObjPtr.from(avb.add_offset(8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+    testing.assert_eq_int(
+        VirtAddr.from_mut_cvoid(keep0.raw()).add_offset(OBJ_HDR_BYTES).read_i64(),
+        0x1111222233334444,
+        "abandoned obj0 payload readable with zero UAF",
+    )
+    testing.assert_eq_int(
+        VirtAddr.from_mut_cvoid(keep1.raw()).add_offset(OBJ_HDR_BYTES).read_i64(),
+        0x5555666677778888,
+        "abandoned obj1 payload readable with zero UAF",
+    )
+    zc_rc_dec(keep0)
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base + 1, "1 obj still keeps abandoned page alive")
+    zc_rc_dec(keep1)
+    testing.assert_eq_int(
+        zc_slab_os_pages_live_abi(),
+        pages_base,
+        "final remote free reclaimed abandoned 64 KiB OS slab page to exact baseline",
+    )
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after reclaiming abandoned slab page")
 }
 
 // =========================================================================
