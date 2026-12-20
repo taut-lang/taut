@@ -1758,4 +1758,25 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_pc_t.ok && r_pc_t.has_code(DiagCode.E0622), "Codex-425 #10c: @verify.checkfree on polymorphic [effect E] apply calling f must fail E0622")
+
+    // Codex R2 Boundary #1: Mutating `match` guard side-effect MUST propagate to fallthrough arm
+    let r_mg = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout p Pair) Bool { p.x = 0; false }\npub fn probe(inout p Pair, k Int) requires p.x >= 7 ensures p.x >= 7 { match k { 0 if reset(p) => { p.x = 8 }, _ => {} } }\n",
+        false
+    )
+    testing.assert_true(!r_mg.ok && r_mg.clauses_proved == 0, "Codex-425 R2 #1: mutating match guard must propagate to fallthrough arm")
+
+    // Codex R2 Boundary #2: Nested `defer { defer { assert false } }` inside `while` loop MUST fail closed
+    let r_nd = PureVerifier.check_source(
+        "pub fn probe() { var i = 0; while i < 1 { defer { defer { assert false } }; i += 1 } }\n",
+        false
+    )
+    testing.assert_true(!r_nd.ok && r_nd.has_code(DiagCode.E0414), "Codex-425 R2 #2: nested defer inside while loop must emit E0414")
+
+    // Codex R2 Boundary #3: Loop-carried `var` function alias reassignment (`while`) MUST fail closed
+    let r_wr = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int) Int { var h = good; var i = 0; var y = x; while i < 2 { y = h(y); h = bad; i += 1 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_wr.ok && r_wr.has_code(DiagCode.E0701), "Codex-425 R2 #3: loop-carried fn alias reassignment in while must fail @mem.no_heap")
 }

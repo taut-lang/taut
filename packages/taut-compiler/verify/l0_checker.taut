@@ -107,10 +107,11 @@ impl L0Verifier {
     }
 
     /// Applies path-scoped `env.defers` in LIFO order onto `env` before checking `ensures`
-    /// or exiting a function (`return` or fallthrough). Conditional defers (registered only on
-    /// one arm of a prior branch) join `env` with the post-defer state so they never overwrite
-    /// sibling paths. When `check_diags` is true, assertions/traps/bounds inside `defer` bodies
-    /// are fully verified (catching `defer { assert false }` and `defer { discard x + 1 }`).
+    /// or exiting a function (`return` or fallthrough), draining nested `defer` blocks pushed
+    /// during execution (bounded at 16 rounds, failing closed if exceeded). Conditional defers
+    /// (registered only on one arm of a prior branch or loop) join `env` with the post-defer
+    /// state so they never overwrite sibling paths. When `check_diags` is true, assertions/traps/
+    /// bounds inside `defer` bodies are fully verified.
     pub pure fn apply_env_defers(
         inout self,
         arena syntax.AstArena,
@@ -121,35 +122,59 @@ impl L0Verifier {
         if len(env.defers) == 0 {
             return
         }
-        let saved = env.defers
-        env.defers = []
         let prev_sup = self.suppress_diags
         self.suppress_diags = !check_diags
-        var i = len(saved)
-        while i > 0 {
-            let idx = v_dec(i)
-            let de = saved[idx]
-            match arena_get_stmt(arena, de.stmt) {
-                Some(dst) => {
-                    if !de.conditional {
-                        if len(dst.body) > 0 {
-                            discard self.eval_stmt_list(arena, dst.body, env, types, 0)
-                        } else if dst.expr.is_some() {
-                            discard self.eval_expr(arena, dst.expr, env, types, 0)
+        var rounds = 0
+        while len(env.defers) > 0 && rounds < 16 {
+            let saved = env.defers
+            env.defers = []
+            var i = len(saved)
+            while i > 0 {
+                let idx = v_dec(i)
+                let de = saved[idx]
+                match arena_get_stmt(arena, de.stmt) {
+                    Some(dst) => {
+                        if !de.conditional {
+                            if len(dst.body) > 0 {
+                                discard self.eval_stmt_list(arena, dst.body, env, types, 0)
+                            } else if dst.expr.is_some() {
+                                discard self.eval_expr(arena, dst.expr, env, types, 0)
+                            }
+                        } else {
+                            var d_env = env.clone_env()
+                            d_env.defers = []
+                            if len(dst.body) > 0 {
+                                discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
+                            } else if dst.expr.is_some() {
+                                discard self.eval_expr(arena, dst.expr, d_env, types, 0)
+                            }
+                            let nested = d_env.defers
+                            d_env.defers = env.defers
+                            env = env.join(d_env)
+                            var ni = 0
+                            while ni < len(nested) {
+                                env.defers.push(DeferEntry { stmt = nested[ni].stmt, conditional = true })
+                                ni = v_inc(ni)
+                            }
                         }
-                    } else {
-                        var d_env = env.clone_env()
-                        if len(dst.body) > 0 {
-                            discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
-                        } else if dst.expr.is_some() {
-                            discard self.eval_expr(arena, dst.expr, d_env, types, 0)
-                        }
-                        env = env.join(d_env)
                     }
+                    None => {}
                 }
-                None => {}
+                i = idx
             }
-            i = idx
+            rounds = v_inc(rounds)
+        }
+        if len(env.defers) > 0 {
+            env.defers = []
+            if check_diags {
+                let afn = self.active_fn_name
+                self.add_diag(
+                    DiagCode.E0411,
+                    "nested `defer` depth cap exceeded in `" ++ afn ++ "` (fail-closed)",
+                    "reduce nested `defer` depth",
+                    syntax.Span.new(0, 0, 1, 1)
+                )
+            }
         }
         self.suppress_diags = prev_sup
     }

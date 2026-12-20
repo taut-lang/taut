@@ -650,6 +650,7 @@ impl L0Verifier {
             }
         }
         let base_env = env.clone_env()
+        var rem_env = base_env.clone_env()
         var joined = Interval.bottom()
         var joined_env = base_env.clone_env()
         var has_reachable = false
@@ -657,7 +658,7 @@ impl L0Verifier {
         while ai < len(en.arms) {
             let arm = en.arms[ai]
             if !arm.pat.is_some() {
-                var arm_env = base_env.clone_env()
+                var arm_env = rem_env.clone_env()
                 let c_iv = self.eval_comptime_match_arm(arena, arm.body, arm_env, types, v_inc(depth))
                 joined = joined.join(c_iv)
                 if !arm_env.is_unreachable() {
@@ -669,7 +670,7 @@ impl L0Verifier {
                     }
                 }
             } else {
-                var arm_env = base_env.clone_env()
+                var arm_env = rem_env.clone_env()
                 let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
                 var pi = 0
                 while pi < len(pat_binds) {
@@ -695,6 +696,13 @@ impl L0Verifier {
                 }
                 if arm.guard.is_some() {
                     discard self.eval_expr(arena, arm.guard, arm_env, types, v_inc(depth))
+                    var guard_fail_env = arm_env.clone_env()
+                    refine_env_from_cond(arena, arm.guard, false, guard_fail_env, 0)
+                    if !guard_fail_env.is_unreachable() {
+                        var rem_after_guard = rem_env.clone_env()
+                        rem_after_guard.commit_block_scope(guard_fail_env, pat_binds, [])
+                        rem_env = rem_env.join(rem_after_guard)
+                    }
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
@@ -703,7 +711,7 @@ impl L0Verifier {
                 }
                 let arm_div = expr_diverges_all_paths(arena, arm.body, 0) || arm_env.is_unreachable()
                 if !arm_div {
-                    var arm_out = base_env.clone_env()
+                    var arm_out = rem_env.clone_env()
                     arm_out.commit_block_scope(arm_env, pat_binds, [])
                     if !has_reachable {
                         joined_env = arm_out

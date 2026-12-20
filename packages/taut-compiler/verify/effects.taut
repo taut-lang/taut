@@ -680,6 +680,57 @@ impl EffectAnalyzer {
                         if st.expr.is_some() {
                             res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
                         }
+                    } else if st.kind.tag() == syntax.StmtKind.StWhile.tag()
+                        || st.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        // Fixed-point loop alias convergence: iterate until back-edge reassignments
+                        // (e.g. `var h = good; while ... { y = h(y); h = bad }`) stabilize; fail closed on cap.
+                        let max_loop_passes = if len(aliases) + 2 > 8 { len(aliases) + 2 } else { 8 }
+                        var lp = 0
+                        var loop_conv = false
+                        while lp < max_loop_passes {
+                            let before_al = effect_clone_aliases(aliases)
+                            if st.expr.is_some() {
+                                res.merge_with(
+                                    self.analyze_expr(
+                                        arena,
+                                        st.expr,
+                                        fn_idx,
+                                        has_l0,
+                                        in_wrapping,
+                                        aliases,
+                                        v_inc(depth)
+                                    )
+                                )
+                            }
+                            if len(st.body) > 0 {
+                                var sub_al = effect_clone_aliases(aliases)
+                                res.merge_with(
+                                    self.analyze_stmts(
+                                        arena,
+                                        st.body,
+                                        fn_idx,
+                                        has_l0,
+                                        in_wrapping,
+                                        sub_al,
+                                        v_inc(depth)
+                                    )
+                                )
+                                effect_merge_aliases(aliases, sub_al)
+                            }
+                            if effect_aliases_equal(aliases, before_al) {
+                                loop_conv = true
+                                break
+                            }
+                            lp = v_inc(lp)
+                        }
+                        if !loop_conv {
+                            var ai = 0
+                            while ai < len(aliases) {
+                                aliases[ai] = LocalFnAlias.unknown(aliases[ai].var_name)
+                                ai = v_inc(ai)
+                            }
+                            discard res.mask.union_with(EffectMask.all())
+                        }
                     } else {
                         if st.expr.is_some() {
                             res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
@@ -1179,6 +1230,24 @@ pure fn effect_merge_aliases(inout dst List[LocalFnAlias], branch List[LocalFnAl
         }
         i = v_inc(i)
     }
+}
+
+pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) && i < len(b) {
+        if a[i].var_name != b[i].var_name
+            || a[i].kind.tag() != b[i].kind.tag()
+            || a[i].target_fn != b[i].target_fn
+            || a[i].param_idx != b[i].param_idx
+            || !a[i].lambda_effects.equals(b[i].lambda_effects) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
 }
 
 pure fn effect_decl_impl_owner(arena syntax.AstArena, d syntax.DeclNode) Text {

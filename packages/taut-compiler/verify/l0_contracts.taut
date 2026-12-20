@@ -1050,7 +1050,17 @@ impl L0Verifier {
                 None => {}
             }
             if arm.guard.is_some() {
+                let pat_binds_g = collect_pat_bound_names(arena, arm.pat, 0)
                 discard self.eval_expr_silent_mut(arena, arm.guard, arm_env, types)
+                // If arm `i`'s pattern matched, its guard executed (potentially mutating `inout`
+                // state) and evaluated to `false`, falling through to subsequent arms `i+1..`!
+                var guard_fail_env = arm_env.clone_env()
+                refine_env_from_cond(arena, arm.guard, false, guard_fail_env, 0)
+                if !guard_fail_env.is_unreachable() {
+                    var rem_after_guard = rem_env.clone_env()
+                    rem_after_guard.commit_block_scope(guard_fail_env, pat_binds_g, [])
+                    rem_env = rem_env.join(rem_after_guard)
+                }
                 refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
             }
             let arm_res = if arm_env.is_unreachable() {
