@@ -1,0 +1,524 @@
+// packages/taut-compiler/driver/receipt_emit.taut
+// Wave T3a: Fail-Closed `taut-receipt-v1` Proof Receipt Emitter & Strict Coverage Gate
+// Wired Directly to `packages/taut-kernel/` (`taut#428`, `D-79`, `D-81`):
+//   - Closed 8-layer `taut_kernel.CanonicalLayer`
+//   - Non-vacuous `CoverageVerdict.NoObligations` when `expected == 0` (NEVER `ProvedClean` under strict mode!)
+//   - Split `safety_lowering_endpoint` vs `functional_spec_endpoint` via `ReceiptCoverageAuditor.summarize_endpoints`
+//   - Cryptographic canonical sealing via `ReceiptSealVerifier.seal_verification_receipt`
+
+import std.crypto
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+import taut_kernel
+import taut_verify_pure
+
+pub record DriverReceiptResult {
+    pub receipt_json             Text
+    pub verdict                  taut_kernel.ReceiptVerdict
+    pub safety_lowering_endpoint Option[taut_kernel.ProofEndpoint]
+    pub safety_lowering_verdict  taut_kernel.CoverageVerdict
+    pub functional_spec_endpoint Option[taut_kernel.ProofEndpoint]
+    pub functional_spec_verdict  taut_kernel.CoverageVerdict
+    pub expected_obligations     Int
+    pub verified_obligations     Int
+    pub failed_obligations       Int
+    pub unspec_pub_fns           List[Text]
+    pub strict_gate_passed       Bool
+    pub audit_report             taut_kernel.AuditReport
+}
+
+pub record ReceiptEmitter {}
+
+impl ReceiptEmitter {
+    @deny(wildcard_match)
+    pub pure fn canonical_layer_label(layer taut_kernel.CanonicalLayer) Text {
+        match layer {
+            taut_kernel.CanonicalLayer.FrontendSmt => "frontend_smt"
+            taut_kernel.CanonicalLayer.Lean4Replay => "lean4_replay"
+            taut_kernel.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
+            taut_kernel.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
+            taut_kernel.CanonicalLayer.Lean4Export => "lean4_export"
+            taut_kernel.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
+            taut_kernel.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
+            taut_kernel.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn receipt_verdict_label(v taut_kernel.ReceiptVerdict) Text {
+        match v {
+            taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
+            taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
+            taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
+            taut_kernel.ReceiptVerdict.Failed => "FAILED"
+        }
+    }
+
+    /// Builds and cryptographically seals a canonical `taut-receipt-v1` JSON receipt from
+    /// a Pure-Taut verification run (`VerifyReport`), enforcing non-vacuity (`NoObligations`
+    /// when `expected == 0`), split safety/lowering vs functional-spec endpoints, closed 8-layer
+    /// `CanonicalLayer`, and strict-coverage fail-closed gating.
+    pub pure fn emit_source_receipt(
+        target Text,
+        src Text,
+        rep taut_verify_pure.VerifyReport,
+        mir_verified Bool,
+        strict_coverage Bool,
+        skip_verify Bool
+    ) DriverReceiptResult {
+        let parsed = syntax.Parser.parse_source_with_recovery(src)
+        var spec_entries List[json.JsonValue] = []
+        var assumptions List[json.JsonValue] = []
+        var unspec_pub_fns List[Text] = []
+        var total_ensures_clauses = 0
+
+        var di = 0
+        while di < len(parsed.program.decls) {
+            let did = parsed.program.decls[di]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(parsed.arena.decls) {
+                    let d = parsed.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            ReceiptEmitter.collect_fn_surface(
+                                parsed.arena,
+                                src,
+                                target,
+                                d,
+                                d.name,
+                                spec_entries,
+                                assumptions,
+                                unspec_pub_fns,
+                                total_ensures_clauses
+                            )
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = d.name
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if owner.is_empty() { md.name } else { owner ++ "." ++ md.name }
+                                            ReceiptEmitter.collect_fn_surface(
+                                                parsed.arena,
+                                                src,
+                                                target,
+                                                md,
+                                                qn,
+                                                spec_entries,
+                                                assumptions,
+                                                unspec_pub_fns,
+                                                total_ensures_clauses
+                                            )
+                                        }
+                                    }
+                                }
+                                mi = d_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var emi = 0
+                            while emi < len(d.methods) {
+                                let mdid = d.methods[emi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        assumptions.push(
+                                            ReceiptEmitter.mk_assumption_json(
+                                                "extern_ffi",
+                                                md.name,
+                                                md.name,
+                                                false,
+                                                "extern \"C\" fn `" ++ md.name ++ "`"
+                                            )
+                                        )
+                                    }
+                                }
+                                emi = d_inc(emi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+
+        // Compute non-vacuous obligation tallies for closed `CanonicalLayer.FrontendSmt`
+        let c_proved = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
+        let c_refuted = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
+        let c_unsup = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
+        let l0_cnt = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
+        let diag_cnt = len(rep.diagnostics)
+
+        let total_clauses = d_add(c_proved, d_add(c_refuted, c_unsup))
+        let extra_safety = if l0_cnt > c_proved { l0_cnt - c_proved } else { 0 }
+        let raw_failed = if skip_verify {
+            0
+        } else if c_refuted > 0 {
+            c_refuted
+        } else if !rep.ok && c_unsup == 0 {
+            if diag_cnt > 0 { diag_cnt } else { 1 }
+        } else {
+            0
+        }
+        let expected_obl = if skip_verify {
+            0
+        } else {
+            d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 })
+        }
+        let generated_obl = expected_obl
+        let verified_obl = if skip_verify {
+            0
+        } else {
+            let v_raw = d_add(c_proved, extra_safety)
+            if v_raw > generated_obl { generated_obl } else { v_raw }
+        }
+
+        let front_layer = taut_kernel.CanonicalLayer.FrontendSmt
+        let front_layer_name = ReceiptEmitter.canonical_layer_label(front_layer)
+        let front_ep = if mir_verified
+            && !skip_verify { taut_kernel.ProofEndpoint.Mir } else { taut_kernel.ProofEndpoint.Hir }
+        let front_verdict = if raw_failed > 0 {
+            taut_kernel.CoverageVerdict.Failed
+        } else {
+            taut_kernel.classify_coverage_verdict(expected_obl, verified_obl, 0)
+        }
+
+        let front_rec = taut_kernel.LayerCoverageRecord {
+            layer = front_layer_name
+            endpoint = front_ep
+            expected_obligations = taut_kernel.ObligationCount.from(expected_obl)
+            generated_obligations = taut_kernel.ObligationCount.from(generated_obl)
+            verified_obligations = taut_kernel.ObligationCount.from(verified_obl)
+            budget_exhausted = taut_kernel.ObligationCount.from(0)
+            failed_obligations = taut_kernel.ObligationCount.from(raw_failed)
+            skipped_count = taut_kernel.SkippedCount.from(0)
+            unspec_pub_fns = unspec_pub_fns
+            verdict = front_verdict
+            axiom_policy_status = taut_kernel.AxiomPolicyStatus.Unchecked
+            transitive_axioms = []
+            approved_axiom_policy = []
+            lean_replayed_roots = taut_kernel.ObligationCount.from(0)
+            lean_total_roots = taut_kernel.ObligationCount.from(0)
+            lean_axiom_compliance = None
+        }
+
+        let receipt_failed = !skip_verify && (!rep.ok || raw_failed > 0)
+        let ep_summary = taut_kernel.ReceiptCoverageAuditor.summarize_endpoints(
+            [front_rec],
+            receipt_failed,
+            unspec_pub_fns
+        )
+
+        var taint_reasons List[Text] = []
+        if skip_verify {
+            taint_reasons.push("skip_verify")
+        }
+        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.NoObligations.tag() {
+            taint_reasons.push("no_obligations")
+        }
+        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.Uncovered.tag() {
+            taint_reasons.push("incomplete_obligations")
+        }
+        if !receipt_failed && strict_coverage && len(unspec_pub_fns) > 0 {
+            taint_reasons.push("unspecified_public_functions")
+        }
+
+        let verdict = if receipt_failed {
+            taut_kernel.ReceiptVerdict.Failed
+        } else if len(taint_reasons) > 0 {
+            taut_kernel.ReceiptVerdict.Tainted
+        } else if len(assumptions) > 0 {
+            taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+        } else {
+            taut_kernel.ReceiptVerdict.ProvedClean
+        }
+
+        // Build canonical `layer_coverage` JSON entry matching `taut-kernel` schema
+        var unspec_j List[json.JsonValue] = []
+        var ui = 0
+        while ui < len(unspec_pub_fns) {
+            unspec_j.push(json.JStr(unspec_pub_fns[ui]))
+            ui = d_inc(ui)
+        }
+        var front_j = json.JsonValue.object()
+        .set("layer", json.JStr(front_layer_name))
+        .set("role", json.JStr("functional_spec"))
+        .set("endpoint", json.JStr(front_ep.label()))
+        .set("expected_obligations", json.JInt(expected_obl))
+        .set("generated_obligations", json.JInt(generated_obl))
+        .set("verified_obligations", json.JInt(verified_obl))
+        .set("budget_exhausted", json.JInt(0))
+        .set("failed_obligations", json.JInt(raw_failed))
+        .set("skipped", json.JArr([]))
+        .set("unspec_pub_fns", json.JArr(unspec_j))
+        .set("verdict", json.JStr(front_verdict.label()))
+
+        let ps = json.JsonValue.object()
+        .set("l0_fast", json.JInt(if skip_verify { 0 } else { l0_cnt }))
+        .set("l1_smt", json.JInt(0))
+        .set("lean4_certified", json.JInt(0))
+        .set("dep_kernel_certs", json.JInt(0))
+        .set("dep_kernel_theorems", json.JInt(0))
+        .set("total_proofs", json.JInt(verified_obl))
+        .set("diagnostics_count", json.JInt(if skip_verify { 0 } else { diag_cnt }))
+        .set("disk_cache_hit", json.JBool(false))
+        .set("mir_verify_enabled", json.JBool(mir_verified && !skip_verify))
+
+        var taints_j List[json.JsonValue] = []
+        var ti = 0
+        while ti < len(taint_reasons) {
+            taints_j.push(json.JStr(taint_reasons[ti]))
+            ti = d_inc(ti)
+        }
+        let sl_ep_j = match ep_summary.safety_lowering_endpoint() {
+            Some(ep) => json.JStr(ep.label())
+            None => json.JNull
+        }
+        let fs_ep_j = match ep_summary.functional_spec_endpoint() {
+            Some(ep) => json.JStr(ep.label())
+            None => json.JNull
+        }
+        let obl_cls = json.JsonValue.object()
+        .set("safety", json.JInt(extra_safety))
+        .set("functional_contract", json.JInt(total_ensures_clauses))
+        .set("state_transition", json.JInt(0))
+        .set("domain_theorem", json.JInt(0))
+        .set("translation_validation", json.JInt(0))
+
+        let raw_doc = json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(taut_kernel.VERIFICATION_RECEIPT_FORMAT))
+        .set("compiler_version", json.JStr("0.7.0"))
+        .set("target", json.JStr(target))
+        .set("verdict", json.JStr(ReceiptEmitter.receipt_verdict_label(verdict)))
+        .set("taint_reasons", json.JArr(taints_j))
+        .set("proof_summary", ps)
+        .set("obligation_classes", obl_cls)
+        .set("tcb_modules", json.JArr([json.JStr("packages/taut-kernel"), json.JStr("packages/taut-compiler/verify")]))
+        .set("spec_surface", json.JArr(spec_entries))
+        .set("assumptions", json.JArr(assumptions))
+        .set("layer_coverage", json.JArr([front_j]))
+        .set("safety_lowering_endpoint", sl_ep_j)
+        .set("safety_lowering_verdict", json.JStr(ep_summary.safety_lowering_verdict().label()))
+        .set("functional_spec_endpoint", fs_ep_j)
+        .set("functional_spec_verdict", json.JStr(ep_summary.functional_spec_verdict().label()))
+        .set("unspec_pub_fns", json.JArr(unspec_j))
+
+        let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
+        let sealed_json = sealed.stringify()
+        let auditor = taut_kernel.ReceiptAuditor.new()
+        let audit_rep = if strict_coverage {
+            auditor.audit_json_strict(sealed_json)
+        } else {
+            auditor.audit_json(sealed_json)
+        }
+        let strict_ok = !receipt_failed
+            && !front_verdict.blocks_strict_gate()
+            && ep_summary.is_functional_spec_covered()
+            && ep_summary.is_safety_lowering_covered()
+            && len(unspec_pub_fns) == 0
+            && auditor.audit_json_strict(sealed_json).status() == taut_kernel.AuditStatus.Verified
+
+        DriverReceiptResult {
+            receipt_json = sealed_json
+            verdict = verdict
+            safety_lowering_endpoint = ep_summary.safety_lowering_endpoint()
+            safety_lowering_verdict = ep_summary.safety_lowering_verdict()
+            functional_spec_endpoint = ep_summary.functional_spec_endpoint()
+            functional_spec_verdict = ep_summary.functional_spec_verdict()
+            expected_obligations = expected_obl
+            verified_obligations = verified_obl
+            failed_obligations = raw_failed
+            unspec_pub_fns = unspec_pub_fns
+            strict_gate_passed = strict_ok
+            audit_report = audit_rep
+        }
+    }
+
+    pure fn collect_fn_surface(
+        arena syntax.AstArena,
+        src Text,
+        target Text,
+        d syntax.DeclNode,
+        sym_name Text,
+        inout spec_entries List[json.JsonValue],
+        inout assumptions List[json.JsonValue],
+        inout unspec_pub_fns List[Text],
+        inout total_ensures Int
+    ) {
+        if d.is_ghost || d.is_proof || receipt_attrs_has(d.attrs, "test") {
+            return
+        }
+        let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+        var has_ensures = false
+        let sig_b = text.TextBuilder.new()
+        sig_b.push("fn:")
+        sig_b.push(sym_name)
+        sig_b.push(":params=")
+        sig_b.push_int(len(d.params))
+        sig_b.push(":clauses=")
+        sig_b.push_int(len(d.clauses))
+        var ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let ck = taut_verify_pure.classify_fn_clause(src, arena, cid)
+            if ck.tag() == taut_verify_pure.FnClauseKind.FnEnsures.tag() {
+                has_ensures = true
+                total_ensures = d_inc(total_ensures)
+            }
+            let cidx = cid.raw() - 1
+            if cidx >= 0 && cidx < len(arena.exprs) {
+                let ce = arena.exprs[cidx]
+                sig_b.push("|")
+                sig_b.push(ce.kind.name())
+                sig_b.push(":")
+                sig_b.push(ce.text)
+            }
+            ci = d_inc(ci)
+        }
+        let spec_digest = crypto.crypto_sha256_hex(sig_b.finish())
+        let cone_digest = crypto.crypto_sha256_hex("cone:" ++ spec_digest)
+        spec_entries.push(
+            json.JsonValue.object()
+            .set("symbol", json.JStr(sym_name))
+            .set("kind", json.JStr("fn"))
+            .set("is_pub", json.JBool(is_pub))
+            .set("file", json.JStr(target))
+            .set("spec_sha256", json.JStr(spec_digest))
+            .set("spec_cone_sha256", json.JStr(cone_digest))
+            .set("spec_cone_deps", json.JArr([]))
+        )
+        if is_pub && !has_ensures && sym_name != "main" {
+            var dup = false
+            var ui = 0
+            while ui < len(unspec_pub_fns) {
+                if unspec_pub_fns[ui] == sym_name { dup = true }
+                ui = d_inc(ui)
+            }
+            if !dup {
+                unspec_pub_fns.push(sym_name)
+            }
+        }
+        if d.is_unsafe {
+            assumptions.push(
+                ReceiptEmitter.mk_assumption_json(
+                    "unsafe_fn",
+                    sym_name,
+                    sym_name,
+                    false,
+                    "declared `unsafe fn " ++ sym_name ++ "`"
+                )
+            )
+        }
+        if receipt_attrs_has(d.attrs, "verify.opaque") {
+            assumptions.push(
+                ReceiptEmitter.mk_assumption_json(
+                    "opaque_spec",
+                    sym_name,
+                    sym_name,
+                    false,
+                    "`@verify.opaque` hides body of `" ++ sym_name ++ "`"
+                )
+            )
+        }
+        if receipt_stmts_have_unsafe(arena, d.body, 0) {
+            assumptions.push(
+                ReceiptEmitter.mk_assumption_json(
+                    "unsafe_block",
+                    sym_name,
+                    sym_name,
+                    false,
+                    "contains `unsafe { ... }` block in `" ++ sym_name ++ "`"
+                )
+            )
+        }
+    }
+
+    pure fn mk_assumption_json(
+        kind Text,
+        symbol Text,
+        target_sym Text,
+        transitive Bool,
+        detail Text
+    ) json.JsonValue {
+        json.JsonValue.object()
+        .set("kind", json.JStr(kind))
+        .set("symbol", json.JStr(symbol))
+        .set("target_symbol", json.JStr(target_sym))
+        .set("transitive", json.JBool(transitive))
+        .set("detail", json.JStr(detail))
+    }
+}
+
+pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) Bool {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].path == name { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 32 {
+        return false
+    }
+    var i = 0
+    while i < len(stmts) {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let idx = sid.raw() - 1
+            if idx >= 0 && idx < len(arena.stmts) {
+                let st = arena.stmts[idx]
+                if st.expr.is_some() && receipt_expr_has_unsafe(arena, st.expr, d_inc(depth)) { return true }
+                if st.lhs.is_some() && receipt_expr_has_unsafe(arena, st.lhs, d_inc(depth)) { return true }
+                if len(st.body) > 0 && receipt_stmts_have_unsafe(arena, st.body, d_inc(depth)) { return true }
+                if len(st.else_body) > 0 && receipt_stmts_have_unsafe(arena, st.else_body, d_inc(depth)) { return true }
+            }
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() || depth > 32 {
+        return false
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return false
+    }
+    let en = arena.exprs[idx]
+    if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+        return true
+    }
+    let nd = d_inc(depth)
+    if en.lhs.is_some() && receipt_expr_has_unsafe(arena, en.lhs, nd) { return true }
+    if en.rhs.is_some() && receipt_expr_has_unsafe(arena, en.rhs, nd) { return true }
+    if en.cond.is_some() && receipt_expr_has_unsafe(arena, en.cond, nd) { return true }
+    var ai = 0
+    while ai < len(en.args) {
+        if receipt_expr_has_unsafe(arena, en.args[ai], nd) { return true }
+        ai = d_inc(ai)
+    }
+    if len(en.stmts) > 0 && receipt_stmts_have_unsafe(arena, en.stmts, nd) { return true }
+    var ami = 0
+    while ami < len(en.arms) {
+        if en.arms[ami].body.is_some() && receipt_expr_has_unsafe(arena, en.arms[ami].body, nd) { return true }
+        ami = d_inc(ami)
+    }
+    false
+}

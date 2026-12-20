@@ -7,6 +7,7 @@
 
 import std.text
 import taut_compiler.mir
+import taut_compiler.syntax
 
 @test
 fn test_mir_lowering_ssa_and_dump() {
@@ -678,4 +679,80 @@ pub fn mutate_shared_list(xs List[Int]) List[Int] {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("MOVE_DOUBLE_DROP") }
     }
+}
+
+@test
+fn test_find_enum_variant_qualified_dot_split_and_unqualified_parity() {
+    let src = """
+@ffi.repr(UInt8)
+pub enum E {
+    A = 3
+    V = 7
+}
+
+@ffi.repr(UInt8)
+pub enum Other {
+    V = 99
+}
+
+pub fn use_both() Int {
+    let q = E.V
+    let u = V
+    let o = Other.V
+    q.tag() + u.tag() + o.tag()
+}
+"""
+    let m = match mir.AstLowerer.lower_source("enum_dot_split_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert len(m.enums) >= 2
+
+    let lo = mir.AstLowerer {
+        arena = syntax.AstArena.new()
+        module = m
+        cur_fn = mir.MirFunc.new(mir.MirFuncId.zero(), "__test", mir.MirType.unit(), false)
+        cur_bb = mir.MirBlockId.entry()
+        val_tys = [mir.MirType.unit()]
+        scope_env = []
+        loops = []
+        consts = []
+        self_type = ""
+        next_blk = 1
+        in_wrapping = false
+        coro_xor_lhs = ""
+        coro_xor_rhs = ""
+        coro_xor_local = mir.MirLocalId.zero()
+    }
+
+    // Qualified `"E.V"` MUST resolve identically to unqualified `"V"` on `E` (tag 7)!
+    let (eq_i, vq_i) = lo.find_enum_variant("", "E.V")
+    let (eu_i, vu_i) = lo.find_enum_variant("", "V")
+    assert eq_i >= 0 && vq_i == 1
+    assert eu_i == eq_i && vu_i == vq_i
+    assert lo.module.enums[eq_i].name == "E"
+    assert lo.module.enums[eq_i].variant_tags[vq_i] == 7
+    assert lo.module.enums[eq_i].variant_tags[vq_i] == lo.module.enums[eu_i].variant_tags[vu_i]
+
+    // Qualified `"Other.V"` and module-qualified `"pkg.Other.V"` resolve to `Other` (tag 99)
+    let (eo_i, vo_i) = lo.find_enum_variant("", "Other.V")
+    assert eo_i >= 0 && vo_i == 0
+    assert lo.module.enums[eo_i].name == "Other"
+    assert lo.module.enums[eo_i].variant_tags[vo_i] == 99
+
+    let (ep_i, vp_i) = lo.find_enum_variant("", "pkg.Other.V")
+    assert ep_i == eo_i && vp_i == 0
+    assert lo.module.enums[ep_i].variant_tags[vp_i] == 99
+
+    // Matching explicit hint + qualified variant name passes; conflicting hint fails closed
+    let (eh_i, vh_i) = lo.find_enum_variant("E", "E.V")
+    assert eh_i == eq_i && vh_i == 1
+    let (ehq_i, vhq_i) = lo.find_enum_variant("pkg.Other", "V")
+    assert ehq_i == eo_i && vhq_i == 0
+    let (bad_e, bad_v) = lo.find_enum_variant("Other", "E.V")
+    assert bad_e == -1 && bad_v == -1
 }

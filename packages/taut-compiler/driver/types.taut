@@ -85,17 +85,21 @@ impl StageId {
 // ============================================================================
 
 pub record CompileOptions {
-    pub out_path        Text
-    pub emit_kbc_path   Text
-    pub emit_obj_path   Text
-    pub std_override    Text
-    pub peer_compiler   Text
-    pub target_override Text
-    pub opt_level       spec.OptLevel
-    pub strict_overflow Bool
-    pub skip_verify     Bool
-    pub json_output     Bool
-    pub fmt_check_only  Bool
+    pub out_path         Text
+    pub emit_kbc_path    Text
+    pub emit_obj_path    Text
+    pub receipt_out_path Text
+    pub std_override     Text
+    pub peer_compiler    Text
+    pub target_override  Text
+    pub rt_dir           Text
+    pub opt_level        spec.OptLevel
+    pub strict_overflow  Bool
+    pub strict_coverage  Bool
+    pub zero_c_rt        Bool
+    pub skip_verify      Bool
+    pub json_output      Bool
+    pub fmt_check_only   Bool
 }
 
 impl CompileOptions {
@@ -104,11 +108,15 @@ impl CompileOptions {
             out_path = ""
             emit_kbc_path = ""
             emit_obj_path = ""
+            receipt_out_path = ""
             std_override = ""
             peer_compiler = ""
             target_override = ""
+            rt_dir = ""
             opt_level = spec.OptLevel.OptO2
             strict_overflow = false
+            strict_coverage = false
+            zero_c_rt = false
             skip_verify = false
             json_output = false
             fmt_check_only = false
@@ -191,15 +199,19 @@ impl CheckSummary {
 }
 
 pub record BuildArtifact {
-    pub out_path    Text
-    pub kbc_bytes   ArtifactBytes
-    pub obj_bytes   ArtifactBytes
-    pub kbc_sha256  Text
-    pub obj_sha256  Text
-    pub fn_count    Int
-    pub rc_plans    Int
-    pub gate        spec.GateVerdict
-    pub check_stats CheckSummary
+    pub out_path          Text
+    pub kbc_bytes         ArtifactBytes
+    pub obj_bytes         ArtifactBytes
+    pub kbc_sha256        Text
+    pub obj_sha256        Text
+    pub fn_count          Int
+    pub rc_plans          Int
+    pub gate              spec.GateVerdict
+    pub check_stats       CheckSummary
+    pub zero_c_rt_linked  Bool
+    pub zero_c_obj_bytes  ArtifactBytes
+    pub zero_c_obj_sha256 Text
+    pub receipt_path      Text
 }
 
 pub record DdcReport {

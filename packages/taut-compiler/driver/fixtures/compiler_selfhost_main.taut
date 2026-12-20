@@ -1,11 +1,11 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
-// Gate C1 Milestone 4: 53-Module Pure-Taut Compiler + Full Verifier (incl. D-82 Slice 4b/4c) + Loader Self-Compilation Slice!
+// Gate C1 Milestone 4: 54-Module Pure-Taut Compiler + Full Verifier (incl. Wave T3a HOF Effects & D-82 Slice 4b/4c) + Loader Self-Compilation Slice!
 // Imports ALL 11 production `syntax/*.taut` modules + ALL 12 production `mir/*.taut` modules +
-// ALL 25 pure production `verify/*.taut` modules (`types`, `frame_types`, `frame`, `lean_export`,
-// `lean_compositional`, `fn_summary_types`, `fn_summary`, `effects`, `l0_interval`, `l0_scope`,
-// `l0_loops`, `l0_linear`, `l0_counterexample`, `l0_env`, `l0_env_refine`, `l0_contracts`,
-// `l0_contracts_paths`, `l0_checker`, `l0_eval_stmt`, `l0_eval_expr`, `resolve`, `resolve_expr`,
-// `safety_rules`, `safety_flow`, `safety_helpers`) + ALL 3 pure `loader/*.taut` modules +
+// ALL 26 pure production `verify/*.taut` modules (`types`, `frame_types`, `frame`, `lean_export`,
+// `lean_compositional`, `fn_summary_types`, `fn_summary`, `effects_types`, `effects`, `l0_interval`,
+// `l0_scope`, `l0_loops`, `l0_linear`, `l0_counterexample`, `l0_env`, `l0_env_refine`,
+// `l0_contracts`, `l0_contracts_paths`, `l0_checker`, `l0_eval_stmt`, `l0_eval_expr`, `resolve`,
+// `resolve_expr`, `safety_rules`, `safety_flow`, `safety_helpers`) + ALL 3 pure `loader/*.taut` modules +
 // 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`), compiles through `tautc-pure` with FULL
 // FAIL-CLOSED `GatePassed` (`skip_verify = false`) -> Kova `-O2` -> native Mach-O/ELF executable,
 // verifies Stage-2 == Stage-3 bit-exact DDC (`S2A == S2B`), AND executes Stage-2 live!
@@ -40,6 +40,7 @@ import "../../verify/lean_export.taut"
 import "../../verify/lean_compositional.taut"
 import "../../verify/fn_summary_types.taut"
 import "../../verify/fn_summary.taut"
+import "../../verify/effects_types.taut"
 import "../../verify/effects.taut"
 import "../../verify/l0_interval.taut"
 import "../../verify/l0_scope.taut"
@@ -164,7 +165,7 @@ pub fn main() Int {
         || !ddc_fixed_point_holds(true, true)
         || DriverCmd.parse("bootstrap-check").name() != "CmdBootstrapCheck"
         || StageId.s0().next().raw() != 1
-        || !topo_rank_valid(0, 53) {
+        || !topo_rank_valid(0, 54) {
         println("SELFHOST_COMPILER_FAIL: ddc_spec or driver/loader types")
         return 1
     }
@@ -301,7 +302,7 @@ pub fn main() Int {
 
     let chk = fnv1a_kbc_checksum(kbc)
     let out = text.TextBuilder.new()
-    out.push("SELFHOST_COMPILER_OK modules=53 fns=")
+    out.push("SELFHOST_COMPILER_OK modules=54 fns=")
     out.push_int(hdr.fn_count)
     out.push(" rc_plans=")
     out.push_int(len(plans))

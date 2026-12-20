@@ -520,15 +520,83 @@ impl CompilerPipeline {
         } else {
             "/tmp/tautc_pure_" ++ mod_name ++ "_bin"
         }
-        let link_res = process.Process.spawn_capture("cc", [obj_path, "-o", out_bin])
-        if opts.emit_kbc_path.is_empty() {
-            discard fs.remove_file(kbc_path)
+
+        // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`)
+        var emitted_receipt_path = ""
+        if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
+            let vrep = taut_verify_pure.PureVerifier.check_source(bundled, opts.strict_overflow)
+            let rec = ReceiptEmitter.emit_source_receipt(
+                in_path,
+                bundled,
+                vrep,
+                !opts.skip_verify,
+                opts.strict_coverage,
+                opts.skip_verify
+            )
+            if !opts.receipt_out_path.is_empty() {
+                match fs.write(opts.receipt_out_path, rec.receipt_json) {
+                    Ok(_) => { emitted_receipt_path = opts.receipt_out_path }
+                    Err(e) => {
+                        if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                        if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                        return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message())
+                    }
+                }
+            }
+            if opts.strict_coverage && !rec.strict_gate_passed {
+                if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                return Err(
+                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
+                    ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
+                    ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                    ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns)) ++ ")"
+                )
+            }
         }
-        if opts.emit_obj_path.is_empty() {
-            discard fs.remove_file(obj_path)
-        }
-        if !link_res.is_ok() {
-            return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+
+        // Link native executable: either Zero-C11 Pure-Taut Kova runtime (`--zero-c-rt`) or direct object link
+        var zc_linked = false
+        var zc_bytes = ArtifactBytes.from(0)
+        var zc_sha = ""
+        if opts.zero_c_rt {
+            let rt_root = match ZeroCRuntimeLinker.find_rt_root(opts.rt_dir, in_path) {
+                Ok(r) => r
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    return Err(e)
+                }
+            }
+            let zc_art = match ZeroCRuntimeLinker.build_zero_c_rt_obj(rt_root, target, opts.opt_level) {
+                Ok(a) => a
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    return Err(e)
+                }
+            }
+            let zc_link = ZeroCRuntimeLinker.link_zero_c_executable(obj_path, zc_art.obj_path, out_bin)
+            if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+            if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+            match zc_link {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            zc_linked = true
+            zc_bytes = zc_art.obj_bytes
+            zc_sha = zc_art.obj_sha256
+        } else {
+            let link_res = process.Process.spawn_capture("cc", [obj_path, "-o", out_bin])
+            if opts.emit_kbc_path.is_empty() {
+                discard fs.remove_file(kbc_path)
+            }
+            if opts.emit_obj_path.is_empty() {
+                discard fs.remove_file(obj_path)
+            }
+            if !link_res.is_ok() {
+                return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+            }
         }
 
         Ok(BuildArtifact {
@@ -541,6 +609,10 @@ impl CompilerPipeline {
                 rc_plans = rc_plans
                 gate = gate
                 check_stats = check_stats
+                zero_c_rt_linked = zc_linked
+                zero_c_obj_bytes = zc_bytes
+                zero_c_obj_sha256 = zc_sha
+                receipt_path = emitted_receipt_path
         })
     }
 
@@ -580,14 +652,59 @@ impl CompilerPipeline {
         Ok((unchanged, formatted))
     }
 
+    /// Checks a source file and emits a canonical fail-closed `taut-receipt-v1` receipt
+    /// verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
+    pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
+        let src = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => { return Err("error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()) }
+        }
+        let rep = taut_verify_pure.PureVerifier.check_source(src, opts.strict_overflow)
+        var summary = CompilerPipeline.summary_from_report(rep)
+        let rec = ReceiptEmitter.emit_source_receipt(
+            path,
+            src,
+            rep,
+            false,
+            opts.strict_coverage,
+            false
+        )
+        if !opts.receipt_out_path.is_empty() {
+            match fs.write(opts.receipt_out_path, rec.receipt_json) {
+                Ok(_) => {}
+                Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
+            }
+        }
+        if opts.strict_coverage && !rec.strict_gate_passed {
+            summary.ok = false
+            summary.messages.push(
+                "strict-coverage gate rejected `" ++ path
+                ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
+                ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns))
+            )
+            summary.diag_count = DiagTotal.from(len(summary.messages))
+        }
+        Ok((summary, rec))
+    }
+
     /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
     pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text] {
+        CompilerPipeline.verify_receipt_file_with_mode(path, false)
+    }
+
+    /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
+    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text] {
         let raw = match fs.read(path) {
             Ok(s) => s
             Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }
         }
         let auditor = taut_kernel.ReceiptAuditor.new()
-        Ok(auditor.audit_json(raw))
+        if strict_coverage {
+            Ok(auditor.audit_json_strict(raw))
+        } else {
+            Ok(auditor.audit_json(raw))
+        }
     }
 
     /// Automated 3-Stage Diverse Double-Compiling (DDC) determinism & fixed-point harness:

@@ -287,6 +287,19 @@ impl Resolver {
                         self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.register_fn_sig(arena, d, prog.decls[j])
+                    } else if d.kind.tag() == syntax.DeclKind.DkExtern.tag() {
+                        var emi = 0
+                        while emi < len(d.methods) {
+                            match arena_get_decl(arena, d.methods[emi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_fn_sig(arena, md, d.methods[emi])
+                                    }
+                                }
+                                None => {}
+                            }
+                            emi = v_inc(emi)
+                        }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner_name = d.name
                         if d.target_name == "Drop" || d.target_name.ends_with(".Drop") {

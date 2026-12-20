@@ -1,0 +1,71 @@
+// packages/taut-compiler/driver/fixtures/zero_c_demo.taut
+// Wave T3a End-to-End Zero-C11 Kova AOT Fixture:
+// Compiles through `tautc-pure` + `packages/taut-rt/zero_c/` + `kova` into a standalone
+// macOS ARM64 native binary linking ONLY `/usr/lib/libSystem.B.dylib` (ZERO C11 files,
+// ZERO Rust runtime objects), exercising verified arithmetic, records, dynamic Lists,
+// Text/print, OS-TLS trace stack, and live Pure-Taut 64 KiB Perceus slab RC (`live=0`).
+
+import std.text
+
+extern "C" {
+    fn taut_zc_rc_alloc_raw_abi(tag Int, len Int, cap Int) Int
+    fn taut_zc_rc_inc(ptr Int) Int
+    fn taut_zc_rc_dec(ptr Int)
+    fn taut_zc_slab_is_slab_ptr_abi(ptr Int) Int
+    fn taut_zc_rt_live_objects() Int
+    fn taut_zc_trace_push(fn_ptr Int, file_ptr Int, line Int)
+    fn taut_zc_trace_pop()
+}
+
+pub record ScoreItem {
+    pub id    Int
+    pub score Int
+}
+
+@verify.checkfree
+pub pure fn weighted_score(a Int, b Int) Int
+    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
+    ensures result == a * 2 + b
+{
+    a * 2 + b
+}
+
+pub fn main() Int {
+    // 1. Verified arithmetic + records + dynamic List[Int]
+    let it1 = ScoreItem { id = 1, score = weighted_score(15, 10) }
+    let it2 = ScoreItem { id = 2, score = weighted_score(20, 20) }
+    let it3 = ScoreItem { id = 3, score = weighted_score(25, 0) }
+    var xs List[Int] = []
+    xs.push(it1.score)
+    xs.push(it2.score)
+    xs.push(it3.score)
+    var total = 0
+    var i = 0
+    while i < len(xs) {
+        total = wrapping { total + xs[i] }
+        i = wrapping { i + 1 }
+    }
+
+    // 2. Live Pure-Taut Zero-C11 OS-TLS trace stack + 64 KiB L1 Slab + Biased Perceus RC
+    taut_zc_trace_push(4096, 8192, 42)
+    let live0 = taut_zc_rt_live_objects()
+    let obj1 = taut_zc_rc_alloc_raw_abi(0, 2, 2)
+    let obj2 = taut_zc_rc_alloc_raw_abi(0, 4, 4)
+    let slab1 = taut_zc_slab_is_slab_ptr_abi(obj1)
+    let slab2 = taut_zc_slab_is_slab_ptr_abi(obj2)
+    let live_peak = taut_zc_rt_live_objects()
+    discard taut_zc_rc_inc(obj1)
+    taut_zc_rc_dec(obj1)
+    taut_zc_rc_dec(obj1)
+    taut_zc_rc_dec(obj2)
+    let live_after = taut_zc_rt_live_objects()
+    taut_zc_trace_pop()
+
+    if total == 150 && live0 == 0 && slab1 == 1 && slab2 == 1 && live_peak == 2 && live_after == 0 {
+        println("ZERO_C_KOVA_OK sum=" ++ text.from_int(total) ++ " slab=1 live_peak=" ++ text.from_int(live_peak) ++ " live=" ++ text.from_int(live_after))
+        0
+    } else {
+        println("ZERO_C_KOVA_FAIL")
+        1
+    }
+}
