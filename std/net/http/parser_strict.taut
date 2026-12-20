@@ -17,6 +17,8 @@ import std.verify
 const HTTP_MAX_CONTENT_LEN Int = 1073741824
 const HTTP_MAX_CHUNK_SIZE  Int = 67108864
 
+type HttpByteOff = Int where self >= 0
+
 /// Structured HTTP/1.1 request parse outcome distinguishing partial buffers from
 /// malformed/smuggled requests that MUST be rejected immediately with `400 Bad Request`.
 pub enum HttpParseResult {
@@ -153,22 +155,24 @@ impl HttpChunkSizeLine {
 
 record HttpScanStep {
     ok   Bool
-    next Int
+    next HttpByteOff
 }
 
 impl HttpScanStep {
     @verify.checkfree
     pure fn ok(n Int) HttpScanStep
-        ensures result.ok && result.next == n
+        requires n >= 0
+        ensures result.ok && result.next.raw() == n
     {
-        HttpScanStep { ok = true, next = n }
+        HttpScanStep { ok = true, next = HttpByteOff.from(n) }
     }
 
     @verify.checkfree
     pure fn fail(n Int) HttpScanStep
-        ensures !result.ok && result.next == n
+        requires n >= 0
+        ensures !result.ok && result.next.raw() == n
     {
-        HttpScanStep { ok = false, next = n }
+        HttpScanStep { ok = false, next = HttpByteOff.from(n) }
     }
 }
 
@@ -176,8 +180,8 @@ impl HttpScanStep {
 @verify.checkfree
 pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScanStep
     requires start >= 0 && start < line_end && line_end <= b.len()
-    ensures result.next >= start && result.next <= line_end
-    ensures !result.ok || result.next > start
+    ensures result.next.raw() >= start && result.next.raw() <= line_end
+    ensures !result.ok || result.next.raw() > start
 {
     var p = start + 1
     var escaped = false
@@ -207,8 +211,8 @@ pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScan
 @verify.checkfree
 pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScanStep
     requires start >= 0 && start < line_end && line_end <= b.len()
-    ensures result.next >= start && result.next <= line_end
-    ensures !result.ok || result.next > start
+    ensures result.next.raw() >= start && result.next.raw() <= line_end
+    ensures !result.ok || result.next.raw() > start
 {
     var p = start
     while p < line_end && b[p].match(b' ' | b'\t')
@@ -260,7 +264,7 @@ pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScan
             if !qs.ok {
                 return HttpScanStep.fail(start)
             }
-            return HttpScanStep.ok(qs.next)
+            return HttpScanStep.ok(qs.next.raw())
         }
         let val_start = p
         while p < line_end && http_is_tchar(b[p].as(Int))
@@ -305,16 +309,15 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
         decreases line_end - p
     {
         let c = b[p].as(Int)
-        let d = if c >= b'0' && c <= b'9' {
-            c - b'0'
+        var d = 16
+        if c >= b'0' && c <= b'9' {
+            d = c - b'0'
         } else if c >= b'A' && c <= b'F' {
-            c - b'A' + 10
+            d = c - b'A' + 10
         } else if c >= b'a' && c <= b'f' {
-            c - b'a' + 10
-        } else {
-            -1
+            d = c - b'a' + 10
         }
-        if d < 0 || d > 15 {
+        if d > 15 {
             break
         }
         if chunk_sz > (HTTP_MAX_CHUNK_SIZE - d) / 16 {
@@ -336,7 +339,7 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
         if !step.ok {
             return HttpChunkSizeLine.invalid()
         }
-        p = step.next
+        p = step.next.raw()
     }
     HttpChunkSizeLine.ok(chunk_sz)
 }
@@ -344,7 +347,7 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
 /// Strictly parses an RFC 9112 §7.1.1 chunk-size line using the single shared validator.
 pure fn parse_strict_chunk_size(s Text) Option[Int] {
     let sb = text_to_bytes(s)
-    let parsed = http_parse_chunk_size_line_bytes(sb, 0, sb.len())
+    let parsed = http_parse_chunk_size_line_bytes(sb, 0, bytes_len(sb))
     if parsed.valid { Some(parsed.size) } else { None }
 }
 
@@ -357,29 +360,32 @@ enum HttpChunkScanKind {
 record HttpChunkScanResult {
     kind     HttpChunkScanKind
     complete Bool
-    consumed Int
+    consumed HttpByteOff
 }
 
 impl HttpChunkScanResult {
     @verify.checkfree
     pure fn complete(end_pos Int) HttpChunkScanResult
-        ensures result.complete && result.consumed == end_pos
+        requires end_pos >= 0
+        ensures result.complete && result.consumed.raw() == end_pos
     {
-        HttpChunkScanResult { kind = ChunkScanComplete, complete = true, consumed = end_pos }
+        HttpChunkScanResult { kind = ChunkScanComplete, complete = true, consumed = HttpByteOff.from(end_pos) }
     }
 
     @verify.checkfree
     pure fn incomplete(start Int) HttpChunkScanResult
-        ensures !result.complete && result.consumed == start
+        requires start >= 0
+        ensures !result.complete && result.consumed.raw() == start
     {
-        HttpChunkScanResult { kind = ChunkScanIncomplete, complete = false, consumed = start }
+        HttpChunkScanResult { kind = ChunkScanIncomplete, complete = false, consumed = HttpByteOff.from(start) }
     }
 
     @verify.checkfree
     pure fn malformed(start Int) HttpChunkScanResult
-        ensures !result.complete && result.consumed == start
+        requires start >= 0
+        ensures !result.complete && result.consumed.raw() == start
     {
-        HttpChunkScanResult { kind = ChunkScanMalformed, complete = false, consumed = start }
+        HttpChunkScanResult { kind = ChunkScanMalformed, complete = false, consumed = HttpByteOff.from(start) }
     }
 }
 
@@ -389,8 +395,8 @@ impl HttpChunkScanResult {
 @verify.checkfree
 pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
     requires start >= 0 && start <= raw.len()
-    ensures result.consumed >= start && result.consumed <= raw.len()
-    ensures !result.complete || result.consumed >= start + 5
+    ensures result.consumed.raw() >= start && result.consumed.raw() <= raw.len()
+    ensures !result.complete || result.consumed.raw() >= start + 5
 {
     let n = raw.len()
     var pos = start
@@ -401,9 +407,12 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
         decreases n - pos
     {
         var scan = pos
-        var line_end = -1
+        var found_line = false
+        var line_end = pos
         while scan < n
             invariant scan >= pos && scan <= n
+            invariant line_end >= pos && line_end <= n
+            invariant !found_line || n - line_end >= 2
             decreases n - scan
         {
             let b = raw[scan].as(Int)
@@ -415,6 +424,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
                     return HttpChunkScanResult.malformed(start)
                 }
                 line_end = scan - 1
+                found_line = true
                 break
             }
             if b == b'\r' {
@@ -424,7 +434,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
             }
             scan += 1
         }
-        if line_end < pos || n - line_end < 2 {
+        if !found_line {
             return HttpChunkScanResult.incomplete(start)
         }
         let parsed = http_parse_chunk_size_line_bytes(raw, pos, line_end)
@@ -440,9 +450,12 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
                 decreases n - tpos
             {
                 var tscan = tpos
-                var tline_end = -1
+                var found_tline = false
+                var tline_end = tpos
                 while tscan < n
                     invariant tscan >= tpos && tscan <= n
+                    invariant tline_end >= tpos && tline_end <= n
+                    invariant !found_tline || n - tline_end >= 2
                     decreases n - tscan
                 {
                     let tb = raw[tscan].as(Int)
@@ -454,6 +467,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
                             return HttpChunkScanResult.malformed(start)
                         }
                         tline_end = tscan - 1
+                        found_tline = true
                         break
                     }
                     if tb == b'\r' {
@@ -463,7 +477,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
                     }
                     tscan += 1
                 }
-                if tline_end < tpos || n - tline_end < 2 {
+                if !found_tline {
                     return HttpChunkScanResult.incomplete(start)
                 }
                 if tline_end == tpos {
@@ -502,7 +516,8 @@ pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult
     requires start >= 0 && start <= len(raw)
 {
     let raw_b = text_to_bytes(raw)
-    let st = if start <= raw_b.len() { start } else { raw_b.len() }
+    let n = bytes_len(raw_b)
+    let st = if start <= n { start } else { n }
     match decode_chunked_bytes_strict(raw_b, st) {
         ChunkBytesComplete(body_raw, consumed) => ChunkComplete(bytes_to_text(body_raw), consumed)
         ChunkBytesIncomplete => ChunkIncomplete
@@ -800,7 +815,7 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
         ChunkScanMalformed => { return ChunkBytesBad("malformed chunked transfer-coding") }
         ChunkScanComplete => {}
     }
-    let consumed = scan_res.consumed
+    let consumed = scan_res.consumed.raw()
     var out = bytes_new(64)
     var pos = start
     while pos < consumed

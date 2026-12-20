@@ -827,18 +827,19 @@ fn http_message_ready_rfc9112_chunked_framing_exhaustive() {
     assert http_message_ready(Bytes.from_text(multi_te_hdr ++ "0\r\n\r\n"))
 
     // Non-chunked similar token name MUST NOT falsely trigger chunked mode;
-    // RFC 9112 §6.3: non-chunked Transfer-Encoding still overrides Content-Length (close-delimited),
-    // while an unrelated header name (`X-Transfer-Encoding`) preserves Content-Length framing.
+    // RFC 9112 §6.3: non-chunked Transfer-Encoding is close-delimited (overrides Content-Length),
+    // so streaming `http_message_ready` waits for EOF (`false`) while EOF parsing returns the raw body
+    // with `keep_alive = false`. An unrelated header (`X-Transfer-Encoding`) preserves Content-Length.
     let te_non_chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: unchunked\r\n\r\nhello"
-    assert http_message_ready(Bytes.from_text(te_non_chunked))
+    assert !http_message_ready(Bytes.from_text(te_non_chunked))
     match parse_http_response(te_non_chunked) {
-        Some((res, _)) => { assert res.body == "hello" }
+        Some((res, _)) => { assert res.body == "hello" && !res.keep_alive }
         None => { assert false }
     }
     let te_chunked2_cl = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked2\r\nContent-Length: 5\r\n\r\nhel"
-    assert http_message_ready(Bytes.from_text(te_chunked2_cl))
+    assert !http_message_ready(Bytes.from_text(te_chunked2_cl))
     match parse_http_response(te_chunked2_cl) {
-        Some((res, _)) => { assert res.body == "hel" }
+        Some((res, _)) => { assert res.body == "hel" && !res.keep_alive }
         None => { assert false }
     }
     assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhel"))
@@ -861,42 +862,157 @@ fn http_message_ready_rfc9112_chunked_framing_exhaustive() {
 fn http_codex_r1_rfc9112_parity_and_edge_cases() {
     let chunk_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
 
-    // 1. P1: Non-final `chunked` MUST NOT select chunked framing (RFC 9112 §6.3)
+    // 1. P1: Non-final `chunked` MUST NOT select chunked framing (RFC 9112 §6.3),
+    // MUST wait for EOF in streaming `http_message_ready` (`false`), and MUST close connection (`keep_alive = false`)!
+    let te_non_final_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_non_final_hdr))
+
     let te_non_final_1 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\nraw-gzip-payload"
-    assert http_message_ready(Bytes.from_text(te_non_final_1))
+    assert !http_message_ready(Bytes.from_text(te_non_final_1))
     match parse_http_response(te_non_final_1) {
         Some((res, consumed)) => {
-            assert res.status == 200 && res.body == "raw-gzip-payload" && consumed == len(te_non_final_1)
+            assert res.status == 200 && res.body == "raw-gzip-payload" && !res.keep_alive
+                && consumed == len(te_non_final_1)
         }
         None => { assert false }
     }
     match parse_http_response_bytes(Bytes.from_text(te_non_final_1)) {
         Some((res, consumed)) => {
-            assert res.status == 200 && res.body == "raw-gzip-payload" && consumed == len(te_non_final_1)
+            assert res.status == 200 && res.body == "raw-gzip-payload" && !res.keep_alive
+                && consumed == len(te_non_final_1)
         }
         None => { assert false }
     }
 
     let te_non_final_split = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\nraw-gzip-2"
-    assert http_message_ready(Bytes.from_text(te_non_final_split))
+    assert !http_message_ready(Bytes.from_text(te_non_final_split))
     match parse_http_response(te_non_final_split) {
-        Some((res, _)) => { assert res.body == "raw-gzip-2" }
+        Some((res, _)) => { assert res.body == "raw-gzip-2" && !res.keep_alive }
         None => { assert false }
     }
     match parse_http_response_bytes(Bytes.from_text(te_non_final_split)) {
-        Some((res, _)) => { assert res.body == "raw-gzip-2" }
+        Some((res, _)) => { assert res.body == "raw-gzip-2" && !res.keep_alive }
         None => { assert false }
     }
 
     // Quoted-parameter comma MUST NOT be split as a transfer-coding separator
     let te_quoted_comma = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a,chunked,b\"\r\n\r\nraw-body"
-    assert http_message_ready(Bytes.from_text(te_quoted_comma))
+    assert !http_message_ready(Bytes.from_text(te_quoted_comma))
     match parse_http_response(te_quoted_comma) {
-        Some((res, _)) => { assert res.body == "raw-body" }
+        Some((res, _)) => { assert res.body == "raw-body" && !res.keep_alive }
         None => { assert false }
     }
     match parse_http_response_bytes(Bytes.from_text(te_quoted_comma)) {
-        Some((res, _)) => { assert res.body == "raw-body" }
+        Some((res, _)) => { assert res.body == "raw-body" && !res.keep_alive }
+        None => { assert false }
+    }
+
+    // Close-delimited HTTP/1.1 response (no TE, no CL) waits for EOF (`false`),
+    // while bodyless HTTP requests (`GET / HTTP/1.1`) remain immediately ready (`true`)!
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\n\r\n"))
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\n\r\npart1"))
+    assert http_message_ready(Bytes.from_text("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+
+    // 1b. P1 (Codex R2): RFC 9112 §5.2 obs-fold continuation lines in Transfer-Encoding & Content-Length
+    let te_obs_non_final = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n gzip\r\n\r\nx"
+    assert !http_message_ready(Bytes.from_text(te_obs_non_final))
+    match parse_http_response(te_obs_non_final) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "x" && !res.keep_alive && consumed == len(te_obs_non_final)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_non_final)) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "x" && !res.keep_alive && consumed == len(te_obs_non_final)
+        }
+        None => { assert false }
+    }
+
+    let te_obs_final_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip,\r\n chunked\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_final_hdr))
+    let te_obs_final_full = te_obs_final_hdr ++ "0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_obs_final_full))
+    match parse_http_response(te_obs_final_full) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "" && res.keep_alive && consumed == len(te_obs_final_full)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_final_full)) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "" && res.keep_alive && consumed == len(te_obs_final_full)
+        }
+        None => { assert false }
+    }
+
+    // Content-Length obs-fold (conflicting rejected; valid folded accepted)
+    let cl_obs_conflict = "HTTP/1.1 200 OK\r\nContent-Length: 5,\r\n 4\r\n\r\nhello"
+    assert !http_message_ready(Bytes.from_text(cl_obs_conflict))
+    assert parse_http_response(cl_obs_conflict).is_none()
+    assert parse_http_response_bytes(Bytes.from_text(cl_obs_conflict)).is_none()
+    let cl_obs_valid = "HTTP/1.1 200 OK\r\nContent-Length:\r\n\t5\r\n\r\nhello"
+    assert http_message_ready(Bytes.from_text(cl_obs_valid))
+    match parse_http_response(cl_obs_valid) {
+        Some((res, _)) => { assert res.body == "hello" && res.keep_alive }
+        None => { assert false }
+    }
+    let cl_obs_comma_next = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n , 5\r\n\r\nhello"
+    assert http_message_ready(Bytes.from_text(cl_obs_comma_next))
+    match parse_http_response(cl_obs_comma_next) {
+        Some((res, _)) => { assert res.body == "hello" && res.keep_alive }
+        None => { assert false }
+    }
+    // Additional RFC 9112 §5.2 obs-fold parity edge cases:
+    // - comma on continuation line -> final `chunked`
+    let te_obs_comma_cont = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n , chunked\r\n\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_obs_comma_cont))
+    match parse_http_response(te_obs_comma_cont) {
+        Some((res, _)) => { assert res.body == "" && res.keep_alive }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_comma_cont)) {
+        Some((res, _)) => { assert res.body == "" && res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold splitting token without comma MUST NOT coalesce into `chunked`
+    let te_obs_split_tok = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunk\r\n ed\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_split_tok))
+    match parse_http_response(te_obs_split_tok) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold inside quoted parameter MUST NOT break out of quotes
+    let te_obs_in_quote = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a,\r\n chunked\"\r\n\r\nx"
+    assert !http_message_ready(Bytes.from_text(te_obs_in_quote))
+    match parse_http_response(te_obs_in_quote) {
+        Some((res, _)) => { assert res.body == "x" && !res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold on preceding header does not disrupt following Transfer-Encoding
+    let te_after_obs_hdr = "HTTP/1.1 200 OK\r\nX-Note: hello\r\n world\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_after_obs_hdr))
+    match parse_http_response(te_after_obs_hdr) {
+        Some((res, _)) => { assert res.body == "hi" && res.keep_alive }
+        None => { assert false }
+    }
+    // - bare LF / orphan obs-fold / space-before-colon MUST NOT silently promote `chunked`
+    let te_bare_lf_val = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\n\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_bare_lf_val))
+    match parse_http_response(te_bare_lf_val) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    let te_space_colon = "HTTP/1.1 200 OK\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_space_colon))
+    match parse_http_response(te_space_colon) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    let te_orphan_obs = "HTTP/1.1 200 OK\r\nBadLineNoColon\r\n Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_orphan_obs))
+    match parse_http_response(te_orphan_obs) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
         None => { assert false }
     }
     // Quoted-parameter containing escaped quote + comma followed by real final `chunked`
