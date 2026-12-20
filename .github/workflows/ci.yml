@@ -200,7 +200,7 @@ jobs:
 
   rust-tests-linux:
     name: Cargo Workspace & Doc Tests (ubuntu-latest, ${{ matrix.shard }}/4)
-    needs: [changes, build-nextest-archive-linux, build-release-linux]
+    needs: [changes, build-nextest-archive-linux]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -213,18 +213,11 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
     steps:
       - uses: actions/checkout@v4
-      - name: Download release binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: taut-release-ubuntu-latest
-          path: target/release
       - name: Download same-run Stage-0 nextest archive
         uses: actions/download-artifact@v4
         with:
           name: taut-nextest-archive-ubuntu-latest
           path: ${{ runner.temp }}/nextest-archive
-      - name: Mark release binary executable
-        run: chmod +x target/release/taut
       - name: Install Rust stable (for shard 1 doctests)
         if: matrix.shard == 1
         uses: dtolnay/rust-toolchain@stable

@@ -6,24 +6,31 @@ Soundness guarantees:
      - Always hashes `Cargo.toml`, `Cargo.lock`, `rust-toolchain*`, `.cargo/config*`,
        and every file under `crates/` (excluding `crates/*/tests/**` in `--mode bin`,
        including them in `--mode test`).
-     - Strips line (`//`) and nested block (`/* ... */`) comments while preserving string
-       literals, then dynamically extracts EVERY `include_str!`, `include_bytes!`, and
-       `include!` across all delimiters (`(...)`, `{...}`, `[...]`) with optional whitespace
-       before `!`. Fails closed (exit 1) on ANY non-literal include argument or missing file.
-     - Inspects every `crates/*/build.rs`: hashes all referenced source files (failing closed
-       if missing) AND explicitly fingerprints all optional native discovery paths used by
+     - Strips line (`//`) and nested block (`/* ... */`) comments into whitespace while
+       preserving string literals and token boundaries, then dynamically extracts EVERY
+       `include_str!`, `include_bytes!`, and `include!` across all delimiters
+       (`(...)`, `{...}`, `[...]`) with optional whitespace before `!`. Recursively scans
+       Rust files referenced via `include!` (cycle-guarded) and fails closed (exit 1) on
+       ANY non-literal include argument or missing file.
+     - Inspects every Cargo build script (`crates/*/build.rs`): hashes all referenced
+       relative source files (`../`, `./`, or `/../`), failing closed if missing, AND
+       explicitly fingerprints all optional native discovery paths used by
        `crates/taut-kova/build.rs` (presence + file SHA-256 if present).
   2. Effective build environment closure (`--with-env`):
-     - Fingerprints resolved `rustc --version --verbose`, `cargo --version`, active host C/C++
-       compiler version (`cc`/`clang`/`cl`), macOS SDK version (`xcrun --show-sdk-version`),
-       explicit `--profile`/`--features`/`--locked` flags, Cargo/Rust/Kova env vars
-       (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET`, `CARGO_PROFILE_*`,
-       `TAUT_NO_STATIC_KOVA`, `KOVA_STATIC_LIB_DIR`, `KOVA_INCLUDE_DIR`, `CC`, `CFLAGS`,
-       `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET`), and optional `~/.local/lib/libkova.a` / `kova.lib`.
+     - Fingerprints resolved `rustc --version --verbose`, `cargo --version`, active host
+       C/C++ compiler version (`cc`/`cl`/env `CC`), macOS SDK version, runner image identity,
+       explicit `--profile`/`--features`/`--locked` flags, ALL effective Cargo/Rust/CC/Kova
+       build env vars (`CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_BUILD_*`,
+       `CARGO_UNSTABLE_*`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CC*`, `CFLAGS*`,
+       `CXX*`, `CXXFLAGS*`, `TAUT_NO_STATIC_KOVA`, `KOVA_STATIC_LIB_DIR`,
+       `KOVA_INCLUDE_DIR`, etc.), and every optional Kova header/archive probed by
+       `crates/taut-kova/build.rs` (resolving relative `KOVA_*_DIR` against
+       `crates/taut-kova`, matching Cargo's `CARGO_MANIFEST_DIR`).
 """
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hashlib
 import os
 from pathlib import Path
@@ -35,53 +42,67 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
-INCLUDE_CALL_RX = re.compile(r"\b(?:include_str|include_bytes|include)\s*!\s*[\(\{\[]")
+INCLUDE_CALL_RX = re.compile(r"\b(include_str|include_bytes|include)\s*!\s*[\(\{\[]")
 INCLUDE_LIT_RX = re.compile(
-    r'\b(?:include_str|include_bytes|include)\s*!\s*'
+    r'\b(include_str|include_bytes|include)\s*!\s*'
     r'(?:\(\s*"([^"]+)"\s*\)|\{\s*"([^"]+)"\s*\}|\[\s*"([^"]+)"\s*\])'
 )
 BUILD_RS_STR_RX = re.compile(r'"([^"\n]+)"')
 
-# Optional external native discovery paths read by `crates/taut-kova/build.rs`.
+# Optional external native discovery paths read by `crates/taut-kova/build.rs` (lines 30-86).
 # Their presence/absence and exact file bytes are always hashed (never silently skipped).
 KOVA_OPTIONAL_DISCOVERY_RELS = (
     "../kova/include/kova.h",
     "../kova/dist/lib/libkova.a",
     "../kova/dist/lib/kova.lib",
+    "../kova/dist/lib/kova.h",
     "../kova/dist/include/kova.h",
     "vendor/libkova/libkova.a",
     "vendor/libkova/kova.lib",
     "vendor/libkova/kova.h",
+    "vendor/include/kova.h",
 )
 
-BUILD_ENV_KEYS = (
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "CARGO_BUILD_TARGET",
-    "CARGO_BUILD_RUSTFLAGS",
-    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
-    "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
-    "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER",
-    "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER",
-    "CARGO_PROFILE_RELEASE_OPT_LEVEL",
-    "CARGO_PROFILE_RELEASE_LTO",
-    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
-    "CARGO_PROFILE_RELEASE_DEBUG",
-    "CARGO_PROFILE_TEST_OPT_LEVEL",
-    "CARGO_PROFILE_TEST_DEBUG",
-    "CARGO_PROFILE_DEV_OPT_LEVEL",
-    "CARGO_PROFILE_DEV_DEBUG",
-    "CARGO_PROFILE_DEV_SPLIT_DEBUGINFO",
-    "TAUT_NO_STATIC_KOVA",
-    "KOVA_STATIC_LIB_DIR",
-    "KOVA_INCLUDE_DIR",
-    "CC",
-    "CFLAGS",
-    "CXX",
-    "CXXFLAGS",
-    "SDKROOT",
-    "MACOSX_DEPLOYMENT_TARGET",
+BUILD_ENV_EXACT_KEYS = frozenset(
+    {
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "CARGO_ENCODED_RUSTDOCFLAGS",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_BOOTSTRAP",
+        "CARGO_INCREMENTAL",
+        "TAUT_NO_STATIC_KOVA",
+        "KOVA_STATIC_LIB_DIR",
+        "KOVA_INCLUDE_DIR",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "AR",
+        "RANLIB",
+        "LD",
+        "LDFLAGS",
+        "SDKROOT",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "IPHONEOS_DEPLOYMENT_TARGET",
+        "CRATE_CC_NO_DEFAULTS",
+    }
+)
+
+BUILD_ENV_PREFIXES = (
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_BUILD_",
+    "CARGO_UNSTABLE_",
+    "CC_",
+    "CFLAGS_",
+    "CXX_",
+    "CXXFLAGS_",
+    "AR_",
+    "CRATE_CC_",
 )
 
 
@@ -94,7 +115,7 @@ _FAST_SCAN_RX = re.compile(
 
 
 def strip_rust_comments_preserving_strings(src: str) -> str:
-    """Remove `//` and nested `/* ... */` comments while preserving string/raw-string literals."""
+    """Replace `//` and nested `/* ... */` comments with whitespace while preserving strings and token boundaries."""
     out: list[str] = []
     n = len(src)
     pos = 0
@@ -106,8 +127,10 @@ def strip_rust_comments_preserving_strings(src: str) -> str:
         out.append(src[pos : m.start()])
         tok = m.group(0)
         if tok.startswith("//"):
+            out.append(" ")
             pos = m.end()
         elif tok == "/*":
+            out.append(" ")
             depth = 1
             i = m.end()
             while i < n and depth > 0:
@@ -138,10 +161,10 @@ def strip_rust_comments_preserving_strings(src: str) -> str:
     return "".join(out)
 
 
-def extract_includes_from_rust_source(txt: str, rs_label: str) -> list[str]:
-    """Extract every literal `include_str!`/`include_bytes!`/`include!` path; fail closed on non-literals."""
+def extract_includes_from_rust_source(txt: str, rs_label: str) -> list[tuple[str, str]]:
+    """Extract every literal `(macro_name, rel_path)` for `include_str!`/`include_bytes!`/`include!`; fail closed on non-literals."""
     stripped = strip_rust_comments_preserving_strings(txt)
-    found: list[str] = []
+    found: list[tuple[str, str]] = []
     for cm in INCLUDE_CALL_RX.finditer(stripped):
         snippet = stripped[cm.start() : cm.start() + 300]
         m = INCLUDE_LIT_RX.match(snippet)
@@ -150,15 +173,27 @@ def extract_includes_from_rust_source(txt: str, rs_label: str) -> list[str]:
             raise RuntimeError(
                 f"unsupported non-literal include macro in {rs_label}: {first_line!r}"
             )
-        rel = m.group(1) or m.group(2) or m.group(3)
-        assert rel is not None
-        found.append(rel)
+        macro_name = m.group(1)
+        rel = m.group(2) or m.group(3) or m.group(4)
+        assert macro_name is not None and rel is not None
+        found.append((macro_name, rel))
     return found
 
 
 def is_test_only_crates_file(rel_posix: str) -> bool:
     parts = rel_posix.split("/")
     return len(parts) >= 3 and parts[0] == "crates" and parts[2] == "tests"
+
+
+def _rel_posix(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return Path(os.path.relpath(path, root)).as_posix()
+
+
+def _is_relative_build_rs_path(lit: str) -> bool:
+    return lit.startswith(("../", "./")) or "/../" in lit or lit.endswith("/..")
 
 
 def collect_inputs(mode: str, root: Path = ROOT) -> list[Path]:
@@ -175,17 +210,17 @@ def collect_inputs(mode: str, root: Path = ROOT) -> list[Path]:
             files.add(p.resolve())
 
     crates_dir = root / "crates"
-    rs_files: list[Path] = []
+    rs_queue: deque[Path] = deque()
     for dp, dirnames, filenames in os.walk(crates_dir):
         dirnames[:] = sorted(d for d in dirnames if d not in ("target", ".git"))
         for fn in sorted(filenames):
             p = (Path(dp) / fn).resolve()
-            rel = p.relative_to(root).as_posix()
+            rel = _rel_posix(p, root)
             if mode == "bin" and is_test_only_crates_file(rel):
                 continue
             files.add(p)
             if fn.endswith(".rs"):
-                rs_files.append(p)
+                rs_queue.append(p)
 
     # Known optional `taut-kova/build.rs` discovery dirs/headers (fingerprinted separately below)
     known_optional_build_rs_paths = {
@@ -195,22 +230,33 @@ def collect_inputs(mode: str, root: Path = ROOT) -> list[Path]:
         "../include/kova.h",
     }
 
-    for rs in rs_files:
+    visited_rs: set[Path] = set()
+    while rs_queue:
+        rs = rs_queue.popleft()
+        if rs in visited_rs:
+            continue
+        visited_rs.add(rs)
         txt = rs.read_text(encoding="utf-8", errors="replace")
-        rs_label = rs.relative_to(root).as_posix()
-        for inc_rel in extract_includes_from_rust_source(txt, rs_label):
+        rs_label = _rel_posix(rs, root)
+        for macro_name, inc_rel in extract_includes_from_rust_source(txt, rs_label):
             target = (rs.parent / inc_rel).resolve()
             if not target.is_file():
                 raise RuntimeError(
                     f"missing compile-time include `{inc_rel}` referenced by {rs_label}"
                 )
             files.add(target)
+            if macro_name == "include" and target not in visited_rs:
+                rs_queue.append(target)
 
-        if rs.name == "build.rs":
+        rel_parts = rs_label.split("/")
+        is_crate_build_rs = (
+            len(rel_parts) == 3 and rel_parts[0] == "crates" and rel_parts[2] == "build.rs"
+        )
+        if is_crate_build_rs:
             stripped = strip_rust_comments_preserving_strings(txt)
             for m in BUILD_RS_STR_RX.finditer(stripped):
                 lit = m.group(1)
-                if not lit.startswith("../"):
+                if not _is_relative_build_rs_path(lit):
                     continue
                 if lit in known_optional_build_rs_paths:
                     continue
@@ -221,7 +267,7 @@ def collect_inputs(mode: str, root: Path = ROOT) -> list[Path]:
                     )
                 files.add(target)
 
-    return sorted(files, key=lambda p: p.relative_to(root).as_posix())
+    return sorted(files, key=lambda p: _rel_posix(p, root))
 
 
 def _run_version_probe(cmd: list[str]) -> str:
@@ -246,6 +292,10 @@ def _hash_optional_file(h: "hashlib._Hash", label: str, path: Path) -> None:
         h.update(f"opt-file:{label}:absent\n".encode("utf-8"))
 
 
+def _is_build_env_key(key: str) -> bool:
+    return key in BUILD_ENV_EXACT_KEYS or key.startswith(BUILD_ENV_PREFIXES)
+
+
 def update_env_fingerprint(
     h: "hashlib._Hash",
     *,
@@ -255,10 +305,12 @@ def update_env_fingerprint(
     root: Path = ROOT,
     env: dict[str, str] | None = None,
 ) -> None:
+    root = root.resolve()
+    taut_kova_manifest_dir = (root / "crates" / "taut-kova").resolve()
     env_map = env if env is not None else dict(os.environ)
     h.update(f"build-cfg:profile={profile}:features={features}:locked={int(locked)}\n".encode("utf-8"))
-    for k in BUILD_ENV_KEYS:
-        v = env_map.get(k, "")
+    for k in sorted(k for k in env_map if _is_build_env_key(k)):
+        v = env_map[k]
         h.update(f"env:{k}={v}\n".encode("utf-8"))
 
     # Toolchain, runner image & host native C/SDK identity
@@ -275,22 +327,29 @@ def update_env_fingerprint(
     if sys.platform == "darwin":
         h.update(f"tool:macos_sdk={_run_version_probe(['xcrun', '--show-sdk-version'])}\n".encode("utf-8"))
 
-    # Optional external Kova headers/archives probed by `crates/taut-kova/build.rs`
+    # Optional external Kova headers/archives probed by `crates/taut-kova/build.rs` (lines 30-86).
     for rel in KOVA_OPTIONAL_DISCOVERY_RELS:
         _hash_optional_file(h, rel, (root / rel).resolve())
-    for env_key, default_names in (
-        ("KOVA_INCLUDE_DIR", ("kova.h",)),
-        ("KOVA_STATIC_LIB_DIR", ("libkova.a", "kova.lib", "kova.h")),
-    ):
-        raw_dir = env_map.get(env_key, "").strip()
-        if raw_dir:
-            p = Path(raw_dir)
-            if p.is_file():
-                _hash_optional_file(h, f"{env_key}:file", p)
-            else:
-                for nm in default_names:
-                    _hash_optional_file(h, f"{env_key}:{nm}", p / nm)
-                _hash_optional_file(h, f"{env_key}:../include/kova.h", p / "../include/kova.h")
+
+    raw_inc = env_map.get("KOVA_INCLUDE_DIR", "").strip()
+    if raw_inc:
+        p = Path(raw_inc)
+        if not p.is_absolute():
+            p = taut_kova_manifest_dir / p
+        p = p.resolve()
+        hdr = p if p.is_file() else (p / "kova.h")
+        _hash_optional_file(h, "KOVA_INCLUDE_DIR:hdr", hdr)
+
+    raw_lib = env_map.get("KOVA_STATIC_LIB_DIR", "").strip()
+    if raw_lib:
+        p = Path(raw_lib)
+        if not p.is_absolute():
+            p = taut_kova_manifest_dir / p
+        p = p.resolve()
+        for nm in ("libkova.a", "kova.lib", "kova.h"):
+            _hash_optional_file(h, f"KOVA_STATIC_LIB_DIR:{nm}", p / nm)
+        _hash_optional_file(h, "KOVA_STATIC_LIB_DIR:../include/kova.h", (p / "../include/kova.h").resolve())
+
     for home_var in ("HOME", "USERPROFILE"):
         hv = env_map.get(home_var, "").strip()
         if hv:
@@ -312,9 +371,9 @@ def compute_hash(
 ) -> str:
     root = root.resolve()
     h = hashlib.sha256()
-    h.update(f"stage0-input-hash-v2:{mode}:with_env={int(with_env)}\n".encode("utf-8"))
+    h.update(f"stage0-input-hash-v3:{mode}:with_env={int(with_env)}\n".encode("utf-8"))
     for p in files:
-        rel = p.relative_to(root).as_posix()
+        rel = _rel_posix(p, root)
         data = p.read_bytes()
         h.update(rel.encode("utf-8"))
         h.update(b"\0")
@@ -330,7 +389,7 @@ def compute_hash(
 
 
 def run_self_test() -> None:
-    # 1. Include macro delimiter & whitespace coverage
+    # 1. Include macro delimiter, whitespace & comment token-boundary coverage
     sample = r'''
     // comment include_str!(concat!("ignored"))
     /* nested /* include_bytes!(foo) */ comment */
@@ -338,16 +397,25 @@ def run_self_test() -> None:
     const B: &str = include_str!{"b.txt"};
     const C: &[u8] = include_bytes !["c.bin"];
     const D: &str = include_str ! ( "d.txt" );
+    fn f() -> &'static str { return/*note*/include_str!("e.txt"); }
     include!("gen.rs");
     '''
     got = extract_includes_from_rust_source(sample, "test.rs")
-    assert got == ["a.txt", "b.txt", "c.bin", "d.txt", "gen.rs"], f"unexpected includes: {got}"
+    assert got == [
+        ("include_str", "a.txt"),
+        ("include_str", "b.txt"),
+        ("include_bytes", "c.bin"),
+        ("include_str", "d.txt"),
+        ("include_str", "e.txt"),
+        ("include", "gen.rs"),
+    ], f"unexpected includes: {got}"
 
     # 2. Fail-closed on non-literal include argument
     for bad in (
         'const X: &str = include_str!(concat!(env!("OUT_DIR"), "/x.rs"));',
         'include!(concat!(env!("OUT_DIR"), "/bindings.rs"));',
         'const Y: &[u8] = include_bytes ! { dynamic_path };',
+        'fn g() -> &str { return/*c*/include_str!(dynamic_path); }',
     ):
         failed = False
         try:
@@ -356,13 +424,28 @@ def run_self_test() -> None:
             failed = True
         assert failed, f"failed to reject non-literal include: {bad}"
 
-    # 3. Fail-closed on missing include target and unresolved build.rs path
+    # 3. Transitive `include!` recursion (with cycle safety) + fail-closed missing include & build.rs `./`/`../` paths
     with tempfile.TemporaryDirectory() as td:
-        troot = Path(td)
+        td_root = Path(td).resolve()
+        troot = td_root / "taut"
+        troot.mkdir(parents=True)
         (troot / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
         (troot / "Cargo.lock").write_text("", encoding="utf-8")
         csrc = troot / "crates" / "demo" / "src"
         csrc.mkdir(parents=True)
+        extra_dir = troot / "ext"
+        extra_dir.mkdir(parents=True)
+        nested_data = extra_dir / "nested.txt"
+        nested_data.write_text("v1", encoding="utf-8")
+        (extra_dir / "gen.rs").write_text(
+            'const NESTED: &str = include_str!("nested.txt");\ninclude!("../crates/demo/src/lib.rs");\n',
+            encoding="utf-8",
+        )
+        (csrc / "lib.rs").write_text('include!("../../../ext/gen.rs");\n', encoding="utf-8")
+        collected = collect_inputs("bin", root=troot)
+        assert nested_data.resolve() in collected, "transitive include_str! via include! was not collected"
+
+        # Missing include target fails closed
         (csrc / "lib.rs").write_text('const X: &str = include_str!{"../../../missing.taut"};\n', encoding="utf-8")
         caught_inc = False
         try:
@@ -371,27 +454,66 @@ def run_self_test() -> None:
             caught_inc = True
         assert caught_inc, "failed to reject missing include_str! target"
 
+        # Unresolved build.rs paths (`../...` AND `./../../...`) fail closed
         (csrc / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
-        (troot / "crates" / "demo" / "build.rs").write_text(
-            'fn main() { let p = "../../missing_native.c"; }\n', encoding="utf-8"
-        )
-        caught_brs = False
-        try:
-            collect_inputs("bin", root=troot)
-        except RuntimeError:
-            caught_brs = True
-        assert caught_brs, "failed to reject unresolved build.rs path"
+        for bad_path in ("../../missing_native.c", "./../../missing.c", "./missing_local.c"):
+            (troot / "crates" / "demo" / "build.rs").write_text(
+                f'fn main() {{ let p = "{bad_path}"; }}\n', encoding="utf-8"
+            )
+            caught_brs = False
+            try:
+                collect_inputs("bin", root=troot)
+            except RuntimeError:
+                caught_brs = True
+            assert caught_brs, f"failed to reject unresolved build.rs path {bad_path!r}"
 
-    # 4. Env/profile/feature sensitivity
+        # Clean build.rs for Kova optional discovery path checks
+        (troot / "crates" / "demo" / "build.rs").unlink()
+        (troot / "crates" / "taut-kova").mkdir(parents=True)
+        tfiles = collect_inputs("bin", root=troot)
+        clean_env = {"PATH": os.environ.get("PATH", "")}
+        th0 = compute_hash(tfiles, "bin", with_env=True, root=troot, env=clean_env)
+
+        # `vendor/include/kova.h` and `../kova/dist/lib/kova.h` sensitivity
+        for rel_k in ("vendor/include/kova.h", "../kova/dist/lib/kova.h"):
+            kp = (troot / rel_k).resolve()
+            kp.parent.mkdir(parents=True, exist_ok=True)
+            kp.write_text("/* kova.h v1 */\n", encoding="utf-8")
+            th_k = compute_hash(tfiles, "bin", with_env=True, root=troot, env=clean_env)
+            assert th_k != th0, f"hash did not change for {rel_k}"
+            kp.unlink()
+
+        # Relative `KOVA_INCLUDE_DIR` & `KOVA_STATIC_LIB_DIR` resolved against `crates/taut-kova` (CARGO_MANIFEST_DIR)
+        rel_hdr = troot / "crates" / "taut-kova" / "local_inc" / "kova.h"
+        rel_hdr.parent.mkdir(parents=True, exist_ok=True)
+        rel_hdr.write_text("/* rel kova.h v1 */\n", encoding="utf-8")
+        env_rel = dict(clean_env, KOVA_INCLUDE_DIR="local_inc")
+        th_rel1 = compute_hash(tfiles, "bin", with_env=True, root=troot, env=env_rel)
+        rel_hdr.write_text("/* rel kova.h v2 */\n", encoding="utf-8")
+        th_rel2 = compute_hash(tfiles, "bin", with_env=True, root=troot, env=env_rel)
+        assert th_rel1 != th0 and th_rel2 != th_rel1, "relative KOVA_INCLUDE_DIR did not resolve against crates/taut-kova"
+
+        rel_lib = troot / "crates" / "taut-kova" / "local_lib" / "libkova.a"
+        rel_lib.parent.mkdir(parents=True, exist_ok=True)
+        rel_lib.write_bytes(b"!<arch>\nv1\n")
+        env_rlib = dict(clean_env, KOVA_STATIC_LIB_DIR="local_lib")
+        th_rlib1 = compute_hash(tfiles, "bin", with_env=True, root=troot, env=env_rlib)
+        rel_lib.write_bytes(b"!<arch>\nv2\n")
+        th_rlib2 = compute_hash(tfiles, "bin", with_env=True, root=troot, env=env_rlib)
+        assert th_rlib1 != th0 and th_rlib2 != th_rlib1, "relative KOVA_STATIC_LIB_DIR did not resolve against crates/taut-kova"
+
+    # 4. Env/profile/feature sensitivity (including CARGO_PROFILE_*, CARGO_TARGET_*, CARGO_BUILD_*, CC_*)
     files = collect_inputs("bin")
-    base_env = dict(os.environ)
-    base_env["RUSTFLAGS"] = ""
-    base_env["CARGO_PROFILE_TEST_OPT_LEVEL"] = "1"
-    base_env["TAUT_NO_STATIC_KOVA"] = ""
+    base_env = {k: v for k, v in os.environ.items() if not _is_build_env_key(k)}
     h0 = compute_hash(files, "bin", with_env=True, profile="release", features="default", locked=True, env=base_env)
     for label, overrides, kw in (
         ("RUSTFLAGS", {"RUSTFLAGS": "-C target-cpu=native"}, {}),
+        ("CARGO_ENCODED_RUSTFLAGS", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1fdebuginfo=2"}, {}),
+        ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", {"CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true"}, {}),
         ("CARGO_PROFILE_TEST_OPT_LEVEL", {"CARGO_PROFILE_TEST_OPT_LEVEL": "2"}, {}),
+        ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C opt-level=3"}, {}),
+        ("CARGO_BUILD_TARGET", {"CARGO_BUILD_TARGET": "x86_64-unknown-linux-musl"}, {}),
+        ("CFLAGS_x86_64_unknown_linux_gnu", {"CFLAGS_x86_64_unknown_linux_gnu": "-O3"}, {}),
         ("TAUT_NO_STATIC_KOVA", {"TAUT_NO_STATIC_KOVA": "1"}, {}),
         ("features", {}, {"features": "no-default-features"}),
         ("profile", {}, {"profile": "test"}),
@@ -410,7 +532,11 @@ def run_self_test() -> None:
         )
         assert h2 != h0, f"hash did not change for {label}"
 
-    print("stage0_input_hash.py --self-test PASS (all include delimiters, fail-closed guards, and env/profile/feature sensitivity verified)")
+    print(
+        "stage0_input_hash.py --self-test PASS "
+        "(include delimiters/comments/transitive recursion, build.rs ./.. guards, "
+        "CARGO_PROFILE_*/CARGO_TARGET_* env & Kova CARGO_MANIFEST_DIR discovery verified)"
+    )
 
 
 def main() -> int:
@@ -431,7 +557,7 @@ def main() -> int:
 
     files = collect_inputs(args.mode)
     if args.list:
-        ext = [p.relative_to(ROOT).as_posix() for p in files if not p.relative_to(ROOT).as_posix().startswith("crates/")]
+        ext = [_rel_posix(p, ROOT) for p in files if not _rel_posix(p, ROOT).startswith("crates/")]
         print(f"Total inputs ({args.mode}): {len(files)} ({len(ext)} outside crates/)", file=sys.stderr)
         for rel in ext:
             print(f"  {rel}", file=sys.stderr)
