@@ -819,6 +819,33 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert jh1.get_str("spec_surface_sha256") != jh2.get_str("spec_surface_sha256")
     assert jh1.get_str("receipt_sha256") != jh2.get_str("receipt_sha256")
 
+    //    6d. Codex R2 receipt regressions: 34-deep nested `unsafe` (`deep2`) & trait default body `unsafe` (`traitunsafe`)!
+    let deep_src = "pub fn probe() Int ensures result == 0 { discard !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!unsafe { false }; 0 }\n"
+    let r_deep = ReceiptEmitter.emit_source_receipt(
+        "deep2.taut",
+        deep_src,
+        taut_verify_pure.PureVerifier.check_source(deep_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_deep.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_deep.receipt_json.contains("\"unsafe_block\"")
+    assert aud.audit_json_strict(r_deep.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let trait_u_src = "pub trait Run { fn get(self) Int { discard unsafe { true }; 0 } }\npub fn probe() Int ensures result == 0 { 0 }\n"
+    let r_tu = ReceiptEmitter.emit_source_receipt(
+        "traitunsafe.taut",
+        trait_u_src,
+        taut_verify_pure.PureVerifier.check_source(trait_u_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_tu.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_tu.receipt_json.contains("\"unsafe_block\"") && r_tu.receipt_json.contains("\"Run.get\"")
+    assert aud.audit_json_strict(r_tu.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
     discard fs.remove_file(tmp_cov_src)
     discard fs.remove_file(tmp_cov_rec)
     discard fs.remove_file(tmp_zero_src)

@@ -6,6 +6,225 @@ import std.text
 import taut_compiler.syntax
 
 impl EffectAnalyzer {
+    /// Infers the expanded receiver/value type head (`"dyn Run"`, `"List"`, `"Box"`, etc.)
+    /// through identifiers, blocks, `if`/`match`, record fields (`box.b`), function calls (`ret(b)`),
+    /// and method calls (`x.get_runner()`), with zero `_ =>` closed-enum wildcards (`H22`).
+    pure fn infer_expr_ty(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env EffectEnv,
+        depth Int
+    ) Text {
+        if !eid.is_some() || depth > 24 {
+            return ""
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return "" }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExIdent => env.lookup_var_ty(en.text)
+            syntax.ExprKind.ExRecordLit => en.text
+            syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat => "List"
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExFStr => "Text"
+            syntax.ExprKind.ExByteStr => "Bytes"
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+                self.infer_block_tail_ty(arena, en.stmts, env, nd)
+            }
+            syntax.ExprKind.ExIf => {
+                let t1 = self.infer_block_tail_ty(arena, en.stmts, env, nd)
+                let t2 = if en.rhs.is_some() { self.infer_expr_ty(arena, en.rhs, env, nd) } else { "" }
+                if t1.starts_with("dyn ") {
+                    t1
+                } else if t2.starts_with("dyn ") {
+                    t2
+                } else if !t1.is_empty() && (t2.is_empty() || t1 == t2) {
+                    t1
+                } else if t1.is_empty() {
+                    t2
+                } else {
+                    ""
+                }
+            }
+            syntax.ExprKind.ExMatch => {
+                var best = ""
+                var ai = 0
+                while ai < len(en.arms) {
+                    let aty = self.infer_expr_ty(arena, en.arms[ai].body, env, nd)
+                    if aty.starts_with("dyn ") {
+                        return aty
+                    }
+                    if best.is_empty() {
+                        best = aty
+                    } else if !aty.is_empty() && aty != best {
+                        best = ""
+                    }
+                    ai = v_inc(ai)
+                }
+                best
+            }
+            syntax.ExprKind.ExField => {
+                let base_ty = self.infer_expr_ty(arena, en.lhs, env, nd)
+                if !base_ty.is_empty() {
+                    self.lookup_record_field_ty(base_ty, en.text)
+                } else {
+                    ""
+                }
+            }
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cal) => {
+                        if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            let cidx = self.find_idx(cal.text)
+                            if cidx >= 0 && cidx < len(self.summaries) {
+                                return self.summaries[cidx].ret_type_name
+                            }
+                        } else if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+                            match arena_get_expr(arena, cal.lhs) {
+                                Some(base) => {
+                                    if base.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let cidx = self.find_idx(base.text ++ "." ++ cal.text)
+                                        if cidx >= 0 && cidx < len(self.summaries) {
+                                            return self.summaries[cidx].ret_type_name
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        ""
+                    }
+                    None => ""
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                let rty = self.infer_expr_ty(arena, en.lhs, env, nd)
+                if rty.starts_with("dyn ") && rty.len() > 4 {
+                    match self.find_trait_method(rty[4..rty.len()], en.text) {
+                        Some(tm) => tm.ret_type_name
+                        None => ""
+                    }
+                } else if !rty.is_empty() {
+                    let cidx = self.find_idx(rty ++ "." ++ en.text)
+                    if cidx >= 0 && cidx < len(self.summaries) {
+                        self.summaries[cidx].ret_type_name
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => ""
+        }
+    }
+
+    pure fn infer_block_tail_ty(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        env EffectEnv,
+        depth Int
+    ) Text {
+        let n = len(stmts)
+        if n == 0 || depth > 24 {
+            return ""
+        }
+        var blk_env = env.clone_env()
+        let last_i = n - 1
+        var i = 0
+        while i < len(stmts) {
+            if i < last_i {
+                match arena_get_stmt(arena, stmts[i]) {
+                    Some(st) => {
+                        if (st.kind.tag() == syntax.StmtKind.StLet.tag()
+                            || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                            && !st.name.is_empty() && st.name != "_" {
+                            let explicit = effect_resolve_type_head(self.type_aliases, arena, st.ty)
+                            let inferred = if !explicit.is_empty() {
+                                explicit
+                            } else if st.expr.is_some() {
+                                self.infer_expr_ty(arena, st.expr, blk_env, v_inc(depth))
+                            } else {
+                                ""
+                            }
+                            blk_env.set_var_ty(st.name, inferred)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        if last_i < 0 || last_i >= len(stmts) {
+            return ""
+        }
+        match arena_get_stmt(arena, stmts[last_i]) {
+            Some(last_st) => {
+                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() && last_st.expr.is_some() {
+                    self.infer_expr_ty(arena, last_st.expr, blk_env, v_inc(depth))
+                } else {
+                    ""
+                }
+            }
+            None => ""
+        }
+    }
+
+    /// Propagates mutations performed by any capturing closure passed as a call/method argument
+    /// (e.g. `run(g)` or `opt.map(|v| { f = bad; v })`), invalidating captured outer variables!
+    pure fn propagate_arg_closure_mutations(
+        self,
+        arena syntax.AstArena,
+        args List[syntax.ExprId],
+        fn_idx Int,
+        has_l0 Bool,
+        in_wrapping Bool,
+        inout env EffectEnv,
+        outer_decls List[Text],
+        depth Int
+    ) {
+        var ai = 0
+        while ai < len(args) {
+            match arena_get_expr(arena, args[ai]) {
+                Some(an) => {
+                    let k = an.kind.tag()
+                    if k == syntax.ExprKind.ExIdent.tag()
+                        || k == syntax.ExprKind.ExLambda.tag()
+                        || k == syntax.ExprKind.ExBlock.tag()
+                        || k == syntax.ExprKind.ExIf.tag()
+                        || k == syntax.ExprKind.ExMatch.tag()
+                        || k == syntax.ExprKind.ExWrapping.tag() {
+                        let al = self.classify_callable_expr(
+                            arena,
+                            args[ai],
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            v_inc(depth)
+                        )
+                        if len(al.lambda_mutated) > 0 {
+                            effect_invalidate_captured_vars(al.lambda_mutated, env)
+                        }
+                    }
+                }
+                None => {}
+            }
+            ai = v_inc(ai)
+        }
+    }
+
     pure fn analyze_method_call(
         self,
         arena syntax.AstArena,
@@ -18,6 +237,7 @@ impl EffectAnalyzer {
         depth Int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
+        self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, outer_decls, depth)
         let mname = en.text
         match arena_get_expr(arena, en.lhs) {
             Some(recv) => {
@@ -54,7 +274,7 @@ impl EffectAnalyzer {
             None => {}
         }
 
-        let recv_ty = effect_resolve_alias_head(self.type_aliases, effect_lookup_recv_ty(arena, en.lhs, env))
+        let recv_ty = self.infer_expr_ty(arena, en.lhs, env, 0)
         if recv_ty.starts_with("dyn ") && recv_ty.len() > 4 {
             let tname = recv_ty[4..recv_ty.len()]
             match self.find_trait_method(tname, mname) {
@@ -62,10 +282,36 @@ impl EffectAnalyzer {
                     if !tm.is_no_heap { res.mask.heap_alloc = true }
                     if !tm.is_checkfree { res.mask.may_trap = true }
                     if !tm.is_pure { res.mask.io = true }
+                    // Invalidate any `inout` callback argument passed to a `dyn Trait` method (`b.swap(f)`)!
+                    var ii = 0
+                    while ii < len(tm.inout_param_idxs) {
+                        let ipidx = tm.inout_param_idxs[ii]
+                        let has_self = len(tm.all_param_names) > 0 && tm.all_param_names[0] == "self"
+                        match effect_resolve_call_arg(en.args, en.arg_names, tm.all_param_names, ipidx, has_self) {
+                            Some(aeid) => {
+                                match arena_get_expr(arena, aeid) {
+                                    Some(an) => {
+                                        if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                            env.record_outer_mutation(an.text, outer_decls)
+                                            var unk = LocalFnAlias.unknown(an.text)
+                                            unk.is_mut = true
+                                            EffectAnalyzer.set_alias(env.aliases, unk)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        ii = v_inc(ii)
+                    }
                 }
-                None => { discard res.mask.union_with(EffectMask.all()) }
+                None => {
+                    effect_invalidate_mut_arg_idents(arena, en.args, env, outer_decls)
+                    discard res.mask.union_with(EffectMask.all())
+                }
             }
-            // Also union effects of any known `impl Trait for Type` method implementing `(tname, mname)`
+            // Also union effects of any known `impl Trait for Type` / default method implementing `(tname, mname)`
             var tii = 0
             while tii < len(self.trait_impls) {
                 let ti_rec = self.trait_impls[tii]
@@ -221,6 +467,7 @@ impl EffectAnalyzer {
             res.merge_with(self.analyze_expr(arena, args[ai], fn_idx, has_l0, in_wrapping, env, outer_decls, nd))
             ai = v_inc(ai)
         }
+        self.propagate_arg_closure_mutations(arena, args, fn_idx, has_l0, in_wrapping, env, outer_decls, depth)
         res
     }
 
@@ -437,7 +684,7 @@ impl EffectAnalyzer {
                     res.add_param(al.lambda_used_params[ui])
                     ui = v_inc(ui)
                 }
-                effect_invalidate_named_vars(al.lambda_mutated, env, outer_decls)
+                effect_invalidate_captured_vars(al.lambda_mutated, env)
                 if al.has_inout_param || len(al.lambda_used_params) > 0 {
                     effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
                 }
@@ -450,7 +697,7 @@ impl EffectAnalyzer {
                     res.add_param(al.lambda_used_params[ui])
                     ui = v_inc(ui)
                 }
-                effect_invalidate_named_vars(al.lambda_mutated, env, outer_decls)
+                effect_invalidate_captured_vars(al.lambda_mutated, env)
                 var fi = 0
                 while fi < len(al.target_fns) {
                     let cidx = self.find_idx(al.target_fns[fi])

@@ -249,6 +249,7 @@ pub record FnEffectSummary {
     pub declared_effects   List[Text]
     pub all_param_names    List[Text]
     pub param_type_names   List[Text]
+    pub ret_type_name      Text
     pub inout_param_idxs   List[Int]
     pub fn_param_names     List[Text]
     pub fn_param_idxs      List[Int]
@@ -271,6 +272,7 @@ impl FnEffectSummary {
             declared_effects = []
             all_param_names = []
             param_type_names = []
+            ret_type_name = ""
             inout_param_idxs = []
             fn_param_names = []
             fn_param_idxs = []
@@ -353,12 +355,21 @@ record CallableFieldInfo {
     field_name Text
 }
 
+record RecordFieldTyInfo {
+    rec_name   Text
+    field_name Text
+    field_ty   Text
+}
+
 record TraitMethodInfo {
-    trait_name   Text
-    method_name  Text
-    is_no_heap   Bool
-    is_checkfree Bool
-    is_pure      Bool
+    trait_name       Text
+    method_name      Text
+    is_no_heap       Bool
+    is_checkfree     Bool
+    is_pure          Bool
+    all_param_names  List[Text]
+    inout_param_idxs List[Int]
+    ret_type_name    Text
 }
 
 record TraitImplMethodInfo {
@@ -367,10 +378,24 @@ record TraitImplMethodInfo {
     impl_fn_name Text
 }
 
+record TraitImplPair {
+    trait_name Text
+    type_name  Text
+}
+
 record TypeAliasInfo {
     alias_name  Text
-    target_head Text
-    is_fn       Bool
+    type_params List[Text]
+    target_ty   syntax.TypeId
+}
+
+record DeferredEntry {
+    stmt           syntax.StmtNode
+    snap_aliases   List[LocalFnAlias]
+    snap_var_tys   List[VarTyEntry]
+    snap_scope     List[Text]
+    shadowed_after List[Text]
+    mutated_after  List[Text]
 }
 
 record LambdaHeaderInfo {
@@ -986,6 +1011,55 @@ pure fn effect_invalidate_named_vars(names List[Text], inout env EffectEnv, oute
     }
 }
 
+/// Propagates mutations performed by a captured closure (`al.lambda_mutated`):
+/// ALWAYS records `nm` in `env.mutated` even when an inner block locally shadowed `nm`
+/// (`var f = good; g()`), so the outer captured `var f` is invalidated on branch exit!
+pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
+    var ni = 0
+    while ni < len(names) {
+        let nm = names[ni]
+        if !nm.is_empty() && !list_has_text(env.mutated, nm) {
+            env.mutated.push(nm)
+        }
+        var i = 0
+        while i < len(env.aliases) {
+            if env.aliases[i].var_name == nm {
+                var unk = LocalFnAlias.unknown(nm)
+                unk.is_mut = env.aliases[i].is_mut
+                env.aliases[i] = unk
+            }
+            i = v_inc(i)
+        }
+        ni = v_inc(ni)
+    }
+}
+
+pure fn effect_defer_mark_shadowed(inout defers List[DeferredEntry], name Text) {
+    if name.is_empty() || name == "_" {
+        return
+    }
+    var i = 0
+    while i < len(defers) {
+        if !list_has_text(defers[i].shadowed_after, name) {
+            defers[i].shadowed_after.push(name)
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn effect_defer_mark_mutated(inout defers List[DeferredEntry], name Text) {
+    if name.is_empty() {
+        return
+    }
+    var i = 0
+    while i < len(defers) {
+        if !list_has_text(defers[i].shadowed_after, name) && !list_has_text(defers[i].mutated_after, name) {
+            defers[i].mutated_after.push(name)
+        }
+        i = v_inc(i)
+    }
+}
+
 pure fn effect_invalidate_mut_arg_idents(
     arena syntax.AstArena,
     call_args List[syntax.ExprId],
@@ -1084,93 +1158,74 @@ pure fn effect_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
     }
 }
 
-pure fn effect_resolve_alias_head(aliases List[TypeAliasInfo], ty_name Text) Text {
-    var cur = ty_name
-    var step = 0
-    while step < 8 && !cur.is_empty() {
-        var found = false
-        var i = 0
-        while i < len(aliases) {
-            if aliases[i].alias_name == cur {
-                if aliases[i].is_fn {
-                    return "fn"
-                }
-                if !aliases[i].target_head.is_empty() && aliases[i].target_head != cur {
-                    cur = aliases[i].target_head
-                    found = true
-                }
-                break
-            }
-            i = v_inc(i)
-        }
-        if !found {
-            break
-        }
-        step = v_inc(step)
-    }
-    cur
-}
-
-pure fn effect_type_is_fn_expanded(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Bool {
-    if !tid.is_some() {
-        return false
+/// Recursively expands parameterized and chained transparent type aliases up to depth 32,
+/// substituting `type_params` (`alias Id[T] = T` -> `Id[List[Int]]` == `"List"`,
+/// `Id[fn(Int) Int]` == `"fn"`, `Id[dyn Run]` == `"dyn Run"`, `Id[T]` == `"T"`).
+pure fn effect_expand_type_head(
+    aliases List[TypeAliasInfo],
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    subst_names List[Text],
+    subst_heads List[Text],
+    depth Int
+) Text {
+    if !tid.is_some() || depth > 32 {
+        return ""
     }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= len(arena.types) {
-        return false
+        return ""
     }
     let tn = arena.types[idx]
-    if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
-        return true
+    match tn.kind {
+        syntax.TypeKind.TyFn => "fn"
+        syntax.TypeKind.TyDyn => "dyn " ++ tn.name
+        syntax.TypeKind.TyNamed => {
+            // 1. Check active type-parameter substitution from enclosing generic alias
+            var si = 0
+            while si < len(subst_names) && si < len(subst_heads) {
+                if subst_names[si] == tn.name {
+                    return subst_heads[si]
+                }
+                si = v_inc(si)
+            }
+            // 2. Check transparent type alias table
+            var ai = 0
+            while ai < len(aliases) {
+                let al = aliases[ai]
+                if al.alias_name == tn.name {
+                    var next_names List[Text] = []
+                    var next_heads List[Text] = []
+                    var pi = 0
+                    while pi < len(al.type_params) && pi < len(tn.args) {
+                        next_names.push(al.type_params[pi])
+                        next_heads.push(
+                            effect_expand_type_head(aliases, arena, tn.args[pi], subst_names, subst_heads, v_inc(depth))
+                        )
+                        pi = v_inc(pi)
+                    }
+                    return effect_expand_type_head(aliases, arena, al.target_ty, next_names, next_heads, v_inc(depth))
+                }
+                ai = v_inc(ai)
+            }
+            tn.name
+        }
+        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyInferred => ""
     }
-    if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
-        return effect_resolve_alias_head(aliases, tn.name) == "fn"
-    }
-    false
+}
+
+pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Text {
+    effect_expand_type_head(aliases, arena, tid, [], [], 0)
+}
+
+pure fn effect_type_is_fn_expanded(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Bool {
+    effect_resolve_type_head(aliases, arena, tid) == "fn"
 }
 
 pure fn effect_is_builtin_container_ty(ty_name Text) Bool {
     ty_name.match("List" | "Option" | "Result" | "Map" | "Set" | "Deque" | "Bytes" | "Text" | "TextBuilder" |
         "Channel" | "Mutex" | "AtomicInt" | "Weak" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" |
         "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Bool")
-}
-
-pure fn effect_infer_local_ty(arena syntax.AstArena, tid syntax.TypeId, eid syntax.ExprId, env EffectEnv) Text {
-    let from_ty = effect_type_head_name(arena, tid)
-    if !from_ty.is_empty() {
-        return from_ty
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                env.lookup_var_ty(en.text)
-            } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
-                en.text
-            } else if en.kind.tag() == syntax.ExprKind.ExList.tag() {
-                "List"
-            } else {
-                ""
-            }
-        }
-        None => ""
-    }
-}
-
-pure fn effect_lookup_recv_ty(arena syntax.AstArena, eid syntax.ExprId, env EffectEnv) Text {
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                env.lookup_var_ty(en.text)
-            } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
-                en.text
-            } else if en.kind.tag() == syntax.ExprKind.ExList.tag() {
-                "List"
-            } else {
-                ""
-            }
-        }
-        None => ""
-    }
 }
 
 pure fn effect_expr_is_num_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {

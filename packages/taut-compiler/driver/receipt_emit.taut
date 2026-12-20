@@ -15,6 +15,8 @@ import taut_compiler.syntax
 import taut_kernel
 import taut_verify_pure
 
+const RECEIPT_MAX_DEPTH Int = 256
+
 pub record DriverReceiptResult {
     pub receipt_json             Text
     pub verdict                  taut_kernel.ReceiptVerdict
@@ -241,7 +243,100 @@ impl ReceiptEmitter {
                                     refs = trefs
                             })
                         }
-                        syntax.DeclKind.DkImport | syntax.DeclKind.DkTrait | syntax.DeclKind.DkMacro
+                        syntax.DeclKind.DkTrait => {
+                            var tr_b = text.TextBuilder.new()
+                            tr_b.push("trait:")
+                            tr_b.push(d.name)
+                            var tr_refs List[Text] = []
+                            var tmi = 0
+                            while tmi < len(d.methods) {
+                                let mdid = d.methods[tmi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                            receipt_push_unique_ref(tr_refs, qn)
+                                            var mb = text.TextBuilder.new()
+                                            mb.push("trait_fn:")
+                                            mb.push(qn)
+                                            receipt_ser_fn_sig(parsed.arena, md, mb)
+                                            var mrefs List[Text] = []
+                                            var mpi = 0
+                                            while mpi < len(md.params) {
+                                                receipt_collect_type_refs(parsed.arena, md.params[mpi].ty, mrefs, 0)
+                                                mpi = d_inc(mpi)
+                                            }
+                                            receipt_collect_type_refs(parsed.arena, md.ret_ty, mrefs, 0)
+                                            var m_unsafe_cl = false
+                                            var mci = 0
+                                            while mci < len(md.clauses) {
+                                                mb.push("|c:")
+                                                receipt_ser_expr(parsed.arena, md.clauses[mci], mb, 0)
+                                                receipt_collect_expr_refs(parsed.arena, md.clauses[mci], mrefs, 0)
+                                                if receipt_expr_has_unsafe(parsed.arena, md.clauses[mci], 0) {
+                                                    m_unsafe_cl = true
+                                                }
+                                                mci = d_inc(mci)
+                                            }
+                                            if len(md.body) > 0 {
+                                                mb.push("|b:")
+                                                receipt_ser_stmts(parsed.arena, md.body, mb, 0)
+                                                receipt_collect_stmts_refs(parsed.arena, md.body, mrefs, 0)
+                                            }
+                                            let md_dig = crypto.crypto_sha256_hex(mb.finish())
+                                            tr_b.push("|")
+                                            tr_b.push(qn)
+                                            tr_b.push("=")
+                                            tr_b.push(md_dig)
+                                            syms.push(ReceiptSymInfo {
+                                                    name = qn
+                                                    is_fn = false
+                                                    is_pub = false
+                                                    spec_sha = ""
+                                                    def_digest = md_dig
+                                                    refs = mrefs
+                                            })
+                                            if md.is_unsafe {
+                                                receipt_push_assump(
+                                                    direct_assumps,
+                                                    ReceiptAssumpRec {
+                                                        kind = "unsafe_fn"
+                                                        symbol = qn
+                                                        target_symbol = qn
+                                                        transitive = false
+                                                        detail = "declared `unsafe fn " ++ qn ++ "`"
+                                                    }
+                                                )
+                                            }
+                                            if m_unsafe_cl || receipt_stmts_have_unsafe(parsed.arena, md.body, 0) {
+                                                receipt_push_assump(
+                                                    direct_assumps,
+                                                    ReceiptAssumpRec {
+                                                        kind = "unsafe_block"
+                                                        symbol = qn
+                                                        target_symbol = qn
+                                                        transitive = false
+                                                        detail = "contains `unsafe { ... }` block in trait default method `" ++ qn ++ "`"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                tmi = d_inc(tmi)
+                            }
+                            syms.push(ReceiptSymInfo {
+                                    name = d.name
+                                    is_fn = false
+                                    is_pub = false
+                                    spec_sha = ""
+                                    def_digest = crypto.crypto_sha256_hex(tr_b.finish())
+                                    refs = tr_refs
+                            })
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkMacro
                             | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
@@ -775,7 +870,7 @@ pure fn receipt_ser_fn_sig(arena syntax.AstArena, d syntax.DeclNode, inout b tex
 }
 
 pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.TextBuilder, depth Int) {
-    if !tid.is_some() || depth > 24 {
+    if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
         b.push("_")
         return
     }
@@ -805,7 +900,7 @@ pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.
 }
 
 pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.TextBuilder, depth Int) {
-    if !pid.is_some() || depth > 24 {
+    if !pid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
     let idx = pid.raw() - 1
@@ -829,7 +924,7 @@ pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.Te
 }
 
 pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout b text.TextBuilder, depth Int) {
-    if depth > 24 {
+    if depth > RECEIPT_MAX_DEPTH {
         return
     }
     b.push("{")
@@ -878,7 +973,7 @@ pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inou
 }
 
 pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.TextBuilder, depth Int) {
-    if !eid.is_some() || depth > 24 {
+    if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
     let idx = eid.raw() - 1
@@ -957,7 +1052,7 @@ pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.
 }
 
 pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inout dst List[Text], depth Int) {
-    if !tid.is_some() || depth > 24 {
+    if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
     let idx = tid.raw() - 1
@@ -977,7 +1072,7 @@ pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inou
 }
 
 pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.StmtId], inout dst List[Text], depth Int) {
-    if depth > 24 {
+    if depth > RECEIPT_MAX_DEPTH {
         return
     }
     let nd = d_inc(depth)
@@ -1000,7 +1095,7 @@ pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.Stmt
 }
 
 pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inout dst List[Text], depth Int) {
-    if !eid.is_some() || depth > 24 {
+    if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
         return
     }
     let idx = eid.raw() - 1
@@ -1031,8 +1126,12 @@ pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inou
 }
 
 pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if depth > 32 {
+    if len(stmts) == 0 {
         return false
+    }
+    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
+    if depth > RECEIPT_MAX_DEPTH {
+        return true
     }
     var i = 0
     while i < len(stmts) {
@@ -1053,8 +1152,12 @@ pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtI
 }
 
 pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if !eid.is_some() || depth > 32 {
+    if !eid.is_some() {
         return false
+    }
+    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
+    if depth > RECEIPT_MAX_DEPTH {
+        return true
     }
     let idx = eid.raw() - 1
     if idx < 0 || idx >= len(arena.exprs) {
