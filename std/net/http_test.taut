@@ -710,3 +710,499 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     stop_bw.store(1, sync.ORDER_SEQ_CST)
     assert srv_bw.join() >= 1
 }
+
+pure fn verify_http_message_ready_min_len_contract(b Bytes) Bool
+    ensures !result || b.len() >= 4
+{
+    http_message_ready(b)
+}
+
+@test
+fn http_message_ready_rfc9112_chunked_framing_exhaustive() {
+    let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    // 1. Partial headers & header-only chunked MUST return false
+    assert !http_message_ready(Bytes.from_text(""))
+    assert !http_message_ready(Bytes.from_text("HTTP"))
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr))
+
+    // 2. Partial chunk size, partial chunk payload, missing/corrupt chunk trailing CRLF MUST return false
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhel"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhello"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhello\r"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhello\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhelloXX"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\nhelloXX0\r\n\r\n"))
+
+    // 3. Malformed / overflowing chunk sizes MUST fail closed (false, zero infinite loop)
+    assert !http_message_ready(Bytes.from_text(hdr ++ "ZZZZ\r\n\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "+5\r\nhello\r\n0\r\n\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "ffffffffffff\r\n\r\n"))
+
+    // 4. Chunk payload containing literal "0\r\n\r\n" mid-chunk MUST return false until real terminal chunk!
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\n0\r\n\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "5\r\n0\r\n\r\n\r\n"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "5\r\n0\r\n\r\n\r\n0\r\n\r\n"))
+
+    // 5. Missing final CRLF after terminal `0\r\n` MUST return false; complete `0\r\n\r\n` returns true
+    assert !http_message_ready(Bytes.from_text(hdr ++ "0\r\n"))
+    assert !http_message_ready(Bytes.from_text(hdr ++ "0\r\n\r"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "0\r\n\r\n"))
+
+    // 6. Chunk extensions (`0;ext=1\r\n\r\n`, `5;foo=bar\r\nhello\r\n0;ext=1\r\n\r\n`)
+    assert !http_message_ready(Bytes.from_text(hdr ++ "0;ext=1\r\n"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "0;ext=1\r\n\r\n"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "5;foo=bar\r\nhello\r\n0;ext=1\r\n\r\n"))
+
+    // 7. Chunk trailers (`0\r\nX-Sig: abc\r\n\r\n` and multi-trailer)
+    assert !http_message_ready(Bytes.from_text(hdr ++ "0\r\nX-Sig: abc\r\n"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "0\r\nX-Sig: abc\r\n\r\n"))
+    assert http_message_ready(Bytes.from_text(hdr ++ "0\r\nX-Sig: abc\r\nX-Hash: def\r\n\r\n"))
+    let trailer_wire = hdr ++ "5\r\nhello\r\n0\r\nX-Sig: abc\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(trailer_wire))
+    match parse_http_response(trailer_wire) {
+        Some((res, consumed)) => {
+            assert res.status == 200
+            assert res.body == "hello"
+            assert consumed == len(trailer_wire)
+        }
+        None => { assert false }
+    }
+
+    // 8. Complete single & multi-chunk OpenAI JSON response + exhaustive EVERY-BYTE prefix scan!
+    let c1 = "{\"id\":\"chatcmpl-123\","
+    let c2 = "\"object\":\"chat.completion\","
+    let c3 = "\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello world\"}}]}"
+    assert len(c1) == 21 && len(c2) == 27 && len(c3) == 69
+    let openai_wire = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+        ++ "15\r\n" ++ c1 ++ "\r\n"
+        ++ "1b\r\n" ++ c2 ++ "\r\n"
+        ++ "45\r\n" ++ c3 ++ "\r\n"
+        ++ "0\r\n\r\n"
+    let openai_bytes = Bytes.from_text(openai_wire)
+    var prefix_len = 0
+    while prefix_len < openai_bytes.len() {
+        let partial = openai_bytes[0..prefix_len]
+        assert !http_message_ready(partial)
+        prefix_len += 1
+    }
+    assert verify_http_message_ready_min_len_contract(openai_bytes)
+    let expected_json = c1 ++ c2 ++ c3
+    match parse_http_response(openai_wire) {
+        Some((res, consumed)) => {
+            assert res.status == 200
+            assert res.body == expected_json
+            assert consumed == len(openai_wire)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(openai_bytes) {
+        Some((res, consumed)) => {
+            assert res.status == 200
+            assert res.body == expected_json
+            assert consumed == openai_bytes.len()
+        }
+        None => { assert false }
+    }
+
+    // 9. Comma-separated / mixed-case Transfer-Encoding (`gzip, CHUNKED`) & multiple TE headers
+    let te_gzip_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, CHUNKED\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_gzip_hdr))
+    assert !http_message_ready(Bytes.from_text(te_gzip_hdr ++ "5\r\nhello"))
+    let te_gzip_full = te_gzip_hdr ++ "5\r\nhello\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_gzip_full))
+    match parse_http_response(te_gzip_full) {
+        Some((res, _)) => { assert res.status == 200 && res.body == "hello" }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_gzip_full)) {
+        Some((res, _)) => { assert res.status == 200 && res.body == "hello" }
+        None => { assert false }
+    }
+    let multi_te_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(multi_te_hdr))
+    assert http_message_ready(Bytes.from_text(multi_te_hdr ++ "0\r\n\r\n"))
+
+    // Non-chunked similar token name MUST NOT falsely trigger chunked mode;
+    // RFC 9112 §6.3: non-chunked Transfer-Encoding is close-delimited (overrides Content-Length),
+    // so streaming `http_message_ready` waits for EOF (`false`) while EOF parsing returns the raw body
+    // with `keep_alive = false`. An unrelated header (`X-Transfer-Encoding`) preserves Content-Length.
+    let te_non_chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: unchunked\r\n\r\nhello"
+    assert !http_message_ready(Bytes.from_text(te_non_chunked))
+    match parse_http_response(te_non_chunked) {
+        Some((res, _)) => { assert res.body == "hello" && !res.keep_alive }
+        None => { assert false }
+    }
+    let te_chunked2_cl = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked2\r\nContent-Length: 5\r\n\r\nhel"
+    assert !http_message_ready(Bytes.from_text(te_chunked2_cl))
+    match parse_http_response(te_chunked2_cl) {
+        Some((res, _)) => { assert res.body == "hel" && !res.keep_alive }
+        None => { assert false }
+    }
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhel"))
+    assert http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello"))
+
+    // 10. Smuggling defense (RFC 9112 §6.3): Transfer-Encoding: chunked MUST override Content-Length in BOTH orders!
+    let smuggle_cl_first = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello"
+    let smuggle_te_first = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello"
+    assert !http_message_ready(Bytes.from_text(smuggle_cl_first))
+    assert !http_message_ready(Bytes.from_text(smuggle_te_first))
+    assert http_message_ready(Bytes.from_text(smuggle_cl_first ++ "\r\n0\r\n\r\n"))
+    assert http_message_ready(Bytes.from_text(smuggle_te_first ++ "\r\n0\r\n\r\n"))
+
+    // 11. Standard Content-Length framing regression check
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel"))
+    assert http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"))
+}
+
+@test
+fn http_codex_r1_rfc9112_parity_and_edge_cases() {
+    let chunk_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+    // 1. P1: Non-final `chunked` MUST NOT select chunked framing (RFC 9112 §6.3),
+    // MUST wait for EOF in streaming `http_message_ready` (`false`), and MUST close connection (`keep_alive = false`)!
+    let te_non_final_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_non_final_hdr))
+
+    let te_non_final_1 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\nraw-gzip-payload"
+    assert !http_message_ready(Bytes.from_text(te_non_final_1))
+    match parse_http_response(te_non_final_1) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "raw-gzip-payload" && !res.keep_alive
+                && consumed == len(te_non_final_1)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_non_final_1)) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "raw-gzip-payload" && !res.keep_alive
+                && consumed == len(te_non_final_1)
+        }
+        None => { assert false }
+    }
+
+    let te_non_final_split = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\nraw-gzip-2"
+    assert !http_message_ready(Bytes.from_text(te_non_final_split))
+    match parse_http_response(te_non_final_split) {
+        Some((res, _)) => { assert res.body == "raw-gzip-2" && !res.keep_alive }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_non_final_split)) {
+        Some((res, _)) => { assert res.body == "raw-gzip-2" && !res.keep_alive }
+        None => { assert false }
+    }
+
+    // Quoted-parameter comma MUST NOT be split as a transfer-coding separator
+    let te_quoted_comma = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a,chunked,b\"\r\n\r\nraw-body"
+    assert !http_message_ready(Bytes.from_text(te_quoted_comma))
+    match parse_http_response(te_quoted_comma) {
+        Some((res, _)) => { assert res.body == "raw-body" && !res.keep_alive }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_quoted_comma)) {
+        Some((res, _)) => { assert res.body == "raw-body" && !res.keep_alive }
+        None => { assert false }
+    }
+
+    // Close-delimited HTTP/1.1 response (no TE, no CL) waits for EOF (`false`),
+    // while bodyless HTTP requests (`GET / HTTP/1.1`) remain immediately ready (`true`)!
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\n\r\n"))
+    assert !http_message_ready(Bytes.from_text("HTTP/1.1 200 OK\r\n\r\npart1"))
+    assert http_message_ready(Bytes.from_text("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+
+    // 1b. P1 (Codex R2): RFC 9112 §5.2 obs-fold continuation lines in Transfer-Encoding & Content-Length
+    let te_obs_non_final = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked,\r\n gzip\r\n\r\nx"
+    assert !http_message_ready(Bytes.from_text(te_obs_non_final))
+    match parse_http_response(te_obs_non_final) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "x" && !res.keep_alive && consumed == len(te_obs_non_final)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_non_final)) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "x" && !res.keep_alive && consumed == len(te_obs_non_final)
+        }
+        None => { assert false }
+    }
+
+    let te_obs_final_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip,\r\n chunked\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_final_hdr))
+    let te_obs_final_full = te_obs_final_hdr ++ "0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_obs_final_full))
+    match parse_http_response(te_obs_final_full) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "" && res.keep_alive && consumed == len(te_obs_final_full)
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_final_full)) {
+        Some((res, consumed)) => {
+            assert res.status == 200 && res.body == "" && res.keep_alive && consumed == len(te_obs_final_full)
+        }
+        None => { assert false }
+    }
+
+    // Content-Length obs-fold (conflicting rejected; valid folded accepted)
+    let cl_obs_conflict = "HTTP/1.1 200 OK\r\nContent-Length: 5,\r\n 4\r\n\r\nhello"
+    assert !http_message_ready(Bytes.from_text(cl_obs_conflict))
+    assert parse_http_response(cl_obs_conflict).is_none()
+    assert parse_http_response_bytes(Bytes.from_text(cl_obs_conflict)).is_none()
+    let cl_obs_valid = "HTTP/1.1 200 OK\r\nContent-Length:\r\n\t5\r\n\r\nhello"
+    assert http_message_ready(Bytes.from_text(cl_obs_valid))
+    match parse_http_response(cl_obs_valid) {
+        Some((res, _)) => { assert res.body == "hello" && res.keep_alive }
+        None => { assert false }
+    }
+    let cl_obs_comma_next = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n , 5\r\n\r\nhello"
+    assert http_message_ready(Bytes.from_text(cl_obs_comma_next))
+    match parse_http_response(cl_obs_comma_next) {
+        Some((res, _)) => { assert res.body == "hello" && res.keep_alive }
+        None => { assert false }
+    }
+    // Additional RFC 9112 §5.2 obs-fold parity edge cases:
+    // - comma on continuation line -> final `chunked`
+    let te_obs_comma_cont = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n , chunked\r\n\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_obs_comma_cont))
+    match parse_http_response(te_obs_comma_cont) {
+        Some((res, _)) => { assert res.body == "" && res.keep_alive }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_comma_cont)) {
+        Some((res, _)) => { assert res.body == "" && res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold splitting token without comma MUST NOT coalesce into `chunked`
+    let te_obs_split_tok = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunk\r\n ed\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_split_tok))
+    match parse_http_response(te_obs_split_tok) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold inside quoted parameter MUST NOT break out of quotes
+    let te_obs_in_quote = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a,\r\n chunked\"\r\n\r\nx"
+    assert !http_message_ready(Bytes.from_text(te_obs_in_quote))
+    match parse_http_response(te_obs_in_quote) {
+        Some((res, _)) => { assert res.body == "x" && !res.keep_alive }
+        None => { assert false }
+    }
+    // - obs-fold on preceding header does not disrupt following Transfer-Encoding
+    let te_after_obs_hdr = "HTTP/1.1 200 OK\r\nX-Note: hello\r\n world\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_after_obs_hdr))
+    match parse_http_response(te_after_obs_hdr) {
+        Some((res, _)) => { assert res.body == "hi" && res.keep_alive }
+        None => { assert false }
+    }
+    // - RFC 9112 §5.2 consecutive obs-fold lines: EACH obs-fold MUST become 1 SP (`"foo;p=\"a  b\""`)
+    let te_obs_consec = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a\r\n \r\n b\"\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_consec))
+    match parse_http_response(te_obs_consec) {
+        Some((res, _)) => {
+            assert !res.keep_alive && res.headers.len() == 1
+            assert res.headers[0].value == "foo;p=\"a  b\""
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_consec)) {
+        Some((res, _)) => {
+            assert !res.keep_alive && res.headers.len() == 1
+            assert res.headers[0].value == "foo;p=\"a  b\""
+        }
+        None => { assert false }
+    }
+    // - Multi-line folded header (128 continuation lines) unfolds cleanly in O(N) via TextBuilder
+    var many_tb = text.TextBuilder.new()
+    var exp_tb = text.TextBuilder.new()
+    many_tb.push_str("HTTP/1.1 200 OK\r\nX-Fold: v0")
+    exp_tb.push_str("v0")
+    var fi = 1
+    while fi <= 128 {
+        many_tb.push_str("\r\n v")
+        many_tb.push_int(fi)
+        exp_tb.push_str(" v")
+        exp_tb.push_int(fi)
+        fi += 1
+    }
+    many_tb.push_str("\r\nContent-Length: 2\r\n\r\nok")
+    let many_wire = many_tb.finish()
+    let many_exp = exp_tb.finish()
+    assert http_message_ready(Bytes.from_text(many_wire))
+    match parse_http_response(many_wire) {
+        Some((res, _)) => {
+            assert res.body == "ok" && res.headers.len() == 2 && res.headers[0].value == many_exp
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(many_wire)) {
+        Some((res, _)) => {
+            assert res.body == "ok" && res.headers.len() == 2 && res.headers[0].value == many_exp
+        }
+        None => { assert false }
+    }
+    // - RFC 9110 §5.5: bare LF / bare CR anywhere in header section MUST be rejected consistently
+    let bad_hdr_ctl_cases = [
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\n\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-Foo: a\nb\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 304 Not Modified\r\nX-Foo: a\rb\r\n\r\n",
+    ]
+    var hi = 0
+    while hi < bad_hdr_ctl_cases.len() {
+        let bw = bad_hdr_ctl_cases[hi]
+        assert !http_message_ready(Bytes.from_text(bw))
+        assert parse_http_response(bw).is_none()
+        assert parse_http_response_bytes(Bytes.from_text(bw)).is_none()
+        hi += 1
+    }
+    let te_space_colon = "HTTP/1.1 200 OK\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_space_colon))
+    match parse_http_response(te_space_colon) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    let te_orphan_obs = "HTTP/1.1 200 OK\r\nBadLineNoColon\r\n Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_orphan_obs))
+    match parse_http_response(te_orphan_obs) {
+        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+        None => { assert false }
+    }
+    // Quoted-parameter containing escaped quote + comma followed by real final `chunked`
+    let te_quoted_then_chunked_hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a\\\",gzip\", chunked\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_quoted_then_chunked_hdr))
+    let te_quoted_then_chunked = te_quoted_then_chunked_hdr ++ "2\r\nok\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(te_quoted_then_chunked))
+    match parse_http_response(te_quoted_then_chunked) {
+        Some((res, _)) => { assert res.body == "ok" }
+        None => { assert false }
+    }
+
+    // 2. P1: Readiness & strict decoders MUST agree on ALL 7 Codex chunked reproducers!
+    // 2a. Valid BWS (`SP` / `HTAB`) before `;` in chunk-ext MUST be accepted by ALL three
+    let bws_sp = chunk_hdr ++ "0 ;x\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(bws_sp))
+    assert parse_http_response(bws_sp).is_some()
+    assert parse_http_response_bytes(Bytes.from_text(bws_sp)).is_some()
+
+    let bws_tab = chunk_hdr ++ "1\t;x=1\r\na\r\n0\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(bws_tab))
+    match parse_http_response(bws_tab) {
+        Some((res, _)) => { assert res.body == "a" }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(bws_tab)) {
+        Some((res, _)) => { assert res.body == "a" }
+        None => { assert false }
+    }
+
+    // 2b. Bare LF / bare CR in chunk-ext or trailer MUST be rejected by ALL three
+    let bad_chunk_cases = [
+        chunk_hdr ++ "0;x\n\r\n\r\n",
+        chunk_hdr ++ "0;x\r\r\n\r\n",
+        chunk_hdr ++ "0\r\nX:y\n\r\n\r\n",
+        chunk_hdr ++ "0;\r\n\r\n",
+        chunk_hdr ++ "0\r\nx\r\n\r\n",
+        chunk_hdr ++ "0;x=\r\n\r\n",
+        chunk_hdr ++ "0 \r\n\r\n",
+    ]
+    var bi = 0
+    while bi < bad_chunk_cases.len() {
+        let w = bad_chunk_cases[bi]
+        assert !http_message_ready(Bytes.from_text(w))
+        assert parse_http_response(w).is_none()
+        assert parse_http_response_bytes(Bytes.from_text(w)).is_none()
+        bi += 1
+    }
+
+    // 2c. Valid trailer split right after `\r` MUST be Incomplete (NOT BadRequest) in strict request parser!
+    let split_trailer_req = "POST /t HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX:y\r"
+    assert match parse_http_request_strict(split_trailer_req) {
+        Incomplete => true
+        Complete(_, _) => false
+        BadRequest(_) => false
+    }
+    assert match parse_http_request_bytes_strict(Bytes.from_text(split_trailer_req)) {
+        Incomplete => true
+        Complete(_, _) => false
+        BadRequest(_) => false
+    }
+    assert !http_message_ready(Bytes.from_text(chunk_hdr ++ "0\r\nX:y\r"))
+
+    // 3. P1: Bodyless responses (1xx / 204 / 304) MUST take precedence BEFORE Transfer-Encoding / Content-Length
+    let resp_304 = "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert len(resp_304) == 57
+    assert http_message_ready(Bytes.from_text(resp_304))
+    match parse_http_response(resp_304) {
+        Some((res, consumed)) => { assert res.status == 304 && res.body == "" && consumed == 57 }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(resp_304)) {
+        Some((res, consumed)) => { assert res.status == 304 && res.body == "" && consumed == 57 }
+        None => { assert false }
+    }
+    let resp_204 = "HTTP/1.1 204 No Content\r\nContent-Length: 10\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(resp_204))
+    match parse_http_response(resp_204) {
+        Some((res, consumed)) => { assert res.status == 204 && res.body == "" && consumed == len(resp_204) }
+        None => { assert false }
+    }
+    let resp_100 = "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert http_message_ready(Bytes.from_text(resp_100))
+    match parse_http_response(resp_100) {
+        Some((res, consumed)) => { assert res.status == 100 && res.body == "" && consumed == len(resp_100) }
+        None => { assert false }
+    }
+
+    // 4. P1: Consistent 64 MiB per-chunk size limit (67,108,864 accepted; 67,108,865 rejected by both)
+    // 67,108,865 = 0x4000001 MUST be rejected immediately as BadRequest (not Incomplete) & not ready!
+    let over_64m_req = "POST /big HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n4000001\r\n"
+    assert match parse_http_request_strict(over_64m_req) {
+        BadRequest(_) => true
+        Complete(_, _) => false
+        Incomplete => false
+    }
+    assert match parse_http_request_bytes_strict(Bytes.from_text(over_64m_req)) {
+        BadRequest(_) => true
+        Complete(_, _) => false
+        Incomplete => false
+    }
+    // 67,108,864 = 0x4000000 MUST be accepted as a valid chunk size (Incomplete awaiting payload)
+    let exact_64m_req = "POST /big HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n4000000\r\n"
+    assert match parse_http_request_strict(exact_64m_req) {
+        Incomplete => true
+        Complete(_, _) => false
+        BadRequest(_) => false
+    }
+    assert match parse_http_request_bytes_strict(Bytes.from_text(exact_64m_req)) {
+        Incomplete => true
+        Complete(_, _) => false
+        BadRequest(_) => false
+    }
+    assert !http_message_ready(Bytes.from_text(chunk_hdr ++ "4000001\r\n"))
+
+    // 5. P2: Conflicting Content-Length MUST be rejected fail-closed; identical duplicate CL accepted
+    let conflict_cl = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 0\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(conflict_cl))
+    assert parse_http_response(conflict_cl).is_none()
+    assert parse_http_response_bytes(Bytes.from_text(conflict_cl)).is_none()
+
+    let conflict_cl_csv = "HTTP/1.1 200 OK\r\nContent-Length: 5, 4\r\n\r\nhello"
+    assert !http_message_ready(Bytes.from_text(conflict_cl_csv))
+    assert parse_http_response(conflict_cl_csv).is_none()
+    assert parse_http_response_bytes(Bytes.from_text(conflict_cl_csv)).is_none()
+
+    let same_cl_partial = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhel"
+    assert !http_message_ready(Bytes.from_text(same_cl_partial))
+    let same_cl_full = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"
+    assert http_message_ready(Bytes.from_text(same_cl_full))
+    match parse_http_response(same_cl_full) {
+        Some((res, _)) => { assert res.body == "hello" }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(same_cl_full)) {
+        Some((res, _)) => { assert res.body == "hello" }
+        None => { assert false }
+    }
+}
