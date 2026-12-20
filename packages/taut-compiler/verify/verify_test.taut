@@ -1919,4 +1919,51 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_shadow_xs.ok && r_shadow_xs.clauses_proved == 0, "Codex-425 R9d: shadowed xs must not prove ensures result < len(xs)")
+
+    // Codex R10a: `result` list return value length must never be overwritten by parameter `result` length
+    let r_res_list_1 = PureVerifier.check_source(
+        "pub fn probe(result List[Int]) List[Int] requires len(result) == 1 ensures len(result) == 1 { let result = [1, 2]; result }\n",
+        false
+    )
+    testing.assert_true(!r_res_list_1.ok && r_res_list_1.clauses_proved == 0, "Codex-425 R10a: res_list_len_1 must be rejected")
+
+    let r_res_list_ok = PureVerifier.check_source(
+        "pub fn probe(result List[Int]) List[Int] requires len(result) == 1 ensures len(result) == 2 { let result = [1, 2]; result }\n",
+        false
+    )
+    testing.assert_true(r_res_list_ok.ok && r_res_list_ok.clauses_proved == 1, "Codex-425 R10b: res_list_len_ok must pass")
+
+    // Codex R10c/d: re-shadowing a parameter must clear stale `lt_len`/`le_len` bounds
+    let r_stale_lt = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int ensures result < len(ys) { let xs = len(ys) - 1; let xs = len(ys); xs }\n",
+        false
+    )
+    testing.assert_true(!r_stale_lt.ok && r_stale_lt.clauses_proved == 0, "Codex-425 R10c: stale_lt_xs_control must be rejected")
+
+    let r_stale_le = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int ensures result <= len(ys) { let xs = len(ys); let xs = 1; xs }\n",
+        false
+    )
+    testing.assert_true(!r_stale_le.ok && r_stale_le.clauses_proved == 0, "Codex-425 R10d: stale_le_xs_control must be rejected")
+
+    // Codex R10e: `let xs = ys` must reset stale length of `xs` instead of preserving outer `len(xs) >= 1`
+    let r_len_stale = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int requires len(xs) >= 1 ensures result >= 1 { let xs = ys; len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_len_stale.ok && r_len_stale.clauses_proved == 0, "Codex-425 R10e: len_val_stale_bad must be rejected")
+
+    // Codex R10f: structural `result == ret_eid` shortcut must not fire when RHS mentions `result`
+    let r_struct_res = PureVerifier.check_source(
+        "pub fn probe(result Int) Int requires result == 0 ensures result == result + 1 { result + 1 }\n",
+        false
+    )
+    testing.assert_true(!r_struct_res.ok && r_struct_res.clauses_proved == 0, "Codex-425 R10f: result_rel_struct_bad must be rejected")
+
+    // Codex R10g: nested shadowed `xs[0]` must not prove `ensures result < len(xs[0])`
+    let r_nested_xs = PureVerifier.check_source(
+        "pub fn probe(xs List[List[Int]]) Int requires len(xs) > 0 ensures result < len(xs[0]) { let xs = [[1, 2, 3]]; 1 }\n",
+        false
+    )
+    testing.assert_true(!r_nested_xs.ok && r_nested_xs.clauses_proved == 0, "Codex-425 R10g: lt_val_xs_nested_bad must be rejected")
 }

@@ -355,6 +355,7 @@ impl L0Env {
         self.set(name, Interval.top())
         self.clear_var_len_bounds(name)
         self.invalidate_dotted_under(name)
+        self.reset_len_under(name)
         self.set_len(name, Interval.non_neg())
         var kept_sym List[SymLinBinding] = []
         var i = 0

@@ -415,10 +415,14 @@ impl L0Verifier {
             Some(nm) => nm == "result"
             None => false
         }
-        let eq_struct = if lhs_is_res && ret_eid.is_some() {
-            expr_struct_eq_pure(arena, ret_eid, en.rhs, env, 0)
+        let eq_struct = if lhs_is_res && rhs_is_res {
+            ret_eid.is_some()
+        } else if lhs_is_res && ret_eid.is_some() {
+            !expr_mentions_ident(arena, en.rhs, "result", 0)
+                && expr_struct_eq_pure(arena, ret_eid, en.rhs, env, 0)
         } else if rhs_is_res && ret_eid.is_some() {
-            expr_struct_eq_pure(arena, en.lhs, ret_eid, env, 0)
+            !expr_mentions_ident(arena, en.lhs, "result", 0)
+                && expr_struct_eq_pure(arena, en.lhs, ret_eid, env, 0)
         } else if !lhs_is_res && !rhs_is_res {
             expr_struct_eq_pure(arena, en.lhs, en.rhs, env, 0)
         } else {
@@ -453,6 +457,27 @@ impl L0Verifier {
             }
         }
 
+        // Compute actual return container length from `ret_eid` BEFORE parameter restoration
+        // so `len(result)` / `result.len()` in `ensures` strictly refers to the return value.
+        let ret_len_iv = if allow_result && ret_eid.is_some() {
+            match extract_ident_or_raw(arena, ret_eid) {
+                Some(rnm) => env.get_len(rnm)
+                None => match arena_get_expr(arena, ret_eid) {
+                    Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExList.tag() {
+                        Interval.point(len(rn.args))
+                    } else if rn.kind.tag() == syntax.ExprKind.ExStr.tag()
+                        || rn.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
+                        Interval.point(rn.text.len())
+                    } else {
+                        Interval.non_neg()
+                    }
+                    None => Interval.non_neg()
+                }
+            }
+        } else {
+            Interval.non_neg()
+        }
+
         // Build read-only evaluation env that restores entry parameter domains (and drops
         // post-mutation `ne_consts`) for any parameter shadowed/mutated in the function body (`DEF-228`).
         var ens_eval_env = env.clone_env()
@@ -460,9 +485,9 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_all_params) {
                 let pname = self.active_all_params[pi]
-                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
-                    ens_eval_env.set_len(pname, self.active_entry_env.get_len(pname))
+                    ens_eval_env.restore_len_under(pname, self.active_entry_env)
                     ens_eval_env.clear_ne_consts(pname)
                 }
                 pi = v_inc(pi)
@@ -470,11 +495,11 @@ impl L0Verifier {
             var ipi = 0
             while ipi < len(self.active_inout_params) {
                 let ip = self.active_inout_params[ipi]
-                if env.is_shadowed_inout(ip) {
+                if ip != "result" && env.is_shadowed_inout(ip) {
                     // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
                     ens_eval_env.mark_mutated(ip)
                     ens_eval_env.set(ip, Interval.top())
-                    ens_eval_env.set_len(ip, Interval.non_neg())
+                    ens_eval_env.reset_len_under(ip)
                     ens_eval_env.clear_ne_consts(ip)
                     ens_eval_env.clear_sym_lin(ip)
                     ens_eval_env.invalidate_dotted_under(ip)
@@ -482,7 +507,10 @@ impl L0Verifier {
                 ipi = v_inc(ipi)
             }
             ens_eval_env.set("result", ret_iv)
+            ens_eval_env.reset_len_under("result")
+            ens_eval_env.set_len("result", ret_len_iv)
             ens_eval_env.clear_ne_consts("result")
+            ens_eval_env.clear_sym_lin("result")
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
@@ -624,18 +652,21 @@ impl L0Verifier {
         match extract_ident_or_raw(arena, en.lhs) {
             Some(lname) => match extract_len_target_name(arena, en.rhs) {
                 Some(aname) => {
+                    let aroot = key_root_ident(aname)
+                    let lroot = key_root_ident(lname)
+                    let aname_is_res = allow_result && aroot == "result"
                     let aname_shadowed = allow_result
-                        && ((list_has_text(self.active_all_params, aname)
-                            && !list_has_text(self.active_inout_params, aname)
-                            && env.is_mutated(aname))
-                        || (list_has_text(self.active_inout_params, aname) && env.is_shadowed_inout(aname)))
+                        && ((list_has_text(self.active_all_params, aroot)
+                            && !list_has_text(self.active_inout_params, aroot)
+                            && env.is_mutated(aroot))
+                        || (list_has_text(self.active_inout_params, aroot) && env.is_shadowed_inout(aroot)))
                     let lname_shadowed = allow_result
                         && lname != "result"
-                        && ((list_has_text(self.active_all_params, lname)
-                            && !list_has_text(self.active_inout_params, lname)
-                            && env.is_mutated(lname))
-                        || (list_has_text(self.active_inout_params, lname) && env.is_shadowed_inout(lname)))
-                    if !aname_shadowed {
+                        && ((list_has_text(self.active_all_params, lroot)
+                            && !list_has_text(self.active_inout_params, lroot)
+                            && env.is_mutated(lroot))
+                        || (list_has_text(self.active_inout_params, lroot) && env.is_shadowed_inout(lroot)))
+                    if !aname_shadowed && !aname_is_res {
                         let check_nm_opt = if lname == "result" && allow_result {
                             if ret_eid.is_some() {
                                 extract_ident_or_raw(arena, ret_eid)
@@ -705,18 +736,18 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_all_params) {
                 let pname = self.active_all_params[pi]
-                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
-                    eval_env.set_len(pname, self.active_entry_env.get_len(pname))
+                    eval_env.restore_len_under(pname, self.active_entry_env)
                 }
                 pi = v_inc(pi)
             }
             var ipi = 0
             while ipi < len(self.active_inout_params) {
                 let ip = self.active_inout_params[ipi]
-                if env.is_shadowed_inout(ip) {
+                if ip != "result" && env.is_shadowed_inout(ip) {
                     eval_env.set(ip, Interval.top())
-                    eval_env.set_len(ip, Interval.non_neg())
+                    eval_env.reset_len_under(ip)
                     eval_env.clear_ne_consts(ip)
                     eval_env.clear_sym_lin(ip)
                     eval_env.invalidate_dotted_under(ip)
@@ -724,6 +755,8 @@ impl L0Verifier {
                 ipi = v_inc(ipi)
             }
             eval_env.set("result", ret_iv)
+            eval_env.reset_len_under("result")
+            eval_env.set_len("result", ret_len_iv)
         }
         let liv = self.eval_expr_silent(arena, en.lhs, eval_env, types)
         let riv = self.eval_expr_silent(arena, en.rhs, eval_env, types)
@@ -1130,6 +1163,8 @@ impl L0Verifier {
                     } else if pk == syntax.PatKind.PatIdent.tag() && pat_ident_is_var_name(pn.name) {
                         if self.is_active_param(pn.name) {
                             arm_env.mark_mutated(pn.name)
+                            arm_env.clear_var_len_bounds(pn.name)
+                            arm_env.reset_len_under(pn.name)
                         } else {
                             arm_env.reset_local_binding(pn.name)
                         }
@@ -1152,6 +1187,8 @@ impl L0Verifier {
                         while bi < len(pat_binds) {
                             if self.is_active_param(pat_binds[bi]) {
                                 arm_env.mark_mutated(pat_binds[bi])
+                                arm_env.clear_var_len_bounds(pat_binds[bi])
+                                arm_env.reset_len_under(pat_binds[bi])
                             } else {
                                 arm_env.reset_local_binding(pat_binds[bi])
                             }
@@ -1330,8 +1367,18 @@ impl L0Verifier {
                                                     t_env.mark_mutated(st.name)
                                                     t_env.clear_sym_lin(st.name)
                                                 }
+                                                let t_self = match arena_get_expr(arena, ts.expr) {
+                                                    Some(te) => te.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                        && te.text == st.name
+                                                    None => false
+                                                }
+                                                if !t_self {
+                                                    t_env.clear_var_len_bounds(st.name)
+                                                    t_env.reset_len_under(st.name)
+                                                }
                                                 self.mark_shadowed_if_inout(t_env, st.name)
                                                 t_env.set(st.name, t_iv)
+                                                self.seed_binding_lengths(arena, st.name, ts.expr, t_env)
                                                 if !self.is_active_param(st.name) {
                                                     match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
                                                         Some(tl) => { t_env.set_sym_lin(st.name, tl) }
@@ -1353,8 +1400,18 @@ impl L0Verifier {
                                                     e_env.mark_mutated(st.name)
                                                     e_env.clear_sym_lin(st.name)
                                                 }
+                                                let e_self = match arena_get_expr(arena, else_expr) {
+                                                    Some(ee) => ee.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                        && ee.text == st.name
+                                                    None => false
+                                                }
+                                                if !e_self {
+                                                    e_env.clear_var_len_bounds(st.name)
+                                                    e_env.reset_len_under(st.name)
+                                                }
                                                 self.mark_shadowed_if_inout(e_env, st.name)
                                                 e_env.set(st.name, e_iv)
+                                                self.seed_binding_lengths(arena, st.name, else_expr, e_env)
                                                 if !self.is_active_param(st.name) {
                                                     match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
                                                         Some(el) => { e_env.set_sym_lin(st.name, el) }

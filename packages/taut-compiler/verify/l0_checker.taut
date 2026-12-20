@@ -840,12 +840,15 @@ impl L0Verifier {
                             } else {
                                 None
                             }
+                            let self_rebind = match arena_get_expr(arena, st.expr) {
+                                Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text == st.name
+                                None => false
+                            }
                             if self.is_active_param(st.name) {
                                 env.mark_mutated(st.name)
                             } else {
                                 if env.is_mutated(st.name) || env.has_binding(st.name) {
                                     env.mark_mutated(st.name)
-                                    env.clear_var_len_bounds(st.name)
                                 } else {
                                     env.clear_sym_lin(st.name)
                                 }
@@ -853,6 +856,10 @@ impl L0Verifier {
                                     Some(sl) => { env.set_sym_lin(st.name, sl) }
                                     None => {}
                                 }
+                            }
+                            if !self_rebind {
+                                env.clear_var_len_bounds(st.name)
+                                env.reset_len_under(st.name)
                             }
                             self.mark_shadowed_if_inout(env, st.name)
                             env.set(st.name, iv)
@@ -904,6 +911,8 @@ impl L0Verifier {
                                 let bn = pat_binds[pbi]
                                 if self.is_active_param(bn) {
                                     env.mark_mutated(bn)
+                                    env.clear_var_len_bounds(bn)
+                                    env.reset_len_under(bn)
                                 } else {
                                     env.reset_local_binding(bn)
                                 }
@@ -988,7 +997,15 @@ impl L0Verifier {
                                             None => {}
                                         }
                                         if !kept_dec {
-                                            env.clear_var_len_bounds(ln.text)
+                                            let assign_self_rebind = match arena_get_expr(arena, st.expr) {
+                                                Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                    && ie.text == ln.text
+                                                None => false
+                                            }
+                                            if !assign_self_rebind {
+                                                env.clear_var_len_bounds(ln.text)
+                                                env.reset_len_under(ln.text)
+                                            }
                                         }
                                         env.set(ln.text, rhs_iv)
                                         self.seed_binding_lengths(arena, ln.text, st.expr, env)

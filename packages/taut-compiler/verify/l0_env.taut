@@ -388,12 +388,13 @@ impl L0Env {
         !iv.empty && !lv.empty && iv.hi <= lv.lo
     }
 
-    pub pure fn clear_var_len_bounds(inout self, idx_var Text) {
+    pub pure fn clear_var_len_bounds(inout self, name Text) {
         var n_lt List[SymLenBound] = []
         var i = 0
         while i < len(self.lt_len) {
             let iv = self.lt_len[i].idx_var
-            if iv != idx_var && key_root_ident(iv) != idx_var {
+            let av = self.lt_len[i].arr_var
+            if iv != name && key_root_ident(iv) != name && av != name && key_root_ident(av) != name {
                 n_lt.push(self.lt_len[i])
             }
             i = v_inc(i)
@@ -403,7 +404,8 @@ impl L0Env {
         var j = 0
         while j < len(self.le_len) {
             let iv = self.le_len[j].idx_var
-            if iv != idx_var && key_root_ident(iv) != idx_var {
+            let av = self.le_len[j].arr_var
+            if iv != name && key_root_ident(iv) != name && av != name && key_root_ident(av) != name {
                 n_le.push(self.le_len[j])
             }
             j = v_inc(j)
@@ -413,7 +415,8 @@ impl L0Env {
         var k = 0
         while k < len(self.eq_len) {
             let iv = self.eq_len[k].idx_var
-            if iv != idx_var && key_root_ident(iv) != idx_var {
+            let av = self.eq_len[k].arr_var
+            if iv != name && key_root_ident(iv) != name && av != name && key_root_ident(av) != name {
                 n_eq.push(self.eq_len[k])
             }
             k = v_inc(k)
@@ -630,6 +633,29 @@ impl L0Env {
             i = idx
         }
         Interval.non_neg()
+    }
+
+    pub pure fn reset_len_under(inout self, root Text) {
+        var i = 0
+        while i < len(self.len_map) {
+            let nm = self.len_map[i].name
+            if nm == root || key_root_ident(nm) == root {
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.non_neg() }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pub pure fn restore_len_under(inout self, root Text, entry L0Env) {
+        self.set_len(root, entry.get_len(root))
+        var i = 0
+        while i < len(self.len_map) {
+            let nm = self.len_map[i].name
+            if nm == root || key_root_ident(nm) == root {
+                self.len_map[i] = EnvBinding { name = nm, iv = entry.get_len(nm) }
+            }
+            i = v_inc(i)
+        }
     }
 
     pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {

@@ -244,6 +244,9 @@ impl L0Verifier {
             Some(in_e) => {
                 if in_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let src_v = in_e.text
+                    if src_v != name {
+                        env.set_len(name, env.get_len(src_v))
+                    }
                     var li = 0
                     while li < len(env.lt_len) {
                         if env.lt_len[li].idx_var == src_v {
@@ -260,6 +263,8 @@ impl L0Verifier {
                         }
                         lj = v_inc(lj)
                     }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                    env.set_len(name, Interval.point(in_e.text.len()))
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 1 {
                     match arena_get_expr(arena, in_e.lhs) {
                         Some(cn) => {
