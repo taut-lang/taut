@@ -13,6 +13,8 @@ pub const K_TY_I1   Int = 1
 pub const K_TY_I8   Int = 2
 pub const K_TY_I32  Int = 4
 pub const K_TY_I64  Int = 5
+pub const K_TY_F32  Int = 8
+pub const K_TY_F64  Int = 9
 pub const K_TY_PTR  Int = 10
 
 pub const K_CC_C          Int = 1
@@ -48,6 +50,15 @@ pub const K_OP_BR         Int = 61
 pub const K_OP_RET        Int = 64
 pub const K_OP_TRAP       Int = 65
 pub const K_OP_UNREACH    Int = 66
+pub const K_OP_FADD       Int = 70
+pub const K_OP_FSUB       Int = 71
+pub const K_OP_FMUL       Int = 72
+pub const K_OP_FDIV       Int = 73
+pub const K_OP_FNEG       Int = 74
+pub const K_OP_SITOFP     Int = 76
+pub const K_OP_FPTOSI     Int = 77
+pub const K_OP_FEXT       Int = 78
+pub const K_OP_FTRUNC     Int = 79
 pub const K_OP_BITCAST    Int = 87
 
 pub const K_ICMP_EQ  Int = 0

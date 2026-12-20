@@ -5,6 +5,10 @@
 //   - Formally verified Perceus RC planner (`DEF-134` transitive borrowed-child protection + UAF rejection + shared epilogue)
 //   - Direct KBC v1 binary emitter (header validation, determinism, negative controls)
 
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
 import std.text
 import taut_compiler.mir
 import taut_compiler.syntax
@@ -755,4 +759,463 @@ pub fn use_both() Int {
     assert ehq_i == eo_i && vhq_i == 0
     let (bad_e, bad_v) = lo.find_enum_variant("Other", "E.V")
     assert bad_e == -1 && bad_v == -1
+}
+
+@test
+fn test_wave_t4_nested_pattern_matching_and_diverging_if_expr_lowering() {
+    let src = """
+import std.text
+
+pub record Info {
+    pub name Text
+    pub score Int
+}
+
+pub pure fn lookup_info(flag Int) Result[Option[Info], Text] {
+    if flag == 0 {
+        Ok(None)
+    } else if flag == 1 {
+        Ok(Some(Info { name = "ok.mod", score = 42 }))
+    } else {
+        Err("bad")
+    }
+}
+
+pub pure fn extract_score(flag Int) Int {
+    match lookup_info(flag) {
+        Ok(Some(ti)) => {
+            let leaf = if ti.score > 0 {
+                ti.name
+            } else if flag == 1 {
+                "fallback"
+            } else {
+                return -1
+            }
+            match leaf.rfind(".") {
+                Some(dot) => ti.score + dot
+                None => ti.score
+            }
+        }
+        Ok(None) | Err(_) => 0
+    }
+}
+
+pub pure fn unpack_nested_tuple(opt Option[(Int, Int)]) Int {
+    match opt {
+        Some((a, b)) => a + b
+        None => 0
+    }
+}
+
+pub pure fn let_else_nested(flag Int) Int {
+    let Ok(Some(ti)) = lookup_info(flag) else {
+        return -99
+    }
+    ti.score
+}
+
+pub fn main() Int {
+    extract_score(1) + unpack_nested_tuple(Some((10, 20))) + let_else_nested(1)
+}
+"""
+    let m = match mir.AstLowerer.lower_source("nested_pat_demo", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert m.find_func("extract_score") >= 0
+    assert m.find_func("unpack_nested_tuple") >= 0
+    assert m.find_func("let_else_nested") >= 0
+    let emitter = mir.KbcEmitter.new()
+    match emitter.emit_module(m) {
+        Ok(kbc) => {
+            assert mir.KbcEmitter.validate_header(kbc).is_ok()
+            let (rc, out) = run_kbc_native_for_test("nested_pat_demo", kbc)
+            assert rc == 116
+            discard out
+        }
+        Err(_) => { assert false }
+    }
+}
+
+fn find_kova_for_mir_test() Text {
+    let env_bin = env.Env.get("TAUT_KOVA_BIN") ?? ""
+    if !env_bin.is_empty() && fs.is_file(env_bin) {
+        return env_bin
+    }
+    let candidates = [
+        "../kova/target/kova",
+        "../../kova/target/kova",
+        "../../../kova/target/kova",
+        "/Users/lijie/source/taut-lang/kova/target/kova"
+    ]
+    var i = 0
+    while i < len(candidates) {
+        if fs.is_file(candidates[i]) {
+            return candidates[i]
+        }
+        i = i + 1
+    }
+    "kova"
+}
+
+fn detect_kova_target_for_mir_test() Text {
+    let ur = process.Process.spawn_capture("uname", ["-sm"])
+    let s = ur.stdout
+    let is_arm = s.contains("arm64") || s.contains("aarch64")
+    if s.contains("Darwin") {
+        if is_arm { "aarch64-macos" } else { "x86_64-macos" }
+    } else {
+        if is_arm { "aarch64-linux" } else { "x86_64-linux" }
+    }
+}
+
+fn run_kbc_native_for_test(tag Text, kbc Bytes) (Int, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let base = "/tmp/taut_mir_exec_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() {
+        io.println("kova failed: " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let lr = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p])
+    if !lr.is_ok() {
+        io.println("cc failed: " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(bin_p)
+    (rr.exit_code, rr.stdout)
+}
+
+@test
+fn test_wave_t4_codex_mir_soundness_and_live_kova_execution() {
+    // Negative control #10: mismatched Or-pattern binding sets MUST fail closed
+    let bad_or1 = """
+pub pure fn f(x Option[Int]) Int {
+    match x {
+        Some(v) | None => 1
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("bad_or1", bad_or1) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("or-pattern alternatives bind different variables") }
+    }
+
+    let bad_or2 = """
+pub enum Ab { A(Int) B(Int) }
+pub pure fn f(e Ab) Int {
+    match e {
+        A(x) | B(y) => 1
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("bad_or2", bad_or2) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("or-pattern alternatives bind different variables") }
+    }
+
+    // Negative control #12: pattern recursion depth exhaustion MUST fail closed
+    let deep_pat = """
+pub pure fn f(x Option[Int]) Int {
+    match x {
+        Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(v)))))))))))))))))))))))))))))))))) => v
+        _ => 0
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("deep_pat", deep_pat) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("pattern recursion depth limit exceeded") }
+    }
+
+    // End-to-end LIVE Kova -O2 execution verifying #10, #11, #13, #14, #15, #16!
+    let exec_src = """
+import std.text
+
+pub enum Multi {
+    Pair(Int, Int)
+    Tagged(Text, Int)
+}
+
+pub trait Scorer {
+    pure fn score(self) Int
+}
+
+pub record Metric {
+    pub base Int
+    pub bonus Int
+}
+
+impl Scorer for Metric {
+    pub pure fn score(self) Int {
+        self.base * 10 + self.bonus
+    }
+}
+
+pub pure fn or_bind_val(r Result[Option[Int], Int]) Int {
+    match r {
+        Ok(Some(x)) | Err(x) => x
+        Ok(None) => -1
+    }
+}
+
+pub pure fn multi_match(m Multi) Int {
+    match m {
+        Pair(_, 42) => 100
+        Pair(_, y) => y + 1
+        Tagged(_, n) => n * 2
+    }
+}
+
+pub pure fn diverging_match_in_if(flag Int, opt Option[Int]) Int {
+    let lbl = if flag == 0 {
+        match opt {
+            Some(v) => { return v + 10 }
+            None => { return 77 }
+        }
+    } else {
+        "alive"
+    }
+    lbl.len()
+}
+
+pub pure fn diverging_bool_opt_in_if(flag Int, opt Option[Bool]) Int {
+    let lbl = if flag == 0 {
+        match opt {
+            Some(true) => { return 11 }
+            Some(false) => { return 22 }
+            None => { return 33 }
+        }
+    } else {
+        "alive"
+    }
+    lbl.len()
+}
+
+pub enum BoolPair {
+    BPair(Bool, Bool)
+    BEmpty
+}
+
+pub pure fn diverging_tuple_bool_in_if(flag Int, a Bool, b Bool) Int {
+    let lbl = if flag == 0 {
+        match (a, b) {
+            (true, true) => { return 1 }
+            (true, false) => { return 2 }
+            (false, true) => { return 3 }
+            (false, false) => { return 4 }
+        }
+    } else {
+        "tupleok"
+    }
+    lbl.len()
+}
+
+pub pure fn diverging_enum_pair_in_if(flag Int, bp BoolPair) Int {
+    let lbl = if flag == 0 {
+        match bp {
+            BPair(true, true) => { return 10 }
+            BPair(true, false) => { return 20 }
+            BPair(false, true) => { return 30 }
+            BPair(false, false) => { return 40 }
+            BEmpty => { return 50 }
+        }
+    } else {
+        "epairok"
+    }
+    lbl.len()
+}
+
+pub enum WidePayload {
+    Wide34(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool)
+    WideAll(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+}
+
+pub pure fn diverging_wide34_in_if(flag Int, w WidePayload) Int {
+    let lbl = if flag == 0 {
+        match w {
+            Wide34(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, true) => { return 61 }
+            Wide34(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, false) => { return 62 }
+            WideAll(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => { return 63 }
+        }
+    } else {
+        "wideok"
+    }
+    lbl.len()
+}
+
+pub pure fn nested_merge_len(flag Int) Int {
+    let nested = if flag == 1 {
+        Some(Ok(1))
+    } else {
+        Some(Err("hello"))
+    }
+    match nested {
+        Some(Ok(v)) => v
+        Some(Err(msg)) => msg.len()
+        None => 0
+    }
+}
+
+pub fn main() Int {
+    let o1 = or_bind_val(Ok(Some(5)))
+    let o2 = or_bind_val(Err(7))
+    let o3 = or_bind_val(Ok(None))
+    let m1 = multi_match(Pair(9, 42))
+    let m2 = multi_match(Pair(9, 13))
+    let m3 = multi_match(Tagged("hi", 21))
+    let d1 = diverging_match_in_if(0, Some(3))
+    let d2 = diverging_match_in_if(0, None)
+    let d3 = diverging_match_in_if(1, None)
+    let db1 = diverging_bool_opt_in_if(0, Some(true))
+    let db2 = diverging_bool_opt_in_if(0, Some(false))
+    let db3 = diverging_bool_opt_in_if(0, None)
+    let db4 = diverging_bool_opt_in_if(1, None)
+    let dt1 = diverging_tuple_bool_in_if(0, true, false)
+    let dt2 = diverging_tuple_bool_in_if(0, false, true)
+    let dt3 = diverging_tuple_bool_in_if(1, false, false)
+    let de1 = diverging_enum_pair_in_if(0, BPair(false, true))
+    let de2 = diverging_enum_pair_in_if(0, BEmpty)
+    let de3 = diverging_enum_pair_in_if(1, BEmpty)
+    let dw1 = diverging_wide34_in_if(0, Wide34(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true))
+    let dw2 = diverging_wide34_in_if(0, Wide34(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false))
+    let dw3 = diverging_wide34_in_if(0, WideAll(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    let dw4 = diverging_wide34_in_if(1, WideAll(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    let g1 = nested_merge_len(1)
+    let g2 = nested_merge_len(0)
+    let met = Metric { base = 4, bonus = 2 }
+    let tr = met.score()
+    let f1 = Text.from_float(Float.from_int(42))
+    let f2 = Text.from_float(Float.parse_lossy("3.25"))
+    let f3 = Text.from_float(Float.parse_lossy("-0.125"))
+    let f4 = Text.from_float(1.5 + 2.75)
+    let f5 = Text.from_float(Float.from_bits(0x4009000000000000))
+    let f6 = Text.from_f32(Float32.from_bits(0x3FC00000))
+    let f7 = Text.from_f32(1.5f32 + 2.25f32)
+    let f32_b = Float32.from_bits(0x3FC00000).to_bits()
+    let f32_nb = Float32.from_bits(0xBFC00000).to_bits()
+    let f32_snan = Float32.from_bits(0x7F800001).to_bits()
+    let f64_b = Float.from_bits(0x4009000000000000).to_bits()
+    let fs1 = Text.from_float(Float.parse_lossy("0.0000001"))
+    let fs2 = Text.from_float(Float.parse_lossy("-0.00000025"))
+    let fs3 = Text.from_float(0.0)
+    println("OR=" ++ Text.from_int(o1) ++ "," ++ Text.from_int(o2) ++ "," ++ Text.from_int(o3))
+    println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
+    println("DIV=" ++ Text.from_int(d1) ++ "," ++ Text.from_int(d2) ++ "," ++ Text.from_int(d3))
+    println("DIVB=" ++ Text.from_int(db1) ++ "," ++ Text.from_int(db2) ++ "," ++ Text.from_int(db3) ++ "," ++ Text.from_int(db4))
+    println("DIVM=" ++ Text.from_int(dt1) ++ "," ++ Text.from_int(dt2) ++ "," ++ Text.from_int(dt3) ++ "," ++ Text.from_int(de1) ++ "," ++ Text.from_int(de2) ++ "," ++ Text.from_int(de3) ++ "," ++ Text.from_int(dw1) ++ "," ++ Text.from_int(dw2) ++ "," ++ Text.from_int(dw3) ++ "," ++ Text.from_int(dw4))
+    println("MERGE=" ++ Text.from_int(g1) ++ "," ++ Text.from_int(g2) ++ " TRAIT=" ++ Text.from_int(tr))
+    println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6 ++ "," ++ f7)
+    println("F32=" ++ Text.from_int(f32_b) ++ "," ++ Text.from_int(f32_nb) ++ "," ++ Text.from_int(f32_snan) ++ "," ++ Text.from_int(f64_b))
+    println("SMALL=" ++ fs1 ++ "," ++ fs2 ++ "," ++ fs3)
+    0
+}
+"""
+    let m = match mir.AstLowerer.lower_source("mir_codex_exec", exec_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m.validate_ssa() {
+        Ok(ok) => { assert ok }
+        Err(e) => {
+            io.println("SSA error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("mir_codex_exec", kbc)
+    assert rc == 0
+    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nDIVM=2,3,7,30,50,7,61,62,63,6\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5,3.75\nF32=1069547520,3217031168,2139095041,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
+    if out != expected {
+        io.println("EXPECTED:\n" ++ expected ++ "ACTUAL:\n" ++ out)
+    }
+    assert out == expected
+
+    // R2 #10: Fail-closed out-of-range OpEnumPayload / OpFieldGet slot index in validate_ssa AND KbcEmitter
+    var bad_m = mir.MirModule.new("bad_enum_slot")
+    var bad_f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let eb = mir.MirBlockId.entry()
+    let ev = bad_f.alloc_val()
+    var en_ins = mir.MirInst.make(ev, mir.MirOpKind.OpEnumNew, mir.MirType.enum_ty("E", 2))
+    en_ins.imm_int = 0
+    bad_f.push_inst(eb, en_ins)
+    let pv = bad_f.alloc_val()
+    var pl_ins = mir.MirInst.make(pv, mir.MirOpKind.OpEnumPayload, mir.MirType.int64())
+    pl_ins.a0 = ev
+    pl_ins.imm_int = 100001
+    bad_f.push_inst(eb, pl_ins)
+    bad_f.set_term(eb, mir.MirTerm.ret(pv))
+    bad_m.funcs.push(bad_f)
+    match bad_m.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("enum payload slot index out of range") }
+    }
+    match emitter.emit_module(bad_m) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("enum payload slot index out of range") }
+    }
+    bad_m.funcs[0].blocks[0].insts[1].imm_int = -1
+    assert bad_m.validate_ssa().is_err()
+    assert emitter.emit_module(bad_m).is_err()
+
+    // R2 #13: Ambiguous multiple trait impls fail closed (NEVER fall through to unqualified fn)
+    let ambig_trait_src = """
+pub record Dup { pub x Int }
+pub trait T1 { fn tag(self) Int }
+pub trait T2 { fn tag(self) Int }
+impl T1 for Dup { pub pure fn tag(self) Int { 1 } }
+impl T2 for Dup { pub pure fn tag(self) Int { 2 } }
+pub pure fn tag(d Dup) Int { 99 }
+pub fn main() Int {
+    let d = Dup { x = 1 }
+    d.tag()
+}
+"""
+    match mir.AstLowerer.lower_source("ambig_trait", ambig_trait_src) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("ambiguous trait method") }
+    }
+
+    // R2 #15: merge_type_keys handles >16 nested complementary Result types AND fails closed at depth 0
+    var deep_a = "Result[Int,]"
+    var deep_b = "Result[,Text]"
+    var deep_exp = "Result[Int,Text]"
+    var di = 0
+    while di < 20 {
+        deep_a = "Option[" ++ deep_a ++ "]"
+        deep_b = "Option[" ++ deep_b ++ "]"
+        deep_exp = "Option[" ++ deep_exp ++ "]"
+        di = mir.mir_inc(di)
+    }
+    assert mir.AstLowerer.merge_type_keys(deep_a, deep_b, 64) == deep_exp
+    assert mir.AstLowerer.merge_type_keys("Option[Result[Int,]]", "Option[Result[,Text]]", 0) == ""
 }

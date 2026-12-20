@@ -263,12 +263,12 @@ impl Resolver {
                             self.imported_mods.push(alias)
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
-                        var fs List[FieldInfo] = []
+                        var fs List[SemFieldInfo] = []
                         var fi = 0
                         while fi < len(d.fields) {
                             let f = d.fields[fi]
                             let fty = self.types.resolve_ast_type(arena, f.ty)
-                            fs.push(FieldInfo {
+                            fs.push(SemFieldInfo {
                                     name = f.name
                                     ty = fty
                                     vis = f.vis
@@ -421,7 +421,7 @@ impl Resolver {
         }
     }
 
-    pure fn update_record_fields(inout self, name Text, fs List[FieldInfo]) {
+    pure fn update_record_fields(inout self, name Text, fs List[SemFieldInfo]) {
         var i = 0
         while i < len(self.types.records) {
             if self.types.records[i].name == name {

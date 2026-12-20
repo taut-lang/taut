@@ -481,7 +481,7 @@ impl Ty {
     }
 }
 
-pub record FieldInfo {
+pub record SemFieldInfo {
     pub name     Text
     pub ty       SemTypeId
     pub vis      syntax.VisKind
@@ -492,7 +492,7 @@ pub record FieldInfo {
 pub record RecordInfo {
     pub name         Text
     pub ty_id        SemTypeId
-    pub fields       List[FieldInfo]
+    pub fields       List[SemFieldInfo]
     pub is_linear    Bool
     pub is_ghost     Bool
     pub is_external  Bool

@@ -268,6 +268,76 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     None
 }
 
+/// Fail-closed check: returns `true` ONLY when `tid` resolves (following `alias` & nominal `type`
+/// declarations) to a discrete reflexive primitive `TyKind`. Float types, float aliases, generic
+/// type parameters (`TyUnknown`), and unknown/compound types return `false` (non-reflexive).
+pure fn is_definitely_reflexive_param_type(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    type_params List[Text],
+    types TypeTable,
+    depth Int
+) Bool {
+    if depth > 16 || !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() {
+        return false
+    }
+    // Generic type parameter of the predicate function shadows any global type/alias of the same name!
+    if list_has_text(type_params, tn.name) {
+        return false
+    }
+    if tn.name.match("NonNegative" | "Positive" | "NonZero") && len(tn.args) >= 1 {
+        return is_definitely_reflexive_param_type(arena, tn.args[0], type_params, types, v_inc(depth))
+    }
+    if tn.name == "Finite" {
+        return false
+    }
+    let resolved = types.lookup_named_type(tn.name)
+    let st = types.get(resolved)
+    match st.kind {
+        TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
+            | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
+            | TyKind.TyText | TyKind.TyBytes => true
+        TyKind.TyDistinct => match types.find_distinct(st.name) {
+            Some(di) => {
+                let bt = types.get(di.base_ty)
+                match bt.kind {
+                    TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
+                        | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
+                        | TyKind.TyText | TyKind.TyBytes => true
+                    TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyUnknown | TyKind.TyList | TyKind.TyOption
+                        | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn
+                        | TyKind.TyTuple | TyKind.TyError => false
+                }
+            }
+            None => false
+        }
+        TyKind.TyUnknown => {
+            var di = 0
+            while di < len(arena.decls) {
+                let d = arena.decls[di]
+                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == tn.name && d.ret_ty.is_some() {
+                    if len(d.type_params) > 0 {
+                        return false
+                    }
+                    return is_definitely_reflexive_param_type(arena, d.ret_ty, [], types, v_inc(depth))
+                }
+                di = v_inc(di)
+            }
+            false
+        }
+        TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+            | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
+    }
+}
+
 impl L0Verifier {
     pub pure fn record_clause_outcome(
         inout self,
@@ -407,6 +477,121 @@ impl L0Verifier {
             }
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
+        // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
+        // unfold non-opaque, precondition-verified, non-recursive single-expression pure helper body
+        // with strictly isolated callee parameter type / non-reflexivity context (ZERO caller type leak!).
+        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+            let arg_is_result = match arena_get_expr(arena, en.args[0]) {
+                Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
+                None => false
+            }
+            if arg_is_result {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cn) => {
+                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            var match_cnt = 0
+                            var matched_idx = -1
+                            var di = 0
+                            while di < len(arena.decls) {
+                                let pd = arena.decls[di]
+                                if pd.kind.tag() == syntax.DeclKind.DkFn.tag() && pd.name == cn.text {
+                                    match_cnt = v_inc(match_cnt)
+                                    matched_idx = di
+                                }
+                                di = v_inc(di)
+                            }
+                            if match_cnt == 1 && matched_idx >= 0 && matched_idx < len(arena.decls) {
+                                let pd = arena.decls[matched_idx]
+                                if pd.is_pure && !attrs_has(pd.attrs, "verify.opaque")
+                                    && len(pd.params) == 1 && len(pd.body) == 1 {
+                                    match arena_get_stmt(arena, pd.body[0]) {
+                                        Some(bs) => {
+                                            if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
+                                                let p0 = pd.params[0].name
+                                                let p0_ty_nm = if pd.params[0].ty.is_some() {
+                                                    let tidx = pd.params[0].ty.raw() - 1
+                                                    if tidx >= 0 && tidx < len(arena.types) {
+                                                        arena.types[tidx].name
+                                                    } else {
+                                                        ""
+                                                    }
+                                                } else {
+                                                    ""
+                                                }
+                                                let p0_is_refl = is_definitely_reflexive_param_type(
+                                                    arena,
+                                                    pd.params[0].ty,
+                                                    pd.type_params,
+                                                    types,
+                                                    0
+                                                )
+                                                let p0_non_refl = !p0_is_refl
+                                                var pred_env = L0Env.new()
+                                                pred_env.set(p0, if p0_non_refl { Interval.top() } else { ret_iv })
+                                                let saved_vn = self.active_var_names
+                                                let saved_vt = self.active_var_tys
+                                                let saved_ve = self.active_var_elems
+                                                let saved_nr = self.active_non_refl
+                                                self.active_var_names = if !p0_ty_nm.is_empty() { [p0] } else { [] }
+                                                self.active_var_tys = if !p0_ty_nm.is_empty() { [p0_ty_nm] } else { [] }
+                                                self.active_var_elems = if !p0_ty_nm.is_empty() { [""] } else { [] }
+                                                self.active_non_refl = if p0_non_refl { [p0] } else { [] }
+                                                var reqs_ok = true
+                                                var rqi = 0
+                                                while rqi < len(pd.clauses) && rqi < len(pd.clause_kinds) {
+                                                    if pd.clause_kinds[rqi] == "requires" {
+                                                        let rres = self.verify_pred_expr(
+                                                            arena,
+                                                            pd.clauses[rqi],
+                                                            true,
+                                                            pred_env,
+                                                            syntax.ExprId.none(),
+                                                            Interval.top(),
+                                                            false,
+                                                            types,
+                                                            1
+                                                        )
+                                                        if rres.status.tag() != ClauseStatus.Proved.tag() {
+                                                            reqs_ok = false
+                                                            break
+                                                        }
+                                                    }
+                                                    rqi = v_inc(rqi)
+                                                }
+                                                if reqs_ok {
+                                                    let ures = self.verify_pred_expr(
+                                                        arena,
+                                                        bs.expr,
+                                                        polarity,
+                                                        pred_env,
+                                                        syntax.ExprId.none(),
+                                                        ret_iv,
+                                                        false,
+                                                        types,
+                                                        1
+                                                    )
+                                                    self.active_var_names = saved_vn
+                                                    self.active_var_tys = saved_vt
+                                                    self.active_var_elems = saved_ve
+                                                    self.active_non_refl = saved_nr
+                                                    return ures
+                                                }
+                                                self.active_var_names = saved_vn
+                                                self.active_var_tys = saved_vt
+                                                self.active_var_elems = saved_ve
+                                                self.active_non_refl = saved_nr
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
             return AtomicCheckRes.unsupported("non-comparison predicate unsupported by L0 (fail-closed)")
         }
@@ -521,6 +706,7 @@ impl L0Verifier {
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
+        //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
         if lhs_is_res {
             match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
                 Some(c) => {
@@ -538,6 +724,22 @@ impl L0Verifier {
                     else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
                     else { op_tag }
                     return check_scalar_result_bound(ret_iv, swapped, c)
+                }
+                None => {}
+            }
+        }
+        if !allow_result {
+            match extract_ident_or_raw_in_env(arena, en.lhs, ens_eval_env) {
+                Some(lname) => {
+                    match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
+                        Some(c) => {
+                            let liv = ens_eval_env.get(lname)
+                            if !liv.is_top() {
+                                return check_scalar_result_bound(liv, op_tag, c)
+                            }
+                        }
+                        None => {}
+                    }
                 }
                 None => {}
             }

@@ -487,8 +487,10 @@ impl L0Env {
             let b = self.eq_len[e1]
             let ir = key_root_ident(b.idx_var)
             let ar = key_root_ident(b.arr_var)
-            if list_has_text(local_decls, ir) || list_has_text(local_decls, ar) {
-                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar) {
+            if list_has_text(local_decls, ir) || list_has_text(local_decls, ar)
+                || eqlen_token_mentions_any_root(b.idx_var, local_decls) {
+                if !list_has_text(outer_written, ir) && !list_has_text(outer_written, ar)
+                    && !eqlen_token_mentions_any_root(b.idx_var, outer_written) {
                     next_eq.push(b)
                 }
             }
@@ -498,7 +500,8 @@ impl L0Env {
         while e2 < len(child.eq_len) {
             let b = child.eq_len[e2]
             if !list_has_text(local_decls, key_root_ident(b.idx_var))
-                && !list_has_text(local_decls, key_root_ident(b.arr_var)) {
+                && !list_has_text(local_decls, key_root_ident(b.arr_var))
+                && !eqlen_token_mentions_any_root(b.idx_var, local_decls) {
                 next_eq.push(b)
             }
             e2 = v_inc(e2)
@@ -548,4 +551,42 @@ impl L0Env {
         // 8. Commit path-scoped `defer` queue registered inside the child block
         self.defers = child.defers
     }
+}
+
+/// Splits a synthetic `#eqlen:<k1>:<k2>` witness token into `(k1, k2)`.
+pure fn split_eqlen_token(tok Text) (Bool, Text, Text) {
+    if !tok.starts_with("#eqlen:") || tok.len() <= 7 {
+        return (false, "", "")
+    }
+    let rest = text_tail_from(tok, 7)
+    var i = 0
+    while i < rest.len() {
+        if rest.byte_at(i) == b':' {
+            let k1 = if i > 0 { rest[0..i] } else { "" }
+            let k2 = if v_inc(i) < rest.len() { rest[v_inc(i)..rest.len()] } else { "" }
+            return (true, k1, k2)
+        }
+        i = v_inc(i)
+    }
+    (false, "", "")
+}
+
+pure fn eqlen_token_mentions_or_under(tok Text, target Text) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    env_key_is_or_under(k1, target) || env_key_is_or_under(k2, target)
+}
+
+pure fn eqlen_token_mentions_strict_under(tok Text, base Text) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    let dot = base ++ "."
+    let br = base ++ "["
+    k1.starts_with(dot) || k1.starts_with(br) || k2.starts_with(dot) || k2.starts_with(br)
+}
+
+pure fn eqlen_token_mentions_any_root(tok Text, names List[Text]) Bool {
+    let (ok, k1, k2) = split_eqlen_token(tok)
+    if !ok { return false }
+    list_has_text(names, key_root_ident(k1)) || list_has_text(names, key_root_ident(k2))
 }

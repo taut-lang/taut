@@ -1,0 +1,808 @@
+// packages/taut-compiler/verify/l0_loop_narrow.taut
+// Verified Cousot–Cousot post-fixpoint loop narrowing, strictly-checked coupled-counter
+// inductive invariants, and contract/body-verified decrement-by-one semantics (ZERO name trust!).
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Verifier {
+    /// Executes one dry `while` loop body step from `in_env`, returning the joined back-edge environment.
+    pure fn eval_while_step_once(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        in_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        coupled_v Text,
+        coupled_u Text,
+        types TypeTable,
+        depth Int
+    ) (Bool, L0Env) {
+        self.has_loop_break = false
+        self.has_loop_break_lbl = false
+        self.loop_break_env = L0Env.new()
+        self.has_loop_cont = false
+        self.loop_cont_env = L0Env.new()
+        var body_env = in_env.clone_env()
+        discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
+        refine_env_from_cond(arena, st.expr, true, body_env, 0)
+        // Propagate preserved relational bounds `lhs - rhs <= max_diff` (and any active coupled
+        // inductive hypothesis `coupled_v <= coupled_u`) onto `lhs` upper bound after guard refinement.
+        if !coupled_v.is_empty() && !coupled_u.is_empty() {
+            let cu_iv = body_env.get(coupled_u)
+            let cv_iv = body_env.get(coupled_v)
+            if !cu_iv.empty && !cv_iv.empty && cu_iv.hi < cv_iv.hi {
+                body_env.set(coupled_v, cv_iv.refine_le(cu_iv.hi))
+            }
+        }
+        var ri = 0
+        while ri < len(body_env.rel_le) {
+            let rb = body_env.rel_le[ri]
+            let r_iv = body_env.get(rb.rhs)
+            if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
+                match v_checked_add(r_iv.hi, rb.max_diff) {
+                    Some(lim) => {
+                        let l_iv = body_env.get(rb.lhs)
+                        if !l_iv.empty && lim < l_iv.hi {
+                            body_env.set(rb.lhs, l_iv.refine_le(lim))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ri = v_inc(ri)
+        }
+        discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
+        var has_out = false
+        var out_env = in_env.clone_env()
+        if !body_env.is_unreachable() {
+            var step_out = in_env.clone_env()
+            step_out.commit_block_scope(body_env, body_locals, body_writes)
+            out_env = step_out
+            has_out = true
+        }
+        if self.has_loop_cont {
+            var cont_out = in_env.clone_env()
+            cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_writes)
+            if !has_out {
+                out_env = cont_out
+                has_out = true
+            } else {
+                out_env = out_env.join(cont_out)
+            }
+        }
+        (has_out, out_env)
+    }
+
+    /// Checks whether `cand` is a verified Knaster–Tarski post-fixpoint (`entry ⊆ cand ∧ F(cand) ⊆ cand`)
+    /// across intervals AND retained relational/symbolic length invariants.
+    pure fn verify_post_fixpoint_full(
+        entry_env L0Env,
+        has_step Bool,
+        step_env L0Env,
+        cand L0Env
+    ) Bool {
+        var vi = 0
+        while vi < len(cand.bindings) {
+            let nm = cand.bindings[vi].name
+            let t_iv = cand.get(nm)
+            let e_iv = entry_env.get(nm)
+            if !e_iv.empty && !iv_subset(e_iv.lo, e_iv.hi, t_iv.lo, t_iv.hi) {
+                return false
+            }
+            if has_step {
+                let s_iv = step_env.get(nm)
+                if !s_iv.empty && !iv_subset(s_iv.lo, s_iv.hi, t_iv.lo, t_iv.hi) {
+                    return false
+                }
+            }
+            vi = v_inc(vi)
+        }
+        var li = 0
+        while li < len(cand.lt_len) {
+            let b = cand.lt_len[li]
+            if !entry_env.has_lt_len(b.idx_var, b.arr_var)
+                || (has_step && !step_env.has_lt_len(b.idx_var, b.arr_var)) {
+                return false
+            }
+            li = v_inc(li)
+        }
+        var lj = 0
+        while lj < len(cand.le_len) {
+            let b = cand.le_len[lj]
+            if !entry_env.has_le_len(b.idx_var, b.arr_var)
+                || (has_step && !step_env.has_le_len(b.idx_var, b.arr_var)) {
+                return false
+            }
+            lj = v_inc(lj)
+        }
+        var ei = 0
+        while ei < len(cand.eq_len) {
+            let b = cand.eq_len[ei]
+            if !entry_env.has_eq_len(b.idx_var, b.arr_var)
+                || (has_step && !step_env.has_eq_len(b.idx_var, b.arr_var)) {
+                return false
+            }
+            ei = v_inc(ei)
+        }
+        var ri = 0
+        while ri < len(cand.rel_le) {
+            let rb = cand.rel_le[ri]
+            let e_iv_l = entry_env.get(rb.lhs)
+            let e_iv_r = entry_env.get(rb.rhs)
+            let e_iv_ok = !e_iv_l.empty && !e_iv_r.empty && rb.max_diff >= 0 && e_iv_l.hi <= e_iv_r.lo
+            let e_ok = e_iv_ok || match entry_env.best_diff_le(rb.lhs, rb.rhs) {
+                Some(d) => d <= rb.max_diff
+                None => false
+            }
+            if !e_ok {
+                return false
+            }
+            if has_step {
+                let s_iv_l = step_env.get(rb.lhs)
+                let s_iv_r = step_env.get(rb.rhs)
+                let s_iv_ok = !s_iv_l.empty && !s_iv_r.empty && rb.max_diff >= 0 && s_iv_l.hi <= s_iv_r.lo
+                let s_ok = s_iv_ok || match step_env.best_diff_le(rb.lhs, rb.rhs) {
+                    Some(d) => d <= rb.max_diff
+                    None => false
+                }
+                if !s_ok {
+                    return false
+                }
+            }
+            ri = v_inc(ri)
+        }
+        true
+    }
+
+    /// Verified Cousot–Cousot post-fixpoint narrowing (`entry ⊆ cand ∧ F(cand) ⊆ cand`) after widening:
+    /// tightens widened loop bounds ONLY for candidates mathematically verified against the full transfer function.
+    pure fn narrow_while_loop_env(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        types TypeTable,
+        depth Int
+    ) {
+        let step1 = self.eval_while_step_once(arena, st, loop_env, body_locals, body_writes, "", "", types, depth)
+        var cand = if step1.0 { entry_env.join(step1.1) } else { entry_env.clone_env() }
+        var ri = 0
+        while ri < len(loop_env.rel_le) {
+            let rb = loop_env.rel_le[ri]
+            let u_iv = cand.get(rb.rhs)
+            if !u_iv.empty && u_iv.hi < VERIFY_I64_MAX {
+                match v_checked_add(u_iv.hi, rb.max_diff) {
+                    Some(lim) => {
+                        let v_cur = cand.get(rb.lhs)
+                        if !v_cur.empty && lim < v_cur.hi && entry_env.get(rb.lhs).hi <= lim {
+                            cand.set(rb.lhs, v_cur.refine_le(lim))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ri = v_inc(ri)
+        }
+        var trial = loop_env.clone_env()
+        var bi = 0
+        while bi < len(trial.bindings) {
+            let nm = trial.bindings[bi].name
+            let c_iv = cand.get(nm)
+            if !c_iv.empty {
+                let tight = trial.bindings[bi].iv.intersect(c_iv)
+                if !tight.empty {
+                    trial.set(nm, tight)
+                }
+            }
+            bi = v_inc(bi)
+        }
+        let step2 = self.eval_while_step_once(arena, st, trial, body_locals, body_writes, "", "", types, depth)
+        if L0Verifier.verify_post_fixpoint_full(entry_env, step2.0, step2.1, trial) {
+            var ai = 0
+            while ai < len(trial.bindings) {
+                let nm = trial.bindings[ai].name
+                loop_env.set(nm, trial.get(nm))
+                ai = v_inc(ai)
+            }
+        }
+        // Strictly-checked coupled-counter inductive invariant (NEVER in wrapping contexts, ZERO unaccounted
+        // calls/control-flow/side-effects, proved non-overflowing, AND re-verified via `F(trial2) ⊆ trial2`!).
+        if self.in_wrapping {
+            return
+        }
+        var wi = 0
+        while wi < len(body_writes) {
+            let v = body_writes[wi]
+            let v_cur = loop_env.get(v)
+            if !v_cur.empty && v_cur.hi == VERIFY_I64_MAX {
+                match coupled_max_const_inc(arena, st.body, v, 0) {
+                    Some(max_dv) => {
+                        if max_dv >= 0 {
+                            var ui = 0
+                            while ui < len(body_writes) {
+                                let u = body_writes[ui]
+                                if u != v {
+                                    let u_iv = loop_env.get(u)
+                                    let ev_iv = entry_env.get(v)
+                                    let eu_iv = entry_env.get(u)
+                                    if !u_iv.empty && u_iv.lo >= 0 && u_iv.hi < VERIFY_I64_MAX
+                                        && !ev_iv.empty && !eu_iv.empty
+                                        && ev_iv.lo >= 0 && eu_iv.lo >= 0
+                                        && ev_iv.hi <= eu_iv.lo
+                                        && coupled_expr_is_pure_acyclic(arena, st.expr, v, u, false, false, 0)
+                                        && coupled_stmts_are_pure_acyclic(arena, st.body, v, u, false, 0) {
+                                        match coupled_min_uncond_inc(arena, st.body, u) {
+                                            Some(min_du) => {
+                                                let no_ovf = v_checked_add(u_iv.hi, min_du).is_some()
+                                                    && v_checked_add(u_iv.hi, max_dv).is_some()
+                                                if max_dv <= min_du && no_ovf {
+                                                    var trial2 = loop_env.clone_env()
+                                                    trial2.set(v, v_cur.refine_le(u_iv.hi))
+                                                    let step3 = self.eval_while_step_once(
+                                                        arena, st, trial2, body_locals, body_writes, v, u, types, depth
+                                                    )
+                                                    if L0Verifier.verify_post_fixpoint_full(
+                                                        entry_env, step3.0, step3.1, trial2
+                                                    ) {
+                                                        loop_env.set(v, trial2.get(v))
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                ui = v_inc(ui)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            wi = v_inc(wi)
+        }
+    }
+}
+
+/// Exhaustive fail-closed check (zero `_ =>`): returns `true` ONLY when `stmts` contains
+/// zero `continue`, `break`, `return`, nested loops, function/method calls, closures, `match`,
+/// or any `wrapping` expression affecting `v_name` or `u_name`.
+pure fn coupled_stmts_are_pure_acyclic(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    v_name Text,
+    u_name Text,
+    in_wrap Bool,
+    depth Int
+) Bool {
+    if depth > 12 {
+        return false
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                match s.kind {
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                        let allow_w = s.name != v_name && s.name != u_name
+                        if s.expr.is_some()
+                            && !coupled_expr_is_pure_acyclic(
+                            arena,
+                            s.expr,
+                            v_name,
+                            u_name,
+                            in_wrap,
+                            allow_w,
+                            v_inc(depth)
+                        ) {
+                            return false
+                        }
+                        if len(s.else_body) > 0 {
+                            return false
+                        }
+                    }
+                    syntax.StmtKind.StAssign => {
+                        let lhs_nm = match arena_get_expr(arena, s.lhs) {
+                            Some(le) => if le.kind.tag() == syntax.ExprKind.ExIdent.tag() { le.text } else { "" }
+                            None => ""
+                        }
+                        if in_wrap && (lhs_nm.is_empty() || lhs_nm == v_name || lhs_nm == u_name) {
+                            return false
+                        }
+                        let allow_w = !lhs_nm.is_empty() && lhs_nm != v_name && lhs_nm != u_name
+                        if !coupled_expr_is_pure_acyclic(arena, s.lhs, v_name, u_name, in_wrap, false, v_inc(depth))
+                            || !coupled_expr_is_pure_acyclic(
+                            arena,
+                            s.expr,
+                            v_name,
+                            u_name,
+                            in_wrap,
+                            allow_w,
+                            v_inc(depth)
+                        ) {
+                            return false
+                        }
+                    }
+                    syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                        if s.expr.is_some()
+                            && !coupled_expr_is_pure_acyclic(arena, s.expr, v_name, u_name, in_wrap, false, v_inc(depth)) {
+                            return false
+                        }
+                        if len(s.body) > 0 {
+                            return false
+                        }
+                    }
+                    syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {}
+                    syntax.StmtKind.StReturn | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+                        | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer
+                        | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                        return false
+                    }
+                }
+            }
+            None => { return false }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Exhaustive fail-closed check over ALL `ExprKind` variants (zero `_ =>`) rejecting any call,
+/// `match`, lambda, `break`/`continue`, `try`, `await`, `unsafe`, or wrapping write touching `v_name`/`u_name`.
+pure fn coupled_expr_is_pure_acyclic(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    v_name Text,
+    u_name Text,
+    in_wrap Bool,
+    allow_wrap Bool,
+    depth Int
+) Bool {
+    if depth > 12 {
+        return false
+    }
+    if !eid.is_some() {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            match en.kind {
+                syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                    | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                    | syntax.ExprKind.ExIdent => true
+                syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField
+                    | syntax.ExprKind.ExTupleIdx => {
+                    coupled_expr_is_pure_acyclic(arena, en.lhs, v_name, u_name, in_wrap, allow_wrap, v_inc(depth))
+                }
+                syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange
+                    | syntax.ExprKind.ExImplies | syntax.ExprKind.ExCoalesce => {
+                    coupled_expr_is_pure_acyclic(arena, en.lhs, v_name, u_name, in_wrap, allow_wrap, v_inc(depth))
+                        && coupled_expr_is_pure_acyclic(arena, en.rhs, v_name, u_name, in_wrap, allow_wrap, v_inc(depth))
+                }
+                syntax.ExprKind.ExIf => {
+                    coupled_expr_is_pure_acyclic(arena, en.cond, v_name, u_name, in_wrap, false, v_inc(depth))
+                        && coupled_stmts_are_pure_acyclic(arena, en.stmts, v_name, u_name, in_wrap, v_inc(depth))
+                        && coupled_expr_is_pure_acyclic(arena, en.rhs, v_name, u_name, in_wrap, allow_wrap, v_inc(depth))
+                }
+                syntax.ExprKind.ExBlock => {
+                    coupled_stmts_are_pure_acyclic(arena, en.stmts, v_name, u_name, in_wrap, v_inc(depth))
+                }
+                syntax.ExprKind.ExWrapping => {
+                    allow_wrap && coupled_stmts_are_pure_acyclic(arena, en.stmts, v_name, u_name, true, v_inc(depth))
+                }
+                syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                    | syntax.ExprKind.ExMatch | syntax.ExprKind.ExLambda | syntax.ExprKind.ExBreak
+                    | syntax.ExprKind.ExContinue | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                    | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
+                    | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExSlice | syntax.ExprKind.ExFStr
+                    | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime
+                    | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                    | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => false
+            }
+        }
+        None => false
+    }
+}
+
+/// Extracts constant non-negative increment `c` from either `v += c` or `v = v + c` (or `v = c + v`).
+pure fn coupled_assign_const_inc(arena syntax.AstArena, s syntax.StmtNode, target Text) Option[Int] {
+    if s.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+        match eval_const_int_expr(arena, s.expr, 0) {
+            Some(c) => if c >= 0 { Some(c) } else { None }
+            None => None
+        }
+    } else if s.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+        match arena_get_expr(arena, s.expr) {
+            Some(re) => {
+                if re.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && re.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                    match arena_get_expr(arena, re.lhs) {
+                        Some(rl) => {
+                            if rl.kind.tag() == syntax.ExprKind.ExIdent.tag() && rl.text == target {
+                                match eval_const_int_expr(arena, re.rhs, 0) {
+                                    Some(c) => { return if c >= 0 { Some(c) } else { None } }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    match arena_get_expr(arena, re.rhs) {
+                        Some(rr) => {
+                            if rr.kind.tag() == syntax.ExprKind.ExIdent.tag() && rr.text == target {
+                                match eval_const_int_expr(arena, re.lhs, 0) {
+                                    Some(c) => { return if c >= 0 { Some(c) } else { None } }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None
+            }
+            None => None
+        }
+    } else {
+        None
+    }
+}
+
+/// Computes a sound syntactic upper bound on the net non-negative increment of `v` across one execution
+/// of pure acyclic `stmts`. Fails closed (`None`) on any shadowing, unknown expression, or non-additive write.
+pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], v Text, depth Int) Option[Int] {
+    if depth > 12 {
+        return None
+    }
+    var total = 0
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+                    if s.name == v {
+                        return None
+                    }
+                    if s.expr.is_some() && list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), v) {
+                        return None
+                    }
+                } else if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    if list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), v) {
+                        return None
+                    }
+                    match arena_get_expr(arena, s.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == v {
+                                match coupled_assign_const_inc(arena, s, v) {
+                                    Some(c) => {
+                                        total = v_checked_add(total, c) ?? { return None }
+                                    }
+                                    None => { return None }
+                                }
+                            } else if list_has_text(collect_outer_writes_expr(arena, s.lhs, [], 0), v) {
+                                return None
+                            }
+                        }
+                        None => { return None }
+                    }
+                } else if s.kind.tag() == syntax.StmtKind.StExpr.tag() && s.expr.is_some() {
+                    match arena_get_expr(arena, s.expr) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                if list_has_text(collect_outer_writes_expr(arena, en.cond, [], 0), v) {
+                                    return None
+                                }
+                                let t_inc = match coupled_max_const_inc(arena, en.stmts, v, v_inc(depth)) {
+                                    Some(k) => k
+                                    None => { return None }
+                                }
+                                var e_inc = 0
+                                if en.rhs.is_some() {
+                                    match arena_get_expr(arena, en.rhs) {
+                                        Some(rn) => {
+                                            if rn.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                                e_inc = match coupled_max_const_inc(arena, rn.stmts, v, v_inc(depth)) {
+                                                    Some(k) => k
+                                                    None => { return None }
+                                                }
+                                            } else if rn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                                // Fail closed on nested `else if` if it writes `v`, else 0
+                                                let sub_w = collect_outer_writes_expr(arena, en.rhs, [], 0)
+                                                if list_has_text(sub_w, v) { return None }
+                                            } else {
+                                                return None
+                                            }
+                                        }
+                                        None => { return None }
+                                    }
+                                }
+                                let branch_max = if t_inc >= e_inc { t_inc } else { e_inc }
+                                total = v_checked_add(total, branch_max) ?? { return None }
+                            } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                let b_inc = match coupled_max_const_inc(arena, en.stmts, v, v_inc(depth)) {
+                                    Some(k) => k
+                                    None => { return None }
+                                }
+                                total = v_checked_add(total, b_inc) ?? { return None }
+                            } else {
+                                let sub_w = collect_outer_writes_expr(arena, s.expr, [], 0)
+                                if list_has_text(sub_w, v) { return None }
+                            }
+                        }
+                        None => { return None }
+                    }
+                } else {
+                    let sub_w = collect_outer_writes_stmts(arena, [stmts[i]], [], 0)
+                    if list_has_text(sub_w, v) { return None }
+                }
+            }
+            None => { return None }
+        }
+        i = v_inc(i)
+    }
+    Some(total)
+}
+
+/// Computes a sound syntactic lower bound on the guaranteed unconditional increment of `u` across
+/// one non-exiting execution of pure acyclic `stmts`. Fails closed (`None`) on any shadowing or branch write.
+pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId], u Text) Option[Int] {
+    var total = 0
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+                    if s.name == u {
+                        return None
+                    }
+                    if s.expr.is_some() && list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), u) {
+                        return None
+                    }
+                } else if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    if list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), u) {
+                        return None
+                    }
+                    match arena_get_expr(arena, s.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == u {
+                                match coupled_assign_const_inc(arena, s, u) {
+                                    Some(c) => {
+                                        total = v_checked_add(total, c) ?? { return None }
+                                    }
+                                    None => { return None }
+                                }
+                            } else if list_has_text(collect_outer_writes_expr(arena, s.lhs, [], 0), u) {
+                                return None
+                            }
+                        }
+                        None => { return None }
+                    }
+                } else {
+                    let sub_w = collect_outer_writes_stmts(arena, [stmts[i]], [], 0)
+                    if list_has_text(sub_w, u) {
+                        return None
+                    }
+                }
+            }
+            None => { return None }
+        }
+        i = v_inc(i)
+    }
+    if total > 0 { Some(total) } else { None }
+}
+
+/// Helper: returns `true` iff `eid` is syntactically `<param> - 1` (not in wrapping mode).
+pure fn expr_is_param_minus_one(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => {
+                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
+                            return expr_is_param_minus_one(arena, st.expr, param)
+                        }
+                    }
+                    None => {}
+                }
+                return false
+            }
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                let lhs_ok = match arena_get_expr(arena, en.lhs) {
+                    Some(l) => l.kind.tag() == syntax.ExprKind.ExIdent.tag() && l.text == param
+                    None => false
+                }
+                let rhs_ok = match eval_const_int_expr(arena, en.rhs, 0) {
+                    Some(c) => c == 1
+                    None => false
+                }
+                return lhs_ok && rhs_ok
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Helper: checks whether a condition tests `param <= 0` / `param < 1` (false when `param >= 1`).
+pure fn cond_is_nonpos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+                return false
+            }
+            let is_p = match arena_get_expr(arena, en.lhs) {
+                Some(l) => l.kind.tag() == syntax.ExprKind.ExIdent.tag() && l.text == param
+                None => false
+            }
+            if !is_p { return false }
+            match eval_const_int_expr(arena, en.rhs, 0) {
+                Some(c) => (en.bin_op.tag() == syntax.BinOpKind.BinLe.tag() && c <= 0)
+                    || (en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() && c <= 1)
+                None => false
+            }
+        }
+        None => false
+    }
+}
+
+/// Helper: checks whether a condition tests `param > 0` / `param >= 1` (true when `param >= 1`).
+pure fn cond_is_pos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+                return false
+            }
+            let is_p = match arena_get_expr(arena, en.lhs) {
+                Some(l) => l.kind.tag() == syntax.ExprKind.ExIdent.tag() && l.text == param
+                None => false
+            }
+            if !is_p { return false }
+            match eval_const_int_expr(arena, en.rhs, 0) {
+                Some(c) => (en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() && c == 0)
+                    || (en.bin_op.tag() == syntax.BinOpKind.BinGe.tag() && c == 1)
+                None => false
+            }
+        }
+        None => false
+    }
+}
+
+/// Single-pass O(N) precomputation of all uniquely-defined non-opaque pure 1-arg `Int`
+/// functions whose body semantically guarantees `result == p - 1` whenever `p >= 1`
+/// (NEVER trusting function spelling; ambiguous/duplicate names are excluded fail-closed!).
+pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
+    var candidates List[Text] = []
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+            && d.is_pure && !attrs_has(d.attrs, "verify.opaque")
+            && len(d.params) == 1 && len(d.body) == 1 {
+            let p = d.params[0].name
+            let p_is_int = if d.params[0].ty.is_some() {
+                let tidx = d.params[0].ty.raw() - 1
+                tidx >= 0 && tidx < len(arena.types) && arena.types[tidx].name == "Int"
+            } else {
+                false
+            }
+            if p_is_int && !p.is_empty() {
+                var is_dec = false
+                match arena_get_stmt(arena, d.body[0]) {
+                    Some(bs) => {
+                        if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
+                            if expr_is_param_minus_one(arena, bs.expr, p) {
+                                is_dec = true
+                            } else {
+                                match arena_get_expr(arena, bs.expr) {
+                                    Some(be) => {
+                                        if be.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                            if cond_is_nonpos_param(arena, be.cond, p)
+                                                && be.rhs.is_some()
+                                                && expr_is_param_minus_one(arena, be.rhs, p) {
+                                                is_dec = true
+                                            } else if cond_is_pos_param(arena, be.cond, p)
+                                                && len(be.stmts) == 1 {
+                                                match arena_get_stmt(arena, be.stmts[0]) {
+                                                    Some(ts) => {
+                                                        if ts.kind.tag() == syntax.StmtKind.StExpr.tag()
+                                                            && ts.expr.is_some()
+                                                            && expr_is_param_minus_one(arena, ts.expr, p) {
+                                                            is_dec = true
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if is_dec {
+                    candidates.push(d.name)
+                }
+            }
+        }
+        di = v_inc(di)
+    }
+    var verified List[Text] = []
+    var ci = 0
+    while ci < len(candidates) {
+        let nm = candidates[ci]
+        var cnt = 0
+        var dj = 0
+        while dj < len(arena.decls) {
+            let d2 = arena.decls[dj]
+            if d2.kind.tag() == syntax.DeclKind.DkFn.tag() && d2.name == nm {
+                cnt = v_inc(cnt)
+                if cnt > 1 {
+                    break
+                }
+            }
+            dj = v_inc(dj)
+        }
+        if cnt == 1 {
+            verified.push(nm)
+        }
+        ci = v_inc(ci)
+    }
+    verified
+}
+
+/// O(1) lookup checking whether `eid` is a call `f(arg)` to a precomputed semantically-verified
+/// positive-decrement-by-one function (NEVER trusting spelling, AND rejecting any call whose callee
+/// name is shadowed by a local variable or parameter in the current function scope!).
+pure fn match_verified_pos_dec_call(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    pos_dec_fns List[Text],
+    shadowed_names List[Text],
+    env L0Env
+) Option[syntax.ExprId] {
+    if len(pos_dec_fns) == 0 {
+        return None
+    }
+    match arena_get_expr(arena, eid) {
+        Some(re) => {
+            if re.kind.tag() == syntax.ExprKind.ExCall.tag() && len(re.args) == 1 {
+                match arena_get_expr(arena, re.lhs) {
+                    Some(cn) => {
+                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if list_has_text(shadowed_names, cn.text) {
+                                return None
+                            }
+                            var bi = 0
+                            while bi < len(env.bindings) {
+                                if env.bindings[bi].name == cn.text {
+                                    return None
+                                }
+                                bi = v_inc(bi)
+                            }
+                            var pi = 0
+                            while pi < len(pos_dec_fns) {
+                                if pos_dec_fns[pi] == cn.text {
+                                    return Some(re.args[0])
+                                }
+                                pi = v_inc(pi)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    None
+}

@@ -203,17 +203,22 @@ impl ComptimeExpander {
                                 }
                             }
                         } else if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() && !d.name.contains(".") {
-                            // Try local top-level macro expansion in Stage 1
+                            // Try local top-level macro expansion in Stage 1; if it used whole-program
+                            // reflection (e.g. `fns_with_attr`), defer to Stage 2 so Stage-1-generated items are visible!
                             var ev = ComptimeEvaluator.new(ctx)
                             match ComptimeExpander.expand_top_level_macro(ev, modules[m1], d) {
                                 Ok(gen) => {
-                                    ctx = ev.ctx
-                                    var gi = 0
-                                    while gi < len(gen) {
-                                        next_decls.push(gen[gi])
-                                        gi = ct_step_inc(gi)
+                                    if ev.used_whole_program_reflection {
+                                        next_decls.push(did)
+                                    } else {
+                                        ctx = ev.ctx
+                                        var gi = 0
+                                        while gi < len(gen) {
+                                            next_decls.push(gen[gi])
+                                            gi = ct_step_inc(gi)
+                                        }
+                                        modules[m1].erased_comptime_decls.push(did)
                                     }
-                                    modules[m1].erased_comptime_decls.push(did)
                                 }
                                 Err(_) => {
                                     next_decls.push(did)
@@ -742,10 +747,19 @@ impl ComptimeExpander {
                 }
             }
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+            let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
+                || pty.match("Text" | "Int" | "Bool" | "Float")
+            let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env)
-                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
+                if af.is_normal() {
+                    af.val
+                } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(af.err)
+                } else {
+                    ev.heap.alloc_quote_expr(cloned_arg)
+                }
             } else {
                 ev.heap.alloc_quote_expr(cloned_arg)
             }
@@ -769,14 +783,17 @@ impl ComptimeExpander {
             bi = ct_step_inc(bi)
         }
         // Never rename comptime local variables inside a procedural macro's control-flow body (Case 8)!
-        // Instead pass `active_macro_hyg_id` + `avoid` so `quote` hygienizes generated templates BEFORE `unquote`.
-        let prev_hyg = ev.active_macro_hyg_id
-        let prev_avoid = ev.active_macro_avoid
-        ev.active_macro_hyg_id = hyg_id
-        ev.active_macro_avoid = avoid
-        let gen_res = ev.extract_decls_from_comptime_stmts(cloned_body, menv, 0)
-        ev.active_macro_hyg_id = prev_hyg
-        ev.active_macro_avoid = prev_avoid
+        // Isolate defining-module scope & clear caller runtime locals for `comptime fn` invocations.
+        let is_ct_fn = mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime
+        let gen_res = ComptimeExpander.extract_macro_decls_isolated(
+            ev,
+            is_ct_fn,
+            mref,
+            cloned_body,
+            menv,
+            hyg_id,
+            avoid
+        )
         ev.macro_depth = ct_step_dec(ev.macro_depth)
         let generated = gen_res?
         var gi = 0
@@ -839,10 +856,19 @@ impl ComptimeExpander {
             }
             cloned_arg_exprs.push(cloned_arg)
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+            let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
+                || pty.match("Text" | "Int" | "Bool" | "Float")
+            let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env)
-                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
+                if af.is_normal() {
+                    af.val
+                } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(af.err)
+                } else {
+                    ev.heap.alloc_quote_expr(cloned_arg)
+                }
             } else {
                 ev.heap.alloc_quote_expr(cloned_arg)
             }
@@ -871,15 +897,11 @@ impl ComptimeExpander {
             bi = ct_step_inc(bi)
         }
         var res_eid = syntax.ExprId.none()
-        if Hygienizer.stmts_have_quote_or_comptime(ev.ctx.arena, cloned_body, 0) {
-            // Procedural macro: `quote` hygienizes its template BEFORE substituting caller `unquote(x)` (P0-4 Case 5)!
-            let prev_hyg = ev.active_macro_hyg_id
-            let prev_avoid = ev.active_macro_avoid
-            ev.active_macro_hyg_id = hyg_id
-            ev.active_macro_avoid = avoid
-            let bf = ev.eval_stmts(cloned_body, menv)
-            ev.active_macro_hyg_id = prev_hyg
-            ev.active_macro_avoid = prev_avoid
+        let is_ct_fn = mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime
+        if is_ct_fn || Hygienizer.stmts_have_quote_or_comptime(ev.ctx.arena, cloned_body, 0) {
+            // `comptime fn` or procedural macro: evaluate in isolated defining-module scope and
+            // convert the returned `CtVal` to an AST expression (never splicing raw body statements!).
+            let bf = ComptimeExpander.eval_macro_stmts_isolated(ev, is_ct_fn, mref, cloned_body, menv, hyg_id, avoid)
             let out_val = match bf.kind {
                 FlowNormal | FlowReturn => bf.val
                 FlowErr => {
@@ -958,6 +980,19 @@ impl ComptimeExpander {
             Some(x) => x
             None => { return Ok(true) }
         }
+        let saved_gtp = ComptimeExpander.push_decl_generic_params(ev, d.type_params)
+        let res = ComptimeExpander.expand_in_decl_body(ev, m, did, d, depth)
+        ev.generic_type_params = saved_gtp
+        res
+    }
+
+    pure fn expand_in_decl_body(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        did syntax.DeclId,
+        d syntax.DeclNode,
+        depth Int
+    ) Result[Bool, ComptimeError] {
         var env = CtEnv.new()
         let raw_params = ev.instantiate_params(d.params, env, 0)?
         // Expand macros/comptime inside parameter types & default expressions (P0-6 Case 32, R3 `array`)!
@@ -1189,6 +1224,10 @@ impl ComptimeExpander {
             var env = CtEnv.new()
             let inst = ev.instantiate_expr(eid, env, 0)?
             return ComptimeExpander.expand_in_expr(ev, m, inst, ct_step_inc(depth))
+        }
+        match ComptimeExpander.try_fold_dot_type_expr(ev, eid)? {
+            Some(folded) => { return Ok(folded) }
+            None => {}
         }
         // Handle call-arg splices (`unquote_args`, `comptime for`/`if`/`match`) in ANY expression
         // position including `const` initializers & default args (P1-8 Cases 73 & 74) + parsed `type_args` (R5-1)!

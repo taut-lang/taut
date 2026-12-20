@@ -298,7 +298,7 @@ impl ComptimeEvaluator {
         step_idx Int,
         new_val CtValId
     ) CtValId {
-        if step_idx >= len(steps) {
+        if step_idx < 0 || step_idx >= len(steps) {
             return new_val
         }
         let st = steps[step_idx]

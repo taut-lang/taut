@@ -150,4 +150,174 @@ impl ComptimeExpander {
         }
         changed
     }
+
+    /// Folds bare `D-76` compile-time type-reflection projections (`T.type.size`, `T.type.align`,
+    /// `T.type.name`, `T.type.size_bytes`, `T.type.align_bytes`, `T.type.offset_of(field)`) outside
+    /// explicit `comptime { ... }` blocks when `T` resolves to a known non-shadowed type.
+    pure fn try_fold_dot_type_expr(
+        inout ev ComptimeEvaluator,
+        eid syntax.ExprId
+    ) Result[Option[syntax.ExprId], ComptimeError] {
+        let e = match ev.ctx.get_expr(eid) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        let is_prop = e.kind.tag() == syntax.ExprKind.ExField.tag()
+            && e.text.match("size" | "size_bytes" | "align" | "align_bytes" | "name")
+        let is_off = e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && e.text == "offset_of" && len(e.args) == 1
+        if !is_prop && !is_off {
+            return Ok(None)
+        }
+        let lhs = match ev.ctx.get_expr(e.lhs) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        if lhs.kind.tag() != syntax.ExprKind.ExField.tag() || lhs.text != "type" {
+            return Ok(None)
+        }
+        let recv = match ev.ctx.get_expr(lhs.lhs) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        if recv.kind.tag() != syntax.ExprKind.ExIdent.tag() && recv.kind.tag() != syntax.ExprKind.ExField.tag() {
+            return Ok(None)
+        }
+        let tq = if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            recv.text
+        } else {
+            ev.ctx.expr_to_str(lhs.lhs)
+        }
+        let troot = match tq.find(".") {
+            Some(dot) => tq[0..dot]
+            None => tq
+        }
+        if list_contains_name(ev.runtime_locals, troot) || list_contains_name(ev.generic_type_params, troot)
+            || !ev.ctx.is_known_type_strict(tq) {
+            return Ok(None)
+        }
+        var env = CtEnv.new()
+        let flow = ev.eval_expr(eid, env)
+        if !flow.is_normal() {
+            return Err(flow.err)
+        }
+        let folded = ev.ctval_to_ast_expr(flow.val, e.span, 0)?
+        Ok(Some(folded))
+    }
+
+    /// Pushes declaration-level generic type parameter binders (stripping any `: Trait` bound)
+    /// onto `ev.generic_type_params` and returns the previous snapshot for guaranteed restore.
+    pub pure fn push_decl_generic_params(inout ev ComptimeEvaluator, tps List[Text]) List[Text] {
+        let saved = ev.generic_type_params
+        var i = 0
+        while i < len(tps) {
+            let raw = tps[i].trim()
+            var end Int = raw.len()
+            var ci = 0
+            while ci < raw.len() {
+                let ch = raw.byte_at(ci)
+                if ch.match(b':' | b' ' | b'=') {
+                    end = ci
+                    break
+                }
+                ci = ct_step_inc(ci)
+            }
+            let nm = if end > 0 { raw[0..end].trim() } else { "" }
+            if !nm.is_empty() && !list_contains_name(ev.generic_type_params, nm) {
+                ev.generic_type_params.push(nm)
+            }
+            i = ct_step_inc(i)
+        }
+        saved
+    }
+
+    /// Evaluates a `comptime fn` or procedural `macro` body with hygiene state AND (for `comptime fn`)
+    /// full defining-module import/attr scope isolation and cleared caller `runtime_locals` (`#19`).
+    pub pure fn eval_macro_stmts_isolated(
+        inout ev ComptimeEvaluator,
+        is_ct_fn Bool,
+        mref IndexedDecl,
+        stmts List[syntax.StmtId],
+        inout menv CtEnv,
+        hyg_id HygieneId,
+        avoid List[Text]
+    ) CtFlow {
+        let prev_hyg = ev.active_macro_hyg_id
+        let prev_avoid = ev.active_macro_avoid
+        let prev_pkg = ev.ctx.active_pkg
+        let prev_file = ev.ctx.active_file
+        let prev_imps = ev.ctx.active_imports
+        let prev_attrs = ev.ctx.active_attr_scope
+        let prev_rt = ev.runtime_locals
+        let prev_gtp = ev.generic_type_params
+        let prev_wrap = ev.in_wrapping
+        ev.active_macro_hyg_id = hyg_id
+        ev.active_macro_avoid = avoid
+        if is_ct_fn {
+            if !mref.pkg_name.is_empty() {
+                ev.ctx.activate_file_scope(mref.pkg_name, mref.file_path)
+            }
+            ev.runtime_locals = []
+            ev.generic_type_params = []
+            ev.in_wrapping = false
+        }
+        let bf = ev.eval_stmts(stmts, menv)
+        ev.active_macro_hyg_id = prev_hyg
+        ev.active_macro_avoid = prev_avoid
+        if is_ct_fn {
+            ev.ctx.active_pkg = prev_pkg
+            ev.ctx.active_file = prev_file
+            ev.ctx.active_imports = prev_imps
+            ev.ctx.active_attr_scope = prev_attrs
+            ev.runtime_locals = prev_rt
+            ev.generic_type_params = prev_gtp
+            ev.in_wrapping = prev_wrap
+        }
+        bf
+    }
+
+    /// Evaluates a top-level item-producing `comptime fn` or `macro` body with hygiene state AND
+    /// (for `comptime fn`) defining-module scope isolation and cleared caller `runtime_locals` (`#19`).
+    pub pure fn extract_macro_decls_isolated(
+        inout ev ComptimeEvaluator,
+        is_ct_fn Bool,
+        mref IndexedDecl,
+        stmts List[syntax.StmtId],
+        inout menv CtEnv,
+        hyg_id HygieneId,
+        avoid List[Text]
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        let prev_hyg = ev.active_macro_hyg_id
+        let prev_avoid = ev.active_macro_avoid
+        let prev_pkg = ev.ctx.active_pkg
+        let prev_file = ev.ctx.active_file
+        let prev_imps = ev.ctx.active_imports
+        let prev_attrs = ev.ctx.active_attr_scope
+        let prev_rt = ev.runtime_locals
+        let prev_gtp = ev.generic_type_params
+        let prev_wrap = ev.in_wrapping
+        ev.active_macro_hyg_id = hyg_id
+        ev.active_macro_avoid = avoid
+        if is_ct_fn {
+            if !mref.pkg_name.is_empty() {
+                ev.ctx.activate_file_scope(mref.pkg_name, mref.file_path)
+            }
+            ev.runtime_locals = []
+            ev.generic_type_params = []
+            ev.in_wrapping = false
+        }
+        let res = ev.extract_decls_from_comptime_stmts(stmts, menv, 0)
+        ev.active_macro_hyg_id = prev_hyg
+        ev.active_macro_avoid = prev_avoid
+        if is_ct_fn {
+            ev.ctx.active_pkg = prev_pkg
+            ev.ctx.active_file = prev_file
+            ev.ctx.active_imports = prev_imps
+            ev.ctx.active_attr_scope = prev_attrs
+            ev.runtime_locals = prev_rt
+            ev.generic_type_params = prev_gtp
+            ev.in_wrapping = prev_wrap
+        }
+        res
+    }
 }

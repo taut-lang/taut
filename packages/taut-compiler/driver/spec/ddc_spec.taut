@@ -101,6 +101,7 @@ pub enum DriverCmd {
     CmdBootstrapCheck = 7
     CmdSelfTest = 8
     CmdUnknown = 9
+    CmdExpand = 10
 }
 
 impl DriverCmd {
@@ -121,6 +122,8 @@ impl DriverCmd {
             DriverCmd.CmdVerifyReceipt
         } else if word == "bootstrap-check" {
             DriverCmd.CmdBootstrapCheck
+        } else if word == "expand" {
+            DriverCmd.CmdExpand
         } else if word == "--self-test" || word == "self-test" {
             DriverCmd.CmdSelfTest
         } else {

@@ -100,7 +100,11 @@ impl ComptimeEvaluator {
         }
         var pi = 0
         while pi < param_slots {
-            let pname = params[param_offset + pi].name
+            let pidx = param_offset + pi
+            if pidx < 0 || pidx >= len(params) {
+                break
+            }
+            let pname = params[pidx].name
             var found_idx = -1
             var ai = 0
             while ai < len(raw_vals) {
@@ -117,7 +121,7 @@ impl ComptimeEvaluator {
                     found_idx = pi
                 }
             }
-            if found_idx >= 0 && found_idx < len(raw_vals) {
+            if found_idx >= 0 && found_idx < len(raw_vals) && found_idx < len(raw_places) {
                 out_vals.push(raw_vals[found_idx])
                 out_places.push(raw_places[found_idx])
             } else {
@@ -164,11 +168,12 @@ impl ComptimeEvaluator {
         }
         var vi = 0
         while vi < len(ordered_vals) {
+            let pidx = offset + vi
             if ordered_vals[vi].is_some() {
                 full_args.push(ordered_vals[vi])
-            } else if offset + vi < len(fd.params) && fd.params[offset + vi].has_def {
+            } else if pidx >= 0 && pidx < len(fd.params) && fd.params[pidx].has_def {
                 var def_env = CtEnv.new()
-                let df = self.eval_expr(fd.params[offset + vi].def_expr, def_env)
+                let df = self.eval_expr(fd.params[pidx].def_expr, def_env)
                 if df.is_normal() {
                     full_args.push(df.val)
                 } else {
@@ -198,7 +203,7 @@ impl ComptimeEvaluator {
         var wi = offset
         while wi < len(fd.params) && wi < len(outcome.writebacks) {
             let p_idx = wi - offset
-            if fd.params[wi].is_inout && p_idx < len(ordered_places) {
+            if fd.params[wi].is_inout && p_idx >= 0 && p_idx < len(ordered_places) {
                 discard self.writeback_resolved(ordered_places[p_idx], outcome.writebacks[wi], env)
             }
             wi = ct_step_inc(wi)
@@ -294,6 +299,11 @@ impl ComptimeEvaluator {
             discard self.ensure_type_splices_expanded(tname, sp)?
             let ti = self.ctx.build_type_info_checked(tname, sp)?
             return Ok(Some(self.heap.box_type_info(ti)))
+        }
+        if fname == "type_of" && argc == 1 {
+            let tname = self.heap.get(vals[0]).text_val.trim()
+            discard validate_path_strict(tname, sp)?
+            return Ok(Some(self.heap.alloc_type(tname, syntax.TypeId.none())))
         }
         if (fname == "fn_info_of" || fname == "fn_info") && argc == 1 {
             self.used_whole_program_reflection = true
@@ -1018,7 +1028,7 @@ impl ComptimeEvaluator {
                         }
                         return CtFlow.ok(self.heap.alloc_bool(false))
                     }
-                    if method == "attr_arg" && (len(vals) == 1 || len(vals) == 2) {
+                    if method == "attr_arg" && len(vals) >= 1 && len(vals) <= 2 {
                         let target = self.heap.get(vals[0]).text_val
                         let resolved = self.ctx.resolve_attr_target(target)
                         let idx_want = if len(vals) == 2 { self.heap.get(vals[1]).int_val } else { 0 }

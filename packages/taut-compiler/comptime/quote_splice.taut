@@ -444,16 +444,24 @@ impl ComptimeEvaluator {
                                         be.span
                                 ))
                             }
+                            let is_ct_fn = mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime
                             var menv = CtEnv.new()
                             var pi = 0
                             while pi < len(mdecl.params) {
                                 let src_copy = self.ctx.arena
                                 let cloned_arg = AstCloner.clone_expr(src_copy, self.ctx.arena, be.args[pi], 0)?
                                 let pty = if mdecl.params[pi].ty.is_some() { self.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-                                let aval = if pty.match("Text" | "Int" | "Bool" | "Float") {
+                                let eval_eager = is_ct_fn || pty.match("Text" | "Int" | "Bool" | "Float")
+                                let aval = if eval_eager {
                                     var aenv = CtEnv.new()
                                     let af = self.eval_expr(cloned_arg, aenv)
-                                    if af.is_normal() { af.val } else { self.heap.alloc_quote_expr(cloned_arg) }
+                                    if af.is_normal() {
+                                        af.val
+                                    } else if is_ct_fn {
+                                        return Err(af.err)
+                                    } else {
+                                        self.heap.alloc_quote_expr(cloned_arg)
+                                    }
                                 } else {
                                     self.heap.alloc_quote_expr(cloned_arg)
                                 }
@@ -466,13 +474,16 @@ impl ComptimeEvaluator {
                                 Hygienizer.collect_names_expr(self.ctx.arena, be.args[ai_av], avoid, 0)
                                 ai_av = ct_step_inc(ai_av)
                             }
-                            let prev_hyg = self.active_macro_hyg_id
-                            let prev_avoid = self.active_macro_avoid
-                            self.active_macro_hyg_id = self.ctx.fresh_hygiene_id()
-                            self.active_macro_avoid = avoid
-                            let bf = self.eval_stmts(mdecl.body, menv)
-                            self.active_macro_hyg_id = prev_hyg
-                            self.active_macro_avoid = prev_avoid
+                            let hyg_id = self.ctx.fresh_hygiene_id()
+                            let bf = ComptimeExpander.eval_macro_stmts_isolated(
+                                self,
+                                is_ct_fn,
+                                mref,
+                                mdecl.body,
+                                menv,
+                                hyg_id,
+                                avoid
+                            )
                             if !bf.is_normal() && bf.kind.tag() != CtFlowKind.FlowReturn.tag() {
                                 return Err(bf.err)
                             }
@@ -753,6 +764,9 @@ impl ComptimeEvaluator {
                     }
                     let raw_p = self.heap.get(vf.val).text_val
                     let segs = validate_path_strict(raw_p, e.span)?
+                    if len(segs) == 0 {
+                        return Err(ComptimeError.invalid_path("empty path in `unquote_path`", e.span))
+                    }
                     rname = segs[len(segs) - 1]
                     if len(segs) > 1 {
                         var prefix List[Text] = []
@@ -1316,91 +1330,114 @@ impl ComptimeEvaluator {
                         i = ct_step_inc(i)
                         continue
                     }
-                    var nname = self.resolve_unquote_name(d.name, env, d.span)?
-                    let ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
-                    let nparams = self.instantiate_params(d.params, env, ct_step_inc(depth))?
-                    let nret = self.instantiate_type(d.ret_ty, env, ct_step_inc(depth))?
-                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && nret.is_some() {
-                        match self.ctx.get_type(nret) {
-                            Some(rt) => {
-                                if !rt.name.is_empty() {
-                                    nname = rt.name
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                    let nfields = self.instantiate_fields(d.fields, env, ct_step_inc(depth))?
-                    let nvars = self.instantiate_variants(d.variants, env, ct_step_inc(depth))?
-                    let nmeths = self.instantiate_decls(d.methods, env, ct_step_inc(depth))?
-                    // Push generated function parameters into `runtime_locals` BEFORE instantiating
-                    // `d.clauses` (`requires`/`ensures`/`decreases`) and `d.body` (R5-3)!
-                    let saved_decl_rt = self.runtime_locals
-                    var rpi = 0
-                    while rpi < len(nparams) {
-                        if !nparams[rpi].name.is_empty() {
-                            self.runtime_locals.push(nparams[rpi].name)
-                        }
-                        rpi = ct_step_inc(rpi)
-                    }
-                    var nclauses List[syntax.ExprId] = []
-                    var ci = 0
-                    while ci < len(d.clauses) {
-                        match self.instantiate_expr(d.clauses[ci], env, ct_step_inc(depth)) {
-                            Ok(ce) => { nclauses.push(ce) }
-                            Err(err) => {
-                                self.runtime_locals = saved_decl_rt
-                                return Err(err)
-                            }
-                        }
-                        ci = ct_step_inc(ci)
-                    }
-                    let nbody_res = self.instantiate_stmts(d.body, env, ct_step_inc(depth))
-                    self.runtime_locals = saved_decl_rt
-                    let nbody = nbody_res?
-                    let nexpr = self.instantiate_expr(d.expr, env, ct_step_inc(depth))?
-                    // Also instantiate attribute argument expressions (`@tag(unquote(x))`, Case 35)!
-                    var nattrs List[syntax.AttrNode] = []
-                    var ai = 0
-                    while ai < len(d.attrs) {
-                        let a = d.attrs[ai]
-                        var a_args List[syntax.ExprId] = []
-                        var aj = 0
-                        while aj < len(a.args) {
-                            a_args.push(self.instantiate_expr(a.args[aj], env, ct_step_inc(depth))?)
-                            aj = ct_step_inc(aj)
-                        }
-                        nattrs.push(syntax.AttrNode {
-                                id = a.id
-                                path = a.path
-                                args = a_args
-                                arg_names = a.arg_names
-                                span = a.span
-                        })
-                        ai = ct_step_inc(ai)
-                    }
-                    let idx = did.raw() - 1
-                    if idx >= 0 && idx < len(self.ctx.arena.decls) {
-                        var nd = self.ctx.arena.decls[idx]
-                        nd.name = nname
-                        nd.target_name = ntgt
-                        nd.attrs = nattrs
-                        nd.params = nparams
-                        nd.ret_ty = nret
-                        nd.fields = nfields
-                        nd.variants = nvars
-                        nd.methods = nmeths
-                        nd.body = nbody
-                        nd.expr = nexpr
-                        nd.clauses = nclauses
-                        self.ctx.arena.decls[idx] = nd
-                    }
-                    out.push(did)
+                    let saved_gtp = ComptimeExpander.push_decl_generic_params(self, d.type_params)
+                    let inst_res = self.instantiate_single_decl(did, d, env, depth)
+                    self.generic_type_params = saved_gtp
+                    let inst_id = inst_res?
+                    out.push(inst_id)
                 }
                 None => {}
             }
             i = ct_step_inc(i)
         }
         Ok(out)
+    }
+
+    pure fn instantiate_single_decl(
+        inout self,
+        did syntax.DeclId,
+        d syntax.DeclNode,
+        inout env CtEnv,
+        depth Int
+    ) Result[syntax.DeclId, ComptimeError] {
+        var nname = self.resolve_unquote_name(d.name, env, d.span)?
+        let ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
+        let nparams = self.instantiate_params(d.params, env, ct_step_inc(depth))?
+        let nret = self.instantiate_type(d.ret_ty, env, ct_step_inc(depth))?
+        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+            if nret.is_some() {
+                match self.ctx.get_type(nret) {
+                    Some(rt) => {
+                        if !rt.name.is_empty() {
+                            nname = rt.name
+                        }
+                    }
+                    None => {}
+                }
+            } else if !list_contains_name(self.generic_type_params, nname) {
+                match env.lookup(nname) {
+                    Some(vid) => {
+                        let vn = self.heap.get(vid)
+                        if vn.kind.tag() == CtValKind.CvType.tag() && !vn.type_name.is_empty() {
+                            nname = vn.type_name
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        let nfields = self.instantiate_fields(d.fields, env, ct_step_inc(depth))?
+        let nvars = self.instantiate_variants(d.variants, env, ct_step_inc(depth))?
+        let nmeths = self.instantiate_decls(d.methods, env, ct_step_inc(depth))?
+        let saved_decl_rt = self.runtime_locals
+        var rpi = 0
+        while rpi < len(nparams) {
+            if !nparams[rpi].name.is_empty() {
+                self.runtime_locals.push(nparams[rpi].name)
+            }
+            rpi = ct_step_inc(rpi)
+        }
+        var nclauses List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            match self.instantiate_expr(d.clauses[ci], env, ct_step_inc(depth)) {
+                Ok(ce) => { nclauses.push(ce) }
+                Err(err) => {
+                    self.runtime_locals = saved_decl_rt
+                    return Err(err)
+                }
+            }
+            ci = ct_step_inc(ci)
+        }
+        let nbody_res = self.instantiate_stmts(d.body, env, ct_step_inc(depth))
+        self.runtime_locals = saved_decl_rt
+        let nbody = nbody_res?
+        let nexpr = self.instantiate_expr(d.expr, env, ct_step_inc(depth))?
+        var nattrs List[syntax.AttrNode] = []
+        var ai = 0
+        while ai < len(d.attrs) {
+            let a = d.attrs[ai]
+            var a_args List[syntax.ExprId] = []
+            var aj = 0
+            while aj < len(a.args) {
+                a_args.push(self.instantiate_expr(a.args[aj], env, ct_step_inc(depth))?)
+                aj = ct_step_inc(aj)
+            }
+            nattrs.push(syntax.AttrNode {
+                    id = a.id
+                    path = a.path
+                    args = a_args
+                    arg_names = a.arg_names
+                    span = a.span
+            })
+            ai = ct_step_inc(ai)
+        }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < len(self.ctx.arena.decls) {
+            var nd = self.ctx.arena.decls[idx]
+            nd.name = nname
+            nd.target_name = ntgt
+            nd.attrs = nattrs
+            nd.params = nparams
+            nd.ret_ty = nret
+            nd.fields = nfields
+            nd.variants = nvars
+            nd.methods = nmeths
+            nd.body = nbody
+            nd.expr = nexpr
+            nd.clauses = nclauses
+            self.ctx.arena.decls[idx] = nd
+        }
+        Ok(did)
     }
 }

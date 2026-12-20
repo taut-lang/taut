@@ -659,3 +659,131 @@ fn test_codex_r7_1_and_2_comptime_control_hygiene_and_live_inout_iter() {
         Err(e) => { assert e.code == "E0900" }
     }
 }
+
+@test
+fn test_wave_t4_codex_comptime_fixes_18_to_25() {
+    // #18: `comptime fn` expression invocation without explicit `quote` evaluates as function
+    // and converts return value to AST literal (NEVER splices `return 42` into caller!).
+    let s18 = r4_assert_ok_contains(
+        "comptime fn answer(x Int) Int {\n    if x > 0 {\n        return x * 2\n    }\n    0\n}\npub fn main() Int {\n    let v = answer!(21)\n    v\n}",
+        "let v = 42"
+    )
+    assert !s18.contains("return")
+
+    // #19: Cross-package `comptime fn` invocation isolates defining-module import scope and clears caller runtime_locals!
+    let m19 = expand_modules_to_sources(
+        [
+            ModuleSource.new("helper_pkg", "helper.taut", "pub const MAGIC Int = 77"),
+            ModuleSource.new(
+                "lib_pkg",
+                "lib.taut",
+                "import helper_pkg\npub comptime fn get_magic() Int {\n    helper_pkg.MAGIC\n}\npub comptime fn emit_magic() {\n    let v = helper_pkg.MAGIC\n    quote items { pub const EMITTED Int = unquote(v) }\n}"
+            ),
+            ModuleSource.new(
+                "app",
+                "app.taut",
+                "import lib_pkg\nlib_pkg.emit_magic!()\npub fn run(helper_pkg Int) Int {\n    let x = lib_pkg.get_magic!()\n    x + helper_pkg\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m19 {
+        Err(e) => {
+            assert false
+            discard e
+        }
+        Ok(outs) => {
+            assert len(outs) == 3
+            assert outs[2].source.contains("pub const EMITTED Int = 77")
+            assert outs[2].source.contains("let x = 77")
+        }
+    }
+
+    // #20: Stage-1 macro/comptime-fn using whole-program reflection (`fns_with_attr`) defers to Stage 2
+    // so Stage-1-generated `@ep` functions are NEVER missed!
+    let s20 = r4_assert_ok_contains(
+        "pub attr ep(path Text)\ncomptime fn count_eps() {\n    let n = len(fns_with_attr(attr_id(ep)))\n    quote items { pub const EP_COUNT Int = unquote(n) }\n}\ncount_eps!()\n@ep(\"/a\")\npub fn ep_a() Int { 1 }\ncomptime {\n    quote items {\n        @ep(\"/b\")\n        pub fn ep_b() Int { 2 }\n    }\n}",
+        "pub const EP_COUNT Int = 2"
+    )
+    assert s20.contains("pub fn ep_b()")
+
+    // #21a: Generic binder `T` shadows outer concrete `record T` so `T.type.size` is NOT wrongly folded!
+    let s21a = r4_assert_ok_contains(
+        "pub record T { pub a Int pub b Int }\npub fn gsize[T](x T) Int {\n    discard x\n    T.type.size\n}\npub fn csize() Int {\n    T.type.size\n}",
+        "T.type.size"
+    )
+    assert s21a.contains("16")
+
+    // #21b: Generic binder `T` inside `quote items` is NOT overwritten by outer `let T = type_of("Point")`!
+    let s21b = r4_assert_ok_contains(
+        "pub record Point { pub x Int }\ncomptime {\n    let T = type_of(\"Point\")\n    quote items {\n        pub fn id_gen[T](v T) T { v }\n        pub fn take_pt(p T) T { p }\n    }\n}",
+        "pub fn id_gen[T](v T) T"
+    )
+    assert s21b.contains("pub fn take_pt(p Point) Point")
+
+    // #22: Fast predicate `arena_needs_comptime_expansion` detects `unquote_ident(...)` in decl params!
+    let p22 = syntax.Parser.parse_source("pub fn f(unquote_ident(\"x\") Int) Int { 0 }")
+    match p22 {
+        Ok(pr) => {
+            assert arena_needs_comptime_expansion(pr.arena)
+        }
+        Err(_) => { assert false }
+    }
+
+    // #23: Selective import of `comptime fn` (`import lib_pkg.{get_magic}; get_magic!()`) resolves cleanly!
+    let m23 = expand_modules_to_sources(
+        [
+            ModuleSource.new("lib_pkg", "lib.taut", "pub comptime fn get_magic() Int { 99 }"),
+            ModuleSource.new("app", "app.taut", "import lib_pkg.{get_magic}\npub fn main() Int { get_magic!() }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m23 {
+        Err(e) => {
+            assert false
+            discard e
+        }
+        Ok(outs) => {
+            assert len(outs) == 2
+            assert outs[1].source.contains("99")
+        }
+    }
+
+    // #23b (R2 #2): Unresolved selective `import a.{foo}` MUST fail closed (NEVER fall through to later `import b.*`!)
+    let m23_bad = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub const X Int = 1"),
+            ModuleSource.new("b", "b.taut", "pub macro foo() { quote expr { 42 } }"),
+            ModuleSource.new("app", "app.taut", "import a.{foo}\nimport b.*\npub fn main() Int { foo!() }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    assert m23_bad.is_err()
+
+    // #23c (R3 #1): Selective `import a.{foo}` resolving to a non-macro `pub fn foo` MUST fail closed (never fall through to `b.*`)!
+    let m23_non_macro = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub fn foo() Int { 1 }"),
+            ModuleSource.new("b", "b.taut", "pub macro foo() { quote expr { 42 } }"),
+            ModuleSource.new("app", "app.taut", "import a.{foo}\nimport b.*\npub fn main() Int { foo!() }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m23_non_macro {
+        Ok(_) => { assert false }
+        Err(err) => { assert err.code == "E0904" }
+    }
+
+    // #24: Match-arm `comptime fn` fails closed when argument cannot be evaluated at comptime (no silent fallback)!
+    r4_assert_err_code(
+        "comptime fn make_arm(k Int) {\n    quote match_arms { unquote(k) => 1 }\n}\npub fn f(x Int, rt_val Int) Int {\n    match x {\n        make_arm!(rt_val)\n        _ => 0\n    }\n}",
+        "E0900"
+    )
+
+    // #25: JSON escaping of quotes/backslashes/newlines inside OpenAPI catalog reflection!
+    let s25 = r4_assert_ok_contains(
+        "import std.text as builder\npub attr api_endpoint(spec Text)\n@api_endpoint(\"GET /v1/\\\"q\\\"\\\\n\")\npub pure fn ep_esc() Int { 1 }\ncomptime fn esc(s Text) Text {\n    let out = builder.TextBuilder.new()\n    var i = 0\n    while i < s.len() {\n        let ch = s.byte_at(i)\n        if ch == b'\"' { out.push(\"\\\\\\\"\") } else if ch == b'\\\\' { out.push(\"\\\\\\\\\") } else { out.push_byte(ch) }\n        i += 1\n    }\n    out.finish()\n}\ncomptime fn build_cat() {\n    let eps = fns_with_attr(attr_id(api_endpoint))\n    let v = esc(eps[0].arg)\n    quote items { pub const ESC_PATH Text = unquote(v) }\n}\nbuild_cat!()",
+        "pub const ESC_PATH Text ="
+    )
+    assert s25.contains("\\\\\\\"")
+}

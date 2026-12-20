@@ -16,6 +16,7 @@ pub record L0Verifier {
     pub suppress_diags      Bool
     pub source              Text
     pub const_inits         List[ConstInitEntry]
+    pub pos_dec_fns         List[Text]
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
@@ -74,6 +75,7 @@ impl L0Verifier {
             suppress_diags = false
             source = source
             const_inits = []
+            pos_dec_fns = []
             frame_summaries = []
             private_summaries = []
             defer_helper_ovf = false
@@ -401,6 +403,7 @@ impl L0Verifier {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
         if len(self.frame_summaries) == 0 {
             self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
         }
@@ -1030,6 +1033,17 @@ impl L0Verifier {
     }
 
     pure fn eval_binop(inout self, op syntax.BinOpKind, a Interval, b Interval, sp syntax.Span) Interval {
+        self.eval_binop_with_nz(op, a, b, false, sp)
+    }
+
+    pure fn eval_binop_with_nz(
+        inout self,
+        op syntax.BinOpKind,
+        a Interval,
+        b Interval,
+        divisor_excludes_zero Bool,
+        sp syntax.Span
+    ) Interval {
         if op.tag() == syntax.BinOpKind.BinAdd.tag() {
             let r = a.add(b)
             if r.overflow_ok {
@@ -1116,8 +1130,8 @@ impl L0Verifier {
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinDiv.tag() || op.tag() == syntax.BinOpKind.BinRem.tag() {
-            if !b.empty && iv_div_nonzero(b.lo, b.hi) {
-                if KernelProofBridge.certify_bv_nonzero_divisor(b.lo, b.hi) {
+            if (!b.empty && iv_div_nonzero(b.lo, b.hi)) || divisor_excludes_zero {
+                if !b.empty && iv_div_nonzero(b.lo, b.hi) && KernelProofBridge.certify_bv_nonzero_divisor(b.lo, b.hi) {
                     self.add_proof(
                         ProofTier.TierKernelBvBounds,
                         "non-zero divisor certified via taut-kernel BvBounds",

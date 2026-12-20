@@ -1,0 +1,8 @@
+[package]
+name = "taut_comptime_pure"
+version = "0.7.0"
+edition = "2026"
+description = "Formally verified 100% Pure-Taut 2-stage comptime evaluator, hygienic macro engine, AST quote/unquote splicer, reflection, and expand formatter."
+
+[dependencies]
+taut_compiler = { path = ".." }

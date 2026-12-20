@@ -26,6 +26,7 @@ pub record ComptimeEvaluator {
     pub active_macro_hyg_id           HygieneId
     pub active_macro_avoid            List[Text]
     pub runtime_locals                List[Text]
+    pub generic_type_params           List[Text]
     pub quote_entry_rt                List[Text]
     pub in_quote                      Bool
     pub rt_shadow_depth               Int
@@ -44,6 +45,7 @@ impl ComptimeEvaluator {
             active_macro_hyg_id = HygieneId.none()
             active_macro_avoid = []
             runtime_locals = []
+            generic_type_params = []
             quote_entry_rt = []
             in_quote = false
             rt_shadow_depth = -1

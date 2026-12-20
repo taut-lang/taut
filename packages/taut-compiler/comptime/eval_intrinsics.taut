@@ -316,7 +316,7 @@ pub pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
     let hi = if end < lo { lo } else if end > n { n } else { end }
     let tb = text.TextBuilder.new()
     var i = lo
-    while i < hi {
+    while i < hi && i < len(bs) {
         let bv = bs[i] & 255
         if bv >= 0 && bv <= 255 {
             tb.push_byte(bv)

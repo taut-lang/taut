@@ -20,6 +20,7 @@ import taut_compiler.lsp
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
+import taut_comptime_pure as ct
 import taut_verify_pure
 
 fn find_driver_dir_for_tests() Text {
@@ -432,17 +433,15 @@ pure fn driver_fnv1a_bytes(bs Bytes) Int {
 }
 
 @test
-fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stage2_kbc() {
+fn test_gate_c1_73_module_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     let kova = CompilerPipeline.find_kova_bin()
-    if kova != "kova" && !fs.is_file(kova) {
-        return
-    }
+    assert kova == "kova" || fs.is_file(kova)
     let ddir = find_driver_dir_for_tests()
     let comp_path = loader.PathUtil.join(ddir, "fixtures/compiler_selfhost_main.taut")
     assert fs.is_file(comp_path)
 
-    // 1. Independently compile the exact sample via Stage-1 (`tautc-pure` built by Stage-0)
-    let sample = "import std.text\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10)))\n    0\n}\n"
+    // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
+    let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
     let s1 = match CompilerPipeline.compile_source_to_kbc("stage2_demo", sample, false, false) {
         Ok(v) => v
         Err(_) => {
@@ -454,11 +453,11 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
     let s1_fnv = driver_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
-    // 2. Self-compile ALL 55 pure production compiler+verifier+loader+driver modules (`11 syntax` +
-    //    `12 mir` + `27 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
-    //    `EffectAnalyzer` + `effects_types` + `effects_calls` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
+    // 2. Self-compile ALL 73 pure production compiler+comptime+verifier+loader+driver modules (`11 syntax` +
+    //    `17 comptime` + `12 mir` + `28 verify` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
     //    (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact DDC (`S2A == S2B` `.kbc` & `.o`),
-    //    AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
+    //    AND assert Stage-2 pipes its ACTUAL `ComptimeExpander` output through `verify -> MIR -> KBC`
+    //    producing bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
     match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
@@ -469,9 +468,9 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
             assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK modules=55 fns="
-                ++ text.from_int(2 + mir.KBC_RT_HELPER_COUNT)
-                ++ " rc_plans=2 kbc_bytes="
+            let expected_banner = "SELFHOST_COMPILER_OK modules=73 fns="
+                ++ text.from_int(3 + mir.KBC_RT_HELPER_COUNT)
+                ++ " rc_plans=3 kbc_bytes="
                 ++ text.from_int(s1_kbc_len)
                 ++ " fnv64="
                 ++ text.from_int(s1_fnv)
@@ -973,4 +972,451 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
     assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U taut_review_missing\n", "elf_bad1").is_err()
     assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U kova_taut_review_missing\n", "elf_bad2").is_err()
     assert ZeroCRuntimeLinker.audit_nm_undef_output("0000000000000000 U taut_alloc\n", "elf_bad3").is_err()
+}
+
+pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < len(mods) {
+        if i > 0 { b.push("\n") }
+        b.push(mods[i].source)
+        i = d_inc(i)
+    }
+    b.finish()
+}
+
+pure fn messages_contain(msgs List[Text], needle Text) Bool {
+    var i = 0
+    while i < len(msgs) {
+        if msgs[i].contains(needle) {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+@test
+fn test_wave_t4_comptime_expand_native_build_exec_and_fail_closed() {
+    let ddir = find_driver_dir_for_tests()
+    let repo_root = loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)))
+
+    // 1. Multi-module `tautc-pure expand` package exercising `macro`, `comptime`, `quote items`,
+    //    `quote match_arms`, `.type` reflection, and `@derive_impl` (both with origins & `--no-origins`)!
+    let pkg_dir = "/tmp/tautc_t4_expand_pkg"
+    discard fs.mkdir_all(pkg_dir)
+    let toml_path = loader.PathUtil.join(pkg_dir, "taut.toml")
+    let lib_path = loader.PathUtil.join(pkg_dir, "lib.taut")
+    let main_path = loader.PathUtil.join(pkg_dir, "main.taut")
+    let toml_src = "[package]\nname = \"t4_expand_pkg\"\nversion = \"0.1.0\"\n"
+    let lib_src = """
+pub macro twice(x) {
+    quote expr { unquote(x) + unquote(x) }
+}
+
+pub comptime fn gen_const(nm Text, v Int) {
+    quote items {
+        pub const unquote_ident(nm) Int = unquote(v)
+    }
+}
+
+@derive_impl(TagMeta)
+pub comptime fn derive_tag_meta(info TypeInfo) {
+    let Target = type_of(info.name)
+    let tname = info.name
+    let nfields = len(info.fields)
+    quote items {
+        impl Target {
+            pub pure fn meta_name() Text {
+                unquote(tname)
+            }
+            pub pure fn meta_fields() Int {
+                unquote(nfields)
+            }
+        }
+    }
+}
+"""
+    let main_src = """
+@derive(TagMeta)
+pub record Packet {
+    pub a Int
+    pub b Int
+}
+
+gen_const!("BASE_MAGIC", 21)
+
+pub pure fn classify_tag(k Int) Int {
+    match k {
+        comptime {
+            quote match_arms {
+                1 => 100
+                2 => 200
+            }
+        }
+        _ => 0
+    }
+}
+
+pub pure fn probe_packet() Int {
+    let sz = Packet.type.size
+    twice!(BASE_MAGIC) + classify_tag(2) + sz
+}
+"""
+    assert fs.write(toml_path, toml_src).is_ok()
+    assert fs.write(lib_path, lib_src).is_ok()
+    assert fs.write(main_path, main_src).is_ok()
+
+    var exp_opts = CompileOptions.default()
+    exp_opts.no_origins = false
+    match CompilerPipeline.expand_path(pkg_dir, exp_opts) {
+        Err(_) => { assert false }
+        Ok(mods) => {
+            assert len(mods) >= 2
+            let expanded = join_expanded_sources(mods)
+            assert expanded.contains("// @expanded-from")
+            assert expanded.contains("pub const BASE_MAGIC Int = 21")
+            assert expanded.contains("impl Packet {")
+            assert expanded.contains("meta_name") && expanded.contains("\"Packet\"")
+            assert expanded.contains("meta_fields") && expanded.contains("100") && expanded.contains("200")
+            assert expanded.contains("16")
+            assert !expanded.contains("twice!")
+        }
+    }
+
+    var clean_opts = CompileOptions.default()
+    clean_opts.no_origins = true
+    match CompilerPipeline.expand_path(pkg_dir, clean_opts) {
+        Err(_) => { assert false }
+        Ok(mods) => {
+            let clean_exp = join_expanded_sources(mods)
+            assert !clean_exp.contains("// @expanded-from")
+            assert !clean_exp.contains("twice!") && !clean_exp.contains("gen_const!")
+            assert clean_exp.contains("pub const BASE_MAGIC Int = 21")
+            assert clean_exp.contains("impl Packet {")
+            assert clean_exp.contains("meta_name")
+        }
+    }
+    assert TautcDriver.run_argv(["expand", "--no-origins", pkg_dir]) == 0
+
+    // 1b. Dogfood Deliverable 3: `tautc-pure expand` expands official `packages/taut-web/service.taut`
+    //     AST `quote items` macros + `@derive_impl(ApiMeta)` cleanly!
+    let web_service = loader.PathUtil.join(repo_root, "packages/taut-web/service.taut")
+    if fs.is_file(web_service) {
+        match CompilerPipeline.expand_path(web_service, clean_opts) {
+            Err(_) => { assert false }
+            Ok(mods) => {
+                let web_exp = join_expanded_sources(mods)
+                assert web_exp.contains("pub pure fn service_openapi_31_json() Text")
+                assert web_exp.contains("GET /health") && web_exp.contains("POST /v1/orders")
+                assert web_exp.contains("pub pure fn dispatch_api_endpoint(method_path Text)")
+                assert web_exp.contains("impl ApiEnvelope {")
+                assert web_exp.contains("pub pure fn api_type_name() Text") && web_exp.contains("\"ApiEnvelope\"")
+                assert web_exp.contains("pub pure fn api_field_count() Int")
+            }
+        }
+    }
+
+    // 2. Full Native Zero-Rust Pipeline (`parse -> comptime expand -> verify GatePassed -> MIR -> KBC -> Kova -> exec!`)
+    let native_src_path = "/tmp/tautc_t4_comptime_native.taut"
+    let native_bin_path = "/tmp/tautc_t4_comptime_native_bin"
+    let native_src = """
+import std.text
+
+pub record Pair {
+    pub x Int
+    pub y Int
+}
+
+pub comptime fn emit_adder(fn_name Text, delta Int) {
+    quote items {
+        pub pure fn unquote_ident(fn_name)(v Int) Int
+            requires v >= 0 && v <= 1000
+            ensures result == v + unquote(delta)
+        {
+            v + unquote(delta)
+        }
+    }
+}
+
+macro scale2(e) {
+    quote expr { unquote(e) + unquote(e) }
+}
+
+emit_adder!("add_magic", 15)
+
+pub fn main() Int {
+    let a = add_magic(10)
+    let b = scale2!(a)
+    let sz = Pair.type.size
+    let total = b + sz
+    println("COMPTIME_NATIVE_OK total=" ++ text.from_int(total))
+    0
+}
+"""
+    assert fs.write(native_src_path, native_src).is_ok()
+    let chk_sum = CompilerPipeline.check_path(native_src_path, false, "")
+    assert chk_sum.ok && chk_sum.clauses_proved.raw() >= 1
+
+    let kova = CompilerPipeline.find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+    var bopts = CompileOptions.default()
+    bopts.opt_level = spec.OptLevel.OptO2
+    bopts.out_path = native_bin_path
+    match CompilerPipeline.compile_file_to_native(native_src_path, bopts) {
+        Err(_) => { assert false }
+        Ok(art) => {
+            assert art.gate.tag() == spec.GateVerdict.GatePassed.tag()
+            let ex = process.Process.spawn_capture(art.out_path, [])
+            assert ex.exit_code == 0
+            assert ex.stdout.contains("COMPTIME_NATIVE_OK total=66")
+        }
+    }
+    discard fs.remove_file(native_bin_path)
+
+    // 3. Fail-closed comptime negative controls rejected across `expand`, `check`, AND `compile_source_to_kbc`:
+    //    3a. E0905: `comptime record` leaking into runtime function signature (exact code preserved in JSON!)
+    let bad_e0905 = "comptime record CtOnly { pub n Int }\npub fn leak(x CtOnly) Int { x.n }\n"
+    let s_905 = CompilerPipeline.check_source(bad_e0905, false)
+    assert !s_905.ok && messages_contain(s_905.messages, "E0905") && s_905.json_body.contains("\"code\":\"E0905\"")
+    match CompilerPipeline.compile_source_to_kbc("bad_905", bad_e0905, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0905") }
+    }
+    let bad_905_path = "/tmp/tautc_t4_bad_905.taut"
+    assert fs.write(bad_905_path, bad_e0905).is_ok()
+    assert CompilerPipeline.expand_path(bad_905_path, clean_opts).is_err()
+
+    //    3b. E0904: unresolved / unexpanded macro call (exact code preserved in JSON!)
+    let bad_e0904 = "pub fn main() Int { nonexistent_macro!(1) }\n"
+    let s_904 = CompilerPipeline.check_source(bad_e0904, false)
+    assert !s_904.ok && messages_contain(s_904.messages, "E0904") && s_904.json_body.contains("\"code\":\"E0904\"")
+    match CompilerPipeline.compile_source_to_kbc("bad_904", bad_e0904, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0904") }
+    }
+    let bad_904_path = "/tmp/tautc_t4_bad_904.taut"
+    assert fs.write(bad_904_path, bad_e0904).is_ok()
+    assert CompilerPipeline.expand_path(bad_904_path, clean_opts).is_err()
+
+    //    3c. E0900: comptime block capturing runtime local variable
+    let bad_e0900 = "pub fn main() Int {\n    let rt_val = 7\n    let x = comptime { rt_val + 1 }\n    x\n}\n"
+    let s_900 = CompilerPipeline.check_source(bad_e0900, false)
+    assert !s_900.ok && messages_contain(s_900.messages, "E0900") && s_900.json_body.contains("\"code\":\"E0900\"")
+    match CompilerPipeline.compile_source_to_kbc("bad_900", bad_e0900, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0900") }
+    }
+    let bad_900_path = "/tmp/tautc_t4_bad_900.taut"
+    assert fs.write(bad_900_path, bad_e0900).is_ok()
+    assert CompilerPipeline.expand_path(bad_900_path, clean_opts).is_err()
+
+    //    3d. #26: Multi-module local import `E0905` caught by BOTH `check_path` AND `check_file_with_receipt`!
+    let imp_bad_dep = "/tmp/tautc_t4_imp_bad_dep.taut"
+    let imp_bad_main = "/tmp/tautc_t4_imp_bad_main.taut"
+    assert fs.write(imp_bad_dep, "comptime record SecretCt { pub v Int }\npub fn leak_dep(s SecretCt) Int { s.v }\n").is_ok()
+    assert fs.write(imp_bad_main, "import \"./tautc_t4_imp_bad_dep.taut\"\npub fn main() Int { 0 }\n").is_ok()
+    let s_imp = CompilerPipeline.check_path(imp_bad_main, false, "")
+    assert !s_imp.ok && messages_contain(s_imp.messages, "E0905") && s_imp.json_body.contains("\"code\":\"E0905\"")
+    let rec_opts = CompileOptions.default()
+    match CompilerPipeline.check_file_with_receipt(imp_bad_main, rec_opts) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0905") }
+    }
+
+    //    3e. #27: Parse error in `expand_source_for_pipeline` propagates `Err` (never silently `Ok(src)`)!
+    match CompilerPipeline.expand_source_for_pipeline("bad_parse.taut", "pub fn broken( {") {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0100") }
+    }
+    let s_parse = CompilerPipeline.check_source("pub fn broken( {", false)
+    assert !s_parse.ok && s_parse.json_body.contains("\"code\":\"E0100\"")
+
+    //    3f. #28: Exceeding 256 local imported files fails closed with `E0101` (never silently truncates)!
+    let lim_dir = "/tmp/tautc_t4_lim257"
+    discard fs.mkdir_all(lim_dir)
+    var li = 0
+    while li < 257 {
+        let lp = lim_dir ++ "/m_" ++ text.from_int(li) ++ ".taut"
+        let lsrc = if li + 1 < 257 {
+            "import \"./m_" ++ text.from_int(li + 1) ++ ".taut\"\npub pure fn f_" ++ text.from_int(li) ++ "() Int { "
+                ++ text.from_int(li) ++ " }\n"
+        } else {
+            "pub pure fn f_256() Int { 256 }\n"
+        }
+        assert fs.write(lp, lsrc).is_ok()
+        li = d_inc(li)
+    }
+    match CompilerPipeline.bundle_source_with_local_imports(lim_dir ++ "/m_0.taut") {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("E0101") && msg.contains("256") }
+    }
+    li = 0
+    while li < 257 {
+        discard fs.remove_file(lim_dir ++ "/m_" ++ text.from_int(li) ++ ".taut")
+        li = d_inc(li)
+    }
+    discard process.Process.spawn_capture("rmdir", [lim_dir])
+
+    discard fs.remove_file(toml_path)
+    discard fs.remove_file(lib_path)
+    discard fs.remove_file(main_path)
+    discard fs.remove_file(native_src_path)
+    discard fs.remove_file(bad_905_path)
+    discard fs.remove_file(bad_904_path)
+    discard fs.remove_file(bad_900_path)
+    discard fs.remove_file(imp_bad_dep)
+    discard fs.remove_file(imp_bad_main)
+}
+
+@test
+fn test_wave_t4_gate_c2_taut_kernel_and_taut_rt_kbc_probe() {
+    let ddir = find_driver_dir_for_tests()
+    let repo_root = loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(loader.PathUtil.parent_dir(ddir)))
+
+    // 1. Real production `packages/taut-rt/` modules compiled end-to-end through `tautc-pure` into valid `.kbc`:
+    //    1a. `rt_core_abi.taut` & `rt_pal.taut`: FULL fail-closed `GatePassed` + deterministic `.kbc`!
+    let rt_abi_path = loader.PathUtil.join(repo_root, "packages/taut-rt/core/rt_core_abi.taut")
+    let rt_pal_path = loader.PathUtil.join(repo_root, "packages/taut-rt/rt_pal.taut")
+    let rt_vm_path = loader.PathUtil.join(repo_root, "packages/taut-rt/core/verified_math.taut")
+    assert fs.is_file(rt_abi_path) && fs.is_file(rt_pal_path) && fs.is_file(rt_vm_path)
+
+    let rt_abi_src = match fs.read(rt_abi_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    match CompilerPipeline.compile_source_to_kbc("taut_rt_core_abi", rt_abi_src, false, false) {
+        Err(_) => { assert false }
+        Ok(res) => {
+            assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
+            assert mir.KbcEmitter.validate_header(res.0).is_ok()
+        }
+    }
+    let rt_pal_src = match fs.read(rt_pal_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    match CompilerPipeline.compile_source_to_kbc("taut_rt_pal", rt_pal_src, false, false) {
+        Err(_) => { assert false }
+        Ok(res) => {
+            assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
+            assert mir.KbcEmitter.validate_header(res.0).is_ok()
+        }
+    }
+
+    //    1b. `packages/taut-rt/core/verified_math.taut` (1,020+ LOC, 26 KB):
+    //        Verify non-bypassed fail-closed gate explicitly (zero `skip_verify = true` disguise!),
+    //        assert zero type errors, zero `@mem.no_heap` (`E0701`), zero refuted clauses, and
+    //        separately verify deterministic SSA-valid MIR -> Perceus -> KBC lowering readiness!
+    let rt_vm_src = match fs.read(rt_vm_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let rt_vm_vrep = taut_verify_pure.PureVerifier.check_source(rt_vm_src, false)
+    assert rt_vm_vrep.clauses_refuted == 0
+    assert !rt_vm_vrep.has_code(taut_verify_pure.DiagCode.E0701)
+    assert !rt_vm_vrep.has_code(taut_verify_pure.DiagCode.E0201)
+    // Tracked Stage-3 L0 gap: nonlinear bitvector clauses not yet delegated to Z3/Lean4 MUST fail closed!
+    assert rt_vm_vrep.clauses_unsupported > 0
+    match CompilerPipeline.compile_source_to_kbc("taut_rt_verified_math", rt_vm_src, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("FAIL-CLOSED verification gate rejected `taut_rt_verified_math`")
+            assert msg.contains("E0411")
+        }
+    }
+    var vm_m1 = match mir.AstLowerer.lower_source("taut_rt_verified_math", rt_vm_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    assert vm_m1.validate_ssa().is_ok()
+    assert mir.PerceusPlanner.new().run_module(vm_m1).is_ok()
+    let vm_kbc1 = match mir.KbcEmitter.new().emit_module(vm_m1) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    let vm_kbc2 = match mir.KbcEmitter.new().emit_module(vm_m1) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    match mir.KbcEmitter.validate_header(vm_kbc1) {
+        Ok(hdr) => { assert hdr.fn_count >= 50 }
+        Err(_) => { assert false }
+    }
+    assert CompilerPipeline.sha256_hex_bytes(vm_kbc1) == CompilerPipeline.sha256_hex_bytes(vm_kbc2)
+
+    // 2. Real production `packages/taut-kernel/` modules probed for Gate C2 readiness:
+    //    2a. `packages/taut-kernel/types.taut` passes FULL fail-closed `tautc-pure check` (`GatePassed`)!
+    let kt_path = loader.PathUtil.join(repo_root, "packages/taut-kernel/types.taut")
+    assert fs.is_file(kt_path)
+    let kt_sum = CompilerPipeline.check_path(kt_path, false, "")
+    assert kt_sum.ok && kt_sum.clauses_proved.raw() >= 2 && kt_sum.l0_proofs.raw() >= 10
+
+    //    2b. Full 9-module core `packages/taut-kernel/` proof-checker stack + `std/math/bigint`:
+    //        Assert non-bypassed fail-closed gate (zero `skip_verify = true` bypass!) AND verify
+    //        deterministic SSA-valid MIR -> Perceus -> KBC lowering readiness across all 10 modules (258+ fns)!
+    let k_rel_paths = [
+        "std/math/bigint/bigint.taut",
+        "packages/taut-kernel/types.taut",
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/bv_bounds.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/dep_level.taut",
+        "packages/taut-kernel/dep_kernel.taut",
+        "packages/taut-kernel/dep_guard.taut",
+        "packages/taut-kernel/dep_inductive.taut",
+        "packages/taut-kernel/dep_check.taut",
+    ]
+    let kb = text.TextBuilder.new()
+    var ki = 0
+    while ki < len(k_rel_paths) {
+        let kp = loader.PathUtil.join(repo_root, k_rel_paths[ki])
+        assert fs.is_file(kp)
+        match fs.read(kp) {
+            Ok(src) => {
+                if ki > 0 { kb.push("\n") }
+                kb.push(src)
+            }
+            Err(_) => { assert false }
+        }
+        ki = d_inc(ki)
+    }
+    let kernel_bundle = kb.finish()
+    let k_vrep = taut_verify_pure.PureVerifier.check_source(kernel_bundle, false)
+    assert k_vrep.clauses_refuted == 0
+    assert !k_vrep.has_code(taut_verify_pure.DiagCode.E0701)
+    match CompilerPipeline.compile_source_to_kbc("taut_kernel_core", kernel_bundle, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("FAIL-CLOSED verification gate rejected `taut_kernel_core`")
+        }
+    }
+    var k_m1 = match mir.AstLowerer.lower_source("taut_kernel_core", kernel_bundle) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    assert k_m1.validate_ssa().is_ok()
+    assert mir.PerceusPlanner.new().run_module(k_m1).is_ok()
+    let k_kbc1 = match mir.KbcEmitter.new().emit_module(k_m1) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    let k_kbc2 = match mir.KbcEmitter.new().emit_module(k_m1) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    match mir.KbcEmitter.validate_header(k_kbc1) {
+        Ok(hdr) => { assert hdr.fn_count >= 250 }
+        Err(_) => { assert false }
+    }
+    assert CompilerPipeline.sha256_hex_bytes(k_kbc1) == CompilerPipeline.sha256_hex_bytes(k_kbc2)
 }

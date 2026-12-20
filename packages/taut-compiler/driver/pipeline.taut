@@ -1,7 +1,8 @@
 // packages/taut-compiler/driver/pipeline.taut
-// Unified Pure-Taut Self-Hosting Compiler Pipeline uniting ALL 6 Pure-Taut subsystems:
-//   `taut_compiler.loader` + `taut_compiler.syntax` + `taut_verify_pure` (`taut_kernel`) +
-//   `taut_compiler.mir` (`perceus_rc` + `kbc_emit`) + `kova compile` + `cc` + `taut_compiler.lsp`.
+// Unified Pure-Taut Self-Hosting Compiler Pipeline uniting ALL 7 Pure-Taut subsystems:
+//   `taut_compiler.loader` + `taut_compiler.syntax` + `taut_compiler.comptime` +
+//   `taut_verify_pure` (`taut_kernel`) + `taut_compiler.mir` (`perceus_rc` + `kbc_emit`) +
+//   `kova compile` + `cc` + `taut_compiler.lsp`.
 
 import taut_kernel
 import std.collections
@@ -15,6 +16,7 @@ import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
+import taut_comptime_pure as ct
 import taut_verify_pure
 
 pub record CompilerPipeline {
@@ -121,12 +123,139 @@ impl CompilerPipeline {
         }
     }
 
-    /// Checks a single source string through `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
-    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
-        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_source(src, strict_overflow))
+    /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion as the
+    /// mandatory frontend stage BEFORE `verify` and `mir` lowering (`D-03`).
+    /// Fast-paths zero-comptime programs with O(N) flat-arena scanning and fails closed on
+    /// any `E0900`–`E0909` / `E0105` comptime error.
+    pub pure fn expand_source_for_pipeline(mod_name Text, src Text) Result[Text, Text] {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
+        }
+        if !ct.arena_needs_comptime_expansion(parsed.arena) {
+            return Ok(src)
+        }
+        match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
+            Ok(expanded) => Ok(expanded)
+            Err(ce) => Err(ce.format(mod_name))
+        }
     }
 
-    /// Checks a file OR multi-file project directory using `loader` + `syntax` + `taut_verify_pure`.
+    /// Expands a single `.taut` file OR a multi-file package directory via `loader` +
+    /// `comptime.expand_modules_to_sources`, honoring `--no-origins` (`ExpandFormatOptions.clean()`).
+    pub fn expand_path(path Text, opts CompileOptions) Result[List[ct.ExpandedModuleSource], Text] {
+        let fmt_opts = if opts.no_origins {
+            ct.ExpandFormatOptions.clean()
+        } else {
+            ct.ExpandFormatOptions.default()
+        }
+        if fs.is_dir(path) {
+            let proj = loader.ProjectLoader.load_project(path, opts.std_override, false)
+            if !proj.is_ok() {
+                let b = text.TextBuilder.new()
+                var ei = 0
+                while ei < len(proj.errors) {
+                    if ei > 0 { b.push("\n") }
+                    b.push(proj.errors[ei].display())
+                    ei = d_inc(ei)
+                }
+                return Err(b.finish())
+            }
+            var mod_sources List[ct.ModuleSource] = []
+            var oi = 0
+            while oi < len(proj.topo_order) {
+                let mid = proj.topo_order[oi].raw()
+                if mid >= 0 && mid < len(proj.modules) {
+                    let lm = proj.modules[mid]
+                    if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
+                        var fi = 0
+                        while fi < len(lm.file_ids) {
+                            let fid = lm.file_ids[fi].raw()
+                            if fid >= 0 && fid < len(proj.files) {
+                                let lf = proj.files[fid]
+                                mod_sources.push(ct.ModuleSource.new(lm.key, lf.path, lf.source))
+                            }
+                            fi = d_inc(fi)
+                        }
+                    }
+                }
+                oi = d_inc(oi)
+            }
+            if len(mod_sources) == 0 {
+                return Err("error[E0101]: no local `.taut` modules found in `" ++ path ++ "`")
+            }
+            return match ct.expand_modules_to_sources(mod_sources, fmt_opts) {
+                Ok(out) => Ok(out)
+                Err(ce) => Err(ce.format(path))
+            }
+        }
+        let bundled = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let mod_name = CompilerPipeline.module_name_from_path(path)
+        match ct.expand_modules_to_sources([ct.ModuleSource.new(mod_name, path, bundled)], fmt_opts) {
+            Ok(out) => Ok(out)
+            Err(ce) => Err(ce.format(path))
+        }
+    }
+
+    /// Extracts the canonical `Exxxx` diagnostic code from `error[Exxxx]` (falling back to `fallback`).
+    pub pure fn extract_diag_code(msg Text, fallback Text) Text {
+        match msg.find("error[") {
+            Some(pos) => {
+                let start = pos + 6
+                if start < msg.len() {
+                    let rest = msg[start..msg.len()]
+                    match rest.find("]") {
+                        Some(end_off) => {
+                            if end_off > 0 && end_off <= 16 {
+                                return rest[0..end_off]
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                fallback
+            }
+            None => fallback
+        }
+    }
+
+    /// Formats a `CheckSummary` for a fail-closed comptime / parse / loader error (`E0900`–`E0909`, `E0100`–`E0102`).
+    pure fn check_summary_from_comptime_err(msg Text) CheckSummary {
+        let code_str = CompilerPipeline.extract_diag_code(msg, "E0900")
+        let diag_obj = json.JsonValue.object()
+        .set("code", json.JStr(code_str))
+        .set("message", json.JStr(msg))
+        let jbody = json.JsonValue.object()
+        .set("ok", json.JBool(false))
+        .set("diagnostics", json.JArr([diag_obj]))
+        .stringify()
+        CheckSummary {
+            ok = false
+            files_checked = 1
+            modules_loaded = 1
+            l0_proofs = ProofTotal.from(0)
+            farkas_certified = ProofTotal.from(0)
+            bv_certified = ProofTotal.from(0)
+            clauses_proved = ProofTotal.from(0)
+            clauses_refuted = DiagTotal.from(0)
+            clauses_unsupported = DiagTotal.from(0)
+            diag_count = DiagTotal.from(1)
+            messages = [msg]
+            json_body = jbody
+        }
+    }
+
+    /// Expands comptime/macros (`D-03`) and checks a single source string through
+    /// `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
+    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
+        let expanded = match CompilerPipeline.expand_source_for_pipeline("input.taut", src) {
+            Ok(s) => s
+            Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
+        }
+        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_source(expanded, strict_overflow))
+    }
+
+    /// Checks a file OR multi-file project directory using `loader` + `syntax` + `comptime` + `taut_verify_pure`.
     pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary {
         if fs.is_dir(path) {
             let proj = loader.ProjectLoader.load_project(path, std_override, false)
@@ -136,43 +265,94 @@ impl CompilerPipeline {
                 msgs.push(proj.errors[ei].display())
                 ei = d_inc(ei)
             }
+            // Collect local modules in topological order; run multi-module `comptime` expansion if any file uses it.
+            var mod_sources List[ct.ModuleSource] = []
+            var any_comptime = false
+            var oi = 0
+            while oi < len(proj.topo_order) {
+                let mid = proj.topo_order[oi].raw()
+                if mid >= 0 && mid < len(proj.modules) {
+                    let lm = proj.modules[mid]
+                    if lm.origin.tag() == loader.DepOrigin.OriginLocal.tag()
+                        || lm.origin.tag() == loader.DepOrigin.OriginPathDep.tag() {
+                        var fi = 0
+                        while fi < len(lm.file_ids) {
+                            let fid = lm.file_ids[fi].raw()
+                            if fid >= 0 && fid < len(proj.files) {
+                                let lf = proj.files[fid]
+                                if ct.arena_needs_comptime_expansion(lf.arena) {
+                                    any_comptime = true
+                                }
+                                mod_sources.push(ct.ModuleSource.new(lm.key, lf.path, lf.source))
+                            }
+                            fi = d_inc(fi)
+                        }
+                    }
+                }
+                oi = d_inc(oi)
+            }
+            var check_paths List[Text] = []
+            var check_srcs List[Text] = []
+            var comptime_ok = true
+            if any_comptime && proj.is_ok() && len(mod_sources) > 0 {
+                match ct.expand_modules_to_sources(mod_sources, ct.ExpandFormatOptions.clean()) {
+                    Ok(exp_mods) => {
+                        var emi = 0
+                        while emi < len(exp_mods) {
+                            check_paths.push(exp_mods[emi].file_path)
+                            check_srcs.push(exp_mods[emi].source)
+                            emi = d_inc(emi)
+                        }
+                    }
+                    Err(ce) => {
+                        comptime_ok = false
+                        msgs.push(ce.format(path))
+                    }
+                }
+            } else {
+                var mi = 0
+                while mi < len(proj.modules) {
+                    if proj.modules[mi].origin.tag() == loader.DepOrigin.OriginLocal.tag() {
+                        var fi = 0
+                        while fi < len(proj.modules[mi].file_ids) {
+                            let fid = proj.modules[mi].file_ids[fi].raw()
+                            if fid >= 0 && fid < len(proj.files) {
+                                check_paths.push(proj.files[fid].path)
+                                check_srcs.push(proj.files[fid].source)
+                            }
+                            fi = d_inc(fi)
+                        }
+                    }
+                    mi = d_inc(mi)
+                }
+            }
             var total_l0 = 0
             var total_farkas = 0
             var total_bv = 0
             var total_cp = 0
             var total_cr = 0
             var total_cu = 0
-            var all_reps_ok = true
+            var all_reps_ok = comptime_ok
             var files_ok = 0
-            var mi = 0
-            while mi < len(proj.modules) {
-                if proj.modules[mi].origin.tag() == loader.DepOrigin.OriginLocal.tag() {
-                    var fi = 0
-                    while fi < len(proj.modules[mi].file_ids) {
-                        let fid = proj.modules[mi].file_ids[fi].raw()
-                        if fid >= 0 && fid < len(proj.files) {
-                            let lf = proj.files[fid]
-                            let rep = taut_verify_pure.PureVerifier.check_source(lf.source, strict_overflow)
-                            files_ok = d_inc(files_ok)
-                            total_l0 = d_add(total_l0, rep.l0_proofs)
-                            total_farkas = d_add(total_farkas, rep.farkas_certified)
-                            total_bv = d_add(total_bv, rep.bv_certified)
-                            total_cp = d_add(total_cp, rep.clauses_proved)
-                            total_cr = d_add(total_cr, rep.clauses_refuted)
-                            total_cu = d_add(total_cu, rep.clauses_unsupported)
-                            if !rep.ok || !rep.all_clauses_proved() {
-                                all_reps_ok = false
-                            }
-                            var di = 0
-                            while di < len(rep.diagnostics) {
-                                msgs.push(lf.path ++ ": " ++ rep.diagnostics[di].format())
-                                di = d_inc(di)
-                            }
-                        }
-                        fi = d_inc(fi)
-                    }
+            var ci = 0
+            while ci < len(check_srcs) {
+                let rep = taut_verify_pure.PureVerifier.check_source(check_srcs[ci], strict_overflow)
+                files_ok = d_inc(files_ok)
+                total_l0 = d_add(total_l0, rep.l0_proofs)
+                total_farkas = d_add(total_farkas, rep.farkas_certified)
+                total_bv = d_add(total_bv, rep.bv_certified)
+                total_cp = d_add(total_cp, rep.clauses_proved)
+                total_cr = d_add(total_cr, rep.clauses_refuted)
+                total_cu = d_add(total_cu, rep.clauses_unsupported)
+                if !rep.ok || !rep.all_clauses_proved() {
+                    all_reps_ok = false
                 }
-                mi = d_inc(mi)
+                var di = 0
+                while di < len(rep.diagnostics) {
+                    msgs.push(check_paths[ci] ++ ": " ++ rep.diagnostics[di].format())
+                    di = d_inc(di)
+                }
+                ci = d_inc(ci)
             }
             let ok = proj.is_ok() && all_reps_ok && len(msgs) == 0 && total_cr == 0 && total_cu == 0
             let jb = text.TextBuilder.new()
@@ -218,30 +398,15 @@ impl CompilerPipeline {
                 json_body = jb.finish()
             }
         }
-        match fs.read(path) {
-            Err(e) => {
-                let msg = "error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()
-                CheckSummary {
-                    ok = false
-                    files_checked = 0
-                    modules_loaded = 0
-                    l0_proofs = ProofTotal.from(0)
-                    farkas_certified = ProofTotal.from(0)
-                    bv_certified = ProofTotal.from(0)
-                    clauses_proved = ProofTotal.from(0)
-                    clauses_refuted = DiagTotal.from(0)
-                    clauses_unsupported = DiagTotal.from(0)
-                    diag_count = DiagTotal.from(1)
-                    messages = [msg]
-                    json_body = "{\"ok\":false,\"diagnostics\":[{\"code\":\"E0101\"}]}"
-                }
-            }
-            Ok(src) => CompilerPipeline.check_source(src, strict_overflow)
+        match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+            Ok(bundled) => CompilerPipeline.check_source(bundled, strict_overflow)
         }
     }
 
     /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
-    /// in deterministic topological order with fail-closed `E0102` cycle detection.
+    /// in deterministic topological order with fail-closed `E0102` cycle detection and
+    /// fail-closed 256-file traversal budget enforcement (`E0101`).
     pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text] {
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let base_dir = loader.PathUtil.parent_dir(norm_entry)
@@ -250,7 +415,10 @@ impl CompilerPipeline {
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
-        while head < len(queue) && len(visited_paths) < 128 {
+        while head < len(queue) {
+            if head >= 4096 {
+                return Err("error[E0101]: local import traversal queue exceeded 4096 entries")
+            }
             let cur = queue[head]
             head = d_inc(head)
             var already = false
@@ -263,6 +431,9 @@ impl CompilerPipeline {
             }
             if already {
                 continue
+            }
+            if len(visited_paths) >= 256 {
+                return Err("error[E0101]: local import graph exceeded maximum 256 files at `" ++ cur ++ "`")
             }
             let src = match fs.read(cur) {
                 Ok(s) => s
@@ -392,20 +563,25 @@ impl CompilerPipeline {
         Ok(m)
     }
 
-    /// Runs the Pure-Taut front-end + verifier gate + MIR + Perceus RC (`DEF-134`) + KBC v1 emitter.
-    /// STRICTLY FAIL-CLOSED: refuses to emit `.kbc` when `!skip_verify` and verification fails!
+    /// Runs the Pure-Taut front-end (`comptime` expansion -> verifier gate -> MIR -> Perceus RC (`DEF-134`) -> KBC v1).
+    /// STRICTLY FAIL-CLOSED: refuses to emit `.kbc` when comptime expansion or verification fails!
     pub pure fn compile_source_to_kbc(
         mod_name Text,
         src Text,
         strict_overflow Bool,
         skip_verify Bool
     ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
+        // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (`D-03`, fail-closed `E0900`–`E0909`)
+        let expanded_src = match CompilerPipeline.expand_source_for_pipeline(mod_name, src) {
+            Ok(s) => s
+            Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
+        }
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
         var frames List[taut_verify_pure.FnFrameSummary] = []
         var effects List[taut_verify_pure.FnEffectSummary] = []
         if !skip_verify {
-            let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
+            let rep = taut_verify_pure.PureVerifier.check_source(expanded_src, strict_overflow)
             frames = rep.hir.frames
             effects = rep.hir.effects
             summary = CompilerPipeline.summary_from_report(rep)
@@ -427,8 +603,8 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower AST -> SSA MIR and attach canonical `FnFrameSummary` + `is_nounwind` metadata (`D-82`)
-        var m = CompilerPipeline.lower_source_with_frames(mod_name, src, frames, effects)?
+        // Lower expanded AST -> SSA MIR and attach canonical `FnFrameSummary` + `is_nounwind` metadata (`D-82`)
+        var m = CompilerPipeline.lower_source_with_frames(mod_name, expanded_src, frames, effects)?
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}
@@ -525,10 +701,18 @@ impl CompilerPipeline {
         // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`)
         var emitted_receipt_path = ""
         if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
-            let vrep = taut_verify_pure.PureVerifier.check_source(bundled, opts.strict_overflow)
+            let receipt_src = match CompilerPipeline.expand_source_for_pipeline(in_path, bundled) {
+                Ok(s) => s
+                Err(e) => {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
+                    return Err(e)
+                }
+            }
+            let vrep = taut_verify_pure.PureVerifier.check_source(receipt_src, opts.strict_overflow)
             let rec = ReceiptEmitter.emit_source_receipt(
                 in_path,
-                bundled,
+                receipt_src,
                 vrep,
                 !opts.skip_verify,
                 opts.strict_coverage,
@@ -653,13 +837,11 @@ impl CompilerPipeline {
         Ok((unchanged, formatted))
     }
 
-    /// Checks a source file and emits a canonical fail-closed `taut-receipt-v1` receipt
-    /// verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
+    /// Checks a source file (after `comptime` expansion) and emits a canonical fail-closed
+    /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
-        let src = match fs.read(path) {
-            Ok(s) => s
-            Err(e) => { return Err("error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()) }
-        }
+        let raw_src = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let src = CompilerPipeline.expand_source_for_pipeline(path, raw_src)?
         let rep = taut_verify_pure.PureVerifier.check_source(src, opts.strict_overflow)
         var summary = CompilerPipeline.summary_from_report(rep)
         let rec = ReceiptEmitter.emit_source_receipt(

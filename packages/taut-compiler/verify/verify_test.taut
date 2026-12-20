@@ -2681,3 +2681,503 @@ pub fn bad_take(inout inv Inventory, q Int)
 """
     testing.assert_true(!PureVerifier.check_source(bad_stale_rel, false).ok, "mutating inv.avail after guard must invalidate stale rel_le before inv.reserve(q)")
 }
+
+@test
+pub fn test_wave_t4_verifier_float_div_eq_len_loop_narrowing_and_pred_ensures() {
+    // 1. IEEE-754 float division vs integer div-by-zero fail-closed control
+    let ok_fdiv = """
+pub pure fn float_ratio(a Float, b Float) Float {
+    a / b
+}
+pub pure fn safe_idiv(a Int, d Int) Int {
+    if d != 0 { a / d } else { 0 }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_fdiv, false).ok, "Float division and d != 0 guarded Int division must PASS")
+
+    let bad_idiv = """
+pub pure fn unsafe_idiv(a Int, d Int) Int {
+    if d != 1 { a / d } else { 0 }
+}
+"""
+    let r_bad_div = PureVerifier.check_source(bad_idiv, false)
+    testing.assert_true(!r_bad_div.ok && r_bad_div.has_code(DiagCode.E0413), "Int division with d != 1 (zero still possible) must FAIL with E0413")
+
+    // 2. len(a) == len(b) canonical length sharing + negative control
+    let ok_eqlen = """
+pub pure fn sum_paired(a List[Int], b List[Int]) Int {
+    if len(a) != len(b) { return 0 }
+    var acc = 0
+    var i = 0
+    while i < len(a) {
+        acc = wrapping { acc + a[i] + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_eqlen, false).ok, "guarded len(a) == len(b) paired indexing must PASS")
+
+    let bad_eqlen = """
+pub pure fn sum_unpaired(a List[Int], b List[Int]) Int {
+    var acc = 0
+    var i = 0
+    while i < len(a) {
+        acc = wrapping { acc + a[i] + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    let r_bad_eq = PureVerifier.check_source(bad_eqlen, false)
+    testing.assert_true(!r_bad_eq.ok && r_bad_eq.has_code(DiagCode.E0410), "unguarded b[i] inside while i < len(a) must FAIL with E0410")
+
+    // 3. Verified Cousot-Cousot loop narrowing + coupled-counter inductive invariant (+2 negative control!)
+    let ok_narrow = """
+pub pure fn count_capped(xs List[Int]) Int
+    ensures result >= 0 && result <= 64
+{
+    var count = 0
+    var i = 0
+    while i < len(xs) && count < 64 {
+        if xs[i] > 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_narrow, false).ok, "unit-increment coupled counter loop narrowing count <= 64 must PASS")
+
+    let bad_narrow = """
+pub pure fn count_step2_bug(xs List[Int]) Int
+    ensures result >= 0 && result <= 64
+{
+    var count = 0
+    var i = 0
+    while i < len(xs) && count < 64 {
+        if xs[i] > 0 {
+            count = count + 2
+        }
+        i = i + 1
+    }
+    count
+}
+"""
+    let r_bad_nar = PureVerifier.check_source(bad_narrow, false)
+    testing.assert_true(!r_bad_nar.ok && (r_bad_nar.has_code(DiagCode.E0411) || r_bad_nar.has_code(DiagCode.E0414)), "step-2 counter can reach 65 and MUST fail closed (inferred [0, 65] vs <= 64)")
+
+    // 4. Pure 1-arg predicate ensures unfolding (positive + refutation negative control)
+    let ok_pred = """
+pub pure fn mask16_ok(v Int) Bool {
+    v >= 0 && v <= 65535
+}
+pub pure fn clamp_mask(x Int) Int
+    ensures mask16_ok(result)
+{
+    if x < 0 { 0 } else if x > 65535 { 65535 } else { x }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_pred, false).ok, "unfolded pure 1-arg predicate ensures mask16_ok(result) must PASS")
+
+    let bad_pred = """
+pub pure fn mask16_ok(v Int) Bool {
+    v >= 0 && v <= 65535
+}
+pub pure fn bad_mask(x Int) Int
+    ensures mask16_ok(result)
+{
+    70000
+}
+"""
+    let r_bad_pr = PureVerifier.check_source(bad_pred, false)
+    testing.assert_true(!r_bad_pr.ok && r_bad_pr.has_code(DiagCode.E0414), "unfolded pure 1-arg predicate ensures violated by 70000 must FAIL with E0414")
+}
+
+@test
+pub fn test_wave_t4_codex_9_verifier_soundness_negative_controls() {
+    // #1: Coupled-counter with hidden `inout` call (`bump_by_two(inout v)`) MUST FAIL closed!
+    let bad_inout_cc = """
+pub fn bump_by_two(inout x Int) {
+    x = wrapping { x + 2 }
+}
+pub fn bad_cc(n Int) Int
+    requires n >= 0 && n <= 10
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    while u < 10 {
+        v += 1
+        bump_by_two(v)
+        u += 1
+    }
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_inout_cc, false).ok, "#1 coupled-counter with inout call MUST fail closed")
+
+    // #2: Coupled-counter inside `wrapping` MUST FAIL closed!
+    let bad_wrap_cc = """
+pub pure fn bad_wrap() Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    wrapping {
+        while u < 10 {
+            v += 1
+            u += 1
+        }
+    }
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_wrap_cc, false).ok, "#2 coupled-counter under wrapping MUST fail closed")
+
+    // #3: Coupled-counter with `continue` inside `else if` skipping `u += 1` MUST FAIL closed!
+    let bad_cont_cc = """
+pub pure fn bad_cont(flag Int) Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    while u < 10 {
+        v += 1
+        if flag == 0 {
+            u += 1
+        } else if flag == 1 {
+            continue
+        } else {
+            u += 1
+        }
+    }
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_cont_cc, false).ok, "#3 coupled-counter with continue in else-if MUST fail closed")
+
+    // #4: Deceptive `fn ct_step_dec(i Int) Int { i }` MUST FAIL closed (`E0410`), while genuine renamed dec PASSES!
+    let bad_spell_dec = """
+pub pure fn ct_step_dec(i Int) Int { i }
+pub pure fn bad_oob(xs List[Int]) Int {
+    var i = len(xs)
+    if i > 0 {
+        i = ct_step_dec(i)
+        return xs[i]
+    }
+    0
+}
+"""
+    let r_bad_dec = PureVerifier.check_source(bad_spell_dec, false)
+    testing.assert_true(!r_bad_dec.ok && r_bad_dec.has_code(DiagCode.E0410), "#4 deceptive ct_step_dec MUST fail closed with E0410")
+
+    let ok_renamed_dec = """
+pub pure fn my_verified_dec(k Int) Int
+    ensures result >= 0
+{
+    if k <= 0 { 0 } else { k - 1 }
+}
+pub pure fn ok_countdown(xs List[Int]) Int {
+    var i = len(xs)
+    var acc = 0
+    while i > 0 {
+        i = my_verified_dec(i)
+        acc = wrapping { acc + xs[i] }
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_renamed_dec, false).ok, "#4 semantically verified arbitrary-named dec must PASS")
+
+    // #5a: `@verify.opaque` predicate MUST NOT unfold!
+    let bad_opaque_pred = """
+@verify.opaque
+pub pure fn secret_ok(v Int) Bool { v >= 0 }
+pub pure fn use_opaque() Int
+    ensures secret_ok(result)
+{
+    5
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_opaque_pred, false).ok, "#5a @verify.opaque predicate MUST fail closed")
+
+    // #5b: Predicate with unsatisfied `requires` MUST NOT unfold!
+    let bad_req_pred = """
+pub pure fn pos_only(v Int) Bool
+    requires v > 0
+{
+    v >= -10
+}
+pub pure fn caller_zero() Int
+    ensures pos_only(result)
+{
+    0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_req_pred, false).ok, "#5b predicate with unsatisfied requires MUST fail closed")
+
+    // #5c: Float `refl(v Float) Bool { v == v }` MUST reject NaN (non-reflexive Float)!
+    let bad_float_pred = """
+pub pure fn refl(v Float) Bool { v == v }
+pub pure fn id_f(x Float) Float
+    ensures refl(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_float_pred, false).ok, "#5c Float reflexivity predicate MUST reject arbitrary Float (NaN)")
+
+    // #6a: `#eqlen:` shadowing reconstruction MUST FAIL closed (`E0410`)!
+    let bad_eqlen_shadow = """
+pub fn shadow_bug(inout a List[Int], b List[Int]) Int {
+    if len(a) != len(b) { return 0 }
+    if len(a) > 0 {
+        a.push(99)
+        let b = a
+        if len(a) == len(b) {
+            discard b[0]
+        }
+    }
+    var i = 0
+    var acc = 0
+    while i < len(a) {
+        acc = wrapping { acc + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    let r_eq_sh = PureVerifier.check_source(bad_eqlen_shadow, false)
+    testing.assert_true(!r_eq_sh.ok && r_eq_sh.has_code(DiagCode.E0410), "#6a #eqlen shadowing reconstruction MUST fail with E0410")
+
+    // #6b: Shrinking `b` via `pop()` after `len(a) == len(b)` MUST FAIL closed (`E0410`)!
+    let bad_eqlen_pop = """
+pub fn pop_bug(a List[Int], inout b List[Int]) Int {
+    if len(a) != len(b) { return 0 }
+    if len(b) > 0 { discard b.pop() }
+    var i = 0
+    var acc = 0
+    while i < len(a) {
+        acc = wrapping { acc + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    let r_eq_pop = PureVerifier.check_source(bad_eqlen_pop, false)
+    testing.assert_true(!r_eq_pop.ok && r_eq_pop.has_code(DiagCode.E0410), "#6b shrinking b after len(a)==len(b) MUST fail with E0410")
+
+    // #6c: Reassigning `b = []` after `len(a) == len(b)` MUST FAIL closed (`E0410`)!
+    let bad_eqlen_reassign = """
+pub fn reassign_bug(a List[Int], b_in List[Int]) Int {
+    var b = b_in
+    if len(a) != len(b) { return 0 }
+    b = []
+    var i = 0
+    var acc = 0
+    while i < len(a) {
+        acc = wrapping { acc + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    let r_eq_ra = PureVerifier.check_source(bad_eqlen_reassign, false)
+    testing.assert_true(!r_eq_ra.ok && r_eq_ra.has_code(DiagCode.E0410), "#6c reassigning b after len(a)==len(b) MUST fail with E0410")
+
+    // #7: Inner Float shadow `let d = 1.0` MUST NOT leak onto outer Int `d` (`1 / d` MUST emit E0413)!
+    let bad_float_shadow = """
+pub pure fn div_after_shadow(d Int, flag Bool) Int {
+    if flag {
+        let d = 1.0
+        discard d
+    }
+    1 / d
+}
+"""
+    let r_fsh = PureVerifier.check_source(bad_float_shadow, false)
+    testing.assert_true(!r_fsh.ok && r_fsh.has_code(DiagCode.E0413), "#7 inner Float shadow must NOT suppress E0413 on outer Int d")
+
+    // #8: Indexed `xs[0] != 0; xs[0] = 0; 1 / xs[0]` MUST FAIL closed (`E0413`)!
+    let bad_idx_nz = """
+pub fn div_mut_elem(inout xs List[Int]) Int {
+    if len(xs) > 0 && xs[0] != 0 {
+        xs[0] = 0
+        return 1 / xs[0]
+    }
+    0
+}
+"""
+    let r_idx_nz = PureVerifier.check_source(bad_idx_nz, false)
+    testing.assert_true(!r_idx_nz.ok && r_idx_nz.has_code(DiagCode.E0413), "#8 mutating xs[0] = 0 after xs[0] != 0 MUST fail with E0413")
+
+    // #9: Receiver-independent `@mem.no_heap`: unknown/user `from` MUST fail closed (`E0701`), nominal `type` + int bitops PASS!
+    let bad_unknown_from = """
+@mem.no_heap
+pub fn bad_from(x Int) Int {
+    UnknownBox.from(x)
+}
+"""
+    let r_unk_fr = PureVerifier.check_source(bad_unknown_from, false)
+    testing.assert_true(!r_unk_fr.ok && r_unk_fr.has_code(DiagCode.E0701), "#9 unknown receiver .from() inside @mem.no_heap MUST fail with E0701")
+
+    let ok_nominal_bitops = """
+pub type ArenaOff = Int where self >= 0
+@mem.no_heap
+pub pure fn ok_nom_and_clz(x Int) Int {
+    let o = ArenaOff.from(0)
+    let c = wrapping { (x.wrapping_as(UInt64)).clz() }
+    wrapping { o.raw() + c }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_nominal_bitops, false).ok, "#9 genuine @distinct T.from + UInt64.clz inside @mem.no_heap must PASS")
+}
+
+@test
+fn test_wave_t4_codex_r2_7_verifier_soundness_controls() {
+    // R2 #3: Loop guard calling an `inout` mutator on `v` MUST fail closed (coupled-counter screened!)
+    let bad_guard_mut = """
+pub fn guard_bump(inout v Int, u Int) Bool {
+    v += 2
+    u < 10
+}
+pub fn bad_guard() Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    while guard_bump(v, u) {
+        u += 1
+    }
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_guard_mut, false).ok, "R2 #3 loop guard mutating v MUST fail closed")
+
+    // R2 #4: Nested block write to `v` inside RHS of assignment to unrelated `tmp` MUST fail closed
+    let bad_rhs_write = """
+pub pure fn bad_rhs_mut() Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    var tmp = 0
+    while u < 10 {
+        tmp = { v += 2; 0 }
+        u += 1
+    }
+    discard tmp
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_rhs_write, false).ok, "R2 #4 nested block write inside RHS of tmp MUST fail closed")
+
+    // R2 #6: Local parameter shadowing a verified `pos_dec_fns` helper MUST NOT get decrement-by-one trust!
+    let bad_shadow_dec = """
+pub pure fn my_dec(i Int) Int {
+    if i <= 0 { 0 } else { i - 1 }
+}
+pub fn bad_shadow_pos_dec(my_dec fn(Int) Int, a List[Int]) Int {
+    var i = len(a)
+    while i > 0 {
+        i = my_dec(i)
+        let _x = a[i]
+        discard _x
+    }
+    0
+}
+"""
+    let r_sdec = PureVerifier.check_source(bad_shadow_dec, false)
+    testing.assert_true(!r_sdec.ok && r_sdec.has_code(DiagCode.E0410), "R2 #6 local parameter shadowing my_dec MUST fail closed with E0410")
+
+    // R2 #7: Float alias `alias F = Float` and generic `T` in predicate ensures MUST be non-reflexive!
+    let bad_float_alias_refl = """
+pub alias F = Float
+pub pure fn refl_alias(v F) Bool { v == v }
+pub pure fn use_alias(x F) F
+    ensures refl_alias(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_float_alias_refl, false).ok, "R2 #7 float alias predicate ensures MUST fail closed on NaN")
+
+    let bad_gen_refl = """
+pub pure fn refl_gen[T](v T) Bool { v == v }
+pub pure fn use_gen[T](x T) T
+    ensures refl_gen(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_gen_refl, false).ok, "R2 #7 generic T predicate ensures MUST fail closed")
+
+    // R2 #8: Block tail referencing a block-local shadowing outer Float `d` MUST NOT inherit Float type!
+    let bad_block_shadow_div = """
+pub fn block_shadow_div(d Float) Int {
+    let denom = {
+        let d = 0
+        d
+    }
+    1 / denom
+}
+"""
+    let r_bsd = PureVerifier.check_source(bad_block_shadow_div, false)
+    testing.assert_true(!r_bsd.ok && r_bsd.has_code(DiagCode.E0413), "R2 #8 block-local shadow of outer Float d MUST NOT suppress E0413")
+
+    // R2 #9: Nominal `type` wrapping a heap type (`Text`/`List`) OR shadowed by local variable MUST fail `@mem.no_heap` (`E0701`)!
+    let bad_heap_nom = """
+pub type HeapWrap = List[Int]
+@mem.no_heap
+pub fn bad_nom_heap(xs List[Int]) HeapWrap {
+    HeapWrap.from(xs)
+}
+"""
+    let r_hnom = PureVerifier.check_source(bad_heap_nom, false)
+    testing.assert_true(!r_hnom.ok && r_hnom.has_code(DiagCode.E0701), "R2 #9 nominal type over heap List[Int] MUST fail @mem.no_heap with E0701")
+
+    let bad_shadow_nom = """
+pub type ArenaOff = Int where self >= 0
+pub record AllocMaker { pub k Int }
+impl AllocMaker {
+    pub fn from(self, x Int) Int {
+        var xs List[Int] = []
+        xs.push(x)
+        len(xs)
+    }
+}
+@mem.no_heap
+pub fn bad_shadow_recv(ArenaOff AllocMaker, x Int) Int {
+    ArenaOff.from(x)
+}
+"""
+    let r_snom = PureVerifier.check_source(bad_shadow_nom, false)
+    testing.assert_true(!r_snom.ok && r_snom.has_code(DiagCode.E0701), "R2 #9 local parameter shadowing nominal type ArenaOff MUST fail @mem.no_heap with E0701")
+
+    // R3 #2: Generic predicate parameter `[T]` shadows global `alias T = Int` -> MUST NOT inherit reflexivity!
+    let bad_tp_shadow_alias = """
+pub alias T = Int
+pub pure fn refl_tp_shadow[T](v T) Bool { v == v }
+pub pure fn use_tp_shadow[T](x T) T
+    ensures refl_tp_shadow(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_tp_shadow_alias, false).ok, "R3 #2 generic [T] shadowing global `alias T = Int` MUST fail closed on reflexivity")
+
+    // R3 #3: Generic alias `alias Id[T] = T` with global `alias T = Int` -> `type Bad = Id[List[Int]]` MUST NOT fold to non-heap `Int`!
+    let bad_gen_alias_nom = """
+pub alias T = Int
+pub alias Id[T] = T
+pub type BadGenNom = Id[List[Int]]
+@mem.no_heap
+pub fn bad_gen_alias(xs List[Int]) BadGenNom {
+    BadGenNom.from(xs)
+}
+"""
+    let r_gan = PureVerifier.check_source(bad_gen_alias_nom, false)
+    testing.assert_true(!r_gan.ok && r_gan.has_code(DiagCode.E0701), "R3 #3 generic alias Id[List[Int]] MUST NOT fold to global alias T = Int under @mem.no_heap")
+}

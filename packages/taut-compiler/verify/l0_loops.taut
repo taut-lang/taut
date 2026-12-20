@@ -5,6 +5,60 @@
 import std.text
 import taut_compiler.syntax
 
+/// Exhaustive fail-closed identifier mention check (0 `_ =>`) for local-shadowing protection in `infer_l0_ty_id`.
+pure fn expr_mentions_any_ident(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    names List[Text],
+    depth Int
+) Bool {
+    if depth > 12 || !eid.is_some() || len(names) == 0 {
+        return depth > 12
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIdent => list_has_text(names, en.text)
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExSlice => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.cond, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits => {
+                if expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth)) {
+                    return true
+                }
+                var ai = 0
+                while ai < len(en.args) {
+                    if expr_mentions_any_ident(arena, en.args[ai], names, v_inc(depth)) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => true
+        }
+        None => true
+    }
+}
+
 impl L0Verifier {
     pure fn set_active_var_ty(inout self, name Text, ty_name Text) {
         if name.is_empty() || ty_name.is_empty() {
@@ -79,6 +133,62 @@ impl L0Verifier {
             }
             if types.is_known_type_name(en.text) {
                 return self.lookup_ty_id_by_name(en.text, types)
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return types.ty_float()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
+            && !en.flag && en.text != ".as?" {
+            let tidx = en.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+            if len(en.stmts) > 0 {
+                let last_idx = len(en.stmts) - 1
+                let blk_decls = collect_block_local_decls(arena, en.stmts)
+                match arena_get_stmt(arena, en.stmts[last_idx]) {
+                    Some(ls) => {
+                        if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                            if len(blk_decls) > 0 && expr_mentions_any_ident(arena, ls.expr, blk_decls, 0) {
+                                return types.ty_unknown()
+                            }
+                            return self.infer_l0_ty_id(arena, ls.expr, types, v_inc(depth))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return types.ty_unknown()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            if !en.rhs.is_some() || len(en.stmts) == 0 {
+                return types.ty_unknown()
+            }
+            let rtid = self.infer_l0_ty_id(arena, en.rhs, types, v_inc(depth))
+            let rty = types.get(rtid)
+            if rty.kind.tag() == TyKind.TyUnknown.tag() {
+                return types.ty_unknown()
+            }
+            let last_idx = len(en.stmts) - 1
+            let then_decls = collect_block_local_decls(arena, en.stmts)
+            match arena_get_stmt(arena, en.stmts[last_idx]) {
+                Some(ls) => {
+                    if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                        if len(then_decls) > 0 && expr_mentions_any_ident(arena, ls.expr, then_decls, 0) {
+                            return types.ty_unknown()
+                        }
+                        let ltid = self.infer_l0_ty_id(arena, ls.expr, types, v_inc(depth))
+                        let lty = types.get(ltid)
+                        if lty.kind.tag() == rty.kind.tag() && lty.name == rty.name {
+                            return ltid
+                        }
+                    }
+                }
+                None => {}
             }
             return types.ty_unknown()
         }
@@ -162,7 +272,7 @@ impl L0Verifier {
             Some(ei) => { return ei.ty_id }
             None => {}
         }
-        types.ty_unknown()
+        types.lookup_named_type(tname)
     }
 
     pure fn infer_l0_ty_name(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Text {
@@ -240,6 +350,43 @@ impl L0Verifier {
             Some(aname) => { env.add_eq_len(name, aname) }
             None => {}
         }
+        match expr_arr_key_in_env(arena, init_eid, env) {
+            Some(src_k) => {
+                if src_k != name {
+                    env.set_len(name, env.get_len(src_k))
+                    let tok = if name < src_k { "#eqlen:" ++ name ++ ":" ++ src_k } else { "#eqlen:" ++ src_k ++ ":" ++ name }
+                    env.add_eq_len(tok, name)
+                    env.add_eq_len(tok, src_k)
+                    var cp_lt List[Text] = []
+                    var kli = 0
+                    while kli < len(env.lt_len) {
+                        if env.lt_len[kli].arr_var == src_k {
+                            cp_lt.push(env.lt_len[kli].idx_var)
+                        }
+                        kli = v_inc(kli)
+                    }
+                    var ci = 0
+                    while ci < len(cp_lt) {
+                        env.add_lt_len(cp_lt[ci], name)
+                        ci = v_inc(ci)
+                    }
+                    var cp_le List[Text] = []
+                    var kle = 0
+                    while kle < len(env.le_len) {
+                        if env.le_len[kle].arr_var == src_k {
+                            cp_le.push(env.le_len[kle].idx_var)
+                        }
+                        kle = v_inc(kle)
+                    }
+                    var cj = 0
+                    while cj < len(cp_le) {
+                        env.add_le_len(cp_le[cj], name)
+                        cj = v_inc(cj)
+                    }
+                }
+            }
+            None => {}
+        }
         match arena_get_expr(arena, init_eid) {
             Some(in_e) => {
                 if in_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -266,26 +413,23 @@ impl L0Verifier {
                 } else if in_e.kind.tag() == syntax.ExprKind.ExStr.tag() {
                     env.set_len(name, Interval.point(in_e.text.len()))
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 1 {
-                    match arena_get_expr(arena, in_e.lhs) {
-                        Some(cn) => {
-                            if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && (cn.text == "v_dec" || cn.text == "step_dec") {
-                                match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
-                                    Some(arg_v) => {
-                                        let aiv = env.get(arg_v)
-                                        if !aiv.empty && aiv.lo >= 1 {
-                                            var lj = 0
-                                            while lj < len(env.le_len) {
-                                                if env.le_len[lj].idx_var == arg_v {
-                                                    let av = env.le_len[lj].arr_var
-                                                    env.add_lt_len(name, av)
-                                                }
-                                                lj = v_inc(lj)
+                    match match_verified_pos_dec_call(arena, init_eid, self.pos_dec_fns, self.active_var_names, env) {
+                        Some(dec_arg) => {
+                            match extract_ident_or_raw_in_env(arena, dec_arg, env) {
+                                Some(arg_v) => {
+                                    let aiv = env.get(arg_v)
+                                    if !aiv.empty && aiv.lo >= 1 {
+                                        var lj = 0
+                                        while lj < len(env.le_len) {
+                                            if env.le_len[lj].idx_var == arg_v {
+                                                let av = env.le_len[lj].arr_var
+                                                env.add_lt_len(name, av)
                                             }
+                                            lj = v_inc(lj)
                                         }
                                     }
-                                    None => {}
                                 }
+                                None => {}
                             }
                         }
                         None => {}
@@ -945,5 +1089,46 @@ impl L0Verifier {
             env = joined_env
         }
         if joined.empty { Interval.top() } else { joined }
+    }
+
+    /// Returns `true` iff `eid` is provably an IEEE-754 floating-point expression
+    /// (`Float` / `Float32` / `Float64` / `Float16` / `BFloat16`), where `/` never traps on zero.
+    pure fn is_float_expr(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+        if depth > 8 || !eid.is_some() {
+            return false
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return true
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
+            && !en.flag && en.text != ".as?" {
+            let tidx = en.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                return arena.types[tidx].name.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16")
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.match(
+            syntax.BinOpKind.BinAdd
+            | syntax.BinOpKind.BinSub
+            | syntax.BinOpKind.BinMul
+            | syntax.BinOpKind.BinDiv
+        ) {
+            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+                || self.is_float_expr(arena, en.rhs, types, v_inc(depth))
+        }
+        let tn = self.infer_l0_ty_name(arena, eid, types, 0)
+        if tn.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
+            return true
+        }
+        let tid = self.infer_l0_ty_id(arena, eid, types, 0)
+        types.get(tid).kind.tag() == TyKind.TyFloat.tag()
     }
 }

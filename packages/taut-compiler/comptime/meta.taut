@@ -410,7 +410,11 @@ pub pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.Pa
             if len(out.program.decls) != 1 {
                 return Err(ComptimeError.invalid_path("trailing tokens in `unquote_path(\"" ++ raw ++ "\")`", sp))
             }
-            let d = out.arena.decls[out.program.decls[0].raw() - 1]
+            let didx = out.program.decls[0].raw() - 1
+            if didx < 0 || didx >= len(out.arena.decls) {
+                return Err(ComptimeError.invalid_path("invalid parsed decl in `unquote_path(\"" ++ raw ++ "\")`", sp))
+            }
+            let d = out.arena.decls[didx]
             if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() || !d.ret_ty.is_some() {
                 return Err(ComptimeError.invalid_path("expected type expression in `unquote_path(\"" ++ raw ++ "\")`", sp))
             }
