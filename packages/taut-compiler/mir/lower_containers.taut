@@ -729,12 +729,20 @@ impl AstLowerer {
             self.emit_inst(ins)
             return Ok(dst)
         }
-        if (type_name == "text" || type_name == "Text")
-            && method_name.match("from_int" | "from_float" | "from_f32")
-            && len(arg_vals) == 1 {
+        if (type_name == "text" || type_name == "Text") && method_name == "from_int" && len(arg_vals) == 1 {
             let tty = MirType.text_ty()
             let dst = self.fresh_val(tty)
             var ins = MirInst.make(dst, MirOpKind.OpTextFromInt, tty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if (type_name == "text" || type_name == "Text")
+            && (method_name == "from_float" || method_name == "from_f32")
+            && len(arg_vals) == 1 {
+            let tty = MirType.text_ty()
+            let dst = self.fresh_val(tty)
+            var ins = MirInst.make(dst, MirOpKind.OpTextFromFloat, tty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)
             return Ok(dst)
@@ -775,7 +783,7 @@ impl AstLowerer {
         if type_name.match("Float" | "Float64" | "Float32")
             && method_name.match("parse_lossy" | "from_bits" | "from_int")
             && len(arg_vals) == 1 {
-            return Ok(self.emit_const_int(0))
+            return Ok(self.lower_float_static(type_name, method_name, arg_vals))
         }
         // `@distinct` `T.from(v)` (0-byte scalar erasure!) and `T.try_from(v)` (bounds-checked `Option[T]`)
         let didx = self.module.find_distinct(type_name)
@@ -1037,6 +1045,13 @@ impl AstLowerer {
                 self.emit_inst(cmp)
                 return Ok(dst)
             }
+        }
+        if rty.kind.tag() == MirTypeKind.MtFloat.tag() && method_name == "to_bits" && len(arg_vals) == 0 {
+            let dst = self.fresh_val(MirType.int64())
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, MirType.int64())
+            cp.a0 = recv
+            self.emit_inst(cp)
+            return Ok(dst)
         }
         if rty.kind.tag() == MirTypeKind.MtList.tag() {
             if method_name == "push" && len(arg_vals) == 1 {

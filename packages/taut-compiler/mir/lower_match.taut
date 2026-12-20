@@ -1,11 +1,36 @@
 // packages/taut-compiler/mir/lower_match.taut
 // Pattern-matching lowering on `AstLowerer`:
-//   - `match` expressions with guards, lexical arm scoping, and type-preserving result merging
-//   - `PatWild`, `PatIdent`, `PatInt`, `PatBool`, `PatStr`, `PatRange`, `PatOr`, and `PatVariant`
-//   - Exact payload type resolution for `Option[T]`, `Result[T, E]`, and user payload enums
+//   - `match` expressions with guards, lexical arm scoping, type-preserving result merging,
+//     and exhaustive all-diverging merge-block marking (`MirTerm.unreachable_term()`)
+//   - `PatWild`, `PatIdent`, `PatInt`, `PatBool`, `PatStr`, `PatRange`, `PatOr`, `PatTuple`,
+//     `PatBind`, and single/multi-payload `PatVariant`
+//   - Per-alternative `PatOr` binding into shared slots with fail-closed binding-set parity
+//   - Fail-closed recursion depth checking across all pattern walks
 
 import std.text
 import taut_compiler.syntax
+
+pure fn mir_list_has_int(xs List[Int], v Int) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == v {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+pure fn mir_list_index_text(xs List[Text], s Text) Int {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == s {
+            return i
+        }
+        i = mir_inc(i)
+    }
+    -1
+}
 
 impl AstLowerer {
     pub pure fn lower_match_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
@@ -15,6 +40,7 @@ impl AstLowerer {
         }
         let sty = self.val_type(scrut)
         let is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
+        let is_bool = sty.kind.tag() == MirTypeKind.MtBool.tag()
         var tag_val = scrut
         if is_enum {
             tag_val = self.fresh_val(MirType.int64())
@@ -25,17 +51,45 @@ impl AstLowerer {
         let merge_bb = self.fresh_block("match_merge")
         let res_slot = self.cur_fn.add_local("__match_res_" ++ text.from_int(merge_bb.raw()), MirType.int64(), true)
         var any_val = false
+        var any_live = false
+        var saw_exhaustive = false
+        var covered_tags List[Int] = []
+        var covered_true = false
+        var covered_false = false
         var res_ty = MirType.int64()
         var ai = 0
         while ai < len(e.arms) {
             let arm = e.arms[ai]
+            if !arm.guard.is_some() {
+                let arm_irref = self.pat_is_irrefutable(arm.pat, 32)?
+                if arm_irref {
+                    saw_exhaustive = true
+                } else {
+                    discard self.record_arm_coverage(
+                        arm.pat,
+                        sty,
+                        is_enum,
+                        is_bool,
+                        32,
+                        covered_tags,
+                        covered_true,
+                        covered_false
+                    )?
+                }
+            }
             let body_bb = self.fresh_block("match_arm")
             let next_bb = self.fresh_block("match_next")
-            let cond_v = self.lower_pat_test(arm.pat, sty, scrut, tag_val, is_enum, 32)
+            let cond_v = self.lower_pat_test(arm.pat, sty, scrut, tag_val, is_enum, 32)?
             self.emit_term(MirTerm.branch(cond_v, body_bb, [], next_bb, []))
             self.cur_bb = body_bb
             let arm_scope = len(self.scope_env)
-            self.lower_pat_bind(arm.pat, sty, scrut, false, 32)
+            match self.lower_pat_bind(arm.pat, sty, scrut, false, 32) {
+                Ok(_) => {}
+                Err(err) => {
+                    self.restore_scope(arm_scope)
+                    return Err(err)
+                }
+            }
             if arm.guard.is_some() {
                 let gv = match self.lower_expr(arm.guard) {
                     Ok(v) => v
@@ -57,6 +111,7 @@ impl AstLowerer {
             }
             self.restore_scope(arm_scope)
             if !self.cur_block_terminated() {
+                any_live = true
                 if av.is_some() && self.val_type(av).kind.tag() != MirTypeKind.MtUnit.tag() {
                     let av_ty = self.val_type(av)
                     if !any_val {
@@ -75,9 +130,38 @@ impl AstLowerer {
             self.cur_bb = next_bb
             ai = mir_inc(ai)
         }
+        if !saw_exhaustive && is_bool && covered_true && covered_false {
+            saw_exhaustive = true
+        }
+        if !saw_exhaustive && is_enum {
+            let eidx = self.module.find_enum(sty.name)
+            if eidx >= 0 && eidx < len(self.module.enums) && len(self.module.enums[eidx].variant_tags) > 0 {
+                var all_cov = true
+                var vi = 0
+                while vi < len(self.module.enums[eidx].variant_tags) {
+                    if !mir_list_has_int(covered_tags, self.module.enums[eidx].variant_tags[vi]) {
+                        all_cov = false
+                        break
+                    }
+                    vi = mir_inc(vi)
+                }
+                if all_cov {
+                    saw_exhaustive = true
+                }
+            }
+        }
         // Fallthrough default
-        self.emit_term(MirTerm.jump(merge_bb, []))
+        if saw_exhaustive {
+            self.emit_term(MirTerm.unreachable_term())
+        } else {
+            any_live = true
+            self.emit_term(MirTerm.jump(merge_bb, []))
+        }
         self.cur_bb = merge_bb
+        if !any_live {
+            self.emit_term(MirTerm.unreachable_term())
+            return Ok(MirValId.none())
+        }
         if any_val {
             let out_v = self.fresh_val(res_ty)
             var rld = MirInst.make(out_v, MirOpKind.OpLocalLoad, res_ty)
@@ -89,64 +173,322 @@ impl AstLowerer {
         }
     }
 
-    pub pure fn pat_is_irrefutable(self, pid syntax.PatId, depth Int) Bool {
-        if depth <= 0 || !pid.is_some() {
-            return true
+    pure fn record_arm_coverage(
+        self,
+        pid syntax.PatId,
+        sty MirType,
+        is_enum Bool,
+        is_bool Bool,
+        depth Int,
+        inout covered_tags List[Int],
+        inout covered_true Bool,
+        inout covered_false Bool
+    ) Result[Bool, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(true)
         }
         let idx = pid.raw() - 1
         if idx < 0 || idx >= len(self.arena.pats) {
-            return true
+            return Ok(true)
         }
         let p = self.arena.pats[idx]
         match p.kind {
-            syntax.PatKind.PatWild | syntax.PatKind.PatIdent => true
+            syntax.PatKind.PatOr => {
+                var oi = 0
+                while oi < len(p.sub_pats) {
+                    match self.record_arm_coverage(
+                        p.sub_pats[oi],
+                        sty,
+                        is_enum,
+                        is_bool,
+                        depth - 1,
+                        covered_tags,
+                        covered_true,
+                        covered_false
+                    ) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    oi = mir_inc(oi)
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatBind => {
+                if len(p.sub_pats) > 0 {
+                    self.record_arm_coverage(
+                        p.sub_pats[0],
+                        sty,
+                        is_enum,
+                        is_bool,
+                        depth - 1,
+                        covered_tags,
+                        covered_true,
+                        covered_false
+                    )
+                } else {
+                    Ok(true)
+                }
+            }
+            syntax.PatKind.PatBool => {
+                if is_bool {
+                    if p.name == "true" {
+                        covered_true = true
+                    } else if p.name == "false" {
+                        covered_false = true
+                    }
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatVariant => {
+                if is_enum {
+                    var subs_irref = true
+                    var si = 0
+                    while si < len(p.sub_pats) {
+                        let ir = self.pat_is_irrefutable(p.sub_pats[si], depth - 1)?
+                        if !ir {
+                            subs_irref = false
+                            break
+                        }
+                        si = mir_inc(si)
+                    }
+                    if subs_irref {
+                        let vname = AstLowerer.pat_leaf_name(p.name)
+                        let (ei, vi) = self.find_enum_variant(sty.name, vname)
+                        if ei >= 0 && ei < len(self.module.enums) && vi >= 0
+                            && vi < len(self.module.enums[ei].variant_tags) {
+                            let tag_num = self.module.enums[ei].variant_tags[vi]
+                            if !mir_list_has_int(covered_tags, tag_num) {
+                                covered_tags.push(tag_num)
+                            }
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent | syntax.PatKind.PatInt | syntax.PatKind.PatStr
+                | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatRecord
+                | syntax.PatKind.PatUnquote => Ok(true)
+        }
+    }
+
+    pub pure fn pat_leaf_name(raw Text) Text {
+        var dot = -1
+        var di = 0
+        while di < raw.len() {
+            if raw.byte_at(di) == b'.' {
+                dot = di
+            }
+            di = mir_inc(di)
+        }
+        if dot >= 0 && mir_inc(dot) < raw.len() { raw[mir_inc(dot)..raw.len()] } else { raw }
+    }
+
+    pub pure fn pat_is_irrefutable(self, pid syntax.PatId, depth Int) Result[Bool, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(true)
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.pats) {
+            return Ok(true)
+        }
+        let p = self.arena.pats[idx]
+        match p.kind {
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent => Ok(true)
             syntax.PatKind.PatTuple => {
                 var i = 0
                 while i < len(p.sub_pats) {
-                    if !self.pat_is_irrefutable(p.sub_pats[i], depth - 1) {
-                        return false
+                    let sub = self.pat_is_irrefutable(p.sub_pats[i], depth - 1)?
+                    if !sub {
+                        return Ok(false)
                     }
                     i = mir_inc(i)
                 }
-                true
+                Ok(true)
             }
             syntax.PatKind.PatBind => {
                 if len(p.sub_pats) > 0 {
                     self.pat_is_irrefutable(p.sub_pats[0], depth - 1)
                 } else {
-                    true
+                    Ok(true)
                 }
             }
-            syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
-                | syntax.PatKind.PatOr | syntax.PatKind.PatVariant => false
-            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => true
-        }
-    }
-
-    pub pure fn pat_has_bindings(self, pid syntax.PatId, depth Int) Bool {
-        if depth <= 0 || !pid.is_some() {
-            return false
-        }
-        let idx = pid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.pats) {
-            return false
-        }
-        let p = self.arena.pats[idx]
-        match p.kind {
-            syntax.PatKind.PatIdent => !p.name.is_empty() && p.name != "_"
-            syntax.PatKind.PatBind => true
-            syntax.PatKind.PatVariant | syntax.PatKind.PatTuple | syntax.PatKind.PatOr => {
+            syntax.PatKind.PatOr => {
                 var i = 0
                 while i < len(p.sub_pats) {
-                    if self.pat_has_bindings(p.sub_pats[i], depth - 1) {
-                        return true
+                    let sub = self.pat_is_irrefutable(p.sub_pats[i], depth - 1)?
+                    if sub {
+                        return Ok(true)
                     }
                     i = mir_inc(i)
                 }
-                false
+                Ok(false)
+            }
+            syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
+                | syntax.PatKind.PatVariant => Ok(false)
+            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
+        }
+    }
+
+    pub pure fn pat_has_bindings(self, pid syntax.PatId, depth Int) Result[Bool, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(false)
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.pats) {
+            return Ok(false)
+        }
+        let p = self.arena.pats[idx]
+        match p.kind {
+            syntax.PatKind.PatIdent => Ok(!p.name.is_empty() && p.name != "_")
+            syntax.PatKind.PatBind => Ok(true)
+            syntax.PatKind.PatVariant | syntax.PatKind.PatTuple | syntax.PatKind.PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    let has = self.pat_has_bindings(p.sub_pats[i], depth - 1)?
+                    if has {
+                        return Ok(true)
+                    }
+                    i = mir_inc(i)
+                }
+                Ok(false)
             }
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
-                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => false
+                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(false)
+        }
+    }
+
+    /// Collects all bound variable `(name, ty)` pairs in `pid` and validates that every
+    /// `PatOr` alternative binds the exact same set of variable names (failing closed otherwise).
+    pub pure fn collect_pat_bindings(
+        self,
+        pid syntax.PatId,
+        sty MirType,
+        depth Int,
+        inout names List[Text],
+        inout tys List[MirType]
+    ) Result[Bool, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(true)
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.pats) {
+            return Ok(true)
+        }
+        let p = self.arena.pats[idx]
+        match p.kind {
+            syntax.PatKind.PatIdent => {
+                if !p.name.is_empty() && p.name != "_" {
+                    let existing = mir_list_index_text(names, p.name)
+                    if existing >= 0 && existing < len(tys) {
+                        tys[existing] = AstLowerer.merge_mir_types(tys[existing], sty)
+                    } else {
+                        names.push(p.name)
+                        tys.push(sty)
+                    }
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatBind => {
+                if !p.name.is_empty() && p.name != "_" {
+                    let existing = mir_list_index_text(names, p.name)
+                    if existing >= 0 && existing < len(tys) {
+                        tys[existing] = AstLowerer.merge_mir_types(tys[existing], sty)
+                    } else {
+                        names.push(p.name)
+                        tys.push(sty)
+                    }
+                }
+                if len(p.sub_pats) > 0 {
+                    self.collect_pat_bindings(p.sub_pats[0], sty, depth - 1, names, tys)
+                } else {
+                    Ok(true)
+                }
+            }
+            syntax.PatKind.PatVariant => {
+                var si = 0
+                while si < len(p.sub_pats) {
+                    let pay_ty = self.resolve_variant_payload_ty_at(sty, pid, si)
+                    match self.collect_pat_bindings(p.sub_pats[si], pay_ty, depth - 1, names, tys) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    si = mir_inc(si)
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatTuple => {
+                var ti = 0
+                while ti < len(p.sub_pats) {
+                    let ety = self.tuple_elem_type(sty, ti)
+                    match self.collect_pat_bindings(p.sub_pats[ti], ety, depth - 1, names, tys) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    ti = mir_inc(ti)
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatOr => {
+                if len(p.sub_pats) == 0 {
+                    return Ok(true)
+                }
+                var a0_names List[Text] = []
+                var a0_tys List[MirType] = []
+                match self.collect_pat_bindings(p.sub_pats[0], sty, depth - 1, a0_names, a0_tys) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                var oi = 1
+                while oi < len(p.sub_pats) {
+                    var ai_names List[Text] = []
+                    var ai_tys List[MirType] = []
+                    match self.collect_pat_bindings(p.sub_pats[oi], sty, depth - 1, ai_names, ai_tys) {
+                        Ok(_) => {}
+                        Err(e) => { return Err(e) }
+                    }
+                    if len(ai_names) != len(a0_names) {
+                        return Err("or-pattern alternatives bind different variables")
+                    }
+                    var ni = 0
+                    while ni < len(a0_names) {
+                        let k = mir_list_index_text(ai_names, a0_names[ni])
+                        if k < 0 || k >= len(ai_tys) {
+                            return Err("or-pattern alternatives bind different variables")
+                        }
+                        if ni < len(a0_tys) {
+                            a0_tys[ni] = AstLowerer.merge_mir_types(a0_tys[ni], ai_tys[k])
+                        }
+                        ni = mir_inc(ni)
+                    }
+                    oi = mir_inc(oi)
+                }
+                var bi = 0
+                while bi < len(a0_names) && bi < len(a0_tys) {
+                    let existing = mir_list_index_text(names, a0_names[bi])
+                    if existing >= 0 && existing < len(tys) {
+                        tys[existing] = AstLowerer.merge_mir_types(tys[existing], a0_tys[bi])
+                    } else {
+                        names.push(a0_names[bi])
+                        tys.push(a0_tys[bi])
+                    }
+                    bi = mir_inc(bi)
+                }
+                Ok(true)
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
         }
     }
 
@@ -160,17 +502,20 @@ impl AstLowerer {
         top_tag_val MirValId,
         has_top_tag Bool,
         depth Int
-    ) MirValId {
-        if depth <= 0 || !pid.is_some() {
-            return self.emit_const_bool(true)
+    ) Result[MirValId, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(self.emit_const_bool(true))
         }
         let idx = pid.raw() - 1
         if idx < 0 || idx >= len(self.arena.pats) {
-            return self.emit_const_bool(true)
+            return Ok(self.emit_const_bool(true))
         }
         let p = self.arena.pats[idx]
         match p.kind {
-            syntax.PatKind.PatWild | syntax.PatKind.PatIdent => self.emit_const_bool(true)
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent => Ok(self.emit_const_bool(true))
             syntax.PatKind.PatInt => {
                 var iv = 0
                 if p.bound_lo.is_some() {
@@ -187,7 +532,7 @@ impl AstLowerer {
                 ins.a0 = scrut
                 ins.a1 = cv
                 self.emit_inst(ins)
-                eq
+                Ok(eq)
             }
             syntax.PatKind.PatBool => {
                 let cv = self.emit_const_bool(p.name == "true")
@@ -196,7 +541,7 @@ impl AstLowerer {
                 ins.a0 = scrut
                 ins.a1 = cv
                 self.emit_inst(ins)
-                eq
+                Ok(eq)
             }
             syntax.PatKind.PatStr => {
                 let sidx = self.module.intern_string(p.name)
@@ -210,7 +555,7 @@ impl AstLowerer {
                 cmp.a0 = scrut
                 cmp.a1 = sv
                 self.emit_inst(cmp)
-                eq
+                Ok(eq)
             }
             syntax.PatKind.PatRange => {
                 var lo_v = 0
@@ -252,11 +597,11 @@ impl AstLowerer {
                 self.cur_bb = both_bb
                 self.emit_term(MirTerm.jump(done_bb, [le]))
                 self.cur_bb = done_bb
-                res_p
+                Ok(res_p)
             }
             syntax.PatKind.PatOr => {
                 if len(p.sub_pats) == 0 {
-                    return self.emit_const_bool(false)
+                    return Ok(self.emit_const_bool(false))
                 }
                 let done_bb = self.fresh_block("pat_or_done")
                 let res_p = self.cur_fn.add_block_param(done_bb, MirType.bool_ty())
@@ -267,7 +612,7 @@ impl AstLowerer {
                 let tv = self.emit_const_bool(true)
                 var oi = 0
                 while oi < len(p.sub_pats) {
-                    let sub_c = self.lower_pat_test(p.sub_pats[oi], sty, scrut, top_tag_val, has_top_tag, depth - 1)
+                    let sub_c = self.lower_pat_test(p.sub_pats[oi], sty, scrut, top_tag_val, has_top_tag, depth - 1)?
                     let next_o = self.fresh_block("pat_or_next")
                     self.emit_term(MirTerm.branch(sub_c, done_bb, [tv], next_o, []))
                     self.cur_bb = next_o
@@ -276,21 +621,10 @@ impl AstLowerer {
                 let fv = self.emit_const_bool(false)
                 self.emit_term(MirTerm.jump(done_bb, [fv]))
                 self.cur_bb = done_bb
-                res_p
+                Ok(res_p)
             }
             syntax.PatKind.PatVariant => {
-                var vname = p.name
-                var dot = -1
-                var di = 0
-                while di < vname.len() {
-                    if vname.byte_at(di) == b'.' {
-                        dot = di
-                    }
-                    di = mir_inc(di)
-                }
-                if dot >= 0 && mir_inc(dot) < vname.len() {
-                    vname = vname[mir_inc(dot)..vname.len()]
-                }
+                let vname = AstLowerer.pat_leaf_name(p.name)
                 let cur_is_enum = sty.kind.tag() == MirTypeKind.MtEnum.tag()
                 var eff_tag = top_tag_val
                 if !has_top_tag {
@@ -314,8 +648,18 @@ impl AstLowerer {
                 ins.a0 = eff_tag
                 ins.a1 = tv
                 self.emit_inst(ins)
-                if len(p.sub_pats) == 0 || self.pat_is_irrefutable(p.sub_pats[0], depth - 1) {
-                    return eq
+                var any_refutable_sub = false
+                var si = 0
+                while si < len(p.sub_pats) {
+                    let ir = self.pat_is_irrefutable(p.sub_pats[si], depth - 1)?
+                    if !ir {
+                        any_refutable_sub = true
+                        break
+                    }
+                    si = mir_inc(si)
+                }
+                if !any_refutable_sub {
+                    return Ok(eq)
                 }
                 let pay_bb = self.fresh_block("pat_var_pay")
                 let done_bb = self.fresh_block("pat_var_done")
@@ -327,20 +671,32 @@ impl AstLowerer {
                 let fv = self.emit_const_bool(false)
                 self.emit_term(MirTerm.branch(eq, pay_bb, [], done_bb, [fv]))
                 self.cur_bb = pay_bb
-                let pay_ty = self.resolve_variant_payload_ty(sty, pid)
-                let pval = self.fresh_val(pay_ty)
-                var pl = MirInst.make(pval, MirOpKind.OpEnumPayload, pay_ty)
-                pl.a0 = scrut
-                pl.imm_int = 0
-                self.emit_inst(pl)
-                let sub_ok = self.lower_pat_test(p.sub_pats[0], pay_ty, pval, pval, false, depth - 1)
-                self.emit_term(MirTerm.jump(done_bb, [sub_ok]))
+                si = 0
+                while si < len(p.sub_pats) {
+                    let ir = self.pat_is_irrefutable(p.sub_pats[si], depth - 1)?
+                    if !ir {
+                        let pay_ty = self.resolve_variant_payload_ty_at(sty, pid, si)
+                        let pval = self.fresh_val(pay_ty)
+                        var pl = MirInst.make(pval, MirOpKind.OpEnumPayload, pay_ty)
+                        pl.a0 = scrut
+                        pl.imm_int = si
+                        self.emit_inst(pl)
+                        let sub_ok = self.lower_pat_test(p.sub_pats[si], pay_ty, pval, pval, false, depth - 1)?
+                        let next_p = self.fresh_block("pat_var_next")
+                        self.emit_term(MirTerm.branch(sub_ok, next_p, [], done_bb, [fv]))
+                        self.cur_bb = next_p
+                    }
+                    si = mir_inc(si)
+                }
+                let tv_ok = self.emit_const_bool(true)
+                self.emit_term(MirTerm.jump(done_bb, [tv_ok]))
                 self.cur_bb = done_bb
-                res_p
+                Ok(res_p)
             }
             syntax.PatKind.PatTuple => {
-                if len(p.sub_pats) == 0 || self.pat_is_irrefutable(pid, depth) {
-                    return self.emit_const_bool(true)
+                let all_irref = self.pat_is_irrefutable(pid, depth)?
+                if len(p.sub_pats) == 0 || all_irref {
+                    return Ok(self.emit_const_bool(true))
                 }
                 let done_bb = self.fresh_block("pat_tup_done")
                 let res_p = self.cur_fn.add_block_param(done_bb, MirType.bool_ty())
@@ -351,14 +707,15 @@ impl AstLowerer {
                 let fv = self.emit_const_bool(false)
                 var ti = 0
                 while ti < len(p.sub_pats) {
-                    if !self.pat_is_irrefutable(p.sub_pats[ti], depth - 1) {
+                    let ir = self.pat_is_irrefutable(p.sub_pats[ti], depth - 1)?
+                    if !ir {
                         let ety = self.tuple_elem_type(sty, ti)
                         let fval = self.fresh_val(ety)
                         var fg = MirInst.make(fval, MirOpKind.OpFieldGet, ety)
                         fg.a0 = scrut
                         fg.imm_int = ti
                         self.emit_inst(fg)
-                        let sub_ok = self.lower_pat_test(p.sub_pats[ti], ety, fval, fval, false, depth - 1)
+                        let sub_ok = self.lower_pat_test(p.sub_pats[ti], ety, fval, fval, false, depth - 1)?
                         let next_t = self.fresh_block("pat_tup_next")
                         self.emit_term(MirTerm.branch(sub_ok, next_t, [], done_bb, [fv]))
                         self.cur_bb = next_t
@@ -368,16 +725,16 @@ impl AstLowerer {
                 let tv = self.emit_const_bool(true)
                 self.emit_term(MirTerm.jump(done_bb, [tv]))
                 self.cur_bb = done_bb
-                res_p
+                Ok(res_p)
             }
             syntax.PatKind.PatBind => {
                 if len(p.sub_pats) > 0 {
                     self.lower_pat_test(p.sub_pats[0], sty, scrut, top_tag_val, has_top_tag, depth - 1)
                 } else {
-                    self.emit_const_bool(true)
+                    Ok(self.emit_const_bool(true))
                 }
             }
-            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => self.emit_const_bool(true)
+            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(self.emit_const_bool(true))
         }
     }
 
@@ -389,74 +746,161 @@ impl AstLowerer {
         scrut MirValId,
         is_mut Bool,
         depth Int
-    ) {
-        if depth <= 0 || !pid.is_some() {
-            return
+    ) Result[Bool, Text] {
+        self.lower_pat_bind_inner(pid, sty, scrut, is_mut, false, depth)
+    }
+
+    pure fn lower_pat_bind_inner(
+        inout self,
+        pid syntax.PatId,
+        sty MirType,
+        scrut MirValId,
+        is_mut Bool,
+        reuse_slots Bool,
+        depth Int
+    ) Result[Bool, Text] {
+        if depth <= 0 {
+            return Err("pattern recursion depth limit exceeded")
+        }
+        if !pid.is_some() {
+            return Ok(true)
         }
         let idx = pid.raw() - 1
         if idx < 0 || idx >= len(self.arena.pats) {
-            return
+            return Ok(true)
         }
         let p = self.arena.pats[idx]
         match p.kind {
             syntax.PatKind.PatIdent => {
                 if !p.name.is_empty() && p.name != "_" {
-                    let blid = self.bind_local(p.name, sty, is_mut)
-                    var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, sty)
+                    var blid = MirLocalId.zero()
+                    var store_ty = sty
+                    if reuse_slots {
+                        let existing = self.find_local(p.name)
+                        if existing >= 0 && existing < len(self.cur_fn.locals) {
+                            blid = MirLocalId.from(existing)
+                            store_ty = self.cur_fn.locals[existing].ty
+                        } else {
+                            blid = self.bind_local(p.name, sty, is_mut)
+                        }
+                    } else {
+                        blid = self.bind_local(p.name, sty, is_mut)
+                    }
+                    var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, store_ty)
                     bst.local_id = blid
                     bst.a0 = scrut
                     self.emit_inst(bst)
                 }
+                Ok(true)
             }
             syntax.PatKind.PatVariant => {
-                if len(p.sub_pats) > 0 && self.pat_has_bindings(p.sub_pats[0], depth - 1) {
-                    let pay_ty = self.resolve_variant_payload_ty(sty, pid)
-                    let pval = self.fresh_val(pay_ty)
-                    var pl = MirInst.make(pval, MirOpKind.OpEnumPayload, pay_ty)
-                    pl.a0 = scrut
-                    pl.imm_int = 0
-                    self.emit_inst(pl)
-                    self.lower_pat_bind(p.sub_pats[0], pay_ty, pval, is_mut, depth - 1)
+                var si = 0
+                while si < len(p.sub_pats) {
+                    let has = self.pat_has_bindings(p.sub_pats[si], depth - 1)?
+                    if has {
+                        let pay_ty = self.resolve_variant_payload_ty_at(sty, pid, si)
+                        let pval = self.fresh_val(pay_ty)
+                        var pl = MirInst.make(pval, MirOpKind.OpEnumPayload, pay_ty)
+                        pl.a0 = scrut
+                        pl.imm_int = si
+                        self.emit_inst(pl)
+                        discard self.lower_pat_bind_inner(p.sub_pats[si], pay_ty, pval, is_mut, reuse_slots, depth - 1)?
+                    }
+                    si = mir_inc(si)
                 }
+                Ok(true)
             }
             syntax.PatKind.PatTuple => {
                 var ti = 0
                 while ti < len(p.sub_pats) {
-                    if self.pat_has_bindings(p.sub_pats[ti], depth - 1) {
+                    let has = self.pat_has_bindings(p.sub_pats[ti], depth - 1)?
+                    if has {
                         let ety = self.tuple_elem_type(sty, ti)
                         let fval = self.fresh_val(ety)
                         var fg = MirInst.make(fval, MirOpKind.OpFieldGet, ety)
                         fg.a0 = scrut
                         fg.imm_int = ti
                         self.emit_inst(fg)
-                        self.lower_pat_bind(p.sub_pats[ti], ety, fval, is_mut, depth - 1)
+                        discard self.lower_pat_bind_inner(p.sub_pats[ti], ety, fval, is_mut, reuse_slots, depth - 1)?
                     }
                     ti = mir_inc(ti)
                 }
+                Ok(true)
             }
             syntax.PatKind.PatBind => {
                 if !p.name.is_empty() && p.name != "_" {
-                    let blid = self.bind_local(p.name, sty, is_mut)
-                    var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, sty)
+                    var blid = MirLocalId.zero()
+                    var store_ty = sty
+                    if reuse_slots {
+                        let existing = self.find_local(p.name)
+                        if existing >= 0 && existing < len(self.cur_fn.locals) {
+                            blid = MirLocalId.from(existing)
+                            store_ty = self.cur_fn.locals[existing].ty
+                        } else {
+                            blid = self.bind_local(p.name, sty, is_mut)
+                        }
+                    } else {
+                        blid = self.bind_local(p.name, sty, is_mut)
+                    }
+                    var bst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, store_ty)
                     bst.local_id = blid
                     bst.a0 = scrut
                     self.emit_inst(bst)
                 }
-                if len(p.sub_pats) > 0 && self.pat_has_bindings(p.sub_pats[0], depth - 1) {
-                    self.lower_pat_bind(p.sub_pats[0], sty, scrut, is_mut, depth - 1)
+                if len(p.sub_pats) > 0 {
+                    let has = self.pat_has_bindings(p.sub_pats[0], depth - 1)?
+                    if has {
+                        return self.lower_pat_bind_inner(p.sub_pats[0], sty, scrut, is_mut, reuse_slots, depth - 1)
+                    }
                 }
+                Ok(true)
             }
             syntax.PatKind.PatOr => {
-                if len(p.sub_pats) > 0 && self.pat_has_bindings(p.sub_pats[0], depth - 1) {
-                    self.lower_pat_bind(p.sub_pats[0], sty, scrut, is_mut, depth - 1)
+                // Validate identical binding sets across ALL alternatives fail-closed!
+                var or_names List[Text] = []
+                var or_tys List[MirType] = []
+                discard self.collect_pat_bindings(pid, sty, depth, or_names, or_tys)?
+                if len(or_names) == 0 || len(p.sub_pats) == 0 {
+                    return Ok(true)
                 }
+                if !reuse_slots {
+                    var bi = 0
+                    while bi < len(or_names) && bi < len(or_tys) {
+                        discard self.bind_local(or_names[bi], or_tys[bi], is_mut)
+                        bi = mir_inc(bi)
+                    }
+                }
+                let done_bb = self.fresh_block("pat_or_bind_done")
+                var oi = 0
+                while oi < len(p.sub_pats) {
+                    if mir_inc(oi) < len(p.sub_pats) {
+                        let sub_c = self.lower_pat_test(p.sub_pats[oi], sty, scrut, scrut, false, depth - 1)?
+                        let bind_bb = self.fresh_block("pat_or_bind_alt")
+                        let next_bb = self.fresh_block("pat_or_bind_next")
+                        self.emit_term(MirTerm.branch(sub_c, bind_bb, [], next_bb, []))
+                        self.cur_bb = bind_bb
+                        discard self.lower_pat_bind_inner(p.sub_pats[oi], sty, scrut, is_mut, true, depth - 1)?
+                        self.emit_term(MirTerm.jump(done_bb, []))
+                        self.cur_bb = next_bb
+                    } else {
+                        discard self.lower_pat_bind_inner(p.sub_pats[oi], sty, scrut, is_mut, true, depth - 1)?
+                        self.emit_term(MirTerm.jump(done_bb, []))
+                    }
+                    oi = mir_inc(oi)
+                }
+                self.cur_bb = done_bb
+                Ok(true)
             }
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
-                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => {}
+                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
         }
     }
 
     pub pure fn resolve_variant_payload_ty(self, sty MirType, pid syntax.PatId) MirType {
+        self.resolve_variant_payload_ty_at(sty, pid, 0)
+    }
+
+    pub pure fn resolve_variant_payload_ty_at(self, sty MirType, pid syntax.PatId, field_idx Int) MirType {
         if sty.name == "Result" {
             if self.pat_is_err_variant(pid) {
                 return if !sty.err_name.is_empty() { self.resolve_type_name(sty.err_name) } else { MirType.int64() }
@@ -469,21 +913,14 @@ impl AstLowerer {
         if pid.is_some() {
             let pidx = pid.raw() - 1
             if pidx >= 0 && pidx < len(self.arena.pats) {
-                var vname = self.arena.pats[pidx].name
-                var dot = -1
-                var di = 0
-                while di < vname.len() {
-                    if vname.byte_at(di) == b'.' {
-                        dot = di
-                    }
-                    di = mir_inc(di)
-                }
-                if dot >= 0 && mir_inc(dot) < vname.len() {
-                    vname = vname[mir_inc(dot)..vname.len()]
-                }
+                let vname = AstLowerer.pat_leaf_name(self.arena.pats[pidx].name)
                 let (ei, vi) = self.find_enum_variant(sty.name, vname)
                 if ei >= 0 && ei < len(self.module.enums) && vi >= 0 && vi < len(self.module.enums[ei].payload_tys) {
-                    return self.module.enums[ei].payload_tys[vi]
+                    let pty = self.module.enums[ei].payload_tys[vi]
+                    if pty.name == "__VariantMultiPayload" {
+                        return self.tuple_elem_type(pty, field_idx)
+                    }
+                    return pty
                 }
             }
         }

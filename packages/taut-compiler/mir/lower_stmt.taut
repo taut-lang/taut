@@ -143,8 +143,10 @@ impl AstLowerer {
             if pidx >= 0 && pidx < len(self.arena.pats) {
                 let pn = self.arena.pats[pidx]
                 if pn.kind.tag() == syntax.PatKind.PatTuple.tag() && len(s.else_body) == 0 {
-                    self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 32)
-                    return Ok(true)
+                    match self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 32) {
+                        Ok(_) => { return Ok(true) }
+                        Err(e) => { return Err(e) }
+                    }
                 }
                 // Refutable `let pat = expr else { ... }`
                 if len(s.else_body) > 0 {
@@ -157,7 +159,7 @@ impl AstLowerer {
                         tg.a0 = rhs
                         self.emit_inst(tg)
                     }
-                    let cond_v = self.lower_pat_test(s.pat, sty, rhs, tag_val, is_enum, 32)
+                    let cond_v = self.lower_pat_test(s.pat, sty, rhs, tag_val, is_enum, 32)?
                     let ok_bb = self.fresh_block("let_else_ok")
                     let else_bb = self.fresh_block("let_else_fail")
                     self.emit_term(MirTerm.branch(cond_v, ok_bb, [], else_bb, []))
@@ -170,8 +172,10 @@ impl AstLowerer {
                         self.emit_term(MirTerm.unreachable_term())
                     }
                     self.cur_bb = ok_bb
-                    self.lower_pat_bind(s.pat, sty, rhs, is_mut, 32)
-                    return Ok(true)
+                    match self.lower_pat_bind(s.pat, sty, rhs, is_mut, 32) {
+                        Ok(_) => { return Ok(true) }
+                        Err(e) => { return Err(e) }
+                    }
                 }
             }
         }

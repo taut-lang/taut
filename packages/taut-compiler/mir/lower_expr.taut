@@ -20,6 +20,9 @@ impl AstLowerer {
             syntax.ExprKind.ExInt => {
                 Ok(self.emit_const_int(AstLowerer.parse_int_literal(e.text)))
             }
+            syntax.ExprKind.ExFloat => {
+                Ok(self.emit_const_float_lit(e.text))
+            }
             syntax.ExprKind.ExBool => {
                 Ok(self.emit_const_bool(e.text == "true"))
             }
@@ -103,11 +106,11 @@ impl AstLowerer {
             syntax.ExprKind.ExMethodCall => {
                 self.lower_method_call_expr(e)
             }
-            syntax.ExprKind.ExFloat | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
-                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
-                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
-                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
-                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+            syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
                 Ok(self.emit_const_int(0))
             }
         }
@@ -149,12 +152,13 @@ impl AstLowerer {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
+        let sub_is_f = self.val_type(sub).kind.tag() == MirTypeKind.MtFloat.tag()
         let (mop, rty) = match e.un_op {
             syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
             syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, MirType.int64())
             syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnAwait => (
-                if self.in_wrapping { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
-                MirType.int64()
+                if self.in_wrapping || sub_is_f { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
+                if sub_is_f { MirType.float64() } else { MirType.int64() }
             )
         }
         let dst = self.fresh_val(rty)
@@ -226,12 +230,15 @@ impl AstLowerer {
             self.emit_inst(cmp_ins)
             return Ok(dst)
         }
+        let is_float_op = self.val_type(lv).kind.tag() == MirTypeKind.MtFloat.tag()
+            || self.val_type(rv).kind.tag() == MirTypeKind.MtFloat.tag()
+        let num_ty = if is_float_op { MirType.float64() } else { MirType.int64() }
         let (mop, rty) = match e.bin_op {
-            syntax.BinOpKind.BinAdd => (if self.in_wrapping { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }, MirType.int64())
-            syntax.BinOpKind.BinSub => (if self.in_wrapping { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }, MirType.int64())
-            syntax.BinOpKind.BinMul => (if self.in_wrapping { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }, MirType.int64())
+            syntax.BinOpKind.BinAdd => (if self.in_wrapping || is_float_op { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }, num_ty)
+            syntax.BinOpKind.BinSub => (if self.in_wrapping || is_float_op { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }, num_ty)
+            syntax.BinOpKind.BinMul => (if self.in_wrapping || is_float_op { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }, num_ty)
             syntax.BinOpKind.BinConcat => (MirOpKind.OpTextConcat, MirType.text_ty())
-            syntax.BinOpKind.BinDiv => (MirOpKind.OpDiv, MirType.int64())
+            syntax.BinOpKind.BinDiv => (MirOpKind.OpDiv, num_ty)
             syntax.BinOpKind.BinRem => (MirOpKind.OpRem, MirType.int64())
             syntax.BinOpKind.BinBitAnd => (MirOpKind.OpBitAnd, MirType.int64())
             syntax.BinOpKind.BinBitOr => (MirOpKind.OpBitOr, MirType.int64())
@@ -696,9 +703,9 @@ impl AstLowerer {
                             return Ok(dst)
                         }
                     }
-                    // Associated static method: `Point.new(...)`
-                    let static_name = ln.text ++ "__" ++ e.text
-                    if self.module.find_func(static_name) >= 0 {
+                    // Associated static method (inherent or trait impl): `Point.new(...)`
+                    let static_name = self.find_method_func(ln.text, e.text)
+                    if !static_name.is_empty() {
                         return self.emit_direct_call(static_name, arg_vals)
                     }
                     // Module-qualified print/println (`io.println(...)` / `io.print(...)`) for Stage-0 AOT parity
@@ -742,9 +749,9 @@ impl AstLowerer {
                             return Ok(dst)
                         }
                     }
-                    let static_name = ln.text ++ "__" ++ e.text
-                    if self.module.find_func(static_name) >= 0 {
-                        return self.emit_direct_call(static_name, arg_vals)
+                    let static_name_q = self.find_method_func(ln.text, e.text)
+                    if !static_name_q.is_empty() {
+                        return self.emit_direct_call(static_name_q, arg_vals)
                     }
                 }
             }
@@ -763,7 +770,8 @@ impl AstLowerer {
             Err(err) => { return Err(err) }
         }
         let rty = self.val_type(recv)
-        let mname = rty.name ++ "__" ++ e.text
+        let resolved_m = self.find_method_func(rty.name, e.text)
+        let mname = if !resolved_m.is_empty() { resolved_m } else { rty.name ++ "__" ++ e.text }
         var full_args List[MirValId] = [recv]
         var ai = 0
         while ai < len(arg_vals) {
@@ -771,6 +779,106 @@ impl AstLowerer {
             ai = mir_inc(ai)
         }
         self.emit_direct_call(mname, full_args)
+    }
+
+    /// Resolves inherent `Type__method` first, then unique trait-impl `Type__Trait__method`
+    /// (also stripping any module qualifier on `ty_name`). Returns `""` if not found or ambiguous.
+    pub pure fn find_method_func(self, ty_name Text, method_name Text) Text {
+        if ty_name.is_empty() || method_name.is_empty() {
+            return ""
+        }
+        let direct = ty_name ++ "__" ++ method_name
+        if self.module.find_func(direct) >= 0 {
+            return direct
+        }
+        let pfx = ty_name ++ "__"
+        let sfx = "__" ++ method_name
+        var found = ""
+        var hits = 0
+        var fi = 0
+        while fi < len(self.module.funcs) {
+            let fn_nm = self.module.funcs[fi].name
+            if fn_nm.starts_with(pfx) && fn_nm.ends_with(sfx) && fn_nm.len() > pfx.len() + sfx.len() {
+                found = fn_nm
+                hits = mir_inc(hits)
+            }
+            fi = mir_inc(fi)
+        }
+        if hits == 1 {
+            return found
+        }
+        var dot = -1
+        var di = 0
+        while di < ty_name.len() {
+            if ty_name.byte_at(di) == b'.' {
+                dot = di
+            }
+            di = mir_inc(di)
+        }
+        if dot >= 0 && mir_inc(dot) < ty_name.len() {
+            return self.find_method_func(ty_name[mir_inc(dot)..ty_name.len()], method_name)
+        }
+        ""
+    }
+
+    pub pure fn emit_const_float_lit(inout self, raw Text) MirValId {
+        let tb = text.TextBuilder.new()
+        var i = 0
+        while i < raw.len() {
+            let ch = raw.byte_at(i)
+            if ch == b'_' {
+                i = mir_inc(i)
+                continue
+            }
+            if ch == b'f' || ch == b'F' {
+                break
+            }
+            tb.push_byte(ch)
+            i = mir_inc(i)
+        }
+        let clean = tb.finish()
+        let lit = if clean.is_empty() { "0.0" } else { clean }
+        let sidx = self.module.intern_string(lit)
+        let sv = self.fresh_val(MirType.text_ty())
+        var si = MirInst.make(sv, MirOpKind.OpConstStr, MirType.text_ty())
+        si.imm_int = sidx
+        si.imm_str = lit
+        self.emit_inst(si)
+        let dst = self.fresh_val(MirType.float64())
+        var pi = MirInst.make(dst, MirOpKind.OpFloatParse, MirType.float64())
+        pi.a0 = sv
+        self.emit_inst(pi)
+        dst
+    }
+
+    pub pure fn lower_float_static(inout self, type_name Text, method_name Text, arg_vals List[MirValId]) MirValId {
+        if len(arg_vals) != 1 {
+            return MirValId.none()
+        }
+        let fty = MirType.float64()
+        if method_name == "from_int" {
+            let dst = self.fresh_val(fty)
+            var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "parse_lossy" {
+            let dst = self.fresh_val(fty)
+            var ins = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "from_bits" {
+            let dst = self.fresh_val(fty)
+            let op = if type_name == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
+            var ins = MirInst.make(dst, op, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        MirValId.none()
     }
 
     pure fn emit_direct_call(inout self, fname Text, arg_vals List[MirValId]) Result[MirValId, Text] {

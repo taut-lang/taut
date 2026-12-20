@@ -179,9 +179,16 @@ impl EffectAnalyzer {
                     }
                 }
             }
+            syntax.ExprKind.ExCast => {
+                if !en.flag && en.text != ".as?" && en.ty.is_some() {
+                    effect_resolve_type_with_params(self.type_aliases, arena, en.ty, self.fn_tparams(fn_idx))
+                } else {
+                    ""
+                }
+            }
             syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
                 | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
                 | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
                 | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExTuple | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
@@ -398,6 +405,12 @@ impl EffectAnalyzer {
                             outer_decls,
                             depth
                         )
+                    }
+                    if (mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text) {
+                        return res
+                    }
+                    if mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text) {
+                        return res
                     }
                 }
             }
@@ -666,6 +679,11 @@ impl EffectAnalyzer {
             return res
         }
         if effect_is_pure_builtin_method(mname) {
+            return res
+        }
+        if mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
+            && recv_ty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" |
+            "UInt64" | "USize") {
             return res
         }
         discard res.mask.union_with(EffectMask.all())

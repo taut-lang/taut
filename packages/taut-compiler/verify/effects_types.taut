@@ -1378,8 +1378,7 @@ pure fn effect_is_pure_builtin_method(mname Text) Bool {
     mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
         "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
-        "get" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
-        "clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr" | "from" | "try_from" | "from_tag")
+        "get" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy")
 }
 
 pure fn effect_is_upper_ascii(b Int) Bool {

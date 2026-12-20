@@ -582,10 +582,11 @@ impl L0Env {
         while k < len(self.eq_len) {
             let iv = self.eq_len[k].idx_var
             let av = self.eq_len[k].arr_var
-            let own_hit = reset_own_len && (iv == target || av == target)
+            let own_hit = reset_own_len && (iv == target || av == target || eqlen_token_mentions_or_under(iv, target))
             let sub_hit = reset_nested
                 && (iv.starts_with(dot_pfx) || iv.starts_with(brk_pfx)
-                || av.starts_with(dot_pfx) || av.starts_with(brk_pfx))
+                || av.starts_with(dot_pfx) || av.starts_with(brk_pfx)
+                || eqlen_token_mentions_strict_under(iv, target))
             if !own_hit && !sub_hit {
                 n_eq.push(self.eq_len[k])
             }
@@ -789,7 +790,8 @@ impl L0Env {
         var n_eq List[SymLenBound] = []
         var i = 0
         while i < len(self.eq_len) {
-            if !env_key_is_or_under(self.eq_len[i].arr_var, arr_var) {
+            if !env_key_is_or_under(self.eq_len[i].arr_var, arr_var)
+                && !eqlen_token_mentions_or_under(self.eq_len[i].idx_var, arr_var) {
                 n_eq.push(self.eq_len[i])
             }
             i = v_inc(i)
@@ -874,7 +876,9 @@ impl L0Env {
             let iv = self.eq_len[k].idx_var
             let av = self.eq_len[k].arr_var
             if !env_key_is_or_under(iv, name) && key_root_ident(iv) != name
-                && !env_key_is_or_under(av, name) && key_root_ident(av) != name {
+                && !env_key_is_or_under(av, name) && key_root_ident(av) != name
+                && !eqlen_token_mentions_or_under(iv, name)
+                && !eqlen_token_mentions_any_root(iv, [name]) {
                 n_eq.push(self.eq_len[k])
             }
             k = v_inc(k)
@@ -1114,7 +1118,8 @@ impl L0Env {
         while k < len(self.eq_len) {
             let iv = self.eq_len[k].idx_var
             let av = self.eq_len[k].arr_var
-            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
+            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot)
+                && !eqlen_token_mentions_strict_under(iv, base) {
                 n_eq.push(self.eq_len[k])
             }
             k = v_inc(k)

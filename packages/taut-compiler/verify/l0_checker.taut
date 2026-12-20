@@ -16,6 +16,7 @@ pub record L0Verifier {
     pub suppress_diags      Bool
     pub source              Text
     pub const_inits         List[ConstInitEntry]
+    pub pos_dec_fns         List[Text]
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
@@ -74,6 +75,7 @@ impl L0Verifier {
             suppress_diags = false
             source = source
             const_inits = []
+            pos_dec_fns = []
             frame_summaries = []
             private_summaries = []
             defer_helper_ovf = false
@@ -401,6 +403,7 @@ impl L0Verifier {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
         if len(self.frame_summaries) == 0 {
             self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
         }

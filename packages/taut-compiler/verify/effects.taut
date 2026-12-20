@@ -16,6 +16,8 @@ pub record EffectAnalyzer {
     trait_impls      List[TraitImplMethodInfo]
     trait_impl_pairs List[TraitImplPair]
     type_aliases     List[TypeAliasInfo]
+    nominal_types    List[Text]
+    ffi_repr_enums   List[Text]
     extern_fns       List[Text]
 }
 
@@ -36,6 +38,8 @@ impl EffectAnalyzer {
             trait_impls = []
             trait_impl_pairs = []
             type_aliases = []
+            nominal_types = []
+            ffi_repr_enums = []
             extern_fns = []
         }
     }
@@ -200,6 +204,15 @@ impl EffectAnalyzer {
                                         type_params = d.type_params
                                         target_ty = d.ret_ty
                                 })
+                            } else if d.is_distinct && !d.name.is_empty()
+                                && !list_has_text(self.nominal_types, d.name) {
+                                self.nominal_types.push(d.name)
+                            }
+                        }
+                        syntax.DeclKind.DkEnum => {
+                            if attrs_has(d.attrs, "ffi.repr") && !d.name.is_empty()
+                                && !list_has_text(self.ffi_repr_enums, d.name) {
+                                self.ffi_repr_enums.push(d.name)
                             }
                         }
                         syntax.DeclKind.DkRecord => {
@@ -225,7 +238,7 @@ impl EffectAnalyzer {
                             }
                         }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn
-                            | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait
                             | syntax.DeclKind.DkImpl | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar
                             | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
                             | syntax.DeclKind.DkMacroCall => {}

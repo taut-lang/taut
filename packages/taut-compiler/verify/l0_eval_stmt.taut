@@ -17,6 +17,9 @@ impl L0Verifier {
         if depth > VERIFY_MAX_DEPTH {
             return Interval.top()
         }
+        let saved_var_names = self.active_var_names
+        let saved_var_tys = self.active_var_tys
+        let saved_var_elems = self.active_var_elems
         var last_iv = Interval.top()
         var ret_join = Interval.bottom()
         var i = 0
@@ -212,6 +215,7 @@ impl L0Verifier {
                                                 Some(base) => {
                                                     env.reset_strict_nested_len_under(base)
                                                     env.clear_strict_nested_len_bounds(base)
+                                                    env.clear_ne_consts(base)
                                                 }
                                                 None => {}
                                             }
@@ -221,6 +225,7 @@ impl L0Verifier {
                                                     let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
                                                     env.reset_strict_nested_len_under(base)
                                                     env.clear_strict_nested_len_bounds(base)
+                                                    env.clear_ne_consts(base)
                                                     if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                                         match idx_c_opt {
                                                             Some(c) => {
@@ -300,10 +305,22 @@ impl L0Verifier {
                                                 }
                                                 None => {}
                                             }
-                                            if !kept_dec && env.get(ln.text).lo >= 1
-                                                && L0Verifier.is_sat_dec_self_call(arena, st.expr, ln.text) {
-                                                env.promote_le_to_lt_on_dec(ln.text)
-                                                kept_dec = true
+                                            if !kept_dec && env.get(ln.text).lo >= 1 {
+                                                match match_verified_pos_dec_call(arena, st.expr, self.pos_dec_fns) {
+                                                    Some(dec_arg) => {
+                                                        match arena_get_expr(arena, dec_arg) {
+                                                            Some(a0) => {
+                                                                if a0.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                                    && a0.text == ln.text {
+                                                                    env.promote_le_to_lt_on_dec(ln.text)
+                                                                    kept_dec = true
+                                                                }
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
                                             }
                                             if !kept_dec {
                                                 let assign_self_rebind = match arena_get_expr(arena, st.expr) {
@@ -844,6 +861,11 @@ impl L0Verifier {
                 None => {}
             }
             i = v_inc(i)
+        }
+        if depth > 0 {
+            self.active_var_names = saved_var_names
+            self.active_var_tys = saved_var_tys
+            self.active_var_elems = saved_var_elems
         }
         if !ret_join.empty {
             ret_join.join(last_iv)

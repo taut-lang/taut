@@ -562,7 +562,8 @@ impl ComptimeEvaluator {
         let idx = tid.raw() - 1
         if idx >= 0 && idx < len(self.ctx.arena.types) {
             var nt = self.ctx.arena.types[idx]
-            if nt.kind.tag() == syntax.TypeKind.TyNamed.tag() && !nt.name.is_empty() {
+            if nt.kind.tag() == syntax.TypeKind.TyNamed.tag() && !nt.name.is_empty()
+                && !list_contains_name(self.generic_type_params, nt.name) {
                 match env.lookup(nt.name) {
                     Some(vid) => {
                         let vn = self.heap.get(vid)

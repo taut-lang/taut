@@ -408,7 +408,8 @@ impl L0Verifier {
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
         // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
-        // unfold non-recursive single-expression pure helper body with parameter bound to `result`!
+        // unfold non-opaque, precondition-verified, non-recursive single-expression pure helper body
+        // with strictly isolated callee parameter type / non-reflexivity context (ZERO caller type leak!).
         if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
             let arg_is_result = match arena_get_expr(arena, en.args[0]) {
                 Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
@@ -418,35 +419,96 @@ impl L0Verifier {
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            var match_cnt = 0
+                            var matched_idx = -1
                             var di = 0
                             while di < len(arena.decls) {
                                 let pd = arena.decls[di]
-                                if pd.kind.tag() == syntax.DeclKind.DkFn.tag()
-                                    && pd.is_pure && pd.name == cn.text
+                                if pd.kind.tag() == syntax.DeclKind.DkFn.tag() && pd.name == cn.text {
+                                    match_cnt = v_inc(match_cnt)
+                                    matched_idx = di
+                                }
+                                di = v_inc(di)
+                            }
+                            if match_cnt == 1 && matched_idx >= 0 && matched_idx < len(arena.decls) {
+                                let pd = arena.decls[matched_idx]
+                                if pd.is_pure && !attrs_has(pd.attrs, "verify.opaque")
                                     && len(pd.params) == 1 && len(pd.body) == 1 {
                                     match arena_get_stmt(arena, pd.body[0]) {
                                         Some(bs) => {
                                             if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
                                                 let p0 = pd.params[0].name
+                                                let p0_ty_nm = if pd.params[0].ty.is_some() {
+                                                    let tidx = pd.params[0].ty.raw() - 1
+                                                    if tidx >= 0 && tidx < len(arena.types) {
+                                                        arena.types[tidx].name
+                                                    } else {
+                                                        ""
+                                                    }
+                                                } else {
+                                                    ""
+                                                }
+                                                let p0_is_float = p0_ty_nm.match("Float" | "Float32" | "Float64" |
+                                                    "Float16" | "BFloat16")
                                                 var pred_env = L0Env.new()
-                                                pred_env.set(p0, ret_iv)
-                                                return self.verify_pred_expr(
-                                                    arena,
-                                                    bs.expr,
-                                                    polarity,
-                                                    pred_env,
-                                                    syntax.ExprId.none(),
-                                                    ret_iv,
-                                                    false,
-                                                    types,
-                                                    1
-                                                )
+                                                pred_env.set(p0, if p0_is_float { Interval.top() } else { ret_iv })
+                                                let saved_vn = self.active_var_names
+                                                let saved_vt = self.active_var_tys
+                                                let saved_ve = self.active_var_elems
+                                                let saved_nr = self.active_non_refl
+                                                self.active_var_names = if !p0_ty_nm.is_empty() { [p0] } else { [] }
+                                                self.active_var_tys = if !p0_ty_nm.is_empty() { [p0_ty_nm] } else { [] }
+                                                self.active_var_elems = if !p0_ty_nm.is_empty() { [""] } else { [] }
+                                                self.active_non_refl = if p0_is_float { [p0] } else { [] }
+                                                var reqs_ok = true
+                                                var rqi = 0
+                                                while rqi < len(pd.clauses) && rqi < len(pd.clause_kinds) {
+                                                    if pd.clause_kinds[rqi] == "requires" {
+                                                        let rres = self.verify_pred_expr(
+                                                            arena,
+                                                            pd.clauses[rqi],
+                                                            true,
+                                                            pred_env,
+                                                            syntax.ExprId.none(),
+                                                            Interval.top(),
+                                                            false,
+                                                            types,
+                                                            1
+                                                        )
+                                                        if rres.status.tag() != ClauseStatus.Proved.tag() {
+                                                            reqs_ok = false
+                                                            break
+                                                        }
+                                                    }
+                                                    rqi = v_inc(rqi)
+                                                }
+                                                if reqs_ok {
+                                                    let ures = self.verify_pred_expr(
+                                                        arena,
+                                                        bs.expr,
+                                                        polarity,
+                                                        pred_env,
+                                                        syntax.ExprId.none(),
+                                                        ret_iv,
+                                                        false,
+                                                        types,
+                                                        1
+                                                    )
+                                                    self.active_var_names = saved_vn
+                                                    self.active_var_tys = saved_vt
+                                                    self.active_var_elems = saved_ve
+                                                    self.active_non_refl = saved_nr
+                                                    return ures
+                                                }
+                                                self.active_var_names = saved_vn
+                                                self.active_var_tys = saved_vt
+                                                self.active_var_elems = saved_ve
+                                                self.active_non_refl = saved_nr
                                             }
                                         }
                                         None => {}
                                     }
                                 }
-                                di = v_inc(di)
                             }
                         }
                     }

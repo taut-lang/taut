@@ -924,6 +924,21 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
             }
             ai = ct_step_inc(ai)
         }
+        var pmi = 0
+        while pmi < len(d.params) {
+            let pm = d.params[pmi]
+            if pm.comptime_expr.is_some() || pm.name == "__comptime_splice" || pm.name.starts_with("__unquote") {
+                return true
+            }
+            pmi = ct_step_inc(pmi)
+        }
+        var tpi = 0
+        while tpi < len(d.type_params) {
+            if d.type_params[tpi].starts_with("__unquote") {
+                return true
+            }
+            tpi = ct_step_inc(tpi)
+        }
         var fi = 0
         while fi < len(d.fields) {
             let f = d.fields[fi]

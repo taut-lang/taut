@@ -5,6 +5,10 @@
 //   - Formally verified Perceus RC planner (`DEF-134` transitive borrowed-child protection + UAF rejection + shared epilogue)
 //   - Direct KBC v1 binary emitter (header validation, determinism, negative controls)
 
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
 import std.text
 import taut_compiler.mir
 import taut_compiler.syntax
@@ -829,7 +833,239 @@ pub fn main() Int {
     match emitter.emit_module(m) {
         Ok(kbc) => {
             assert mir.KbcEmitter.validate_header(kbc).is_ok()
+            let (rc, out) = run_kbc_native_for_test("nested_pat_demo", kbc)
+            assert rc == 116
+            discard out
         }
         Err(_) => { assert false }
     }
+}
+
+fn find_kova_for_mir_test() Text {
+    let env_bin = env.Env.get("TAUT_KOVA_BIN") ?? ""
+    if !env_bin.is_empty() && fs.is_file(env_bin) {
+        return env_bin
+    }
+    let candidates = [
+        "../kova/target/kova",
+        "../../kova/target/kova",
+        "../../../kova/target/kova",
+        "/Users/lijie/source/taut-lang/kova/target/kova"
+    ]
+    var i = 0
+    while i < len(candidates) {
+        if fs.is_file(candidates[i]) {
+            return candidates[i]
+        }
+        i = i + 1
+    }
+    "kova"
+}
+
+fn detect_kova_target_for_mir_test() Text {
+    let ur = process.Process.spawn_capture("uname", ["-sm"])
+    let s = ur.stdout
+    let is_arm = s.contains("arm64") || s.contains("aarch64")
+    if s.contains("Darwin") {
+        if is_arm { "aarch64-macos" } else { "x86_64-macos" }
+    } else {
+        if is_arm { "aarch64-linux" } else { "x86_64-linux" }
+    }
+}
+
+fn run_kbc_native_for_test(tag Text, kbc Bytes) (Int, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let base = "/tmp/taut_mir_exec_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() {
+        io.println("kova failed: " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let lr = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p])
+    if !lr.is_ok() {
+        io.println("cc failed: " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(bin_p)
+    (rr.exit_code, rr.stdout)
+}
+
+@test
+fn test_wave_t4_codex_mir_soundness_and_live_kova_execution() {
+    // Negative control #10: mismatched Or-pattern binding sets MUST fail closed
+    let bad_or1 = """
+pub pure fn f(x Option[Int]) Int {
+    match x {
+        Some(v) | None => 1
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("bad_or1", bad_or1) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("or-pattern alternatives bind different variables") }
+    }
+
+    let bad_or2 = """
+pub enum Ab { A(Int) B(Int) }
+pub pure fn f(e Ab) Int {
+    match e {
+        A(x) | B(y) => 1
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("bad_or2", bad_or2) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("or-pattern alternatives bind different variables") }
+    }
+
+    // Negative control #12: pattern recursion depth exhaustion MUST fail closed
+    let deep_pat = """
+pub pure fn f(x Option[Int]) Int {
+    match x {
+        Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(v)))))))))))))))))))))))))))))))))) => v
+        _ => 0
+    }
+}
+"""
+    match mir.AstLowerer.lower_source("deep_pat", deep_pat) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("pattern recursion depth limit exceeded") }
+    }
+
+    // End-to-end LIVE Kova -O2 execution verifying #10, #11, #13, #14, #15, #16!
+    let exec_src = """
+import std.text
+
+pub enum Multi {
+    Pair(Int, Int)
+    Tagged(Text, Int)
+}
+
+pub trait Scorer {
+    pure fn score(self) Int
+}
+
+pub record Metric {
+    pub base Int
+    pub bonus Int
+}
+
+impl Scorer for Metric {
+    pub pure fn score(self) Int {
+        self.base * 10 + self.bonus
+    }
+}
+
+pub pure fn or_bind_val(r Result[Option[Int], Int]) Int {
+    match r {
+        Ok(Some(x)) | Err(x) => x
+        Ok(None) => -1
+    }
+}
+
+pub pure fn multi_match(m Multi) Int {
+    match m {
+        Pair(_, 42) => 100
+        Pair(_, y) => y + 1
+        Tagged(_, n) => n * 2
+    }
+}
+
+pub pure fn diverging_match_in_if(flag Int, opt Option[Int]) Int {
+    let lbl = if flag == 0 {
+        match opt {
+            Some(v) => { return v + 10 }
+            None => { return 77 }
+        }
+    } else {
+        "alive"
+    }
+    lbl.len()
+}
+
+pub pure fn nested_merge_len(flag Int) Int {
+    let nested = if flag == 1 {
+        Some(Ok(1))
+    } else {
+        Some(Err("hello"))
+    }
+    match nested {
+        Some(Ok(v)) => v
+        Some(Err(msg)) => msg.len()
+        None => 0
+    }
+}
+
+pub fn main() Int {
+    let o1 = or_bind_val(Ok(Some(5)))
+    let o2 = or_bind_val(Err(7))
+    let o3 = or_bind_val(Ok(None))
+    let m1 = multi_match(Pair(9, 42))
+    let m2 = multi_match(Pair(9, 13))
+    let m3 = multi_match(Tagged("hi", 21))
+    let d1 = diverging_match_in_if(0, Some(3))
+    let d2 = diverging_match_in_if(0, None)
+    let d3 = diverging_match_in_if(1, None)
+    let g1 = nested_merge_len(1)
+    let g2 = nested_merge_len(0)
+    let met = Metric { base = 4, bonus = 2 }
+    let tr = met.score()
+    let f1 = Text.from_float(Float.from_int(42))
+    let f2 = Text.from_float(Float.parse_lossy("3.25"))
+    let f3 = Text.from_float(Float.parse_lossy("-0.125"))
+    let f4 = Text.from_float(1.5 + 2.75)
+    let f5 = Text.from_float(Float.from_bits(0x4009000000000000))
+    let f6 = Text.from_f32(Float32.from_bits(0x3FC00000))
+    println("OR=" ++ Text.from_int(o1) ++ "," ++ Text.from_int(o2) ++ "," ++ Text.from_int(o3))
+    println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
+    println("DIV=" ++ Text.from_int(d1) ++ "," ++ Text.from_int(d2) ++ "," ++ Text.from_int(d3))
+    println("MERGE=" ++ Text.from_int(g1) ++ "," ++ Text.from_int(g2) ++ " TRAIT=" ++ Text.from_int(tr))
+    println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6)
+    0
+}
+"""
+    let m = match mir.AstLowerer.lower_source("mir_codex_exec", exec_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m.validate_ssa() {
+        Ok(ok) => { assert ok }
+        Err(e) => {
+            io.println("SSA error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("mir_codex_exec", kbc)
+    assert rc == 0
+    assert out.contains("OR=5,7,-1")
+    assert out.contains("MULTI=100,14,42")
+    assert out.contains("DIV=13,77,5")
+    assert out.contains("MERGE=1,5 TRAIT=42")
+    assert out.contains("FLT=42.0,3.25,-0.125,4.25,3.125,1.5")
 }

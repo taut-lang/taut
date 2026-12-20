@@ -470,31 +470,35 @@ pure fn scan_expr_calls_and_escapes(
     }
 }
 
+/// Exact O(|V| + |E|) iterative BFS reachability check on the intra-module call graph
+/// (replaces exponential path-cloning DFS on dense mutually-recursive compiler call graphs).
 pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited List[Text], depth Int) Bool {
-    if depth > 32 {
-        return true
+    discard depth
+    var seen List[Text] = []
+    var vi = 0
+    while vi < len(visited) {
+        seen.push(visited[vi])
+        vi = v_inc(vi)
     }
-    var i = 0
-    while i < len(edges) {
-        if edges[i].caller == start {
-            let nxt = edges[i].callee
-            if nxt == target {
-                return true
-            }
-            if !list_has_text(visited, nxt) {
-                var next_vis List[Text] = []
-                var vi = 0
-                while vi < len(visited) {
-                    next_vis.push(visited[vi])
-                    vi = v_inc(vi)
-                }
-                next_vis.push(nxt)
-                if fn_can_reach(edges, nxt, target, next_vis, v_inc(depth)) {
+    var queue List[Text] = [start]
+    var head = 0
+    while head < len(queue) {
+        let cur = queue[head]
+        head = v_inc(head)
+        var i = 0
+        while i < len(edges) {
+            if edges[i].caller == cur {
+                let nxt = edges[i].callee
+                if nxt == target {
                     return true
                 }
+                if !list_has_text(seen, nxt) {
+                    seen.push(nxt)
+                    queue.push(nxt)
+                }
             }
+            i = v_inc(i)
         }
-        i = v_inc(i)
     }
     false
 }

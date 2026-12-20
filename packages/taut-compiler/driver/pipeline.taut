@@ -130,7 +130,7 @@ impl CompilerPipeline {
     pub pure fn expand_source_for_pipeline(mod_name Text, src Text) Result[Text, Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
-            Err(_) => { return Ok(src) }
+            Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
         }
         if !ct.arena_needs_comptime_expansion(parsed.arena) {
             return Ok(src)
@@ -197,10 +197,33 @@ impl CompilerPipeline {
         }
     }
 
-    /// Formats a `CheckSummary` for a fail-closed comptime expansion error (`E0900`–`E0909`).
+    /// Extracts the canonical `Exxxx` diagnostic code from `error[Exxxx]` (falling back to `fallback`).
+    pub pure fn extract_diag_code(msg Text, fallback Text) Text {
+        match msg.find("error[") {
+            Some(pos) => {
+                let start = pos + 6
+                if start < msg.len() {
+                    let rest = msg[start..msg.len()]
+                    match rest.find("]") {
+                        Some(end_off) => {
+                            if end_off > 0 && end_off <= 16 {
+                                return rest[0..end_off]
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                fallback
+            }
+            None => fallback
+        }
+    }
+
+    /// Formats a `CheckSummary` for a fail-closed comptime / parse / loader error (`E0900`–`E0909`, `E0100`–`E0102`).
     pure fn check_summary_from_comptime_err(msg Text) CheckSummary {
+        let code_str = CompilerPipeline.extract_diag_code(msg, "E0900")
         let diag_obj = json.JsonValue.object()
-        .set("code", json.JStr("E0900"))
+        .set("code", json.JStr(code_str))
         .set("message", json.JStr(msg))
         let jbody = json.JsonValue.object()
         .set("ok", json.JBool(false))
@@ -375,30 +398,15 @@ impl CompilerPipeline {
                 json_body = jb.finish()
             }
         }
-        match fs.read(path) {
-            Err(e) => {
-                let msg = "error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()
-                CheckSummary {
-                    ok = false
-                    files_checked = 0
-                    modules_loaded = 0
-                    l0_proofs = ProofTotal.from(0)
-                    farkas_certified = ProofTotal.from(0)
-                    bv_certified = ProofTotal.from(0)
-                    clauses_proved = ProofTotal.from(0)
-                    clauses_refuted = DiagTotal.from(0)
-                    clauses_unsupported = DiagTotal.from(0)
-                    diag_count = DiagTotal.from(1)
-                    messages = [msg]
-                    json_body = "{\"ok\":false,\"diagnostics\":[{\"code\":\"E0101\"}]}"
-                }
-            }
-            Ok(src) => CompilerPipeline.check_source(src, strict_overflow)
+        match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+            Ok(bundled) => CompilerPipeline.check_source(bundled, strict_overflow)
         }
     }
 
     /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
-    /// in deterministic topological order with fail-closed `E0102` cycle detection.
+    /// in deterministic topological order with fail-closed `E0102` cycle detection and
+    /// fail-closed 256-file traversal budget enforcement (`E0101`).
     pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text] {
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let base_dir = loader.PathUtil.parent_dir(norm_entry)
@@ -407,7 +415,10 @@ impl CompilerPipeline {
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
-        while head < len(queue) && len(visited_paths) < 256 {
+        while head < len(queue) {
+            if head >= 4096 {
+                return Err("error[E0101]: local import traversal queue exceeded 4096 entries")
+            }
             let cur = queue[head]
             head = d_inc(head)
             var already = false
@@ -420,6 +431,9 @@ impl CompilerPipeline {
             }
             if already {
                 continue
+            }
+            if len(visited_paths) >= 256 {
+                return Err("error[E0101]: local import graph exceeded maximum 256 files at `" ++ cur ++ "`")
             }
             let src = match fs.read(cur) {
                 Ok(s) => s
@@ -826,10 +840,7 @@ impl CompilerPipeline {
     /// Checks a source file (after `comptime` expansion) and emits a canonical fail-closed
     /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
-        let raw_src = match fs.read(path) {
-            Ok(s) => s
-            Err(e) => { return Err("error[E0101]: cannot read `" ++ path ++ "`: " ++ e.message()) }
-        }
+        let raw_src = CompilerPipeline.bundle_source_with_local_imports(path)?
         let src = CompilerPipeline.expand_source_for_pipeline(path, raw_src)?
         let rep = taut_verify_pure.PureVerifier.check_source(src, opts.strict_overflow)
         var summary = CompilerPipeline.summary_from_report(rep)

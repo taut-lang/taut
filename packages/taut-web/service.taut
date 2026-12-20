@@ -36,6 +36,35 @@ pub pure fn endpoint_create_order() ApiEnvelope {
     ApiEnvelope { status = 201, code = "CREATED", message = "order accepted" }
 }
 
+/// Compile-time RFC 8259 JSON string escaper for reflected OpenAPI metadata (`"`, `\`, control bytes).
+comptime fn json_escape_openapi_str(s Text) Text {
+    let out = builder.TextBuilder.new()
+    let hex = "0123456789abcdef"
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch == b'"' {
+            out.push("\\\"")
+        } else if ch == b'\\' {
+            out.push("\\\\")
+        } else if ch == 10 {
+            out.push("\\n")
+        } else if ch == 13 {
+            out.push("\\r")
+        } else if ch == 9 {
+            out.push("\\t")
+        } else if ch < 32 {
+            out.push("\\u00")
+            out.push_byte(hex.byte_at((ch / 16) & 15))
+            out.push_byte(hex.byte_at(ch & 15))
+        } else {
+            out.push_byte(ch)
+        }
+        i += 1
+    }
+    out.finish()
+}
+
 /// Pure-Taut compile-time OpenAPI 3.1 catalog built via hygienic AST `quote items`
 /// from generic `fns_with_attr(attr_id(api_endpoint))`!
 pub comptime fn build_openapi_31_catalog() {
@@ -49,11 +78,11 @@ pub comptime fn build_openapi_31_catalog() {
             b.push(",")
         }
         b.push("\"")
-        b.push(ep.arg)
+        b.push(json_escape_openapi_str(ep.arg))
         b.push("\":{\"operationId\":\"")
-        b.push(ep.name)
+        b.push(json_escape_openapi_str(ep.name))
         b.push("\",\"response\":\"")
-        b.push(ep.ret_ty)
+        b.push(json_escape_openapi_str(ep.ret_ty))
         b.push("\"}")
         i += 1
     }

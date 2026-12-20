@@ -1268,7 +1268,8 @@ impl ComptimeContext {
                         return Ok(m)
                     }
                 }
-                // Check selective/glob imports
+                // Check selective/glob imports (save non-privacy selective errors until `comptime fn` fallback runs!)
+                var first_sel_err Option[ComptimeError] = None
                 var imp_i = 0
                 while imp_i < len(imports) {
                     let imp = imports[imp_i]
@@ -1298,9 +1299,11 @@ impl ComptimeContext {
                                 }
                             }
                             Err(e) => {
-                                // For `import a.*; import b.*`, continue searching subsequent globs on unresolved (Case 13)!
-                                if !imp.is_glob || e.kind.tag() == ComptimeErrKind.ErrPrivateSymbol.tag() {
+                                if e.kind.tag() == ComptimeErrKind.ErrPrivateSymbol.tag() {
                                     return Err(e)
+                                }
+                                if !imp.is_glob && first_sel_err.is_none() {
+                                    first_sel_err = Some(e)
                                 }
                             }
                         }
@@ -1363,7 +1366,10 @@ impl ComptimeContext {
                     }
                     imp_f = ct_step_inc(imp_f)
                 }
-                Err(ComptimeError.unresolved_macro("unresolved macro `" ++ raw_path ++ "!`", sp))
+                match first_sel_err {
+                    Some(se) => Err(se)
+                    None => Err(ComptimeError.unresolved_macro("unresolved macro `" ++ raw_path ++ "!`", sp))
+                }
             }
             Some(dot) => {
                 let qpkg = raw_path[0..dot]

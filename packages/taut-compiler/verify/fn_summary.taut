@@ -82,6 +82,13 @@ impl FnSummaryAnalyzer {
         var out List[PrivateFnSummary] = []
         let n = len(cands)
         var done = List.filled(if n > 0 { n } else { 1 }, false)
+        var is_rec_flags List[Bool] = []
+        var ri = 0
+        while ri < n {
+            let rnm = cands[ri].qualified_name
+            is_rec_flags.push(fn_can_reach(edges, rnm, rnm, [rnm], 0))
+            ri = v_inc(ri)
+        }
         var round = 0
         while round <= n {
             var progressed = false
@@ -89,7 +96,7 @@ impl FnSummaryAnalyzer {
             while idx < n && idx < len(done) {
                 if !done[idx] {
                     let c = cands[idx]
-                    let is_rec = fn_can_reach(edges, c.qualified_name, c.qualified_name, [c.qualified_name], 0)
+                    let is_rec = if idx < len(is_rec_flags) { is_rec_flags[idx] } else { true }
                     var ready = true
                     if !is_rec {
                         var ei = 0

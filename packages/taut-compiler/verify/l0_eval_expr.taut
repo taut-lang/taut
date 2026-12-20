@@ -159,7 +159,7 @@ impl L0Verifier {
                 }
                 let div_nz = if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
                     match extract_ident_or_raw_in_env(arena, en.rhs, env) {
-                        Some(rk) => env.excludes_const(rk, 0)
+                        Some(rk) => !rk.contains("[") && env.excludes_const(rk, 0)
                         None => false
                     }
                 } else {
