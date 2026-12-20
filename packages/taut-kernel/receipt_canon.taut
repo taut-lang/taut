@@ -1,0 +1,966 @@
+// packages/taut-kernel/receipt_canon.taut
+// Canonical Rust `serde_json`-Equivalent Serializer for `taut-receipt-v1`.
+// Re-serializes parsed receipt structures in exact Rust struct field declaration order
+// with Serde defaults, `skip_serializing_if`, and `serde_json` string escaping (`\b`, `\f`,
+// `\n`, `\r`, `\t`, `\"`, `\\`, `\u00xx`, verbatim UTF-8) so SHA-256 seals match
+// `taut receipt inspect` byte-for-byte regardless of input whitespace or key ordering.
+
+import std.encoding.json
+import std.text
+
+// =========================================================================
+// 1. `serde_json`-Exact String & Primitive Emitters
+// =========================================================================
+
+pure fn serde_hex_nibble(n Int) Int
+    requires n >= 0 && n <= 15
+    ensures result >= 0 && result <= 255
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+/// Appends a JSON string literal with exact Rust `serde_json` escaping (`\b`, `\f`,
+/// `\n`, `\r`, `\t`, `\"`, `\\`, `\u00xx`, and verbatim UTF-8 for bytes >= 0x20).
+pub pure fn serde_push_str(inout b text.TextBuilder, s Text) {
+    b.push_byte(34)
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == 34 {
+            b.push("\\\"")
+        } else if ch == 92 {
+            b.push("\\\\")
+        } else if ch == 8 {
+            b.push("\\b")
+        } else if ch == 12 {
+            b.push("\\f")
+        } else if ch == 10 {
+            b.push("\\n")
+        } else if ch == 13 {
+            b.push("\\r")
+        } else if ch == 9 {
+            b.push("\\t")
+        } else if ch >= 0 && ch < 32 {
+            let hi = ch / 16
+            let lo = ch % 16
+            b.push("\\u00")
+            b.push_byte(serde_hex_nibble(hi))
+            b.push_byte(serde_hex_nibble(lo))
+        } else if ch >= 0 && ch <= 255 {
+            b.push_byte(ch)
+        }
+        i = step_inc(i)
+    }
+    b.push_byte(34)
+}
+
+pure fn serde_push_key(inout b text.TextBuilder, key Text, first Bool) {
+    if !first {
+        b.push_byte(44)
+    }
+    serde_push_str(b, key)
+    b.push_byte(58)
+}
+
+pure fn serde_push_bool(inout b text.TextBuilder, v Bool) {
+    if v {
+        b.push("true")
+    } else {
+        b.push("false")
+    }
+}
+
+pure fn serde_push_str_list(inout b text.TextBuilder, xs List[Text]) {
+    b.push_byte(91)
+    var i = 0
+    while i < xs.len() {
+        if i > 0 {
+            b.push_byte(44)
+        }
+        serde_push_str(b, xs[i])
+        i = step_inc(i)
+    }
+    b.push_byte(93)
+}
+
+pure fn serde_rewrite_fallback_str(raw Text) Text {
+    raw.replace_all("\\u0008", "\\b").replace_all("\\u000c", "\\f")
+}
+
+@deny(wildcard_match)
+pure fn serde_push_json_val(inout b text.TextBuilder, v json.JsonValue) {
+    match v {
+        json.JNull => { b.push("null") }
+        json.JBool(flag) => { serde_push_bool(b, flag) }
+        json.JInt(n) => { b.push_int(n) }
+        json.JFloat(_) => { b.push(v.stringify()) }
+        json.JStr(s) => { serde_push_str(b, s) }
+        json.JArr(items) => {
+            b.push_byte(91)
+            var i = 0
+            while i < items.len() {
+                if i > 0 {
+                    b.push_byte(44)
+                }
+                serde_push_json_val(b, items[i])
+                i = step_inc(i)
+            }
+            b.push_byte(93)
+        }
+        json.JObj(_) => {
+            b.push(serde_rewrite_fallback_str(v.stringify()))
+        }
+    }
+}
+
+// =========================================================================
+// 2. Typed Field Extraction Helpers for Canonicalization
+// =========================================================================
+
+pure fn canon_req_str(obj json.JsonValue, key Text) Result[Text, KernelErr] {
+    let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required string field `" ++ key ++ "`"))
+    let s = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "expected string field `" ++ key ++ "`"))
+    Ok(s)
+}
+
+@deny(wildcard_match)
+pure fn canon_opt_str(obj json.JsonValue, key Text) Result[Option[Text], KernelErr] {
+    match obj.get(key) {
+        None => Ok(None)
+        Some(v) => {
+            match v {
+                json.JNull => Ok(None)
+                json.JStr(s) => Ok(Some(s))
+                json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                    Err(KernelErr.new(InvalidFormat, "expected string or null field `" ++ key ++ "`"))
+                }
+            }
+        }
+    }
+}
+
+pure fn canon_req_bool(obj json.JsonValue, key Text) Result[Bool, KernelErr] {
+    let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required bool field `" ++ key ++ "`"))
+    let flag = v.as_bool() ?? return Err(KernelErr.new(InvalidFormat, "expected bool field `" ++ key ++ "`"))
+    Ok(flag)
+}
+
+pure fn canon_req_str_list(obj json.JsonValue, key Text) Result[List[Text], KernelErr] {
+    let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required array field `" ++ key ++ "`"))
+    let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "expected array field `" ++ key ++ "`"))
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        let s = arr[i].as_str() ?? return Err(KernelErr.new(InvalidFormat, "expected string element in `" ++ key ++ "`"))
+        out.push(s)
+        i = step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn canon_opt_str_list(obj json.JsonValue, key Text) Result[List[Text], KernelErr] {
+    match obj.get(key) {
+        None => Ok([])
+        Some(_) => canon_req_str_list(obj, key)
+    }
+}
+
+// =========================================================================
+// 3. `ReceiptCanonicalizer` (Exact Rust Struct Field Declaration Order)
+// =========================================================================
+
+pub record ReceiptCanonicalizer {
+    pub strict Bool
+}
+
+impl ReceiptCanonicalizer {
+    /// True when the receipt carries full compiler-emitted `VerificationReceipt` sections.
+    pub pure fn is_full_compiler_receipt(root json.JsonValue) Bool {
+        root.get("compiler_version").is_some()
+            || root.get("proof_summary").is_some()
+            || root.get("tcb_modules").is_some()
+            || root.get("obligation_classes").is_some()
+            || root.get("function_coverage").is_some()
+            || root.get("lean4_receipt_states").is_some()
+            || root.get("module_breakdown").is_some()
+            || root.get("function_breakdown").is_some()
+    }
+
+    /// Canonicalizes `Vec<SpecSurfaceEntry>` in exact Rust declaration order.
+    pub pure fn canon_spec_surface(val json.JsonValue) Result[Text, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`spec_surface` must be an array"))
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`spec_surface` entry must be an object"))
+            }
+            let sym = canon_req_str(e, "symbol")?
+            let kind = canon_req_str(e, "kind")?
+            let is_pub = canon_req_bool(e, "is_pub")?
+            let file = canon_req_str(e, "file")?
+            let spec_sha = canon_req_str(e, "spec_sha256")?
+            let cone_sha = canon_req_str(e, "spec_cone_sha256")?
+            let deps = canon_req_str_list(e, "spec_cone_deps")?
+            b.push_byte(123)
+            serde_push_key(b, "symbol", true)
+            serde_push_str(b, sym)
+            serde_push_key(b, "kind", false)
+            serde_push_str(b, kind)
+            serde_push_key(b, "is_pub", false)
+            serde_push_bool(b, is_pub)
+            serde_push_key(b, "file", false)
+            serde_push_str(b, file)
+            serde_push_key(b, "spec_sha256", false)
+            serde_push_str(b, spec_sha)
+            serde_push_key(b, "spec_cone_sha256", false)
+            serde_push_str(b, cone_sha)
+            serde_push_key(b, "spec_cone_deps", false)
+            serde_push_str_list(b, deps)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(b.finish())
+    }
+
+    /// Canonicalizes `Vec<AssumptionEntry>` in exact Rust declaration order.
+    pub pure fn canon_assumptions(val json.JsonValue) Result[Text, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`assumptions` must be an array"))
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`assumptions` entry must be an object"))
+            }
+            let kind = canon_req_str(e, "kind")?
+            let sym = canon_req_str(e, "symbol")?
+            let target_sym = canon_req_str(e, "target_symbol")?
+            let trans = canon_req_bool(e, "transitive")?
+            let detail = canon_req_str(e, "detail")?
+            b.push_byte(123)
+            serde_push_key(b, "kind", true)
+            serde_push_str(b, kind)
+            serde_push_key(b, "symbol", false)
+            serde_push_str(b, sym)
+            serde_push_key(b, "target_symbol", false)
+            serde_push_str(b, target_sym)
+            serde_push_key(b, "transitive", false)
+            serde_push_bool(b, trans)
+            serde_push_key(b, "detail", false)
+            serde_push_str(b, detail)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(b.finish())
+    }
+
+    pure fn push_skipped_list(inout b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`skipped` entry must be an object"))
+            }
+            let fn_name = canon_req_str(e, "fn_name")?
+            let prop = canon_req_str(e, "property")?
+            let reason = canon_req_str(e, "reason")?
+            b.push_byte(123)
+            serde_push_key(b, "fn_name", true)
+            serde_push_str(b, fn_name)
+            serde_push_key(b, "property", false)
+            serde_push_str(b, prop)
+            serde_push_key(b, "reason", false)
+            serde_push_str(b, reason)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_lean_metrics(inout b text.TextBuilder, lm json.JsonValue) Result[Bool, KernelErr] {
+        let auto_p = get_req_obligation_count(lm, "source_tactic_auto_proved")?
+        let open_g = get_req_obligation_count(lm, "source_tactic_open_goals")?
+        let rep = get_req_obligation_count(lm, "proof_term_replayed_roots")?
+        let tot = get_req_obligation_count(lm, "proof_term_total_roots")?
+        let comp = canon_req_str(lm, "axiom_policy_compliance")?
+        b.push_byte(123)
+        serde_push_key(b, "source_tactic_auto_proved", true)
+        b.push_int(auto_p.raw())
+        serde_push_key(b, "source_tactic_open_goals", false)
+        b.push_int(open_g.raw())
+        serde_push_key(b, "proof_term_replayed_roots", false)
+        b.push_int(rep.raw())
+        serde_push_key(b, "proof_term_total_roots", false)
+        b.push_int(tot.raw())
+        serde_push_key(b, "axiom_policy_compliance", false)
+        serde_push_str(b, comp)
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    /// Canonicalizes `Vec<LayerCoverageEntry>` in exact Rust declaration order with Serde
+    /// defaults (`budget_exhausted=0`, `failed_obligations=0`, `axiom_policy_status="UNCHECKED"`)
+    /// and `skip_serializing_if` semantics.
+    @deny(wildcard_match)
+    pub pure fn canon_layer_coverage(val json.JsonValue) Result[Text, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`layer_coverage` must be an array"))
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`layer_coverage` entry must be an object"))
+            }
+            let layer = canon_req_str(e, "layer")?
+            let endpoint = canon_req_str(e, "endpoint")?
+            let exp_obl = get_req_obligation_count(e, "expected_obligations")?
+            let exp_sums = canon_opt_str_list(e, "expected_summaries")?
+            let gen_obl = get_req_obligation_count(e, "generated_obligations")?
+            let ver_obl = get_req_obligation_count(e, "verified_obligations")?
+            let budget = get_opt_obligation_count(e, "budget_exhausted")?
+            let failed = get_opt_obligation_count(e, "failed_obligations")?
+            var skipped_items List[json.JsonValue] = []
+            match e.get("skipped") {
+                None => {}
+                Some(sv) => {
+                    skipped_items = json_as_array_strict(sv) ?? return Err(
+                        KernelErr.new(InvalidFormat, "`skipped` must be an array")
+                    )
+                }
+            }
+            let root_id = canon_opt_str(e, "root_id")?
+            let art_dig = canon_opt_str(e, "artifact_digest")?
+            let trans_ax = canon_opt_str_list(e, "transitive_axioms")?
+            let appr_ax = canon_opt_str_list(e, "approved_axiom_policy")?
+            let ax_status = match e.get("axiom_policy_status") {
+                None => "UNCHECKED"
+                Some(av) => av.as_str() ?? return Err(
+                    KernelErr.new(InvalidFormat, "`axiom_policy_status` must be a string")
+                )
+            }
+            let verdict = canon_req_str(e, "verdict")?
+
+            b.push_byte(123)
+            serde_push_key(b, "layer", true)
+            serde_push_str(b, layer)
+            serde_push_key(b, "endpoint", false)
+            serde_push_str(b, endpoint)
+            serde_push_key(b, "expected_obligations", false)
+            b.push_int(exp_obl.raw())
+            if exp_sums.len() > 0 {
+                serde_push_key(b, "expected_summaries", false)
+                serde_push_str_list(b, exp_sums)
+            }
+            serde_push_key(b, "generated_obligations", false)
+            b.push_int(gen_obl.raw())
+            serde_push_key(b, "verified_obligations", false)
+            b.push_int(ver_obl.raw())
+            serde_push_key(b, "budget_exhausted", false)
+            b.push_int(budget.raw())
+            serde_push_key(b, "failed_obligations", false)
+            b.push_int(failed.raw())
+            if skipped_items.len() > 0 {
+                serde_push_key(b, "skipped", false)
+                discard ReceiptCanonicalizer.push_skipped_list(b, skipped_items)?
+            }
+            match root_id {
+                Some(rid) => {
+                    serde_push_key(b, "root_id", false)
+                    serde_push_str(b, rid)
+                }
+                None => {}
+            }
+            match art_dig {
+                Some(ad) => {
+                    serde_push_key(b, "artifact_digest", false)
+                    serde_push_str(b, ad)
+                }
+                None => {}
+            }
+            if trans_ax.len() > 0 {
+                serde_push_key(b, "transitive_axioms", false)
+                serde_push_str_list(b, trans_ax)
+            }
+            if appr_ax.len() > 0 {
+                serde_push_key(b, "approved_axiom_policy", false)
+                serde_push_str_list(b, appr_ax)
+            }
+            serde_push_key(b, "axiom_policy_status", false)
+            serde_push_str(b, ax_status)
+            match e.get("lean_metrics") {
+                None => {}
+                Some(lm) => {
+                    match lm {
+                        json.JNull => {}
+                        json.JObj(_) => {
+                            serde_push_key(b, "lean_metrics", false)
+                            discard ReceiptCanonicalizer.push_lean_metrics(b, lm)?
+                        }
+                        json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                            return Err(KernelErr.new(InvalidFormat, "`lean_metrics` must be an object or null"))
+                        }
+                    }
+                }
+            }
+            serde_push_key(b, "verdict", false)
+            serde_push_str(b, verdict)
+            // Preserve Pure-Taut D-81 layer extensions only when explicitly present
+            match e.get("unspec_pub_fns") {
+                Some(uv) => {
+                    serde_push_key(b, "unspec_pub_fns", false)
+                    serde_push_json_val(b, uv)
+                }
+                None => {}
+            }
+            match e.get("role") {
+                Some(rv) => {
+                    serde_push_key(b, "role", false)
+                    serde_push_json_val(b, rv)
+                }
+                None => {}
+            }
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(b.finish())
+    }
+
+    pure fn push_proof_summary(inout b text.TextBuilder, ps json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(ps) {
+            return Err(KernelErr.new(InvalidFormat, "`proof_summary` must be an object"))
+        }
+        let l0 = get_req_obligation_count(ps, "l0_fast")?
+        let l1 = get_req_obligation_count(ps, "l1_smt")?
+        let l4 = get_opt_obligation_count(ps, "lean4_certified")?
+        let dc = get_opt_obligation_count(ps, "dep_kernel_certs")?
+        let dt = get_opt_obligation_count(ps, "dep_kernel_theorems")?
+        let tot = get_req_obligation_count(ps, "total_proofs")?
+        let diag = get_req_obligation_count(ps, "diagnostics_count")?
+        let cache_hit = canon_req_bool(ps, "disk_cache_hit")?
+        let mir_en = canon_req_bool(ps, "mir_verify_enabled")?
+        b.push_byte(123)
+        serde_push_key(b, "l0_fast", true)
+        b.push_int(l0.raw())
+        serde_push_key(b, "l1_smt", false)
+        b.push_int(l1.raw())
+        serde_push_key(b, "lean4_certified", false)
+        b.push_int(l4.raw())
+        serde_push_key(b, "dep_kernel_certs", false)
+        b.push_int(dc.raw())
+        serde_push_key(b, "dep_kernel_theorems", false)
+        b.push_int(dt.raw())
+        serde_push_key(b, "total_proofs", false)
+        b.push_int(tot.raw())
+        serde_push_key(b, "diagnostics_count", false)
+        b.push_int(diag.raw())
+        serde_push_key(b, "disk_cache_hit", false)
+        serde_push_bool(b, cache_hit)
+        serde_push_key(b, "mir_verify_enabled", false)
+        serde_push_bool(b, mir_en)
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_paranoid_audit(inout b text.TextBuilder, pa json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(pa) {
+            return Err(KernelErr.new(InvalidFormat, "`paranoid_audit` must be an object"))
+        }
+        let ok = canon_req_bool(pa, "ok")?
+        let kt = get_req_obligation_count(pa, "kernel_total")?
+        let kv = get_req_obligation_count(pa, "kernel_verified")?
+        let dt = get_req_obligation_count(pa, "dep_total")?
+        let dv = get_req_obligation_count(pa, "dep_verified")?
+        let dth = get_opt_obligation_count(pa, "dep_theorems")?
+        b.push_byte(123)
+        serde_push_key(b, "ok", true)
+        serde_push_bool(b, ok)
+        serde_push_key(b, "kernel_total", false)
+        b.push_int(kt.raw())
+        serde_push_key(b, "kernel_verified", false)
+        b.push_int(kv.raw())
+        serde_push_key(b, "dep_total", false)
+        b.push_int(dt.raw())
+        serde_push_key(b, "dep_verified", false)
+        b.push_int(dv.raw())
+        serde_push_key(b, "dep_theorems", false)
+        b.push_int(dth.raw())
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_int_record(
+        inout b text.TextBuilder,
+        opt_obj Option[json.JsonValue],
+        keys List[Text],
+        ctx Text
+    ) Result[Bool, KernelErr] {
+        b.push_byte(123)
+        match opt_obj {
+            None => {
+                var i = 0
+                while i < keys.len() {
+                    serde_push_key(b, keys[i], i == 0)
+                    b.push_int(0)
+                    i = step_inc(i)
+                }
+            }
+            Some(obj) => {
+                if !json_is_object(obj) {
+                    return Err(KernelErr.new(InvalidFormat, "`" ++ ctx ++ "` must be an object"))
+                }
+                var i = 0
+                while i < keys.len() {
+                    let c = get_req_obligation_count(obj, keys[i])?
+                    serde_push_key(b, keys[i], i == 0)
+                    b.push_int(c.raw())
+                    i = step_inc(i)
+                }
+            }
+        }
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    pure fn push_lean4_functions(inout b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`lean4_functions` entry must be an object"))
+            }
+            let fn_name = canon_req_str(e, "fn_name")?
+            let bkind = canon_req_str(e, "binding_kind")?
+            let st = canon_req_str(e, "state")?
+            let lf = canon_opt_str(e, "lean_file")?
+            let thm = canon_opt_str(e, "theorem")?
+            let used = canon_opt_str_list(e, "axioms_used")?
+            let extra = canon_opt_str_list(e, "extra_axioms")?
+            let det = canon_opt_str(e, "detail")?
+            b.push_byte(123)
+            serde_push_key(b, "fn_name", true)
+            serde_push_str(b, fn_name)
+            serde_push_key(b, "binding_kind", false)
+            serde_push_str(b, bkind)
+            serde_push_key(b, "state", false)
+            serde_push_str(b, st)
+            match lf { Some(s) => { serde_push_key(b, "lean_file", false) serde_push_str(b, s) } None => {} }
+            match thm { Some(s) => { serde_push_key(b, "theorem", false) serde_push_str(b, s) } None => {} }
+            if used.len() > 0 { serde_push_key(b, "axioms_used", false) serde_push_str_list(b, used) }
+            if extra.len() > 0 { serde_push_key(b, "extra_axioms", false) serde_push_str_list(b, extra) }
+            match det { Some(s) => { serde_push_key(b, "detail", false) serde_push_str(b, s) } None => {} }
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_module_breakdown(inout b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+        let arr = match opt_val {
+            None => []
+            Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`module_breakdown` must be an array"))
+        }
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`module_breakdown` entry must be an object"))
+            }
+            let m = canon_req_str(e, "module")?
+            let app = get_req_obligation_count(e, "applicable")?
+            let pl = get_req_obligation_count(e, "proved_lean4")?
+            let pz = get_req_obligation_count(e, "proved_z3_l0")?
+            let unk = get_req_obligation_count(e, "unknown")?
+            let sk = get_req_obligation_count(e, "skipped")?
+            let rf = get_req_obligation_count(e, "refuted")?
+            let tb = canon_req_str_list(e, "trust_boundaries")?
+            b.push_byte(123)
+            serde_push_key(b, "module", true)
+            serde_push_str(b, m)
+            serde_push_key(b, "applicable", false)
+            b.push_int(app.raw())
+            serde_push_key(b, "proved_lean4", false)
+            b.push_int(pl.raw())
+            serde_push_key(b, "proved_z3_l0", false)
+            b.push_int(pz.raw())
+            serde_push_key(b, "unknown", false)
+            b.push_int(unk.raw())
+            serde_push_key(b, "skipped", false)
+            b.push_int(sk.raw())
+            serde_push_key(b, "refuted", false)
+            b.push_int(rf.raw())
+            serde_push_key(b, "trust_boundaries", false)
+            serde_push_str_list(b, tb)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_function_breakdown(inout b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+        let arr = match opt_val {
+            None => []
+            Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`function_breakdown` must be an array"))
+        }
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`function_breakdown` entry must be an object"))
+            }
+            let sym = canon_req_str(e, "symbol")?
+            let file = canon_req_str(e, "file")?
+            let is_pub = canon_req_bool(e, "is_pub")?
+            let app = get_req_obligation_count(e, "applicable")?
+            let pl = get_req_obligation_count(e, "proved_lean4")?
+            let pz = get_req_obligation_count(e, "proved_z3_l0")?
+            let unk = get_req_obligation_count(e, "unknown")?
+            let sk = get_req_obligation_count(e, "skipped")?
+            let rf = get_req_obligation_count(e, "refuted")?
+            let tb = canon_req_str_list(e, "trust_boundaries")?
+            b.push_byte(123)
+            serde_push_key(b, "symbol", true)
+            serde_push_str(b, sym)
+            serde_push_key(b, "file", false)
+            serde_push_str(b, file)
+            serde_push_key(b, "is_pub", false)
+            serde_push_bool(b, is_pub)
+            serde_push_key(b, "applicable", false)
+            b.push_int(app.raw())
+            serde_push_key(b, "proved_lean4", false)
+            b.push_int(pl.raw())
+            serde_push_key(b, "proved_z3_l0", false)
+            b.push_int(pz.raw())
+            serde_push_key(b, "unknown", false)
+            b.push_int(unk.raw())
+            serde_push_key(b, "skipped", false)
+            b.push_int(sk.raw())
+            serde_push_key(b, "refuted", false)
+            b.push_int(rf.raw())
+            serde_push_key(b, "trust_boundaries", false)
+            serde_push_str_list(b, tb)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(true)
+    }
+
+    pure fn push_d81_root_extensions(inout b text.TextBuilder, root json.JsonValue) {
+        let ext_keys = [
+            "safety_lowering_endpoint",
+            "safety_lowering_verdict",
+            "functional_spec_endpoint",
+            "functional_spec_verdict",
+            "unspec_pub_fns",
+            "overall_verdict",
+            "error_count",
+            "errors",
+        ]
+        var i = 0
+        while i < ext_keys.len() {
+            match root.get(ext_keys[i]) {
+                Some(v) => {
+                    serde_push_key(b, ext_keys[i], false)
+                    serde_push_json_val(b, v)
+                }
+                None => {}
+            }
+            i = step_inc(i)
+        }
+    }
+
+    /// Canonicalizes a full compiler `VerificationReceipt` in exact Rust field order
+    /// (with `receipt_sha256` cleared to `""`) for byte-exact SHA-256 verification.
+    @deny(wildcard_match)
+    pub pure fn canon_full_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+        let sv = get_req_obligation_count(root, "schema_version")?
+        let fmt = canon_req_str(root, "format")?
+        let cv = canon_req_str(root, "compiler_version")?
+        let target = canon_req_str(root, "target")?
+        let verdict = canon_req_str(root, "verdict")?
+        let taints = canon_req_str_list(root, "taint_reasons")?
+        let spec_sha = canon_req_str(root, "spec_surface_sha256")?
+        let assump_sha = canon_req_str(root, "assumptions_sha256")?
+        let ps = root.get("proof_summary") ?? return Err(KernelErr.new(InvalidFormat, "missing required `proof_summary`"))
+        let tcb = canon_req_str_list(root, "tcb_modules")?
+        let spec_val = root.get("spec_surface") ?? return Err(KernelErr.new(InvalidFormat, "missing required `spec_surface`"))
+        let assump_val = root.get("assumptions") ?? return Err(KernelErr.new(InvalidFormat, "missing required `assumptions`"))
+        let trust_b = canon_opt_str_list(root, "trust_boundaries")?
+        let spec_json = ReceiptCanonicalizer.canon_spec_surface(spec_val)?
+        let assump_json = ReceiptCanonicalizer.canon_assumptions(assump_val)?
+
+        var b = text.TextBuilder.new()
+        b.push_byte(123)
+        serde_push_key(b, "schema_version", true)
+        b.push_int(sv.raw())
+        serde_push_key(b, "format", false)
+        serde_push_str(b, fmt)
+        serde_push_key(b, "compiler_version", false)
+        serde_push_str(b, cv)
+        serde_push_key(b, "target", false)
+        serde_push_str(b, target)
+        serde_push_key(b, "verdict", false)
+        serde_push_str(b, verdict)
+        serde_push_key(b, "taint_reasons", false)
+        serde_push_str_list(b, taints)
+        serde_push_key(b, "spec_surface_sha256", false)
+        serde_push_str(b, spec_sha)
+        serde_push_key(b, "assumptions_sha256", false)
+        serde_push_str(b, assump_sha)
+        serde_push_key(b, "proof_summary", false)
+        discard ReceiptCanonicalizer.push_proof_summary(b, ps)?
+        match root.get("paranoid_audit") {
+            None => {}
+            Some(pa) => {
+                match pa {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        serde_push_key(b, "paranoid_audit", false)
+                        discard ReceiptCanonicalizer.push_paranoid_audit(b, pa)?
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(KernelErr.new(InvalidFormat, "`paranoid_audit` must be an object or null"))
+                    }
+                }
+            }
+        }
+        serde_push_key(b, "obligation_classes", false)
+        discard ReceiptCanonicalizer.push_int_record(
+            b,
+            root.get("obligation_classes"),
+            ["safety", "functional_contract", "state_transition", "domain_theorem", "translation_validation"],
+            "obligation_classes"
+        )?
+        serde_push_key(b, "function_coverage", false)
+        discard ReceiptCanonicalizer.push_int_record(
+            b,
+            root.get("function_coverage"),
+            [
+                "safety_only",
+                "precondition_only",
+                "postcondition_proved",
+                "domain_theorem_pinned",
+                "unverified",
+                "lean4_certified_contracts",
+            ],
+            "function_coverage"
+        )?
+        serde_push_key(b, "lean4_receipt_states", false)
+        discard ReceiptCanonicalizer.push_int_record(
+            b,
+            root.get("lean4_receipt_states"),
+            ["not_generated", "unsupported", "pending", "verified", "external_assumptions"],
+            "lean4_receipt_states"
+        )?
+        match root.get("lean4_functions") {
+            None => {}
+            Some(lfv) => {
+                let lfarr = json_as_array_strict(lfv) ?? return Err(
+                    KernelErr.new(InvalidFormat, "`lean4_functions` must be an array")
+                )
+                if lfarr.len() > 0 {
+                    serde_push_key(b, "lean4_functions", false)
+                    discard ReceiptCanonicalizer.push_lean4_functions(b, lfarr)?
+                }
+            }
+        }
+        serde_push_key(b, "module_breakdown", false)
+        discard ReceiptCanonicalizer.push_module_breakdown(b, root.get("module_breakdown"))?
+        serde_push_key(b, "function_breakdown", false)
+        discard ReceiptCanonicalizer.push_function_breakdown(b, root.get("function_breakdown"))?
+        serde_push_key(b, "trust_boundaries", false)
+        serde_push_str_list(b, trust_b)
+        serde_push_key(b, "tcb_modules", false)
+        serde_push_str_list(b, tcb)
+        serde_push_key(b, "spec_surface", false)
+        b.push(spec_json)
+        serde_push_key(b, "assumptions", false)
+        b.push(assump_json)
+        match root.get("optimality") {
+            None => {}
+            Some(ov) => {
+                match ov {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        serde_push_key(b, "optimality", false)
+                        serde_push_json_val(b, ov)
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object or null"))
+                    }
+                }
+            }
+        }
+        match root.get("layer_coverage_sha256") {
+            None => {}
+            Some(lsv) => {
+                let s = lsv.as_str() ?? return Err(
+                    KernelErr.new(InvalidFormat, "`layer_coverage_sha256` must be a string")
+                )
+                if s.len() > 0 {
+                    serde_push_key(b, "layer_coverage_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+        }
+        match root.get("layer_coverage") {
+            None => {}
+            Some(lv) => {
+                let larr = json_as_array_strict(lv) ?? return Err(
+                    KernelErr.new(InvalidFormat, "`layer_coverage` must be an array")
+                )
+                if larr.len() > 0 {
+                    let lc_json = ReceiptCanonicalizer.canon_layer_coverage(lv)?
+                    serde_push_key(b, "layer_coverage", false)
+                    b.push(lc_json)
+                }
+            }
+        }
+        serde_push_key(b, "receipt_sha256", false)
+        b.push("\"\"")
+        ReceiptCanonicalizer.push_d81_root_extensions(b, root)
+        b.push_byte(125)
+        Ok(b.finish())
+    }
+
+    /// Canonicalizes a compact synthetic receipt (non-strict unit fixtures lacking full
+    /// compiler telemetry) with deterministic field ordering and `serde_json` escaping.
+    @deny(wildcard_match)
+    pub pure fn canon_compact_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+        let sv = get_req_obligation_count(root, "schema_version")?
+        let fmt = canon_req_str(root, "format")?
+        let verdict = canon_req_str(root, "verdict")?
+
+        var b = text.TextBuilder.new()
+        b.push_byte(123)
+        serde_push_key(b, "schema_version", true)
+        b.push_int(sv.raw())
+        serde_push_key(b, "format", false)
+        serde_push_str(b, fmt)
+        match root.get("target") {
+            Some(v) => {
+                let s = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`target` must be a string"))
+                serde_push_key(b, "target", false)
+                serde_push_str(b, s)
+            }
+            None => {}
+        }
+        serde_push_key(b, "verdict", false)
+        serde_push_str(b, verdict)
+        match root.get("taint_reasons") {
+            Some(v) => {
+                let ts = canon_req_str_list(root, "taint_reasons")?
+                discard v
+                serde_push_key(b, "taint_reasons", false)
+                serde_push_str_list(b, ts)
+            }
+            None => {}
+        }
+        match root.get("spec_surface_sha256") {
+            Some(v) => {
+                let s = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`spec_surface_sha256` must be a string"))
+                serde_push_key(b, "spec_surface_sha256", false)
+                serde_push_str(b, s)
+            }
+            None => {}
+        }
+        match root.get("assumptions_sha256") {
+            Some(v) => {
+                let s = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`assumptions_sha256` must be a string"))
+                serde_push_key(b, "assumptions_sha256", false)
+                serde_push_str(b, s)
+            }
+            None => {}
+        }
+        match root.get("paranoid_audit") {
+            None => {}
+            Some(pa) => {
+                match pa {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        serde_push_key(b, "paranoid_audit", false)
+                        discard ReceiptCanonicalizer.push_paranoid_audit(b, pa)?
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(KernelErr.new(InvalidFormat, "`paranoid_audit` must be an object or null"))
+                    }
+                }
+            }
+        }
+        match root.get("spec_surface") {
+            Some(sv_val) => {
+                let sj = ReceiptCanonicalizer.canon_spec_surface(sv_val)?
+                serde_push_key(b, "spec_surface", false)
+                b.push(sj)
+            }
+            None => {}
+        }
+        match root.get("assumptions") {
+            Some(av_val) => {
+                let aj = ReceiptCanonicalizer.canon_assumptions(av_val)?
+                serde_push_key(b, "assumptions", false)
+                b.push(aj)
+            }
+            None => {}
+        }
+        match root.get("layer_coverage_sha256") {
+            Some(lsv) => {
+                let s = lsv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`layer_coverage_sha256` must be a string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "layer_coverage_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("layer_coverage") {
+            Some(lv) => {
+                let larr = json_as_array_strict(lv) ?? return Err(KernelErr.new(InvalidFormat, "`layer_coverage` must be an array"))
+                if larr.len() > 0 {
+                    let lc_json = ReceiptCanonicalizer.canon_layer_coverage(lv)?
+                    serde_push_key(b, "layer_coverage", false)
+                    b.push(lc_json)
+                }
+            }
+            None => {}
+        }
+        serde_push_key(b, "receipt_sha256", false)
+        b.push("\"\"")
+        ReceiptCanonicalizer.push_d81_root_extensions(b, root)
+        b.push_byte(125)
+        Ok(b.finish())
+    }
+
+    /// Canonicalizes any `taut-receipt-v1` root (full Rust compiler schema when full
+    /// telemetry fields are present; compact schema for minimal unit fixtures).
+    pub pure fn canon_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+        if ReceiptCanonicalizer.is_full_compiler_receipt(root) {
+            ReceiptCanonicalizer.canon_full_outer_receipt(root)
+        } else {
+            ReceiptCanonicalizer.canon_compact_outer_receipt(root)
+        }
+    }
+}

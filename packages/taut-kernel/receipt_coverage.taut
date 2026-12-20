@@ -164,8 +164,8 @@ impl LayerCoverageRecord {
         }
     }
 
-    /// True if `axiom_policy_status == DisallowedAxiom` or any transitive axiom violates
-    /// `approved_axiom_policy` (or the default approved standard axioms when policy is empty).
+    /// True if `axiom_policy_status == DisallowedAxiom` or any transitive axiom is NOT
+    /// explicitly listed in `approved_axiom_policy` (NEVER silently broadens an empty policy).
     @deny(wildcard_match)
     pub pure fn has_disallowed_axiom(self) Bool {
         match self.axiom_policy_status {
@@ -174,12 +174,7 @@ impl LayerCoverageRecord {
                 var i = 0
                 while i < self.transitive_axioms.len() {
                     let ax = self.transitive_axioms[i]
-                    let ok = if self.approved_axiom_policy.len() > 0 {
-                        text_list_contains(self.approved_axiom_policy, ax)
-                    } else {
-                        is_default_approved_axiom(ax)
-                    }
-                    if !ok {
+                    if !text_list_contains(self.approved_axiom_policy, ax) {
                         return true
                     }
                     i = step_inc(i)
@@ -189,10 +184,19 @@ impl LayerCoverageRecord {
         }
     }
 
-    /// True when `lean_metrics` is present and proof-term root replay is incomplete or invalid.
+    /// True when a replay layer omits required `lean_metrics`, or when present `lean_metrics`
+    /// show incomplete/invalid proof-term root replay. Export-only layers (`lean4_export`)
+    /// only export obligations and do not replay proof roots.
+    @deny(wildcard_match)
     pub pure fn has_incomplete_lean_replay(self) Bool {
+        match self.role() {
+            LayerRole.ExportOnly => { return false }
+            LayerRole.FunctionalSpec | LayerRole.LoweringTv | LayerRole.Unknown => {}
+        }
         if self.lean_axiom_compliance.is_none() {
-            return false
+            let is_lean_replay = self.layer.match("lean4_replay" | "taut_lean_replay")
+            return is_lean_replay
+                && (self.verified_obligations.raw() > 0 || self.verdict == CoverageVerdict.Covered)
         }
         if self.lean_replayed_roots.raw() > self.lean_total_roots.raw() {
             return true
@@ -204,13 +208,13 @@ impl LayerCoverageRecord {
     }
 
     /// Deterministic fail-closed verdict delegating non-failed / non-budget cases to
-    /// `classify_coverage_verdict`, proving `0/0` and `skipped > 0` NEVER yield `Covered`.
+    /// `classify_coverage_verdict`, proving `0/0`, `skipped > 0`, and incomplete replay
+    /// NEVER yield `Covered`.
     @deny(wildcard_match)
     pub pure fn expected_verdict(self) CoverageVerdict
         ensures self.failed_obligations.raw() > 0 => result.tag() == CoverageVerdict.Failed.tag()
         ensures (self.failed_obligations.raw() == 0 && self.budget_exhausted.raw() > 0) => result.tag() == CoverageVerdict.BudgetExhausted.tag()
         ensures (self.failed_obligations.raw() == 0 && self.budget_exhausted.raw() == 0 && self.skipped_count.raw() > 0) => result.tag() == CoverageVerdict.Uncovered.tag()
-        ensures (self.failed_obligations.raw() == 0 && self.budget_exhausted.raw() == 0 && self.skipped_count.raw() == 0 && self.expected_obligations.raw() == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
         ensures self.expected_obligations.raw() == 0 => result.tag() != CoverageVerdict.Covered.tag()
         ensures self.skipped_count.raw() > 0 => result.tag() != CoverageVerdict.Covered.tag()
         ensures (self.failed_obligations.raw() > 0 || self.budget_exhausted.raw() > 0) => result.tag() != CoverageVerdict.Covered.tag()
@@ -227,11 +231,11 @@ impl LayerCoverageRecord {
         if skip > 0 {
             return CoverageVerdict.Uncovered
         }
-        if exp == 0 {
-            return CoverageVerdict.NoObligations
-        }
         if self.has_incomplete_lean_replay() {
             return CoverageVerdict.Uncovered
+        }
+        if exp == 0 {
+            return CoverageVerdict.NoObligations
         }
         let proved = match self.role() {
             LayerRole.ExportOnly => gen
@@ -313,7 +317,10 @@ impl LayerCoverageRecord {
         {
             return false
         }
-        if !self.check_integrity().is_verified() || self.has_disallowed_axiom() {
+        if !self.check_integrity().is_verified()
+            || self.has_disallowed_axiom()
+            || self.has_incomplete_lean_replay()
+        {
             return false
         }
         let exp_v = self.expected_verdict()
@@ -456,6 +463,13 @@ pub record EndpointCoverageSummary {
     pub has_safety_lowering      Bool
     pub has_functional_spec      Bool
     pub functional_covered       Bool
+    where match safety_lowering_verdict {
+        CoverageVerdict.Covered => has_safety_lowering
+        CoverageVerdict.NoObligations
+            | CoverageVerdict.Uncovered
+            | CoverageVerdict.BudgetExhausted
+            | CoverageVerdict.Failed => true
+    }
     where !functional_covered || (
         has_functional_spec
         && unspec_pub_fns.len() == 0
@@ -533,7 +547,7 @@ impl ReceiptCoverageAuditor {
     }
 
     /// Computes separated safety/lowering and functional-spec endpoints + verdicts.
-    /// Rejects tampered/invalid layer records fail-closed (never yields `Covered`).
+    /// Rejects tampered/invalid or duplicate canonical layer records fail-closed.
     @deny(wildcard_match)
     pub pure fn summarize_endpoints(
         entries List[LayerCoverageRecord],
@@ -567,7 +581,6 @@ impl ReceiptCoverageAuditor {
         var sl_has_failed = false
         var sl_has_budget = false
         var sl_has_uncovered = false
-        var sl_has_covered = false
         var sl_has_no_obl = false
 
         var best_fs Option[ProofEndpoint] = None
@@ -577,6 +590,7 @@ impl ReceiptCoverageAuditor {
         var fs_has_any_expected = false
         var fs_has_any_unspec = false
         var has_integrity_err = false
+        var seen_norm_layers List[Text] = []
 
         var i = 0
         while i < entries.len() {
@@ -585,6 +599,13 @@ impl ReceiptCoverageAuditor {
             if e.unspec_pub_fns.len() > 0 {
                 fs_has_any_unspec = true
             }
+            let norm_l = ascii_trim_lower(e.layer)
+            if norm_l.len() == 0 || text_list_contains(seen_norm_layers, norm_l) {
+                has_integrity_err = true
+                i = step_inc(i)
+                continue
+            }
+            seen_norm_layers.push(norm_l)
             if !e.check_integrity().is_verified() {
                 has_integrity_err = true
                 i = step_inc(i)
@@ -593,6 +614,7 @@ impl ReceiptCoverageAuditor {
             let exp_v = e.expected_verdict()
             let eff_v = if e.verdict == exp_v { exp_v } else { CoverageVerdict.Uncovered }
             let bad_ax = e.has_disallowed_axiom()
+            let bad_rep = e.has_incomplete_lean_replay()
 
             match e.role() {
                 LayerRole.ExportOnly => {}
@@ -600,17 +622,22 @@ impl ReceiptCoverageAuditor {
                     has_integrity_err = true
                 }
                 LayerRole.LoweringTv => {
-                    if !bad_ax && e.proves_safety_or_lowering() {
+                    let proved_sl = !bad_ax && !bad_rep && e.proves_safety_or_lowering()
+                    if proved_sl {
                         best_sl = match best_sl {
                             None => Some(e.endpoint)
                             Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
                         }
                     }
-                    if bad_ax {
+                    if bad_ax || bad_rep {
                         sl_has_uncovered = true
                     } else {
                         match eff_v {
-                            CoverageVerdict.Covered => { sl_has_covered = true }
+                            CoverageVerdict.Covered => {
+                                if !proved_sl {
+                                    sl_has_uncovered = true
+                                }
+                            }
                             CoverageVerdict.NoObligations => { sl_has_no_obl = true }
                             CoverageVerdict.Uncovered => { sl_has_uncovered = true }
                             CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
@@ -619,17 +646,22 @@ impl ReceiptCoverageAuditor {
                     }
                 }
                 LayerRole.FunctionalSpec => {
-                    if !bad_ax && e.proves_safety_or_lowering() {
+                    let proved_sl = !bad_ax && !bad_rep && e.proves_safety_or_lowering()
+                    if proved_sl {
                         best_sl = match best_sl {
                             None => Some(e.endpoint)
                             Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
                         }
                     }
-                    if bad_ax {
+                    if bad_ax || bad_rep {
                         sl_has_uncovered = true
                     } else {
                         match eff_v {
-                            CoverageVerdict.Covered => { sl_has_covered = true }
+                            CoverageVerdict.Covered => {
+                                if !proved_sl {
+                                    sl_has_uncovered = true
+                                }
+                            }
                             CoverageVerdict.NoObligations => { sl_has_no_obl = true }
                             CoverageVerdict.Uncovered => { sl_has_uncovered = true }
                             CoverageVerdict.BudgetExhausted => { sl_has_budget = true }
@@ -639,7 +671,7 @@ impl ReceiptCoverageAuditor {
                     if e.expected_obligations.raw() > 0 {
                         fs_has_any_expected = true
                     }
-                    if bad_ax || e.has_incomplete_lean_replay() {
+                    if bad_ax || bad_rep {
                         fs_has_uncovered = true
                     } else {
                         match eff_v {
@@ -679,19 +711,18 @@ impl ReceiptCoverageAuditor {
             }
         }
 
-        let sl_verdict = if sl_has_failed {
-            CoverageVerdict.Failed
-        } else if sl_has_budget {
-            CoverageVerdict.BudgetExhausted
-        } else if sl_has_uncovered {
-            CoverageVerdict.Uncovered
-        } else if sl_has_covered {
-            CoverageVerdict.Covered
-        } else if sl_has_no_obl {
-            CoverageVerdict.NoObligations
-        } else {
-            CoverageVerdict.NoObligations
+        let has_sl = match best_sl {
+            Some(_) => true
+            None => false
         }
+        let sl_verdict = classify_aggregate_safety_verdict(
+            false,
+            sl_has_failed,
+            sl_has_budget,
+            sl_has_uncovered,
+            has_sl,
+            sl_has_no_obl
+        )
 
         let any_unspec = has_top_unspec || fs_has_any_unspec || merged_unspec.len() > 0
         let has_fs_ep = match best_fs {
@@ -709,10 +740,6 @@ impl ReceiptCoverageAuditor {
         )
         let fs_is_cov = fs_verdict.is_covered() && !any_unspec && has_fs_ep
         let fs_ep = if fs_is_cov { best_fs } else { None }
-        let has_sl = match best_sl {
-            Some(_) => true
-            None => false
-        }
         let fs_cov_exact = match fs_verdict {
             CoverageVerdict.Covered => fs_is_cov && merged_unspec.len() == 0
             CoverageVerdict.NoObligations
@@ -839,7 +866,7 @@ impl ReceiptCoverageAuditor {
                 }
             }
         }
-        // 3. `proof_summary` (diagnostics_count, dep_kernel_certs, mir_verify_enabled)
+        // 3. `proof_summary` (all mandatory counts & flags matching Rust `ReceiptProofSummary`)
         var dep_kernel_certs = 0
         var mir_verify_explicit_false = false
         match root.get("proof_summary") {
@@ -848,7 +875,19 @@ impl ReceiptCoverageAuditor {
                 if !json_is_object(ps) {
                     return Err(CheckResult.rejected(InvalidFormat, "`proof_summary` must be a JSON object"))
                 }
-                let diag_cnt = match get_opt_obligation_count(ps, "diagnostics_count") {
+                match get_req_obligation_count(ps, "l0_fast") {
+                    Ok(_) => {}
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                match get_req_obligation_count(ps, "l1_smt") {
+                    Ok(_) => {}
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                match get_req_obligation_count(ps, "total_proofs") {
+                    Ok(_) => {}
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                let diag_cnt = match get_req_obligation_count(ps, "diagnostics_count") {
                     Ok(c) => c.raw()
                     Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
                 }
@@ -859,16 +898,16 @@ impl ReceiptCoverageAuditor {
                     Ok(c) => c.raw()
                     Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
                 }
-                match ps.get("mir_verify_enabled") {
-                    None => {}
-                    Some(mv) => {
-                        let enabled = mv.as_bool() ?? return Err(
-                            CheckResult.rejected(InvalidFormat, "`proof_summary.mir_verify_enabled` must be bool")
-                        )
-                        if !enabled {
-                            mir_verify_explicit_false = true
-                        }
-                    }
+                match canon_req_bool(ps, "disk_cache_hit") {
+                    Ok(_) => {}
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                let mir_en = match canon_req_bool(ps, "mir_verify_enabled") {
+                    Ok(flag) => flag
+                    Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                }
+                if !mir_en {
+                    mir_verify_explicit_false = true
                 }
             }
         }
@@ -921,21 +960,32 @@ impl ReceiptCoverageAuditor {
             }
             bk = step_inc(bk)
         }
-        // 6. Optional `paranoid_audit`
+        // 6. Optional `paranoid_audit` (mandatory Rust `ParanoidAuditReceipt` fields when non-null)
         match root.get("paranoid_audit") {
             None => {}
             Some(pa) => {
                 match pa {
                     json.JNull => {}
                     json.JObj(_) => {
-                        var pa_ok = true
-                        match pa.get("ok") {
-                            Some(v) => {
-                                pa_ok = v.as_bool() ?? return Err(
-                                    CheckResult.rejected(InvalidFormat, "`paranoid_audit.ok` must be bool")
-                                )
-                            }
-                            None => {}
+                        var pa_ok = match canon_req_bool(pa, "ok") {
+                            Ok(flag) => flag
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let kt = match get_req_obligation_count(pa, "kernel_total") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let kv = match get_req_obligation_count(pa, "kernel_verified") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let dt = match get_req_obligation_count(pa, "dep_total") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
+                        }
+                        let dv = match get_req_obligation_count(pa, "dep_verified") {
+                            Ok(c) => c.raw()
+                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
                         }
                         match pa.get("passed") {
                             Some(v) => {
@@ -961,22 +1011,6 @@ impl ReceiptCoverageAuditor {
                         }
                         if is_clean && !pa_ok {
                             return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot have failed `paranoid_audit`"))
-                        }
-                        let kt = match get_opt_obligation_count(pa, "kernel_total") {
-                            Ok(c) => c.raw()
-                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
-                        }
-                        let kv = match get_opt_obligation_count(pa, "kernel_verified") {
-                            Ok(c) => c.raw()
-                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
-                        }
-                        let dt = match get_opt_obligation_count(pa, "dep_total") {
-                            Ok(c) => c.raw()
-                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
-                        }
-                        let dv = match get_opt_obligation_count(pa, "dep_verified") {
-                            Ok(c) => c.raw()
-                            Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
                         }
                         if pa_ok && (kv != kt || dv != dt) {
                             return Err(CheckResult.tampered("`paranoid_audit` ok=true requires verified == total"))
@@ -1053,7 +1087,7 @@ impl ReceiptCoverageAuditor {
                 CheckResult.rejected(InvalidFormat, "unsupported `taut-receipt-v1` schema_version")
             )
         }
-        let seal_res = ReceiptSealVerifier.verify_seals(root)
+        let seal_res = ReceiptSealVerifier.verify_seals_with_mode(root, strict)
         if !seal_res.is_verified() {
             return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, seal_res)
         }
@@ -1309,14 +1343,18 @@ impl ReceiptCoverageAuditor {
         )
         if !r_fs_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v) }
 
-        if strict && (!summary.is_functional_spec_covered() || summary.unspec_pub_fns.len() > 0) {
+        if strict && (
+            !summary.is_functional_spec_covered()
+            || !summary.is_safety_lowering_covered()
+            || summary.unspec_pub_fns.len() > 0
+        ) {
             return AuditReport.fail(
                 VERIFICATION_RECEIPT_FORMAT,
                 n,
                 0,
                 CheckResult.rejected(
                     InvalidFormat,
-                    "strict gate requires covered functional spec with 0 unspec_pub_fns"
+                    "strict gate requires covered functional spec and safety/lowering with 0 unspec_pub_fns"
                 )
             )
         }

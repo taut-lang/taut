@@ -22,6 +22,10 @@ pub type SkippedCount = Int where self >= 0
 @derive(Eq, Ord, Hash, Display)
 pub type UnspecFnCount = Int where self >= 0
 
+/// Zero-cost nominal byte offset into raw JSON text (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type JsonByteOff = Int where self >= 0
+
 // =========================================================================
 // 2. Closed `@ffi.repr(UInt8)` Enums (Exhaustive `@deny(wildcard_match)`)
 // =========================================================================
@@ -468,6 +472,40 @@ pub pure fn classify_aggregate_functional_verdict(
     CoverageVerdict.Covered
 }
 
+/// Pure fail-closed aggregate safety/lowering verdict decision proving
+/// `Covered` can NEVER be returned without an achieved safety/lowering endpoint.
+pub pure fn classify_aggregate_safety_verdict(
+    receipt_failed Bool,
+    has_failed_layer Bool,
+    has_budget_layer Bool,
+    has_uncovered_layer Bool,
+    has_covered_ep Bool,
+    has_no_obl_layer Bool
+) CoverageVerdict
+    ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
+    ensures (receipt_failed || has_failed_layer) => result.tag() == CoverageVerdict.Failed.tag()
+    ensures !has_covered_ep => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (receipt_failed || has_failed_layer || has_budget_layer || has_uncovered_layer || !has_covered_ep) => result.tag() != CoverageVerdict.Covered.tag()
+    ensures (!receipt_failed && !has_failed_layer && !has_budget_layer && !has_uncovered_layer && has_covered_ep) => result.tag() == CoverageVerdict.Covered.tag()
+{
+    if receipt_failed || has_failed_layer {
+        return CoverageVerdict.Failed
+    }
+    if has_budget_layer {
+        return CoverageVerdict.BudgetExhausted
+    }
+    if has_uncovered_layer {
+        return CoverageVerdict.Uncovered
+    }
+    if has_covered_ep {
+        return CoverageVerdict.Covered
+    }
+    if has_no_obl_layer {
+        return CoverageVerdict.NoObligations
+    }
+    CoverageVerdict.NoObligations
+}
+
 // =========================================================================
 // 4. Strict JSON Field Extraction Helpers
 // =========================================================================
@@ -514,10 +552,6 @@ pure fn get_req_nonblank_str(obj json.JsonValue, key Text, ctx Text) Result[Text
         return Err(KernelErr.new(InvalidFormat, ctx ++ " has blank or padded `" ++ key ++ "`"))
     }
     Ok(s)
-}
-
-pure fn is_default_approved_axiom(ax Text) Bool {
-    ax.match("propext" | "Classical.choice" | "Quot.sound")
 }
 
 pure fn append_unique_texts(inout dst List[Text], src List[Text])
