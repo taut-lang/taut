@@ -1,0 +1,285 @@
+// packages/taut-compiler/driver/zero_c_link.taut
+// Wave T3a: Pure-Taut Zero-C11 Kova AOT Runtime Builder & Linker Bridge.
+// Compiles `packages/taut-rt/zero_c/` directly via Kova (`--backend kova --lib obj --no-runtime`),
+// audits zero undefined `taut_*`/`kova_taut_*` C11/Rust symbols via `nm -u`, links user `.o` +
+// `zero_c.o` with ZERO C11 files (`crates/taut-rt-src/c/`) and ZERO Rust runtime objects,
+// and audits dynamic library dependencies (`otool -L` on macOS).
+
+import std.crypto
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+pub record ZeroCRuntimeArtifact {
+    pub rt_root    Text
+    pub zero_c_dir Text
+    pub obj_path   Text
+    pub obj_bytes  ArtifactBytes
+    pub obj_sha256 Text
+}
+
+pub record ZeroCRuntimeLinker {}
+
+impl ZeroCRuntimeLinker {
+    /// Discovers the `taut` compiler binary (`TAUT_BIN` -> `$HOME/.local/bin/taut` -> `taut`).
+    pub fn find_taut_bin() Text {
+        match env.Env.get("TAUT_BIN") {
+            Some(p) => {
+                if !p.is_empty() && fs.is_file(p) {
+                    return p
+                }
+            }
+            None => {}
+        }
+        match env.Env.get("HOME") {
+            Some(h) => {
+                let local_taut = loader.PathUtil.join(h, ".local/bin/taut")
+                if fs.is_file(local_taut) {
+                    return local_taut
+                }
+            }
+            None => {}
+        }
+        "taut"
+    }
+
+    /// Discovers `packages/taut-rt` containing both `rt_pal.taut` and `zero_c/taut.toml`.
+    pub fn find_rt_root(override_dir Text, entry_path Text) Result[Text, Text] {
+        if !override_dir.is_empty() {
+            let zc = loader.PathUtil.join(override_dir, "zero_c/taut.toml")
+            if fs.is_file(zc) {
+                return Ok(override_dir)
+            }
+            return Err("`--rt-dir` `" ++ override_dir ++ "` does not contain `zero_c/taut.toml`")
+        }
+        match env.Env.get("TAUT_RT_DIR") {
+            Some(d) => {
+                if !d.is_empty() && fs.is_file(loader.PathUtil.join(d, "zero_c/taut.toml")) {
+                    return Ok(d)
+                }
+            }
+            None => {}
+        }
+        let roots = [env.Env.cwd(), loader.PathUtil.parent_dir(loader.PathUtil.normalize(entry_path))]
+        var ri = 0
+        while ri < len(roots) {
+            var cur = roots[ri]
+            var step = 0
+            while step < 10 && !cur.is_empty() {
+                let cand = loader.PathUtil.join(cur, "packages/taut-rt")
+                if fs.is_file(loader.PathUtil.join(cand, "rt_pal.taut"))
+                    && fs.is_file(loader.PathUtil.join(cand, "zero_c/taut.toml")) {
+                    return Ok(cand)
+                }
+                if fs.is_file(loader.PathUtil.join(cur, "rt_pal.taut"))
+                    && fs.is_file(loader.PathUtil.join(cur, "zero_c/taut.toml")) {
+                    return Ok(cur)
+                }
+                let par = loader.PathUtil.parent_dir(cur)
+                if par == cur {
+                    break
+                }
+                cur = par
+                step = d_inc(step)
+            }
+            ri = d_inc(ri)
+        }
+        Err("could not locate `packages/taut-rt/zero_c/taut.toml` (pass `--rt-dir <path>` or set `TAUT_RT_DIR`)")
+    }
+
+    /// Computes a deterministic SHA-256 cache key over all non-test `.taut` sources in `zero_c_dir`.
+    pub fn compute_zero_c_source_digest(zero_c_dir Text, target Text, opt_str Text) Result[Text, Text] {
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(zero_c_dir))
+        let b = text.TextBuilder.new()
+        b.push("zero_c_v1:")
+        b.push(target)
+        b.push(":")
+        b.push(opt_str)
+        var found = 0
+        var i = 0
+        while i < len(entries) {
+            let name = entries[i]
+            if name.ends_with(".taut") && !name.ends_with("_test.taut") {
+                let full = loader.PathUtil.join(zero_c_dir, name)
+                let src = match fs.read(full) {
+                    Ok(s) => s
+                    Err(e) => { return Err("failed to read zero_c source `" ++ full ++ "`: " ++ e.message()) }
+                }
+                b.push("|")
+                b.push(name)
+                b.push("=")
+                b.push(crypto.crypto_sha256_hex(src))
+                found = d_inc(found)
+            }
+            i = d_inc(i)
+        }
+        if found == 0 {
+            return Err("no `.taut` sources found in `" ++ zero_c_dir ++ "`")
+        }
+        Ok(crypto.crypto_sha256_hex(b.finish()))
+    }
+
+    /// Extracts and normalizes an undefined symbol name from one `nm -u` output line across
+    /// BOTH macOS Mach-O (`_taut_*`, `_kova_taut_*`) and Linux ELF64 (`U taut_*`, `U kova_taut_*`,
+    /// `w taut_*`, or `<addr> U taut_*`), stripping a single optional leading `_`.
+    pub pure fn normalize_nm_undef_symbol(raw_line Text) Text {
+        let trimmed = raw_line.trim()
+        if trimmed.is_empty() || trimmed.ends_with(":") {
+            return ""
+        }
+        var last_ws Int = -1
+        var j = 0
+        while j < trimmed.len() {
+            let b = trimmed.byte_at(j)
+            if b == b' ' || b == b'\t' {
+                last_ws = j
+            }
+            j = j + 1
+        }
+        let start Int = if last_ws >= 0 && last_ws + 1 < trimmed.len() { last_ws + 1 } else { 0 }
+        let tok = if start >= 0 && start < trimmed.len() { trimmed[start..trimmed.len()] } else { trimmed }
+        if tok.starts_with("_") && tok.len() > 1 {
+            tok[1..tok.len()]
+        } else {
+            tok
+        }
+    }
+
+    /// Audits raw `nm -u` stdout text for ZERO undefined `taut_*` / `kova_taut_*` runtime symbols
+    /// across both Mach-O (`_taut_*`) and ELF64 (`U taut_*`) formats.
+    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[Int, Text] {
+        let lines = nm_stdout.lines()
+        var total_undefs = 0
+        var i = 0
+        while i < len(lines) {
+            let norm = ZeroCRuntimeLinker.normalize_nm_undef_symbol(lines[i])
+            if !norm.is_empty() {
+                total_undefs = d_inc(total_undefs)
+                if norm.starts_with("taut_") || norm.starts_with("kova_taut_") {
+                    return Err(
+                        "FAIL-CLOSED Zero-C11 audit: unexpected runtime undef `"
+                        ++ lines[i].trim()
+                        ++ "` in `"
+                        ++ label
+                        ++ "`"
+                    )
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(total_undefs)
+    }
+
+    /// Verifies via `nm -u <obj>` that a Kova-compiled Pure-Taut runtime object has
+    /// ZERO undefined `taut_*` / `kova_taut_*` C11 or Rust runtime symbols.
+    pub fn audit_zero_c_undefs(obj_path Text) Result[Int, Text] {
+        let nm = process.Process.spawn_capture("nm", ["-u", obj_path])
+        if !nm.is_ok() {
+            return Err("`nm -u` failed on `" ++ obj_path ++ "`: " ++ nm.stderr)
+        }
+        ZeroCRuntimeLinker.audit_nm_undef_output(nm.stdout, obj_path)
+    }
+
+    /// Compiles `packages/taut-rt/zero_c/` directly via Kova (`--backend kova --lib obj --no-runtime`)
+    /// with content-hash caching and fail-closed `nm -u` Zero-C11 symbol verification.
+    pub fn build_zero_c_rt_obj(
+        rt_root Text,
+        target Text,
+        opt_level spec.OptLevel
+    ) Result[ZeroCRuntimeArtifact, Text] {
+        let zero_c_dir = loader.PathUtil.join(rt_root, "zero_c")
+        let opt_name = match opt_level {
+            spec.OptLevel.OptO0 => "O0"
+            spec.OptLevel.OptO2 => "O2"
+            spec.OptLevel.OptO3 => "O3"
+        }
+        let src_digest = ZeroCRuntimeLinker.compute_zero_c_source_digest(zero_c_dir, target, opt_name)?
+        let tag = if src_digest.len() >= 16 { src_digest[0..16] } else { src_digest }
+        let safe_tgt = target.replace_all("-", "_")
+        let obj_path = "/tmp/tautc_zero_c_rt_" ++ safe_tgt ++ "_" ++ opt_name ++ "_" ++ tag ++ ".o"
+
+        if !fs.is_file(obj_path) {
+            let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+            let args = [
+                "build",
+                "--backend",
+                "kova",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "--opt",
+                opt_name,
+                zero_c_dir,
+                "-o",
+                obj_path,
+            ]
+            let res = process.Process.spawn_capture(taut_bin, args)
+            if !res.is_ok() {
+                return Err(
+                    "Zero-C11 Kova runtime build failed (exit="
+                    ++ text.from_int(res.exit_code)
+                    ++ "):\n"
+                    ++ res.stderr
+                    ++ res.stdout
+                )
+            }
+        }
+
+        discard ZeroCRuntimeLinker.audit_zero_c_undefs(obj_path)?
+        let raw_bytes = match fs.read_bytes(obj_path) {
+            Ok(b) => b
+            Err(e) => { return Err("failed to read zero_c runtime object `" ++ obj_path ++ "`: " ++ e.message()) }
+        }
+        let obj_sha = CompilerPipeline.sha256_hex_bytes(raw_bytes)
+        Ok(ZeroCRuntimeArtifact {
+                rt_root = rt_root
+                zero_c_dir = zero_c_dir
+                obj_path = obj_path
+                obj_bytes = ArtifactBytes.from(len(raw_bytes))
+                obj_sha256 = obj_sha
+        })
+    }
+
+    /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` directly with ZERO C11 files
+    /// and ZERO Rust runtime objects.
+    pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text] {
+        let link_res = process.Process.spawn_capture("cc", [app_obj, zero_c_obj, "-o", out_bin])
+        if !link_res.is_ok() {
+            return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+        }
+        Ok(true)
+    }
+
+    /// Runs `otool -L <bin>` on macOS and returns the linked dynamic library paths.
+    pub fn list_macos_dylibs(bin_path Text) Result[List[Text], Text] {
+        let res = process.Process.spawn_capture("otool", ["-L", bin_path])
+        if !res.is_ok() {
+            return Err("`otool -L` failed on `" ++ bin_path ++ "`: " ++ res.stderr)
+        }
+        var dylibs List[Text] = []
+        let lines = res.stdout.lines()
+        var i = 1
+        while i < len(lines) {
+            let line = lines[i].trim()
+            if !line.is_empty() {
+                var sp Int = line.len()
+                var j = 0
+                while j < line.len() {
+                    if line.byte_at(j) == b' ' {
+                        sp = j
+                        break
+                    }
+                    j = j + 1
+                }
+                if sp > 0 && sp <= line.len() {
+                    dylibs.push(line[0..sp])
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(dylibs)
+    }
+}

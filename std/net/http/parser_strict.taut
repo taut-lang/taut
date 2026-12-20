@@ -695,7 +695,7 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
                 var hi = 0
                 while hi < len(hval) {
                     let hb = byte_at(hval, hi)
-                    if hb == b' ' || hb == b'\t' || hb == b'/' || hb == b'@' {
+                    if hb.match(b' ' | b'\t' | b'/' | b'@') {
                         return BadRequest("invalid Host header value")
                     }
                     hi += 1
@@ -1017,7 +1017,7 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
                 var hi = 0
                 while hi < len(hval) {
                     let hb = byte_at(hval, hi)
-                    if hb == b' ' || hb == b'\t' || hb == b'/' || hb == b'@' {
+                    if hb.match(b' ' | b'\t' | b'/' | b'@') {
                         return BadRequest("invalid Host header value")
                     }
                     hi += 1

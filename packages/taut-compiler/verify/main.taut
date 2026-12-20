@@ -87,7 +87,7 @@ impl PureVerifier {
                 }
 
                 // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
-                var eff_analyzer = EffectAnalyzer.new()
+                var eff_analyzer = EffectAnalyzer.with_source(src)
                 eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
                 hir.effects = eff_analyzer.summaries
                 var ei = 0

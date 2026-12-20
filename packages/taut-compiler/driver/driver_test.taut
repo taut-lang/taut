@@ -12,6 +12,8 @@ import taut_kernel
 import std.encoding.json
 import std.os.env
 import std.os.fs
+import std.os.io
+import std.os.process
 import std.text
 import taut_compiler.loader
 import taut_compiler.lsp
@@ -452,9 +454,9 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
     let s1_fnv = driver_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
-    // 2. Self-compile ALL 53 pure production compiler+verifier+loader+driver modules (`11 syntax` +
-    //    `12 mir` + `25 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
-    //    `EffectAnalyzer` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
+    // 2. Self-compile ALL 55 pure production compiler+verifier+loader+driver modules (`11 syntax` +
+    //    `12 mir` + `27 verify` incl. full `L0Verifier`, `FnSummaryAnalyzer`, `LeanExporter` &
+    //    `EffectAnalyzer` + `effects_types` + `effects_calls` + `3 loader` + `2 driver`) with FULL FAIL-CLOSED `GatePassed`
     //    (`skip_verify = false`), verify Stage-2 == Stage-3 bit-exact DDC (`S2A == S2B` `.kbc` & `.o`),
     //    AND assert Stage-2 emits bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
@@ -467,7 +469,7 @@ fn test_gate_c1_53_module_syntax_mir_verify_loader_driver_ddc_and_stage1_eq_stag
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
             assert rep.exec_exit_code == 0
-            let expected_banner = "SELFHOST_COMPILER_OK modules=53 fns="
+            let expected_banner = "SELFHOST_COMPILER_OK modules=55 fns="
                 ++ text.from_int(2 + mir.KBC_RT_HELPER_COUNT)
                 ++ " rc_plans=2 kbc_bytes="
                 ++ text.from_int(s1_kbc_len)
@@ -550,4 +552,425 @@ fn test_d82_slice4_mir_frame_metadata_and_kbc_compat() {
     }
     assert mir.KbcEmitter.validate_header(k1).is_ok()
     assert CompilerPipeline.sha256_hex_bytes(k1) == CompilerPipeline.sha256_hex_bytes(k2)
+}
+
+@test
+fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
+    let aud = taut_kernel.ReceiptAuditor.new()
+
+    // 0. Closed 8-layer `CanonicalLayer` labels round-trip through `taut_kernel.CanonicalLayer.parse`
+    let all_layers = [
+        taut_kernel.CanonicalLayer.FrontendSmt,
+        taut_kernel.CanonicalLayer.Lean4Replay,
+        taut_kernel.CanonicalLayer.TautLeanReplay,
+        taut_kernel.CanonicalLayer.DepKernelReplay,
+        taut_kernel.CanonicalLayer.Lean4Export,
+        taut_kernel.CanonicalLayer.KovaMirKirTv,
+        taut_kernel.CanonicalLayer.LlvmMirIrTv,
+        taut_kernel.CanonicalLayer.MachineCodeLeafTv,
+    ]
+    var li = 0
+    while li < len(all_layers) {
+        let lbl = ReceiptEmitter.canonical_layer_label(all_layers[li])
+        assert taut_kernel.CanonicalLayer.parse(lbl).is_some()
+        li = d_inc(li)
+    }
+
+    // 1. Covered program (`requires` + proved `ensures`, 0 `unspec_pub_fns`) -> `PROVED_CLEAN` + strict PASS!
+    let covered_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn main() Int { add_safe(20, 22) }\n"
+    let rep_cov = taut_verify_pure.PureVerifier.check_source(covered_src, true)
+    assert rep_cov.ok
+    let r_cov = ReceiptEmitter.emit_source_receipt("covered.taut", covered_src, rep_cov, false, true, false)
+    assert r_cov.verdict == taut_kernel.ReceiptVerdict.ProvedClean
+    assert r_cov.safety_lowering_verdict == taut_kernel.CoverageVerdict.Covered
+    assert r_cov.functional_spec_verdict == taut_kernel.CoverageVerdict.Covered
+    assert r_cov.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
+    assert r_cov.functional_spec_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
+    assert len(r_cov.unspec_pub_fns) == 0
+    assert r_cov.expected_obligations >= 1 && r_cov.verified_obligations == r_cov.expected_obligations
+    assert r_cov.strict_gate_passed
+    assert aud.audit_json(r_cov.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_cov.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    // MIR-verified flag advances `frontend_smt` endpoint cleanly to `Mir`
+    let r_mir = ReceiptEmitter.emit_source_receipt("covered.taut", covered_src, rep_cov, true, true, false)
+    assert r_mir.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Mir)
+    assert r_mir.functional_spec_endpoint == Some(taut_kernel.ProofEndpoint.Mir)
+    assert r_mir.strict_gate_passed
+    assert aud.audit_json_strict(r_mir.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    // Tampered sealed receipt MUST fail closed (`Tampered`)
+    let tampered = r_cov.receipt_json.replace_all("\"covered.taut\"", "\"tampered.taut\"")
+    assert aud.audit_json(tampered).status() == taut_kernel.AuditStatus.Tampered
+
+    // 2. Zero-obligation program (`expected == 0`, even with 0 `unspec_pub_fns`) ->
+    //    `NO_OBLIGATIONS`, NEVER `PROVED_CLEAN`, strict gate MUST REJECT!
+    let zero_obl_src = "pub fn main() Int { 0 }\n"
+    let rep_zero = taut_verify_pure.PureVerifier.check_source(zero_obl_src, false)
+    assert rep_zero.ok
+    let r_zero = ReceiptEmitter.emit_source_receipt("zero_obl.taut", zero_obl_src, rep_zero, false, true, false)
+    assert r_zero.expected_obligations == 0 && r_zero.verified_obligations == 0
+    assert r_zero.verdict == taut_kernel.ReceiptVerdict.Tainted
+    assert r_zero.safety_lowering_verdict == taut_kernel.CoverageVerdict.NoObligations
+    assert r_zero.functional_spec_verdict == taut_kernel.CoverageVerdict.NoObligations
+    assert r_zero.safety_lowering_endpoint.is_none()
+    assert r_zero.functional_spec_endpoint.is_none()
+    assert r_zero.receipt_json.contains("\"NO_OBLIGATIONS\"")
+    assert !r_zero.strict_gate_passed
+    assert aud.audit_json(r_zero.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_zero.receipt_json).status() == taut_kernel.AuditStatus.Rejected
+
+    // 3. Split endpoint contrast: 1 proved `pub pure fn` + 1 unspecified `pub fn helper` ->
+    //    `safety_lowering_endpoint == Some(Hir)` (Covered), `functional_spec_endpoint == None` (Uncovered)!
+    let split_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\npub fn helper(x Int) Int { x }\npub fn main() Int { helper(add_safe(1, 2)) }\n"
+    let rep_split = taut_verify_pure.PureVerifier.check_source(split_src, true)
+    assert rep_split.ok
+    let r_split = ReceiptEmitter.emit_source_receipt("split.taut", split_src, rep_split, false, true, false)
+    assert r_split.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
+    assert r_split.safety_lowering_verdict == taut_kernel.CoverageVerdict.Covered
+    assert r_split.functional_spec_endpoint.is_none()
+    assert r_split.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
+    assert len(r_split.unspec_pub_fns) == 1 && r_split.unspec_pub_fns[0] == "helper"
+    assert !r_split.strict_gate_passed
+    assert aud.audit_json(r_split.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_split.receipt_json).status() == taut_kernel.AuditStatus.Rejected
+
+    // 4. Refuted program -> `FAILED`, both endpoints `None`, strict gate REJECTS!
+    let bad_src = "pub pure fn broken(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
+    let rep_bad = taut_verify_pure.PureVerifier.check_source(bad_src, false)
+    assert !rep_bad.ok
+    let r_bad = ReceiptEmitter.emit_source_receipt("broken.taut", bad_src, rep_bad, false, true, false)
+    assert r_bad.verdict == taut_kernel.ReceiptVerdict.Failed
+    assert r_bad.safety_lowering_verdict == taut_kernel.CoverageVerdict.Failed
+    assert r_bad.functional_spec_verdict == taut_kernel.CoverageVerdict.Failed
+    assert r_bad.safety_lowering_endpoint.is_none()
+    assert r_bad.functional_spec_endpoint.is_none()
+    assert !r_bad.strict_gate_passed
+    assert aud.audit_json(r_bad.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_bad.receipt_json).status() == taut_kernel.AuditStatus.Rejected
+
+    // 4b. Unsupported / incomplete clause (`c_unsup > 0`, `c_refuted == 0`) -> layer `UNCOVERED`, receipt `FAILED`, strict gate REJECTS!
+    let unsup_src = "pub pure fn unproved_rel(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\n"
+    let rep_unsup = taut_verify_pure.PureVerifier.check_source(unsup_src, false)
+    assert !rep_unsup.ok && rep_unsup.clauses_unsupported >= 1
+    let r_unsup = ReceiptEmitter.emit_source_receipt("unsup.taut", unsup_src, rep_unsup, false, true, false)
+    assert r_unsup.verdict == taut_kernel.ReceiptVerdict.Failed
+    assert r_unsup.receipt_json.contains("\"UNCOVERED\"")
+    assert r_unsup.safety_lowering_endpoint.is_none()
+    assert r_unsup.functional_spec_endpoint.is_none()
+    assert !r_unsup.strict_gate_passed
+    assert aud.audit_json(r_unsup.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_unsup.receipt_json).status() == taut_kernel.AuditStatus.Rejected
+
+    // 4c. `--skip-verify` receipt -> `TAINTED` (`skip_verify`, `no_obligations`), strict gate REJECTS!
+    let r_skip = ReceiptEmitter.emit_source_receipt("skip.taut", covered_src, rep_cov, true, true, true)
+    assert r_skip.verdict == taut_kernel.ReceiptVerdict.Tainted
+    assert r_skip.safety_lowering_verdict == taut_kernel.CoverageVerdict.NoObligations
+    assert r_skip.functional_spec_verdict == taut_kernel.CoverageVerdict.NoObligations
+    assert !r_skip.strict_gate_passed
+    assert aud.audit_json(r_skip.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(r_skip.receipt_json).status() == taut_kernel.AuditStatus.Rejected
+
+    // 5. CLI `--receipt-out` / `--strict-coverage` / `verify-receipt --strict-coverage` round-trip
+    let tmp_cov_src = "/tmp/tautc_t3a_cov.taut"
+    let tmp_cov_rec = "/tmp/tautc_t3a_cov.receipt.json"
+    let tmp_zero_src = "/tmp/tautc_t3a_zero.taut"
+    let tmp_zero_rec = "/tmp/tautc_t3a_zero.receipt.json"
+    assert fs.write(tmp_cov_src, covered_src).is_ok()
+    assert fs.write(tmp_zero_src, zero_obl_src).is_ok()
+
+    assert TautcDriver.run_argv(["check", "--strict-coverage", "--receipt-out", tmp_cov_rec, tmp_cov_src]) == 0
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", tmp_cov_rec]) == 0
+    assert TautcDriver.run_argv(["check", "--strict-coverage", "--receipt-out", tmp_zero_rec, tmp_zero_src]) == 1
+    assert TautcDriver.run_argv(["verify-receipt", tmp_zero_rec]) == 0
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", tmp_zero_rec]) == 1
+
+    // 6. Codex #432 receipt regressions:
+    //    6a. `check --strict-coverage --json` MUST emit `"ok":false` with diagnostic when strict gate rejects!
+    var strict_json_opts = CompileOptions.default()
+    strict_json_opts.strict_coverage = true
+    strict_json_opts.json_output = true
+    match CompilerPipeline.check_file_with_receipt(tmp_zero_src, strict_json_opts) {
+        Ok(res) => {
+            let sum = res.0
+            assert !sum.ok
+            assert sum.json_body.contains("\"ok\":false")
+            assert sum.json_body.contains("\"strict_coverage_failed\":true")
+            assert sum.json_body.contains("E0790")
+            match json.JsonValue.parse(sum.json_body) {
+                Ok(jv) => {
+                    assert jv.get_bool("ok") == Some(false)
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    //    6b. `unsafe` in match guards & transitive `unsafe`/`extern "C"` assumptions MUST be recorded!
+    let guard_src = "pub fn probe(x Int) Int ensures result == 0 { match x { _ if unsafe { true } => 0, _ => 0 } }\n"
+    let r_guard = ReceiptEmitter.emit_source_receipt(
+        "guard.taut",
+        guard_src,
+        taut_verify_pure.PureVerifier.check_source(guard_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_guard.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_guard.receipt_json.contains("\"unsafe_block\"")
+    assert aud.audit_json_strict(r_guard.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let indirect_src = "fn inner() Int { discard unsafe { true }; 0 }\npub fn probe(x Int) Int ensures result == 0 { discard inner(); 0 }\n"
+    let r_ind = ReceiptEmitter.emit_source_receipt(
+        "indirect.taut",
+        indirect_src,
+        taut_verify_pure.PureVerifier.check_source(indirect_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_ind.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_ind.receipt_json.contains("\"symbol\":\"probe\",\"target_symbol\":\"inner\",\"transitive\":true")
+        || (r_ind.receipt_json.contains("\"transitive\":true") && r_ind.receipt_json.contains("\"target_symbol\":\"inner\""))
+    assert aud.audit_json_strict(r_ind.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let ext_src = "extern \"C\" { fn my_func() Int }\npub fn probe() Int ensures result == 0 { discard my_func(); 0 }\n"
+    let r_ext = ReceiptEmitter.emit_source_receipt(
+        "ext.taut",
+        ext_src,
+        taut_verify_pure.PureVerifier.check_source(ext_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_ext.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_ext.receipt_json.contains("\"extern_ffi\"") && r_ext.receipt_json.contains("\"transitive\":true")
+    assert aud.audit_json_strict(r_ext.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    //    6c. `spec_surface_sha256` & `receipt_sha256` MUST change on postcondition, const, and helper edits!
+    let p1_src = "pub fn probe() Int ensures result == 1 { 1 }\n"
+    let p2_src = "pub fn probe() Int ensures result == 2 { 2 }\n"
+    let rp1 = ReceiptEmitter.emit_source_receipt(
+        "p.taut",
+        p1_src,
+        taut_verify_pure.PureVerifier.check_source(p1_src, false),
+        false,
+        true,
+        false
+    )
+    let rp2 = ReceiptEmitter.emit_source_receipt(
+        "p.taut",
+        p2_src,
+        taut_verify_pure.PureVerifier.check_source(p2_src, false),
+        false,
+        true,
+        false
+    )
+    assert rp1.receipt_json != rp2.receipt_json
+    let jp1 = match json.JsonValue.parse(rp1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jp2 = match json.JsonValue.parse(rp2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jp1.get_str("spec_surface_sha256") != jp2.get_str("spec_surface_sha256")
+    assert jp1.get_str("receipt_sha256") != jp2.get_str("receipt_sha256")
+
+    let c1_src = "const K Int = 1\npub fn probe() Int ensures result <= K { 0 }\n"
+    let c2_src = "const K Int = 2\npub fn probe() Int ensures result <= K { 0 }\n"
+    let rc1 = ReceiptEmitter.emit_source_receipt(
+        "c.taut",
+        c1_src,
+        taut_verify_pure.PureVerifier.check_source(c1_src, false),
+        false,
+        true,
+        false
+    )
+    let rc2 = ReceiptEmitter.emit_source_receipt(
+        "c.taut",
+        c2_src,
+        taut_verify_pure.PureVerifier.check_source(c2_src, false),
+        false,
+        true,
+        false
+    )
+    let jc1 = match json.JsonValue.parse(rc1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jc2 = match json.JsonValue.parse(rc2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jc1.get_str("spec_surface_sha256") != jc2.get_str("spec_surface_sha256")
+    assert jc1.get_str("receipt_sha256") != jc2.get_str("receipt_sha256")
+
+    let h1_src = "pure fn limit() Int { 1 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
+    let h2_src = "pure fn limit() Int { 2 }\npub fn probe() Int ensures result <= limit() { 0 }\n"
+    let rh1 = ReceiptEmitter.emit_source_receipt(
+        "h.taut",
+        h1_src,
+        taut_verify_pure.PureVerifier.check_source(h1_src, false),
+        false,
+        false,
+        false
+    )
+    let rh2 = ReceiptEmitter.emit_source_receipt(
+        "h.taut",
+        h2_src,
+        taut_verify_pure.PureVerifier.check_source(h2_src, false),
+        false,
+        false,
+        false
+    )
+    let jh1 = match json.JsonValue.parse(rh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jh2 = match json.JsonValue.parse(rh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jh1.get_str("spec_surface_sha256") != jh2.get_str("spec_surface_sha256")
+    assert jh1.get_str("receipt_sha256") != jh2.get_str("receipt_sha256")
+
+    //    6d. Codex R2 receipt regressions: 34-deep nested `unsafe` (`deep2`) & trait default body `unsafe` (`traitunsafe`)!
+    let deep_src = "pub fn probe() Int ensures result == 0 { discard !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!unsafe { false }; 0 }\n"
+    let r_deep = ReceiptEmitter.emit_source_receipt(
+        "deep2.taut",
+        deep_src,
+        taut_verify_pure.PureVerifier.check_source(deep_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_deep.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_deep.receipt_json.contains("\"unsafe_block\"")
+    assert aud.audit_json_strict(r_deep.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    let trait_u_src = "pub trait Run { fn get(self) Int { discard unsafe { true }; 0 } }\npub fn probe() Int ensures result == 0 { 0 }\n"
+    let r_tu = ReceiptEmitter.emit_source_receipt(
+        "traitunsafe.taut",
+        trait_u_src,
+        taut_verify_pure.PureVerifier.check_source(trait_u_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_tu.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_tu.receipt_json.contains("\"unsafe_block\"") && r_tu.receipt_json.contains("\"Run.get\"")
+    assert aud.audit_json_strict(r_tu.receipt_json).status() == taut_kernel.AuditStatus.Verified
+
+    //    6e. Codex R3 receipt regressions:
+    //        (1) Trait/fn parameter default `x Int = unsafe { 7 }` MUST record `unsafe_block` & perturb `spec_surface_sha256`!
+    let pdef1_src = "pub trait Run { fn get(self, x Int = unsafe { 7 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
+    let pdef2_src = "pub trait Run { fn get(self, x Int = unsafe { 8 }) Int }\npub fn probe(b dyn Run) Int ensures result == 0 { discard b.get(); 0 }\n"
+    let r_pd1 = ReceiptEmitter.emit_source_receipt(
+        "pdef.taut",
+        pdef1_src,
+        taut_verify_pure.PureVerifier.check_source(pdef1_src, false),
+        false,
+        true,
+        false
+    )
+    let r_pd2 = ReceiptEmitter.emit_source_receipt(
+        "pdef.taut",
+        pdef2_src,
+        taut_verify_pure.PureVerifier.check_source(pdef2_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_pd1.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_pd1.receipt_json.contains("\"unsafe_block\"") && r_pd1.receipt_json.contains("\"Run.get\"")
+    assert aud.audit_json_strict(r_pd1.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    let jpd1 = match json.JsonValue.parse(r_pd1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jpd2 = match json.JsonValue.parse(r_pd2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jpd1.get_str("spec_surface_sha256") != jpd2.get_str("spec_surface_sha256")
+
+    //        (2) Concrete receiver `probe(x X)` using inherited trait default `unsafe { foreign() }` MUST include
+    //            `Run.get` & `foreign` in `spec_cone_deps`, BOTH transitive assumptions, AND change `spec_surface_sha256` on edit!
+    let inh1_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { unsafe { foreign() } } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
+    let inh2_src = "extern \"C\" { fn foreign() Int }\npub trait Run { fn get(self) Int { 0 } }\npub record X {}\nimpl Run for X {}\npub fn probe(x X) Int ensures result == 0 { discard x.get(); 0 }\n"
+    let r_inh1 = ReceiptEmitter.emit_source_receipt(
+        "inh.taut",
+        inh1_src,
+        taut_verify_pure.PureVerifier.check_source(inh1_src, false),
+        false,
+        true,
+        false
+    )
+    let r_inh2 = ReceiptEmitter.emit_source_receipt(
+        "inh.taut",
+        inh2_src,
+        taut_verify_pure.PureVerifier.check_source(inh2_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_inh1.verdict == taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+    assert r_inh1.receipt_json.contains("\"unsafe_block\"")
+    assert r_inh1.receipt_json.contains("\"extern_ffi\"")
+    assert r_inh1.receipt_json.contains("\"Run.get\"")
+    assert r_inh1.receipt_json.contains("\"foreign\"")
+    assert r_inh1.receipt_json.contains("\"transitive\":true")
+    assert aud.audit_json_strict(r_inh1.receipt_json).status() == taut_kernel.AuditStatus.Verified
+    let jinh1 = match json.JsonValue.parse(r_inh1.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    let jinh2 = match json.JsonValue.parse(r_inh2.receipt_json) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert jinh1.get_str("spec_surface_sha256") != jinh2.get_str("spec_surface_sha256")
+    assert jinh1.get_str("receipt_sha256") != jinh2.get_str("receipt_sha256")
+
+    discard fs.remove_file(tmp_cov_src)
+    discard fs.remove_file(tmp_cov_rec)
+    discard fs.remove_file(tmp_zero_src)
+    discard fs.remove_file(tmp_zero_rec)
+}
+
+@test
+fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let ddir = find_driver_dir_for_tests()
+    let demo_path = loader.PathUtil.join(ddir, "fixtures/zero_c_demo.taut")
+    assert fs.is_file(demo_path)
+
+    let out_bin = "/tmp/tautc_t3a_zero_c_demo_bin"
+    var opts = CompileOptions.default()
+    opts.opt_level = spec.OptLevel.OptO2
+    opts.zero_c_rt = true
+    opts.out_path = out_bin
+
+    match CompilerPipeline.compile_file_to_native(demo_path, opts) {
+        Err(e) => {
+            io.eprintln("ZERO_C_BUILD_ERR: " ++ e)
+            assert false
+        }
+        Ok(art) => {
+            assert art.gate.tag() == spec.GateVerdict.GatePassed.tag()
+            assert art.zero_c_rt_linked
+            assert art.zero_c_obj_bytes.raw() > 0
+            assert spec.sha256_hex_len_ok(art.zero_c_obj_sha256.len())
+
+            let exec_res = process.Process.spawn_capture(art.out_path, [])
+            assert exec_res.exit_code == 0
+            assert exec_res.stdout.contains("ZERO_C_KOVA_OK sum=150 slab=1 live_peak=2 live=0")
+
+            // On macOS, verify `otool -L` links ONLY `/usr/lib/libSystem.B.dylib` (ZERO C11/Rust dylibs!)
+            let os_res = process.Process.spawn_capture("uname", ["-s"])
+            if os_res.stdout.trim() == "Darwin" {
+                match ZeroCRuntimeLinker.list_macos_dylibs(art.out_path) {
+                    Ok(dylibs) => {
+                        assert len(dylibs) == 1
+                        assert dylibs[0] == "/usr/lib/libSystem.B.dylib"
+                    }
+                    Err(_) => { assert false }
+                }
+            }
+        }
+    }
+    discard fs.remove_file(out_bin)
+
+    // CLI `--zero-c-rt` build round-trip
+    let cli_bin = "/tmp/tautc_t3a_zero_c_cli_bin"
+    assert TautcDriver.run_argv(["build", demo_path, "--zero-c-rt", "--opt", "O2", "-o", cli_bin]) == 0
+    let cli_exec = process.Process.spawn_capture(cli_bin, [])
+    assert cli_exec.exit_code == 0
+    assert cli_exec.stdout.contains("ZERO_C_KOVA_OK sum=150 slab=1 live_peak=2 live=0")
+    discard fs.remove_file(cli_bin)
+
+    // Codex #432 regression: `nm -u` symbol audit catches BOTH Mach-O (`_taut_*`) AND ELF64 (`U taut_*`, `U kova_taut_*`)!
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_free\n_mmap\n_write\n", "macho_ok").is_ok()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U free\n                 U mmap\n", "elf_ok").is_ok()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_taut_review_missing\n", "macho_bad1").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("_kova_taut_review_missing\n", "macho_bad2").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U taut_review_missing\n", "elf_bad1").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("                 U kova_taut_review_missing\n", "elf_bad2").is_err()
+    assert ZeroCRuntimeLinker.audit_nm_undef_output("0000000000000000 U taut_alloc\n", "elf_bad3").is_err()
 }

@@ -848,15 +848,55 @@ impl AstLowerer {
         }
     }
 
-    /// Resolves `(enum_idx, variant_idx)` from either qualified `Enum.Var` or unqualified `Var`.
+    /// Resolves `(enum_idx, variant_idx)` from qualified `pkg.Enum.Var` / `Enum.Var` or unqualified `Var`.
     pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int) {
+        // Split `var_name` on `.` so `E.V` and `pkg.E.V` extract `(enum_part, variant_part)`
+        var last_dot = -1
+        var prev_dot = -1
+        var si = 0
+        while si < var_name.len() {
+            if var_name.byte_at(si) == b'.' {
+                prev_dot = last_dot
+                last_dot = si
+            }
+            si = mir_inc(si)
+        }
+        var v_only = var_name
+        var e_from_var = ""
+        if last_dot >= 0 && mir_inc(last_dot) < var_name.len() {
+            v_only = var_name[mir_inc(last_dot)..var_name.len()]
+            if prev_dot >= 0 && mir_inc(prev_dot) < last_dot {
+                e_from_var = var_name[mir_inc(prev_dot)..last_dot]
+            } else if last_dot > 0 {
+                e_from_var = var_name[0..last_dot]
+            }
+        }
+        // Normalize optional module-qualified `enum_hint` (`pkg.E` -> `E`)
+        var h_last_dot = -1
+        var hi = 0
+        while hi < enum_hint.len() {
+            if enum_hint.byte_at(hi) == b'.' {
+                h_last_dot = hi
+            }
+            hi = mir_inc(hi)
+        }
+        let h_short = if h_last_dot >= 0 && mir_inc(h_last_dot) < enum_hint.len() {
+            enum_hint[mir_inc(h_last_dot)..enum_hint.len()]
+        } else {
+            enum_hint
+        }
+        // Fail closed when explicit hint and qualified prefix disagree
+        if !h_short.is_empty() && !e_from_var.is_empty() && h_short != e_from_var {
+            return (-1, -1)
+        }
+        let eff_hint = if !h_short.is_empty() { h_short } else { e_from_var }
         var ei = 0
         while ei < len(self.module.enums) {
             let ed = self.module.enums[ei]
-            if enum_hint.is_empty() || ed.name == enum_hint {
+            if eff_hint.is_empty() || ed.name == eff_hint {
                 var vi = 0
                 while vi < len(ed.variant_names) {
-                    if ed.variant_names[vi] == var_name {
+                    if ed.variant_names[vi] == v_only {
                         return (ei, vi)
                     }
                     vi = mir_inc(vi)

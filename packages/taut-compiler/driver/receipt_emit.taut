@@ -1,0 +1,1386 @@
+// packages/taut-compiler/driver/receipt_emit.taut
+// Wave T3a: Fail-Closed `taut-receipt-v1` Proof Receipt Emitter & Strict Coverage Gate
+// Wired Directly to `packages/taut-kernel/` (`taut#428`, `D-79`, `D-81`):
+//   - Closed 8-layer `taut_kernel.CanonicalLayer`
+//   - Non-vacuous `CoverageVerdict.NoObligations` when `expected == 0` (NEVER `ProvedClean` under strict mode!)
+//   - Split `safety_lowering_endpoint` vs `functional_spec_endpoint` via `ReceiptCoverageAuditor.summarize_endpoints`
+//   - Recursive AST `spec_sha256` & transitive `spec_cone_sha256` (sensitive to clauses, bodies, consts & helpers)
+//   - Direct + transitive `unsafe` (incl. match guards/clauses) & `extern "C"` assumption tracking
+//   - Cryptographic canonical sealing via `ReceiptSealVerifier.seal_verification_receipt`
+
+import std.crypto
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+import taut_kernel
+import taut_verify_pure
+
+const RECEIPT_MAX_DEPTH Int = 256
+
+pub record DriverReceiptResult {
+    pub receipt_json             Text
+    pub verdict                  taut_kernel.ReceiptVerdict
+    pub safety_lowering_endpoint Option[taut_kernel.ProofEndpoint]
+    pub safety_lowering_verdict  taut_kernel.CoverageVerdict
+    pub functional_spec_endpoint Option[taut_kernel.ProofEndpoint]
+    pub functional_spec_verdict  taut_kernel.CoverageVerdict
+    pub expected_obligations     Int
+    pub verified_obligations     Int
+    pub failed_obligations       Int
+    pub unspec_pub_fns           List[Text]
+    pub strict_gate_passed       Bool
+    pub audit_report             taut_kernel.AuditReport
+}
+
+record ReceiptSymInfo {
+    name       Text
+    is_fn      Bool
+    is_pub     Bool
+    spec_sha   Text
+    def_digest Text
+    refs       List[Text]
+}
+
+record ReceiptAssumpRec {
+    kind          Text
+    symbol        Text
+    target_symbol Text
+    transitive    Bool
+    detail        Text
+}
+
+record ReceiptImplLink {
+    owner            Text
+    trait_name       Text
+    explicit_methods List[Text]
+    explicit_syms    List[Text]
+}
+
+record ReceiptTraitMethodMeta {
+    trait_name    Text
+    method_name   Text
+    has_param_def Bool
+}
+
+pub record ReceiptEmitter {}
+
+impl ReceiptEmitter {
+    @deny(wildcard_match)
+    pub pure fn canonical_layer_label(layer taut_kernel.CanonicalLayer) Text {
+        match layer {
+            taut_kernel.CanonicalLayer.FrontendSmt => "frontend_smt"
+            taut_kernel.CanonicalLayer.Lean4Replay => "lean4_replay"
+            taut_kernel.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
+            taut_kernel.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
+            taut_kernel.CanonicalLayer.Lean4Export => "lean4_export"
+            taut_kernel.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
+            taut_kernel.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
+            taut_kernel.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn receipt_verdict_label(v taut_kernel.ReceiptVerdict) Text {
+        match v {
+            taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
+            taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
+            taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
+            taut_kernel.ReceiptVerdict.Failed => "FAILED"
+        }
+    }
+
+    /// Builds and cryptographically seals a canonical `taut-receipt-v1` JSON receipt from
+    /// a Pure-Taut verification run (`VerifyReport`), enforcing non-vacuity (`NoObligations`
+    /// when `expected == 0`), split safety/lowering vs functional-spec endpoints, closed 8-layer
+    /// `CanonicalLayer`, recursive AST `spec_surface_sha256` / `spec_cone_sha256`, direct +
+    /// transitive `unsafe`/`extern "C"` assumption tracking, and strict-coverage fail-closed gating.
+    pub pure fn emit_source_receipt(
+        target Text,
+        src Text,
+        rep taut_verify_pure.VerifyReport,
+        mir_verified Bool,
+        strict_coverage Bool,
+        skip_verify Bool
+    ) DriverReceiptResult {
+        let parsed = syntax.Parser.parse_source_with_recovery(src)
+        var syms List[ReceiptSymInfo] = []
+        var direct_assumps List[ReceiptAssumpRec] = []
+        var unspec_pub_fns List[Text] = []
+        var impl_links List[ReceiptImplLink] = []
+        var trait_method_metas List[ReceiptTraitMethodMeta] = []
+        var total_ensures_clauses = 0
+
+        var di = 0
+        while di < len(parsed.program.decls) {
+            let did = parsed.program.decls[di]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(parsed.arena.decls) {
+                    let d = parsed.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            ReceiptEmitter.collect_fn_surface(
+                                parsed.arena,
+                                src,
+                                d,
+                                d.name,
+                                syms,
+                                direct_assumps,
+                                unspec_pub_fns,
+                                total_ensures_clauses
+                            )
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = if !d.name.is_empty() {
+                                d.name
+                            } else if d.ret_ty.is_some() {
+                                let tidx = d.ret_ty.raw() - 1
+                                if tidx >= 0 && tidx < len(parsed.arena.types) {
+                                    parsed.arena.types[tidx].name
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                            let trait_nm = d.target_name
+                            var expl_methods List[Text] = []
+                            var expl_syms List[Text] = []
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if !trait_nm.is_empty() && !owner.is_empty() {
+                                                trait_nm ++ "::" ++ owner ++ "." ++ md.name
+                                            } else if owner.is_empty() {
+                                                md.name
+                                            } else {
+                                                owner ++ "." ++ md.name
+                                            }
+                                            expl_methods.push(md.name)
+                                            expl_syms.push(qn)
+                                            ReceiptEmitter.collect_fn_surface(
+                                                parsed.arena,
+                                                src,
+                                                md,
+                                                qn,
+                                                syms,
+                                                direct_assumps,
+                                                unspec_pub_fns,
+                                                total_ensures_clauses
+                                            )
+                                        }
+                                    }
+                                }
+                                mi = d_inc(mi)
+                            }
+                            if !owner.is_empty() {
+                                impl_links.push(ReceiptImplLink {
+                                        owner = owner
+                                        trait_name = trait_nm
+                                        explicit_methods = expl_methods
+                                        explicit_syms = expl_syms
+                                })
+                            }
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var emi = 0
+                            while emi < len(d.methods) {
+                                let mdid = d.methods[emi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        receipt_push_assump(
+                                            direct_assumps,
+                                            ReceiptAssumpRec {
+                                                kind = "extern_ffi"
+                                                symbol = md.name
+                                                target_symbol = md.name
+                                                transitive = false
+                                                detail = "extern \"C\" fn `" ++ md.name ++ "`"
+                                            }
+                                        )
+                                        var erefs List[Text] = []
+                                        var epi = 0
+                                        while epi < len(md.params) {
+                                            if md.params[epi].has_def && md.params[epi].def_expr.is_some() {
+                                                receipt_collect_expr_refs(
+                                                    parsed.arena,
+                                                    md.params[epi].def_expr,
+                                                    erefs,
+                                                    0
+                                                )
+                                                if receipt_expr_has_unsafe(parsed.arena, md.params[epi].def_expr, 0) {
+                                                    receipt_push_assump(
+                                                        direct_assumps,
+                                                        ReceiptAssumpRec {
+                                                            kind = "unsafe_block"
+                                                            symbol = md.name
+                                                            target_symbol = md.name
+                                                            transitive = false
+                                                            detail = "parameter default contains `unsafe { ... }` block in `" ++ md.name ++ "`"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            epi = d_inc(epi)
+                                        }
+                                        var eb = text.TextBuilder.new()
+                                        eb.push("extern:")
+                                        eb.push(md.name)
+                                        receipt_ser_fn_sig(parsed.arena, md, eb)
+                                        syms.push(ReceiptSymInfo {
+                                                name = md.name
+                                                is_fn = false
+                                                is_pub = false
+                                                spec_sha = ""
+                                                def_digest = crypto.crypto_sha256_hex(eb.finish())
+                                                refs = erefs
+                                        })
+                                    }
+                                }
+                                emi = d_inc(emi)
+                            }
+                        }
+                        syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar => {
+                            var cb = text.TextBuilder.new()
+                            cb.push("const:")
+                            cb.push(d.name)
+                            cb.push(":")
+                            receipt_ser_type(parsed.arena, d.ret_ty, cb, 0)
+                            cb.push("=")
+                            receipt_ser_expr(parsed.arena, d.expr, cb, 0)
+                            var crefs List[Text] = []
+                            receipt_collect_type_refs(parsed.arena, d.ret_ty, crefs, 0)
+                            receipt_collect_expr_refs(parsed.arena, d.expr, crefs, 0)
+                            if receipt_expr_has_unsafe(parsed.arena, d.expr, 0) {
+                                receipt_push_assump(
+                                    direct_assumps,
+                                    ReceiptAssumpRec {
+                                        kind = "unsafe_block"
+                                        symbol = d.name
+                                        target_symbol = d.name
+                                        transitive = false
+                                        detail = "contains `unsafe { ... }` block in `" ++ d.name ++ "`"
+                                    }
+                                )
+                            }
+                            syms.push(ReceiptSymInfo {
+                                    name = d.name
+                                    is_fn = false
+                                    is_pub = false
+                                    spec_sha = ""
+                                    def_digest = crypto.crypto_sha256_hex(cb.finish())
+                                    refs = crefs
+                            })
+                        }
+                        syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTypeAlias => {
+                            var tb = text.TextBuilder.new()
+                            tb.push("type:")
+                            tb.push(d.name)
+                            tb.push(":")
+                            receipt_ser_type(parsed.arena, d.ret_ty, tb, 0)
+                            var trefs List[Text] = []
+                            receipt_collect_type_refs(parsed.arena, d.ret_ty, trefs, 0)
+                            var fi = 0
+                            var t_unsafe = false
+                            while fi < len(d.fields) {
+                                tb.push("|f:")
+                                tb.push(d.fields[fi].name)
+                                tb.push(":")
+                                receipt_ser_type(parsed.arena, d.fields[fi].ty, tb, 0)
+                                receipt_collect_type_refs(parsed.arena, d.fields[fi].ty, trefs, 0)
+                                if d.fields[fi].def_expr.is_some() {
+                                    tb.push("=")
+                                    receipt_ser_expr(parsed.arena, d.fields[fi].def_expr, tb, 0)
+                                    receipt_collect_expr_refs(parsed.arena, d.fields[fi].def_expr, trefs, 0)
+                                    if receipt_expr_has_unsafe(parsed.arena, d.fields[fi].def_expr, 0) {
+                                        t_unsafe = true
+                                    }
+                                }
+                                if d.fields[fi].has_pred && d.fields[fi].pred.is_some() {
+                                    tb.push("|fp:")
+                                    receipt_ser_expr(parsed.arena, d.fields[fi].pred, tb, 0)
+                                    receipt_collect_expr_refs(parsed.arena, d.fields[fi].pred, trefs, 0)
+                                    if receipt_expr_has_unsafe(parsed.arena, d.fields[fi].pred, 0) {
+                                        t_unsafe = true
+                                    }
+                                }
+                                fi = d_inc(fi)
+                            }
+                            var ci = 0
+                            while ci < len(d.clauses) {
+                                tb.push("|w:")
+                                receipt_ser_expr(parsed.arena, d.clauses[ci], tb, 0)
+                                receipt_collect_expr_refs(parsed.arena, d.clauses[ci], trefs, 0)
+                                if receipt_expr_has_unsafe(parsed.arena, d.clauses[ci], 0) {
+                                    t_unsafe = true
+                                }
+                                ci = d_inc(ci)
+                            }
+                            if t_unsafe {
+                                receipt_push_assump(
+                                    direct_assumps,
+                                    ReceiptAssumpRec {
+                                        kind = "unsafe_block"
+                                        symbol = d.name
+                                        target_symbol = d.name
+                                        transitive = false
+                                        detail = "contains `unsafe { ... }` block in type `" ++ d.name ++ "`"
+                                    }
+                                )
+                            }
+                            syms.push(ReceiptSymInfo {
+                                    name = d.name
+                                    is_fn = false
+                                    is_pub = false
+                                    spec_sha = ""
+                                    def_digest = crypto.crypto_sha256_hex(tb.finish())
+                                    refs = trefs
+                            })
+                        }
+                        syntax.DeclKind.DkTrait => {
+                            var tr_b = text.TextBuilder.new()
+                            tr_b.push("trait:")
+                            tr_b.push(d.name)
+                            var tr_refs List[Text] = []
+                            var tmi = 0
+                            while tmi < len(d.methods) {
+                                let mdid = d.methods[tmi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                            receipt_push_unique_ref(tr_refs, qn)
+                                            var mb = text.TextBuilder.new()
+                                            mb.push("trait_fn:")
+                                            mb.push(qn)
+                                            receipt_ser_fn_sig(parsed.arena, md, mb)
+                                            var mrefs List[Text] = []
+                                            var m_unsafe_cl = false
+                                            var m_has_pdef = false
+                                            var mpi = 0
+                                            while mpi < len(md.params) {
+                                                receipt_collect_type_refs(parsed.arena, md.params[mpi].ty, mrefs, 0)
+                                                if md.params[mpi].has_def && md.params[mpi].def_expr.is_some() {
+                                                    m_has_pdef = true
+                                                    receipt_collect_expr_refs(
+                                                        parsed.arena,
+                                                        md.params[mpi].def_expr,
+                                                        mrefs,
+                                                        0
+                                                    )
+                                                    if receipt_expr_has_unsafe(parsed.arena, md.params[mpi].def_expr, 0) {
+                                                        m_unsafe_cl = true
+                                                    }
+                                                }
+                                                mpi = d_inc(mpi)
+                                            }
+                                            trait_method_metas.push(ReceiptTraitMethodMeta {
+                                                    trait_name = d.name
+                                                    method_name = md.name
+                                                    has_param_def = m_has_pdef
+                                            })
+                                            receipt_collect_type_refs(parsed.arena, md.ret_ty, mrefs, 0)
+                                            var mci = 0
+                                            while mci < len(md.clauses) {
+                                                mb.push("|c:")
+                                                receipt_ser_expr(parsed.arena, md.clauses[mci], mb, 0)
+                                                receipt_collect_expr_refs(parsed.arena, md.clauses[mci], mrefs, 0)
+                                                if receipt_expr_has_unsafe(parsed.arena, md.clauses[mci], 0) {
+                                                    m_unsafe_cl = true
+                                                }
+                                                mci = d_inc(mci)
+                                            }
+                                            if len(md.body) > 0 {
+                                                mb.push("|b:")
+                                                receipt_ser_stmts(parsed.arena, md.body, mb, 0)
+                                                receipt_collect_stmts_refs(parsed.arena, md.body, mrefs, 0)
+                                            }
+                                            let md_dig = crypto.crypto_sha256_hex(mb.finish())
+                                            tr_b.push("|")
+                                            tr_b.push(qn)
+                                            tr_b.push("=")
+                                            tr_b.push(md_dig)
+                                            syms.push(ReceiptSymInfo {
+                                                    name = qn
+                                                    is_fn = false
+                                                    is_pub = false
+                                                    spec_sha = ""
+                                                    def_digest = md_dig
+                                                    refs = mrefs
+                                            })
+                                            if md.is_unsafe {
+                                                receipt_push_assump(
+                                                    direct_assumps,
+                                                    ReceiptAssumpRec {
+                                                        kind = "unsafe_fn"
+                                                        symbol = qn
+                                                        target_symbol = qn
+                                                        transitive = false
+                                                        detail = "declared `unsafe fn " ++ qn ++ "`"
+                                                    }
+                                                )
+                                            }
+                                            if m_unsafe_cl || receipt_stmts_have_unsafe(parsed.arena, md.body, 0) {
+                                                receipt_push_assump(
+                                                    direct_assumps,
+                                                    ReceiptAssumpRec {
+                                                        kind = "unsafe_block"
+                                                        symbol = qn
+                                                        target_symbol = qn
+                                                        transitive = false
+                                                        detail = "contains `unsafe { ... }` block in trait default method `" ++ qn ++ "`"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                tmi = d_inc(tmi)
+                            }
+                            syms.push(ReceiptSymInfo {
+                                    name = d.name
+                                    is_fn = false
+                                    is_pub = false
+                                    spec_sha = ""
+                                    def_digest = crypto.crypto_sha256_hex(tr_b.finish())
+                                    refs = tr_refs
+                            })
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+
+        // Post-Pass-1: Wire `impl` methods & inherited trait default methods / trait param defaults
+        // into implementing type `X` (and explicit trait impls into `Trait`) — declaration-order independent!
+        var ili = 0
+        while ili < len(impl_links) {
+            let link = impl_links[ili]
+            var oidx = receipt_find_sym_idx(syms, link.owner)
+            if oidx < 0 {
+                syms.push(ReceiptSymInfo {
+                        name = link.owner
+                        is_fn = false
+                        is_pub = false
+                        spec_sha = ""
+                        def_digest = crypto.crypto_sha256_hex("impl_owner:" ++ link.owner)
+                        refs = []
+                })
+                oidx = len(syms) - 1
+            }
+            if oidx >= 0 && oidx < len(syms) {
+                var ob = text.TextBuilder.new()
+                ob.push(syms[oidx].def_digest)
+                var esi = 0
+                while esi < len(link.explicit_syms) {
+                    let esym = link.explicit_syms[esi]
+                    receipt_push_unique_ref(syms[oidx].refs, esym)
+                    ob.push("|m:")
+                    ob.push(esym)
+                    ob.push("=")
+                    ob.push(receipt_find_sym_digest(syms, esym))
+                    esi = d_inc(esi)
+                }
+                if !link.trait_name.is_empty() {
+                    var tmi2 = 0
+                    while tmi2 < len(trait_method_metas) {
+                        let tm = trait_method_metas[tmi2]
+                        if tm.trait_name == link.trait_name {
+                            let is_inherited = !receipt_text_has(link.explicit_methods, tm.method_name)
+                            if is_inherited || tm.has_param_def {
+                                let tm_sym = link.trait_name ++ "." ++ tm.method_name
+                                receipt_push_unique_ref(syms[oidx].refs, tm_sym)
+                                ob.push("|inh:")
+                                ob.push(tm_sym)
+                                ob.push("=")
+                                ob.push(receipt_find_sym_digest(syms, tm_sym))
+                            }
+                        }
+                        tmi2 = d_inc(tmi2)
+                    }
+                    let tr_idx = receipt_find_sym_idx(syms, link.trait_name)
+                    if tr_idx >= 0 && tr_idx < len(syms) {
+                        var trb = text.TextBuilder.new()
+                        trb.push(syms[tr_idx].def_digest)
+                        var esi2 = 0
+                        while esi2 < len(link.explicit_syms) {
+                            let esym = link.explicit_syms[esi2]
+                            receipt_push_unique_ref(syms[tr_idx].refs, esym)
+                            trb.push("|impl:")
+                            trb.push(esym)
+                            trb.push("=")
+                            trb.push(receipt_find_sym_digest(syms, esym))
+                            esi2 = d_inc(esi2)
+                        }
+                        syms[tr_idx].def_digest = crypto.crypto_sha256_hex(trb.finish())
+                    }
+                }
+                syms[oidx].def_digest = crypto.crypto_sha256_hex(ob.finish())
+            }
+            ili = d_inc(ili)
+        }
+
+        // Build full `spec_surface` with transitive `spec_cone_deps` + `spec_cone_sha256`
+        // and propagate transitive `unsafe`/`extern "C"` assumptions across the call/ref graph!
+        var all_assumps List[ReceiptAssumpRec] = []
+        var dai = 0
+        while dai < len(direct_assumps) {
+            receipt_push_assump(all_assumps, direct_assumps[dai])
+            dai = d_inc(dai)
+        }
+
+        var spec_entries List[json.JsonValue] = []
+        var si = 0
+        while si < len(syms) {
+            let sym = syms[si]
+            if sym.is_fn {
+                let cone_deps = receipt_transitive_deps(syms, sym.name)
+                let cb = text.TextBuilder.new()
+                cb.push("cone:")
+                cb.push(sym.spec_sha)
+                var deps_j List[json.JsonValue] = []
+                var cdi = 0
+                while cdi < len(cone_deps) {
+                    let dep_nm = cone_deps[cdi]
+                    deps_j.push(json.JStr(dep_nm))
+                    cb.push("|")
+                    cb.push(dep_nm)
+                    cb.push("=")
+                    cb.push(receipt_find_sym_digest(syms, dep_nm))
+                    // Propagate any direct assumption on `dep_nm` as a transitive assumption on `sym.name`
+                    var ai = 0
+                    while ai < len(direct_assumps) {
+                        let da = direct_assumps[ai]
+                        if da.symbol == dep_nm {
+                            receipt_push_assump(
+                                all_assumps,
+                                ReceiptAssumpRec {
+                                    kind = da.kind
+                                    symbol = sym.name
+                                    target_symbol = da.target_symbol
+                                    transitive = true
+                                    detail = "transitively depends on `" ++ dep_nm ++ "`: " ++ da.detail
+                                }
+                            )
+                        }
+                        ai = d_inc(ai)
+                    }
+                    cdi = d_inc(cdi)
+                }
+                let cone_digest = crypto.crypto_sha256_hex(cb.finish())
+                spec_entries.push(
+                    json.JsonValue.object()
+                    .set("symbol", json.JStr(sym.name))
+                    .set("kind", json.JStr("fn"))
+                    .set("is_pub", json.JBool(sym.is_pub))
+                    .set("file", json.JStr(target))
+                    .set("spec_sha256", json.JStr(sym.spec_sha))
+                    .set("spec_cone_sha256", json.JStr(cone_digest))
+                    .set("spec_cone_deps", json.JArr(deps_j))
+                )
+            }
+            si = d_inc(si)
+        }
+
+        var assumptions List[json.JsonValue] = []
+        var aai = 0
+        while aai < len(all_assumps) {
+            let a = all_assumps[aai]
+            assumptions.push(
+                ReceiptEmitter.mk_assumption_json(a.kind, a.symbol, a.target_symbol, a.transitive, a.detail)
+            )
+            aai = d_inc(aai)
+        }
+
+        // Compute non-vacuous obligation tallies for closed `CanonicalLayer.FrontendSmt`
+        let c_proved = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
+        let c_refuted = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
+        let c_unsup = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
+        let l0_cnt = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
+        let diag_cnt = len(rep.diagnostics)
+
+        let total_clauses = d_add(c_proved, d_add(c_refuted, c_unsup))
+        let extra_safety = if l0_cnt > c_proved { l0_cnt - c_proved } else { 0 }
+        let raw_failed = if skip_verify {
+            0
+        } else if c_refuted > 0 {
+            c_refuted
+        } else if !rep.ok && c_unsup == 0 {
+            if diag_cnt > 0 { diag_cnt } else { 1 }
+        } else {
+            0
+        }
+        let expected_obl = if skip_verify {
+            0
+        } else {
+            d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 })
+        }
+        let generated_obl = expected_obl
+        let verified_obl = if skip_verify {
+            0
+        } else {
+            let v_raw = d_add(c_proved, extra_safety)
+            if v_raw > generated_obl { generated_obl } else { v_raw }
+        }
+
+        let front_layer = taut_kernel.CanonicalLayer.FrontendSmt
+        let front_layer_name = ReceiptEmitter.canonical_layer_label(front_layer)
+        let front_ep = if mir_verified && !skip_verify {
+            taut_kernel.ProofEndpoint.Mir
+        } else {
+            taut_kernel.ProofEndpoint.Hir
+        }
+        let front_verdict = if raw_failed > 0 {
+            taut_kernel.CoverageVerdict.Failed
+        } else {
+            taut_kernel.classify_coverage_verdict(expected_obl, verified_obl, 0)
+        }
+
+        let front_rec = taut_kernel.LayerCoverageRecord {
+            layer = front_layer_name
+            endpoint = front_ep
+            expected_obligations = taut_kernel.ObligationCount.from(expected_obl)
+            generated_obligations = taut_kernel.ObligationCount.from(generated_obl)
+            verified_obligations = taut_kernel.ObligationCount.from(verified_obl)
+            budget_exhausted = taut_kernel.ObligationCount.from(0)
+            failed_obligations = taut_kernel.ObligationCount.from(raw_failed)
+            skipped_count = taut_kernel.SkippedCount.from(0)
+            unspec_pub_fns = unspec_pub_fns
+            verdict = front_verdict
+            axiom_policy_status = taut_kernel.AxiomPolicyStatus.Unchecked
+            transitive_axioms = []
+            approved_axiom_policy = []
+            lean_replayed_roots = taut_kernel.ObligationCount.from(0)
+            lean_total_roots = taut_kernel.ObligationCount.from(0)
+            lean_axiom_compliance = None
+        }
+
+        let receipt_failed = !skip_verify && (!rep.ok || raw_failed > 0)
+        let ep_summary = taut_kernel.ReceiptCoverageAuditor.summarize_endpoints(
+            [front_rec],
+            receipt_failed,
+            unspec_pub_fns
+        )
+
+        var taint_reasons List[Text] = []
+        if skip_verify {
+            taint_reasons.push("skip_verify")
+        }
+        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.NoObligations.tag() {
+            taint_reasons.push("no_obligations")
+        }
+        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.Uncovered.tag() {
+            taint_reasons.push("incomplete_obligations")
+        }
+        if !receipt_failed && strict_coverage && len(unspec_pub_fns) > 0 {
+            taint_reasons.push("unspecified_public_functions")
+        }
+
+        let verdict = if receipt_failed {
+            taut_kernel.ReceiptVerdict.Failed
+        } else if len(taint_reasons) > 0 {
+            taut_kernel.ReceiptVerdict.Tainted
+        } else if len(assumptions) > 0 {
+            taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+        } else {
+            taut_kernel.ReceiptVerdict.ProvedClean
+        }
+
+        // Build canonical `layer_coverage` JSON entry matching `taut-kernel` schema
+        var unspec_j List[json.JsonValue] = []
+        var ui = 0
+        while ui < len(unspec_pub_fns) {
+            unspec_j.push(json.JStr(unspec_pub_fns[ui]))
+            ui = d_inc(ui)
+        }
+        var front_j = json.JsonValue.object()
+        .set("layer", json.JStr(front_layer_name))
+        .set("role", json.JStr("functional_spec"))
+        .set("endpoint", json.JStr(front_ep.label()))
+        .set("expected_obligations", json.JInt(expected_obl))
+        .set("generated_obligations", json.JInt(generated_obl))
+        .set("verified_obligations", json.JInt(verified_obl))
+        .set("budget_exhausted", json.JInt(0))
+        .set("failed_obligations", json.JInt(raw_failed))
+        .set("skipped", json.JArr([]))
+        .set("unspec_pub_fns", json.JArr(unspec_j))
+        .set("verdict", json.JStr(front_verdict.label()))
+
+        let ps = json.JsonValue.object()
+        .set("l0_fast", json.JInt(if skip_verify { 0 } else { l0_cnt }))
+        .set("l1_smt", json.JInt(0))
+        .set("lean4_certified", json.JInt(0))
+        .set("dep_kernel_certs", json.JInt(0))
+        .set("dep_kernel_theorems", json.JInt(0))
+        .set("total_proofs", json.JInt(verified_obl))
+        .set("diagnostics_count", json.JInt(if skip_verify { 0 } else { diag_cnt }))
+        .set("disk_cache_hit", json.JBool(false))
+        .set("mir_verify_enabled", json.JBool(mir_verified && !skip_verify))
+
+        var taints_j List[json.JsonValue] = []
+        var ti = 0
+        while ti < len(taint_reasons) {
+            taints_j.push(json.JStr(taint_reasons[ti]))
+            ti = d_inc(ti)
+        }
+        let sl_ep_j = match ep_summary.safety_lowering_endpoint() {
+            Some(ep) => json.JStr(ep.label())
+            None => json.JNull
+        }
+        let fs_ep_j = match ep_summary.functional_spec_endpoint() {
+            Some(ep) => json.JStr(ep.label())
+            None => json.JNull
+        }
+        let obl_cls = json.JsonValue.object()
+        .set("safety", json.JInt(extra_safety))
+        .set("functional_contract", json.JInt(total_ensures_clauses))
+        .set("state_transition", json.JInt(0))
+        .set("domain_theorem", json.JInt(0))
+        .set("translation_validation", json.JInt(0))
+
+        let raw_doc = json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(taut_kernel.VERIFICATION_RECEIPT_FORMAT))
+        .set("compiler_version", json.JStr("0.7.0"))
+        .set("target", json.JStr(target))
+        .set("verdict", json.JStr(ReceiptEmitter.receipt_verdict_label(verdict)))
+        .set("taint_reasons", json.JArr(taints_j))
+        .set("proof_summary", ps)
+        .set("obligation_classes", obl_cls)
+        .set("tcb_modules", json.JArr([json.JStr("packages/taut-kernel"), json.JStr("packages/taut-compiler/verify")]))
+        .set("spec_surface", json.JArr(spec_entries))
+        .set("assumptions", json.JArr(assumptions))
+        .set("layer_coverage", json.JArr([front_j]))
+        .set("safety_lowering_endpoint", sl_ep_j)
+        .set("safety_lowering_verdict", json.JStr(ep_summary.safety_lowering_verdict().label()))
+        .set("functional_spec_endpoint", fs_ep_j)
+        .set("functional_spec_verdict", json.JStr(ep_summary.functional_spec_verdict().label()))
+        .set("unspec_pub_fns", json.JArr(unspec_j))
+
+        let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
+        let sealed_json = sealed.stringify()
+        let auditor = taut_kernel.ReceiptAuditor.new()
+        let audit_rep = if strict_coverage {
+            auditor.audit_json_strict(sealed_json)
+        } else {
+            auditor.audit_json(sealed_json)
+        }
+        let strict_ok = !receipt_failed
+            && !front_verdict.blocks_strict_gate()
+            && ep_summary.is_functional_spec_covered()
+            && ep_summary.is_safety_lowering_covered()
+            && len(unspec_pub_fns) == 0
+            && auditor.audit_json_strict(sealed_json).status() == taut_kernel.AuditStatus.Verified
+
+        DriverReceiptResult {
+            receipt_json = sealed_json
+            verdict = verdict
+            safety_lowering_endpoint = ep_summary.safety_lowering_endpoint()
+            safety_lowering_verdict = ep_summary.safety_lowering_verdict()
+            functional_spec_endpoint = ep_summary.functional_spec_endpoint()
+            functional_spec_verdict = ep_summary.functional_spec_verdict()
+            expected_obligations = expected_obl
+            verified_obligations = verified_obl
+            failed_obligations = raw_failed
+            unspec_pub_fns = unspec_pub_fns
+            strict_gate_passed = strict_ok
+            audit_report = audit_rep
+        }
+    }
+
+    pure fn collect_fn_surface(
+        arena syntax.AstArena,
+        src Text,
+        d syntax.DeclNode,
+        sym_name Text,
+        inout syms List[ReceiptSymInfo],
+        inout assumps List[ReceiptAssumpRec],
+        inout unspec_pub_fns List[Text],
+        inout total_ensures Int
+    ) {
+        if d.is_ghost || d.is_proof || receipt_attrs_has(d.attrs, "test") {
+            return
+        }
+        let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+        var has_ensures = false
+        var sig_b = text.TextBuilder.new()
+        sig_b.push("fn:")
+        sig_b.push(sym_name)
+        sig_b.push(":pub=")
+        sig_b.push(if is_pub { "1" } else { "0" })
+        sig_b.push(":pure=")
+        sig_b.push(if d.is_pure { "1" } else { "0" })
+        sig_b.push(":unsafe=")
+        sig_b.push(if d.is_unsafe { "1" } else { "0" })
+        var ai = 0
+        while ai < len(d.attrs) {
+            sig_b.push("|@")
+            sig_b.push(d.attrs[ai].path)
+            ai = d_inc(ai)
+        }
+        receipt_ser_fn_sig(arena, d, sig_b)
+
+        var refs List[Text] = []
+        var has_unsafe_clause = false
+        var pi = 0
+        while pi < len(d.params) {
+            receipt_collect_type_refs(arena, d.params[pi].ty, refs, 0)
+            if d.params[pi].has_def && d.params[pi].def_expr.is_some() {
+                receipt_collect_expr_refs(arena, d.params[pi].def_expr, refs, 0)
+                if receipt_expr_has_unsafe(arena, d.params[pi].def_expr, 0) {
+                    has_unsafe_clause = true
+                }
+            }
+            pi = d_inc(pi)
+        }
+        receipt_collect_type_refs(arena, d.ret_ty, refs, 0)
+
+        var ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let ck = taut_verify_pure.classify_fn_clause(src, arena, cid)
+            if ck.tag() == taut_verify_pure.FnClauseKind.FnEnsures.tag() {
+                has_ensures = true
+                total_ensures = d_inc(total_ensures)
+                sig_b.push("|ensures:")
+            } else {
+                sig_b.push("|requires:")
+            }
+            receipt_ser_expr(arena, cid, sig_b, 0)
+            receipt_collect_expr_refs(arena, cid, refs, 0)
+            if receipt_expr_has_unsafe(arena, cid, 0) {
+                has_unsafe_clause = true
+            }
+            ci = d_inc(ci)
+        }
+        let spec_digest = crypto.crypto_sha256_hex(sig_b.finish())
+
+        // Full definition digest (signature + clauses + body) so helper/body changes perturb `spec_cone_sha256`
+        var body_b = text.TextBuilder.new()
+        body_b.push("def:")
+        body_b.push(spec_digest)
+        body_b.push("|body:")
+        receipt_ser_stmts(arena, d.body, body_b, 0)
+        receipt_collect_stmts_refs(arena, d.body, refs, 0)
+        let def_digest = crypto.crypto_sha256_hex(body_b.finish())
+
+        syms.push(ReceiptSymInfo {
+                name = sym_name
+                is_fn = true
+                is_pub = is_pub
+                spec_sha = spec_digest
+                def_digest = def_digest
+                refs = refs
+        })
+
+        if is_pub && !has_ensures && sym_name != "main" {
+            var dup = false
+            var ui = 0
+            while ui < len(unspec_pub_fns) {
+                if unspec_pub_fns[ui] == sym_name { dup = true }
+                ui = d_inc(ui)
+            }
+            if !dup {
+                unspec_pub_fns.push(sym_name)
+            }
+        }
+        if d.is_unsafe {
+            receipt_push_assump(
+                assumps,
+                ReceiptAssumpRec {
+                    kind = "unsafe_fn"
+                    symbol = sym_name
+                    target_symbol = sym_name
+                    transitive = false
+                    detail = "declared `unsafe fn " ++ sym_name ++ "`"
+                }
+            )
+        }
+        if receipt_attrs_has(d.attrs, "verify.opaque") {
+            receipt_push_assump(
+                assumps,
+                ReceiptAssumpRec {
+                    kind = "opaque_spec"
+                    symbol = sym_name
+                    target_symbol = sym_name
+                    transitive = false
+                    detail = "`@verify.opaque` hides body of `" ++ sym_name ++ "`"
+                }
+            )
+        }
+        if has_unsafe_clause || receipt_stmts_have_unsafe(arena, d.body, 0) {
+            receipt_push_assump(
+                assumps,
+                ReceiptAssumpRec {
+                    kind = "unsafe_block"
+                    symbol = sym_name
+                    target_symbol = sym_name
+                    transitive = false
+                    detail = "contains `unsafe { ... }` block in `" ++ sym_name ++ "`"
+                }
+            )
+        }
+    }
+
+    pure fn mk_assumption_json(
+        kind Text,
+        symbol Text,
+        target_sym Text,
+        transitive Bool,
+        detail Text
+    ) json.JsonValue {
+        json.JsonValue.object()
+        .set("kind", json.JStr(kind))
+        .set("symbol", json.JStr(symbol))
+        .set("target_symbol", json.JStr(target_sym))
+        .set("transitive", json.JBool(transitive))
+        .set("detail", json.JStr(detail))
+    }
+}
+
+pure fn receipt_push_assump(inout dst List[ReceiptAssumpRec], rec ReceiptAssumpRec) {
+    var i = 0
+    while i < len(dst) {
+        let cur = dst[i]
+        if cur.kind == rec.kind && cur.symbol == rec.symbol && cur.target_symbol == rec.target_symbol
+            && cur.transitive == rec.transitive {
+            return
+        }
+        i = d_inc(i)
+    }
+    dst.push(rec)
+}
+
+pure fn receipt_text_has(xs List[Text], v Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == v { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn receipt_push_unique_ref(inout dst List[Text], name Text) {
+    if !name.is_empty() && name != "_" && !receipt_text_has(dst, name) {
+        dst.push(name)
+    }
+}
+
+pure fn receipt_find_sym_idx(syms List[ReceiptSymInfo], name Text) Int {
+    var i = 0
+    while i < len(syms) {
+        if syms[i].name == name { return i }
+        i = d_inc(i)
+    }
+    -1
+}
+
+pure fn receipt_find_sym_digest(syms List[ReceiptSymInfo], name Text) Text {
+    let idx = receipt_find_sym_idx(syms, name)
+    if idx >= 0 && idx < len(syms) { syms[idx].def_digest } else { "" }
+}
+
+pure fn receipt_sort_texts(xs List[Text]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(xs) {
+        out.push(xs[i])
+        i = d_inc(i)
+    }
+    var a = 0
+    while a < len(out) {
+        var b = d_inc(a)
+        while b < len(out) {
+            if out[b] < out[a] {
+                let tmp = out[a]
+                out[a] = out[b]
+                out[b] = tmp
+            }
+            b = d_inc(b)
+        }
+        a = d_inc(a)
+    }
+    out
+}
+
+pure fn receipt_transitive_deps(syms List[ReceiptSymInfo], root_name Text) List[Text] {
+    var deps List[Text] = []
+    var queue List[Text] = [root_name]
+    var head = 0
+    while head < len(queue) && len(deps) < 128 {
+        let cur = queue[head]
+        head = d_inc(head)
+        let sidx = receipt_find_sym_idx(syms, cur)
+        if sidx >= 0 && sidx < len(syms) {
+            let refs = syms[sidx].refs
+            var ri = 0
+            while ri < len(refs) {
+                let r = refs[ri]
+                if r != root_name && receipt_find_sym_idx(syms, r) >= 0 && !receipt_text_has(deps, r) {
+                    deps.push(r)
+                    queue.push(r)
+                }
+                ri = d_inc(ri)
+            }
+        }
+    }
+    receipt_sort_texts(deps)
+}
+
+pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) Bool {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].path == name { return true }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn receipt_ser_fn_sig(arena syntax.AstArena, d syntax.DeclNode, inout b text.TextBuilder) {
+    b.push("(")
+    var pi = 0
+    while pi < len(d.params) {
+        if pi > 0 { b.push(",") }
+        if d.params[pi].is_inout { b.push("inout ") }
+        b.push(d.params[pi].name)
+        b.push(":")
+        receipt_ser_type(arena, d.params[pi].ty, b, 0)
+        if d.params[pi].has_def && d.params[pi].def_expr.is_some() {
+            b.push("=")
+            receipt_ser_expr(arena, d.params[pi].def_expr, b, 0)
+        }
+        pi = d_inc(pi)
+    }
+    b.push(")->")
+    receipt_ser_type(arena, d.ret_ty, b, 0)
+}
+
+pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.TextBuilder, depth Int) {
+    if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
+        b.push("_")
+        return
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        b.push("_")
+        return
+    }
+    let tn = arena.types[idx]
+    b.push(tn.kind.name())
+    b.push(":")
+    b.push(tn.name)
+    if len(tn.args) > 0 {
+        b.push("[")
+        var i = 0
+        while i < len(tn.args) {
+            if i > 0 { b.push(",") }
+            receipt_ser_type(arena, tn.args[i], b, d_inc(depth))
+            i = d_inc(i)
+        }
+        b.push("]")
+    }
+    if tn.ret_ty.is_some() {
+        b.push("->")
+        receipt_ser_type(arena, tn.ret_ty, b, d_inc(depth))
+    }
+}
+
+pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.TextBuilder, depth Int) {
+    if !pid.is_some() || depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    let idx = pid.raw() - 1
+    if idx < 0 || idx >= len(arena.pats) {
+        return
+    }
+    let p = arena.pats[idx]
+    b.push(p.kind.name())
+    b.push(":")
+    b.push(p.name)
+    if len(p.sub_pats) > 0 {
+        b.push("(")
+        var i = 0
+        while i < len(p.sub_pats) {
+            if i > 0 { b.push(",") }
+            receipt_ser_pat(arena, p.sub_pats[i], b, d_inc(depth))
+            i = d_inc(i)
+        }
+        b.push(")")
+    }
+}
+
+pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout b text.TextBuilder, depth Int) {
+    if depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    b.push("{")
+    var i = 0
+    while i < len(stmts) {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let idx = sid.raw() - 1
+            if idx >= 0 && idx < len(arena.stmts) {
+                let st = arena.stmts[idx]
+                b.push(st.kind.name())
+                b.push(":")
+                b.push(st.name)
+                b.push(":")
+                b.push(st.assign_op.name())
+                if st.ty.is_some() {
+                    b.push(":T=")
+                    receipt_ser_type(arena, st.ty, b, d_inc(depth))
+                }
+                if st.pat.is_some() {
+                    b.push(":P=")
+                    receipt_ser_pat(arena, st.pat, b, d_inc(depth))
+                }
+                if st.lhs.is_some() {
+                    b.push(":L=")
+                    receipt_ser_expr(arena, st.lhs, b, d_inc(depth))
+                }
+                if st.expr.is_some() {
+                    b.push(":E=")
+                    receipt_ser_expr(arena, st.expr, b, d_inc(depth))
+                }
+                if len(st.body) > 0 {
+                    b.push(":B=")
+                    receipt_ser_stmts(arena, st.body, b, d_inc(depth))
+                }
+                if len(st.else_body) > 0 {
+                    b.push(":EB=")
+                    receipt_ser_stmts(arena, st.else_body, b, d_inc(depth))
+                }
+                b.push(";")
+            }
+        }
+        i = d_inc(i)
+    }
+    b.push("}")
+}
+
+pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.TextBuilder, depth Int) {
+    if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return
+    }
+    let en = arena.exprs[idx]
+    let nd = d_inc(depth)
+    b.push("(")
+    b.push(en.kind.name())
+    b.push(":")
+    b.push(en.text)
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        b.push(":")
+        b.push(en.bin_op.name())
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+        b.push(":")
+        b.push(en.un_op.name())
+    }
+    if en.ty.is_some() {
+        b.push(":T=")
+        receipt_ser_type(arena, en.ty, b, nd)
+    }
+    if en.pat.is_some() {
+        b.push(":P=")
+        receipt_ser_pat(arena, en.pat, b, nd)
+    }
+    if en.cond.is_some() {
+        b.push(":C=")
+        receipt_ser_expr(arena, en.cond, b, nd)
+    }
+    if en.lhs.is_some() {
+        b.push(":L=")
+        receipt_ser_expr(arena, en.lhs, b, nd)
+    }
+    if en.rhs.is_some() {
+        b.push(":R=")
+        receipt_ser_expr(arena, en.rhs, b, nd)
+    }
+    if len(en.args) > 0 {
+        b.push(":A=[")
+        var ai = 0
+        while ai < len(en.args) {
+            if ai > 0 { b.push(",") }
+            if ai < len(en.arg_names) && !en.arg_names[ai].is_empty() {
+                b.push(en.arg_names[ai])
+                b.push("=")
+            }
+            receipt_ser_expr(arena, en.args[ai], b, nd)
+            ai = d_inc(ai)
+        }
+        b.push("]")
+    }
+    if len(en.stmts) > 0 {
+        b.push(":S=")
+        receipt_ser_stmts(arena, en.stmts, b, nd)
+    }
+    if len(en.arms) > 0 {
+        b.push(":M=[")
+        var ami = 0
+        while ami < len(en.arms) {
+            if ami > 0 { b.push(",") }
+            receipt_ser_pat(arena, en.arms[ami].pat, b, nd)
+            if en.arms[ami].guard.is_some() {
+                b.push(" if ")
+                receipt_ser_expr(arena, en.arms[ami].guard, b, nd)
+            }
+            b.push("=>")
+            receipt_ser_expr(arena, en.arms[ami].body, b, nd)
+            ami = d_inc(ami)
+        }
+        b.push("]")
+    }
+    b.push(")")
+}
+
+pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inout dst List[Text], depth Int) {
+    if !tid.is_some() || depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return
+    }
+    let tn = arena.types[idx]
+    receipt_push_unique_ref(dst, tn.name)
+    var i = 0
+    while i < len(tn.args) {
+        receipt_collect_type_refs(arena, tn.args[i], dst, d_inc(depth))
+        i = d_inc(i)
+    }
+    if tn.ret_ty.is_some() {
+        receipt_collect_type_refs(arena, tn.ret_ty, dst, d_inc(depth))
+    }
+}
+
+pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.StmtId], inout dst List[Text], depth Int) {
+    if depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    let nd = d_inc(depth)
+    var i = 0
+    while i < len(stmts) {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let idx = sid.raw() - 1
+            if idx >= 0 && idx < len(arena.stmts) {
+                let st = arena.stmts[idx]
+                if st.ty.is_some() { receipt_collect_type_refs(arena, st.ty, dst, nd) }
+                if st.lhs.is_some() { receipt_collect_expr_refs(arena, st.lhs, dst, nd) }
+                if st.expr.is_some() { receipt_collect_expr_refs(arena, st.expr, dst, nd) }
+                if len(st.body) > 0 { receipt_collect_stmts_refs(arena, st.body, dst, nd) }
+                if len(st.else_body) > 0 { receipt_collect_stmts_refs(arena, st.else_body, dst, nd) }
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inout dst List[Text], depth Int) {
+    if !eid.is_some() || depth > RECEIPT_MAX_DEPTH {
+        return
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return
+    }
+    let en = arena.exprs[idx]
+    let nd = d_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() || en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+        receipt_push_unique_ref(dst, en.text)
+    }
+    if en.ty.is_some() { receipt_collect_type_refs(arena, en.ty, dst, nd) }
+    if en.lhs.is_some() { receipt_collect_expr_refs(arena, en.lhs, dst, nd) }
+    if en.rhs.is_some() { receipt_collect_expr_refs(arena, en.rhs, dst, nd) }
+    if en.cond.is_some() { receipt_collect_expr_refs(arena, en.cond, dst, nd) }
+    var ai = 0
+    while ai < len(en.args) {
+        receipt_collect_expr_refs(arena, en.args[ai], dst, nd)
+        ai = d_inc(ai)
+    }
+    if len(en.stmts) > 0 { receipt_collect_stmts_refs(arena, en.stmts, dst, nd) }
+    var ami = 0
+    while ami < len(en.arms) {
+        if en.arms[ami].guard.is_some() { receipt_collect_expr_refs(arena, en.arms[ami].guard, dst, nd) }
+        if en.arms[ami].body.is_some() { receipt_collect_expr_refs(arena, en.arms[ami].body, dst, nd) }
+        ami = d_inc(ami)
+    }
+}
+
+pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if len(stmts) == 0 {
+        return false
+    }
+    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
+    if depth > RECEIPT_MAX_DEPTH {
+        return true
+    }
+    var i = 0
+    while i < len(stmts) {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let idx = sid.raw() - 1
+            if idx >= 0 && idx < len(arena.stmts) {
+                let st = arena.stmts[idx]
+                if st.expr.is_some() && receipt_expr_has_unsafe(arena, st.expr, d_inc(depth)) { return true }
+                if st.lhs.is_some() && receipt_expr_has_unsafe(arena, st.lhs, d_inc(depth)) { return true }
+                if len(st.body) > 0 && receipt_stmts_have_unsafe(arena, st.body, d_inc(depth)) { return true }
+                if len(st.else_body) > 0 && receipt_stmts_have_unsafe(arena, st.else_body, d_inc(depth)) { return true }
+            }
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() {
+        return false
+    }
+    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
+    if depth > RECEIPT_MAX_DEPTH {
+        return true
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return false
+    }
+    let en = arena.exprs[idx]
+    if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+        return true
+    }
+    let nd = d_inc(depth)
+    if en.lhs.is_some() && receipt_expr_has_unsafe(arena, en.lhs, nd) { return true }
+    if en.rhs.is_some() && receipt_expr_has_unsafe(arena, en.rhs, nd) { return true }
+    if en.cond.is_some() && receipt_expr_has_unsafe(arena, en.cond, nd) { return true }
+    var ai = 0
+    while ai < len(en.args) {
+        if receipt_expr_has_unsafe(arena, en.args[ai], nd) { return true }
+        ai = d_inc(ai)
+    }
+    if len(en.stmts) > 0 && receipt_stmts_have_unsafe(arena, en.stmts, nd) { return true }
+    var ami = 0
+    while ami < len(en.arms) {
+        if en.arms[ami].guard.is_some() && receipt_expr_has_unsafe(arena, en.arms[ami].guard, nd) { return true }
+        if en.arms[ami].body.is_some() && receipt_expr_has_unsafe(arena, en.arms[ami].body, nd) { return true }
+        ami = d_inc(ami)
+    }
+    false
+}
