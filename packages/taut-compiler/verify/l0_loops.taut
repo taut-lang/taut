@@ -417,8 +417,22 @@ impl L0Verifier {
         }
         if en.text == "set" {
             // Element overwrite via `.set(idx, val)` keeps `len(arr_key)` intact but invalidates nested lengths.
+            let set_idx_c = if len(en.args) == 2 {
+                eval_const_int_in_env(arena, en.args[0], env, 0)
+            } else {
+                None
+            }
             env.reset_strict_nested_len_under(arr_key)
             env.clear_strict_nested_len_bounds(arr_key)
+            if len(en.args) == 2 {
+                match set_idx_c {
+                    Some(c) => {
+                        let elem_key = arr_key ++ "[" ++ text.from_int(c) ++ "]"
+                        self.seed_binding_lengths(arena, elem_key, en.args[1], env)
+                    }
+                    None => {}
+                }
+            }
             return
         }
         let cur = env.get_len(arr_key)

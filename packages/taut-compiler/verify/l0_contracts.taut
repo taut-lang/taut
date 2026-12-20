@@ -406,6 +406,58 @@ impl L0Verifier {
             return AtomicCheckRes.unsupported("non-relational operator in contract predicate (fail-closed)")
         }
 
+        // Snapshot return container lengths (preferring pre-defer `$result` snapshot on `env` when present)
+        // so `len(result)` / `result.len()` / `len(result[0])` in `ensures` strictly reflects the pre-defer return value.
+        var ret_snap_env = L0Env.new()
+        if allow_result {
+            if env.has_len_key("$result") {
+                L0Verifier.copy_prefixed_lengths(env, "$result", "$result", ret_snap_env)
+            } else {
+                L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, ret_snap_env)
+            }
+        }
+
+        // Build read-only evaluation env that restores entry parameter domains (and drops
+        // post-mutation `ne_consts` / `finite_vars`) for any parameter shadowed/mutated in the function body (`DEF-228`).
+        var ens_eval_env = env.clone_env()
+        if allow_result {
+            var pi = 0
+            while pi < len(self.active_all_params) {
+                let pname = self.active_all_params[pi]
+                if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                    ens_eval_env.set(pname, self.active_entry_env.get(pname))
+                    ens_eval_env.restore_len_under(pname, self.active_entry_env)
+                    ens_eval_env.clear_ne_consts(pname)
+                    if self.active_entry_env.is_finite_var(pname) {
+                        ens_eval_env.add_finite(pname)
+                    } else {
+                        ens_eval_env.remove_finite(pname)
+                    }
+                }
+                pi = v_inc(pi)
+            }
+            var ipi = 0
+            while ipi < len(self.active_inout_params) {
+                let ip = self.active_inout_params[ipi]
+                if ip != "result" && env.is_shadowed_inout(ip) {
+                    // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
+                    ens_eval_env.mark_mutated(ip)
+                    ens_eval_env.set(ip, Interval.top())
+                    ens_eval_env.reset_len_under(ip)
+                    ens_eval_env.clear_ne_consts(ip)
+                    ens_eval_env.clear_sym_lin(ip)
+                    ens_eval_env.invalidate_dotted_under(ip)
+                    ens_eval_env.remove_finite(ip)
+                }
+                ipi = v_inc(ipi)
+            }
+            ens_eval_env.set("result", ret_iv)
+            ens_eval_env.reset_len_under("result")
+            L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
+            ens_eval_env.clear_ne_consts("result")
+            ens_eval_env.clear_sym_lin("result")
+        }
+
         // 1. Pure structural AST equivalence (discharges `result == (lo <= hi)`, `result == x * x`, `x == x`, etc.)
         let lhs_is_res = allow_result && match extract_ident_or_raw(arena, en.lhs) {
             Some(nm) => nm == "result"
@@ -429,17 +481,22 @@ impl L0Verifier {
             false
         }
         if eq_struct {
+            let ret_is_fin = if env.is_finite_var("$has_ret_finite") {
+                env.is_finite_var("$result")
+            } else {
+                self.expr_is_known_finite(arena, ret_eid, env, 0)
+            }
             let ret_ty_non_refl = allow_result
                 && self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
-                && !self.expr_is_known_finite(arena, ret_eid, env, 0)
+                && !ret_is_fin
             let non_refl_chk = if lhs_is_res && rhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, ret_eid, env, 0)
+                ret_ty_non_refl || (!ret_is_fin && self.expr_may_be_non_reflexive(arena, ret_eid, ens_eval_env, 0))
             } else if lhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, env, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, ens_eval_env, 0)
             } else if rhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.lhs, env, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.lhs, ens_eval_env, 0)
             } else {
-                self.expr_may_be_non_reflexive(arena, en.lhs, env, 0)
+                self.expr_may_be_non_reflexive(arena, en.lhs, ens_eval_env, 0)
             }
             if non_refl_chk {
                 if op_tag == syntax.BinOpKind.BinEq.tag() {
@@ -460,52 +517,6 @@ impl L0Verifier {
                 Some(pb_res) => { return pb_res }
                 None => {}
             }
-        }
-
-        // Snapshot return container lengths (preferring pre-defer `$result` snapshot on `env` when present)
-        // so `len(result)` / `result.len()` / `len(result[0])` in `ensures` strictly reflects the pre-defer return value.
-        var ret_snap_env = L0Env.new()
-        if allow_result {
-            if env.has_len_key("$result") {
-                L0Verifier.copy_prefixed_lengths(env, "$result", "$result", ret_snap_env)
-            } else {
-                L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, ret_snap_env)
-            }
-        }
-
-        // Build read-only evaluation env that restores entry parameter domains (and drops
-        // post-mutation `ne_consts`) for any parameter shadowed/mutated in the function body (`DEF-228`).
-        var ens_eval_env = env.clone_env()
-        if allow_result {
-            var pi = 0
-            while pi < len(self.active_all_params) {
-                let pname = self.active_all_params[pi]
-                if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
-                    ens_eval_env.set(pname, self.active_entry_env.get(pname))
-                    ens_eval_env.restore_len_under(pname, self.active_entry_env)
-                    ens_eval_env.clear_ne_consts(pname)
-                }
-                pi = v_inc(pi)
-            }
-            var ipi = 0
-            while ipi < len(self.active_inout_params) {
-                let ip = self.active_inout_params[ipi]
-                if ip != "result" && env.is_shadowed_inout(ip) {
-                    // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
-                    ens_eval_env.mark_mutated(ip)
-                    ens_eval_env.set(ip, Interval.top())
-                    ens_eval_env.reset_len_under(ip)
-                    ens_eval_env.clear_ne_consts(ip)
-                    ens_eval_env.clear_sym_lin(ip)
-                    ens_eval_env.invalidate_dotted_under(ip)
-                }
-                ipi = v_inc(ipi)
-            }
-            ens_eval_env.set("result", ret_iv)
-            ens_eval_env.reset_len_under("result")
-            L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
-            ens_eval_env.clear_ne_consts("result")
-            ens_eval_env.clear_sym_lin("result")
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
@@ -1013,6 +1024,23 @@ impl L0Verifier {
         }
     }
 
+    /// Snapshots whether the return expression `ret_eid` is known finite in pre-defer `src_env`
+    /// onto `dst_env` using reserved non-identifier markers `"$has_ret_finite"` / `"$result"`.
+    pub pure fn snapshot_ret_finite(
+        self,
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        src_env L0Env,
+        inout dst_env L0Env
+    ) {
+        dst_env.add_finite("$has_ret_finite")
+        if self.expr_is_known_finite(arena, ret_eid, src_env, 0) {
+            dst_env.add_finite("$result")
+        } else {
+            dst_env.remove_finite("$result")
+        }
+    }
+
     pure fn verify_pred_with_defers(
         inout self,
         arena syntax.AstArena,
@@ -1028,6 +1056,7 @@ impl L0Verifier {
         var post_env = env.clone_env()
         self.apply_env_defers(arena, post_env, types, false)
         L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, post_env)
+        self.snapshot_ret_finite(arena, ret_eid, env, post_env)
         self.verify_pred_expr(arena, ecid, true, post_env, ret_eid, ret_iv, true, types, 0)
     }
 

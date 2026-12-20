@@ -550,13 +550,21 @@ impl L0Env {
         self.mark_mutated(full_path)
         self.set(full_path, Interval.top())
         self.set_len(full_path, Interval.non_neg())
+        self.reset_strict_nested_len_under(full_path)
         self.invalidate_dotted_under(full_path)
         let dot_pfx = full_path ++ "."
+        let brk_pfx = full_path ++ "["
         var n_lt List[SymLenBound] = []
         var i = 0
         while i < len(self.lt_len) {
             let iv = self.lt_len[i].idx_var
-            if iv != full_path && !iv.starts_with(dot_pfx) {
+            let av = self.lt_len[i].arr_var
+            if iv != full_path
+                && !iv.starts_with(dot_pfx)
+                && !iv.starts_with(brk_pfx)
+                && av != full_path
+                && !av.starts_with(dot_pfx)
+                && !av.starts_with(brk_pfx) {
                 n_lt.push(self.lt_len[i])
             }
             i = v_inc(i)
@@ -566,7 +574,13 @@ impl L0Env {
         var j = 0
         while j < len(self.le_len) {
             let iv = self.le_len[j].idx_var
-            if iv != full_path && !iv.starts_with(dot_pfx) {
+            let av = self.le_len[j].arr_var
+            if iv != full_path
+                && !iv.starts_with(dot_pfx)
+                && !iv.starts_with(brk_pfx)
+                && av != full_path
+                && !av.starts_with(dot_pfx)
+                && !av.starts_with(brk_pfx) {
                 n_le.push(self.le_len[j])
             }
             j = v_inc(j)
@@ -576,7 +590,13 @@ impl L0Env {
         var k = 0
         while k < len(self.eq_len) {
             let iv = self.eq_len[k].idx_var
-            if iv != full_path && !iv.starts_with(dot_pfx) {
+            let av = self.eq_len[k].arr_var
+            if iv != full_path
+                && !iv.starts_with(dot_pfx)
+                && !iv.starts_with(brk_pfx)
+                && av != full_path
+                && !av.starts_with(dot_pfx)
+                && !av.starts_with(brk_pfx) {
                 n_eq.push(self.eq_len[k])
             }
             k = v_inc(k)

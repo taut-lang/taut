@@ -337,6 +337,7 @@ impl L0Env {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
         }
+        self.remove_finite(name)
         let field_prefix = name ++ "."
         var kept_sym List[SymLinBinding] = []
         var i = 0

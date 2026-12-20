@@ -253,8 +253,24 @@ impl L0Verifier {
         if !pf.is_inout || !pf.has_writes() {
             return
         }
+        let arg_is_index = match arena_get_expr(arena, arg_eid) {
+            Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
+            None => false
+        }
+        if arg_is_index && expr_has_nonconst_index(arena, arg_eid, env, 0) {
+            if pf.len_writes.is_all || !pf.len_writes.is_empty() {
+                match expr_first_nonconst_index_base(arena, arg_eid, env, 0) {
+                    Some(base) => {
+                        env.reset_strict_nested_len_under(base)
+                        env.clear_strict_nested_len_bounds(base)
+                    }
+                    None => {}
+                }
+            }
+            return
+        }
         if pf.writes.is_all {
-            match expr_arr_key(arena, arg_eid) {
+            match expr_arr_key_in_env(arena, arg_eid, env) {
                 Some(key) => {
                     if !pf.len_writes.is_all && pf.len_writes.is_empty() {
                         env.invalidate_elements_preserve_len(key)
@@ -273,7 +289,7 @@ impl L0Verifier {
             }
             return
         }
-        match expr_arr_key(arena, arg_eid) {
+        match expr_arr_key_in_env(arena, arg_eid, env) {
             Some(base_key) => {
                 var wi = 0
                 while wi < len(pf.writes.paths) {
@@ -555,6 +571,7 @@ impl L0Verifier {
             var exit_env = env.clone_env()
             self.apply_env_defers(arena, exit_env, types, true)
             L0Verifier.snapshot_ret_lengths(arena, tail_eid, env, exit_env)
+            self.snapshot_ret_finite(arena, tail_eid, env, exit_env)
             if !ret_bounds.is_top() {
                 self.check_return_refinement(
                     arena,
@@ -1233,6 +1250,7 @@ impl L0Verifier {
                             var ret_env = env.clone_env()
                             self.apply_env_defers(arena, ret_env, types, true)
                             L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
+                            self.snapshot_ret_finite(arena, st.expr, env, ret_env)
                             let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                             let act_fn = self.active_fn_name
                             let act_ret_ty = self.active_ret_ty_name
@@ -1516,7 +1534,26 @@ impl L0Verifier {
         }
         if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
             let lhs_iv = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
-            if en.rhs.is_some() {
+            let lhs_is_some_ctor = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match arena_get_expr(arena, ln.lhs) {
+                        Some(cal) => cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && (cal.text == "Some" || cal.text == "Ok")
+                        None => false
+                    }
+                } else {
+                    false
+                }
+                None => false
+            }
+            let lhs_is_none_lit = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "None"
+                None => false
+            }
+            if en.rhs.is_some() && !lhs_is_some_ctor {
+                if lhs_is_none_lit {
+                    return self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                }
                 var rhs_env = env.clone_env()
                 let rhs_iv = self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
                 if !rhs_env.is_unreachable() {
@@ -1529,6 +1566,19 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                let lhs_bool = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        if ln.text == "true" { 1 } else { 0 }
+                    } else { -1 }
+                    None => -1
+                }
+                if lhs_bool == 0 {
+                    return Interval.top()
+                }
+                if lhs_bool == 1 {
+                    discard self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                    return Interval.top()
+                }
                 var rhs_env = env.clone_env()
                 refine_env_from_cond(arena, en.lhs, true, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
@@ -1541,6 +1591,19 @@ impl L0Verifier {
             }
             if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                let lhs_bool = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        if ln.text == "true" { 1 } else { 0 }
+                    } else { -1 }
+                    None => -1
+                }
+                if lhs_bool == 1 {
+                    return Interval.top()
+                }
+                if lhs_bool == 0 {
+                    discard self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                    return Interval.top()
+                }
                 var rhs_env = env.clone_env()
                 refine_env_from_cond(arena, en.lhs, false, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
@@ -1615,7 +1678,7 @@ impl L0Verifier {
             let idx_iv = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
             var len_iv = Interval.non_neg()
             var arr_name = ""
-            match expr_arr_key(arena, en.lhs) {
+            match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(key) => {
                     arr_name = key
                     len_iv = env.get_len(key)

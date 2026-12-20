@@ -2071,4 +2071,49 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_float_shadow.ok && r_float_shadow.clauses_proved == 0, "Codex-425 R12i: float_shadow_bad must be rejected")
+
+    // Codex R13a/b: `mark_mutated` clears `finite_vars` across `inout` calls and `match` arms
+    let r_float_inout = PureVerifier.check_source(
+        "pub fn store(inout x Float, y Float) { x = y }\npub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; store(z, y); z }\n",
+        false
+    )
+    testing.assert_true(!r_float_inout.ok && r_float_inout.clauses_proved == 0, "Codex-425 R13a: float_inout must be rejected")
+
+    let r_float_match = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; match b { true => { z = y }, false => {} }; z }\n",
+        false
+    )
+    testing.assert_true(!r_float_match.ok && r_float_match.clauses_proved == 0, "Codex-425 R13b: float_match must be rejected")
+
+    // Codex R13c/d/e: pre-defer return finiteness snapshot & shadowed param finiteness in ensures
+    let r_float_defer = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = y; defer { z = 1.0 }; return z }\n",
+        false
+    )
+    testing.assert_true(!r_float_defer.ok && r_float_defer.clauses_proved == 0, "Codex-425 R13c: float_defer must be rejected")
+
+    let r_float_defer_ok = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; defer { z = y }; return z }\n",
+        false
+    )
+    testing.assert_true(r_float_defer_ok.ok && r_float_defer_ok.clauses_proved == 1, "Codex-425 R13d: float_defer_ok must pass")
+
+    let r_float_shadow_ens = PureVerifier.check_source(
+        "pub fn probe(x Float) Int ensures x == x { let x = 1.0; 5 }\n",
+        false
+    )
+    testing.assert_true(!r_float_shadow_ens.ok && r_float_shadow_ens.clauses_proved == 0, "Codex-425 R13e: float_shadow_ens must be rejected")
+
+    // Codex R13f/g: `inout` indexed arg `wipe(xs[i])` invalidation & canonical `ExIndex` bounds check
+    let r_idx_clear = PureVerifier.check_source(
+        "pub fn wipe(inout x List[Int]) { x.clear() }\npub fn probe() Int ensures result == 1 { var xs = [[1]]; let i = 0; wipe(xs[i]); len(xs[i]) }\n",
+        false
+    )
+    testing.assert_true(!r_idx_clear.ok && r_idx_clear.clauses_proved == 0, "Codex-425 R13f: index_clear must be rejected")
+
+    let r_idx_read_ok = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 2 { var xs = [[1]]; let i = 0; xs[i].push(2); discard xs[i][1]; len(xs) + 1 }\n",
+        false
+    )
+    testing.assert_true(r_idx_read_ok.ok && r_idx_read_ok.clauses_proved == 1, "Codex-425 R13g: index_read_ok must pass")
 }
