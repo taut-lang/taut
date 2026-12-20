@@ -455,7 +455,13 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if env.is_shadowed_inout(pname) {
+                    // An `inout` parameter shadowed by a local `let`/`var` MUST fail closed in `ensures`
+                    // (the local binding's value is NOT the caller's `inout` post-state!).
+                    ens_eval_env.set(pname, Interval.top())
+                    ens_eval_env.clear_ne_consts(pname)
+                    ens_eval_env.clear_sym_lin(pname)
+                } else if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
                     ens_eval_env.clear_ne_consts(pname)
                 }
@@ -555,6 +561,14 @@ impl L0Verifier {
                         var env_with_res = env.clone_env()
                         if allow_result {
                             env_with_res.set("result", ret_iv)
+                            var spi = 0
+                            while spi < len(self.active_inout_params) {
+                                let ip = self.active_inout_params[spi]
+                                if env.is_shadowed_inout(ip) {
+                                    env_with_res.set(ip, Interval.top())
+                                }
+                                spi = v_inc(spi)
+                            }
                         }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
@@ -613,7 +627,11 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
+                if env.is_shadowed_inout(pname) {
+                    eval_env.set(pname, Interval.top())
+                    eval_env.clear_ne_consts(pname)
+                    eval_env.clear_sym_lin(pname)
+                } else if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
                 }
                 pi = v_inc(pi)

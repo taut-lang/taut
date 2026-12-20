@@ -681,11 +681,11 @@ impl EffectAnalyzer {
                                                 aliases,
                                                 v_inc(depth)
                                             )
-                                            let same_known = prev_al.kind.tag() != AliasKind.AliasUnknown.tag()
+                                            let same_known = (prev_al.kind.tag() == AliasKind.AliasFn.tag()
+                                                || prev_al.kind.tag() == AliasKind.AliasParam.tag())
                                                 && rhs_al.kind.tag() == prev_al.kind.tag()
                                                 && rhs_al.target_fn == prev_al.target_fn
                                                 && rhs_al.param_idx == prev_al.param_idx
-                                                && rhs_al.lambda_effects.equals(prev_al.lambda_effects)
                                             if !same_known {
                                                 EffectAnalyzer.set_alias(aliases, LocalFnAlias.unknown(ln.text))
                                             }
@@ -1242,7 +1242,8 @@ pure fn effect_merge_aliases(inout dst List[LocalFnAlias], branch List[LocalFnAl
                 if ba.kind.tag() != cur.kind.tag()
                     || ba.target_fn != cur.target_fn
                     || ba.param_idx != cur.param_idx
-                    || !ba.lambda_effects.equals(cur.lambda_effects) {
+                    || !ba.lambda_effects.equals(cur.lambda_effects)
+                    || !effect_int_lists_equal(ba.lambda_used_params, cur.lambda_used_params) {
                     dst[i] = LocalFnAlias.unknown(cur.var_name)
                 }
             }
@@ -1262,7 +1263,22 @@ pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
             || a[i].kind.tag() != b[i].kind.tag()
             || a[i].target_fn != b[i].target_fn
             || a[i].param_idx != b[i].param_idx
-            || !a[i].lambda_effects.equals(b[i].lambda_effects) {
+            || !a[i].lambda_effects.equals(b[i].lambda_effects)
+            || !effect_int_lists_equal(a[i].lambda_used_params, b[i].lambda_used_params) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn effect_int_lists_equal(a List[Int], b List[Int]) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) && i < len(b) {
+        if a[i] != b[i] {
             return false
         }
         i = v_inc(i)

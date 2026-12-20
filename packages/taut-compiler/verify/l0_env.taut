@@ -38,10 +38,11 @@ pub record L0Env {
     pub sym_lin      List[SymLinBinding]
     pub rel_le       List[RelDiffBound]
     pub ne_consts    List[VarNeConst]
-    pub mutated_vars List[Text]
-    pub const_names  List[Text]
-    pub defers       List[DeferEntry]
-    pub unreachable  Bool
+    pub mutated_vars   List[Text]
+    pub const_names    List[Text]
+    pub shadowed_inout List[Text]
+    pub defers         List[DeferEntry]
+    pub unreachable    Bool
 }
 
 impl L0Env {
@@ -57,9 +58,20 @@ impl L0Env {
             ne_consts = []
             mutated_vars = []
             const_names = []
+            shadowed_inout = []
             defers = []
             unreachable = false
         }
+    }
+
+    pub pure fn mark_shadowed_inout(inout self, name Text) {
+        if !list_has_text(self.shadowed_inout, name) {
+            self.shadowed_inout.push(name)
+        }
+    }
+
+    pub pure fn is_shadowed_inout(self, name Text) Bool {
+        list_has_text(self.shadowed_inout, name)
     }
 
     pub pure fn push_defer(inout self, sid syntax.StmtId) {
@@ -148,6 +160,12 @@ impl L0Env {
             cns.push(self.const_names[ci])
             ci = v_inc(ci)
         }
+        var shs List[Text] = []
+        var shi = 0
+        while shi < len(self.shadowed_inout) {
+            shs.push(self.shadowed_inout[shi])
+            shi = v_inc(shi)
+        }
         var dfs List[DeferEntry] = []
         var di = 0
         while di < len(self.defers) {
@@ -165,6 +183,7 @@ impl L0Env {
             ne_consts = nes
             mutated_vars = muts
             const_names = cns
+            shadowed_inout = shs
             defers = dfs
             unreachable = self.unreachable
         }
@@ -675,6 +694,7 @@ impl L0Env {
         }
         out.eq_len = n_eq
         out.mutated_vars = merge_mutated_vars(self.mutated_vars, other.mutated_vars)
+        out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, other.shadowed_inout)
         out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
@@ -710,6 +730,7 @@ impl L0Env {
         }
         out.eq_len = n_eq
         out.mutated_vars = merge_mutated_vars(self.mutated_vars, next.mutated_vars)
+        out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, next.shadowed_inout)
         out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)

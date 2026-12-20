@@ -1806,4 +1806,31 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(r_fs_ok.ok, "Codex-425 R3 #3: reassigning identical known alias h = good in for loop must pass @mem.no_heap")
+
+    // Codex R4 #1: `inout` parameter shadowed by local `let`/`var` MUST fail closed in `ensures`
+    let r_sh = PureVerifier.check_source(
+        "pub fn probe(inout x Int) ensures x >= 7 { x = 0; let x = 7; discard x }\n",
+        false
+    )
+    testing.assert_true(!r_sh.ok && r_sh.clauses_proved == 0, "Codex-425 R4 #1: shadowed inout param must fail closed in ensures")
+
+    // Codex R4 #2: Explicit `return <branching_expr>` must NOT double-evaluate side-effects
+    let r_rb = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x == 0 ensures x >= 7 { return if x == 0 { x = 1; 1 } else { x = 7; 7 } }\n",
+        false
+    )
+    testing.assert_true(!r_rb.ok && r_rb.clauses_proved == 0, "Codex-425 R4 #2: return if-expr must evaluate once and fail ensures x >= 7")
+
+    // Codex R4 #3: Reassigning lambda alias `|v| v` -> `|v| f(v)` MUST NOT match `same_known`
+    let r_ll = PureVerifier.check_source(
+        "pub fn alloc(x Int) Int { len([x]) }\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { var h = |v| v; for i in 0..2 { h = |v| f(v) }; h(x) }\n@mem.no_heap\npub fn probe(x Int) Int { apply(x, alloc) }\n",
+        false
+    )
+    testing.assert_true(!r_ll.ok && r_ll.has_code(DiagCode.E0701), "Codex-425 R4 #3a: lambda alias reassignment in loop must fail @mem.no_heap")
+
+    let r_lt = PureVerifier.check_source(
+        "pub fn increment(x Int) Int { x + 1 }\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { var h = |v| v; h = |v| f(v); h(x) }\n@verify.checkfree\npub fn probe(x Int) Int { apply(x, increment) }\n",
+        false
+    )
+    testing.assert_true(!r_lt.ok && r_lt.has_code(DiagCode.E0622), "Codex-425 R4 #3b: lambda alias reassignment must fail @verify.checkfree")
 }

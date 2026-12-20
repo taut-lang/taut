@@ -836,6 +836,9 @@ impl L0Verifier {
                             }
                             if self.is_active_param(st.name) {
                                 env.mark_mutated(st.name)
+                                if list_has_text(self.active_inout_params, st.name) {
+                                    env.mark_shadowed_inout(st.name)
+                                }
                             } else {
                                 if env.is_mutated(st.name) || env.has_binding(st.name) {
                                     env.mark_mutated(st.name)
@@ -1117,6 +1120,9 @@ impl L0Verifier {
                     } else if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
                         env.push_defer(stmts[i])
                     } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        let pre_ret_env = env.clone_env()
+                        let ret_is_branching = st.expr.is_some()
+                            && L0Verifier.expr_is_branching_tail(arena, st.expr)
                         var r_iv = Interval.top()
                         if st.expr.is_some() {
                             r_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
@@ -1126,6 +1132,7 @@ impl L0Verifier {
                         if !self.suppress_diags && !self.active_fn_name.is_empty() {
                             var ret_env = env.clone_env()
                             self.apply_env_defers(arena, ret_env, types, true)
+                            let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                             let act_fn = self.active_fn_name
                             let act_ret_ty = self.active_ret_ty_name
                             let act_ret_b = self.active_ret_bounds
@@ -1151,7 +1158,7 @@ impl L0Verifier {
                                     ecid,
                                     act_fn,
                                     act_body,
-                                    ret_env,
+                                    ens_ret_env,
                                     st.expr,
                                     r_iv,
                                     false,
