@@ -1068,7 +1068,12 @@ impl ComptimeEvaluator {
             }
         }
         if is_comptime_eval_block {
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
             let bf = self.eval_stmts(cloned, env)
+            self.rt_shadow_depth = prev_sd
             if !bf.is_normal() {
                 return Err(bf.err)
             }
@@ -1106,7 +1111,12 @@ impl ComptimeEvaluator {
         let src_copy = self.ctx.arena
         let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)?
         if self.is_direct_compile_error_call(cbe) {
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
             let ef = self.eval_expr(cbe, env)
+            self.rt_shadow_depth = prev_sd
             if !ef.is_normal() {
                 return Err(ef.err)
             }
@@ -1137,9 +1147,18 @@ impl ComptimeEvaluator {
             None => {}
         }
         // If arm expr has no `quote`/`unquote`, try evaluating directly with the comptime match bindings!
+        // Keep `rt_shadow_depth` active AND roll back `(env, heap, steps)` on fallback so shadowed
+        // runtime params (e.g. `1 => bump(x)` under `fn f(x Int)`) NEVER mutate outer quoter vars (`R9-1`)!
         if !Hygienizer.expr_has_quote_or_comptime(self.ctx.arena, cbe, 0) {
             let saved_steps = self.steps
+            let saved_env = env
+            let saved_heap = self.heap
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
             let ef = self.eval_expr(cbe, env)
+            self.rt_shadow_depth = prev_sd
             if ef.is_normal() {
                 match self.ctval_to_ast_expr(ef.val, sp, 0) {
                     Ok(lit_eid) => {
@@ -1148,10 +1167,16 @@ impl ComptimeEvaluator {
                         sn.expr = lit_eid
                         return Ok([self.ctx.arena.alloc_stmt(sn)])
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        self.steps = saved_steps
+                        env = saved_env
+                        self.heap = saved_heap
+                    }
                 }
             } else {
                 self.steps = saved_steps
+                env = saved_env
+                self.heap = saved_heap
             }
         }
         let inst_be = self.instantiate_expr(cbe, env, depth)?

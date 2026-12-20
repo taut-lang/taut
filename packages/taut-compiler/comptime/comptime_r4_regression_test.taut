@@ -616,4 +616,46 @@ fn test_codex_r7_1_and_2_comptime_control_hygiene_and_live_inout_iter() {
         "comptime {\n    let s = \"hi\"\n    quote items {\n        pub fn f(s Int) Int {\n            comptime if s.len() > 0 { 1 } else { 0 }\n        }\n    }\n}",
         "E0900"
     )
+
+    // R9-1: Selected `comptime match` arm body keeps `rt_shadow_depth` active:
+    //   - `1 => bump(x)` under `fn f(x Int)` does NOT mutate shadowed quoter `x` (leaves runtime `bump(x)` and `unquote(x) == 0`)!
+    //   - `1 => { let z = bump(x); unquote(z) }` fails closed `E0900`!
+    //   - `1 => bump(y) + x` rolls back speculative mutation to `y` on fallback (`unquote(y) == 0`)!
+    let m_expr_arm = r4_assert_ok_contains(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime match 1 {\n                1 => bump(x)\n                _ => 0\n            }\n            k + unquote(x)\n        }\n    }\n}",
+        "let k = bump(x)"
+    )
+    assert m_expr_arm.contains("(k + 0)")
+
+    let m_rollback = r4_assert_ok_contains(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var y = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime match 1 {\n                1 => bump(y) + x\n                _ => 0\n            }\n            k + unquote(y)\n        }\n    }\n}",
+        "let k = (bump(y) + x)"
+    )
+    assert m_rollback.contains("(k + 0)")
+
+    r4_assert_err_code(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            let k = comptime match 1 {\n                1 => {\n                    let z = bump(x)\n                    unquote(z)\n                }\n                _ => 0\n            }\n            k\n        }\n    }\n}",
+        "E0900"
+    )
+
+    // R9-2: Dotted qualifier root segment (`x.sub.R.k()` under `fn f(x Int)`) checks root `x` -> fails closed `E0900`!
+    let m_dot = expand_modules_to_sources(
+        [
+            ModuleSource.new(
+                "x.sub",
+                "x_sub.taut",
+                "pub record R {\n    pub n Int\n}\nimpl R {\n    pub fn k() Int { 7 }\n}"
+            ),
+            ModuleSource.new(
+                "main",
+                "main.taut",
+                "import x.sub\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(x Int) Int {\n            comptime if x.sub.R.k() == 7 { 1 } else { 0 }\n        }\n    }\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_dot {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
 }

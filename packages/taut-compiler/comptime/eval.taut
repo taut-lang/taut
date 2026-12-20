@@ -985,7 +985,7 @@ impl ComptimeEvaluator {
             ExQuote => self.eval_quote_expr_node(e, env)
             ExUnquote => {
                 if len(e.args) == 1 {
-                    return self.eval_expr(e.args[0], env)
+                    return self.eval_unquote_arg(e.args[0], env)
                 }
                 CtFlow.fail(ComptimeError.eval_err("`unquote` expects 1 argument", e.span))
             }

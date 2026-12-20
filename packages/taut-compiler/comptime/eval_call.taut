@@ -524,19 +524,18 @@ impl ComptimeEvaluator {
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
                     || self.ctx.lookup_record(rn.text).is_some()) {
                     let qbase = self.ctx.expr_to_str(rn.lhs)
-                    if !qbase.is_empty() && self.is_shadowed_by_runtime(env, qbase) {
+                    let qroot = match qbase.find(".") {
+                        Some(dot) => qbase[0..dot]
+                        None => qbase
+                    }
+                    if !qroot.is_empty() && (self.is_shadowed_by_runtime(env, qroot)
+                        || (env.lookup(qroot).is_none() && list_contains_name(self.runtime_locals, qroot))) {
                         return CtFlow.fail(ComptimeError.eval_err(
-                                "cannot evaluate runtime identifier `" ++ qbase ++ "` at comptime",
+                                "cannot evaluate runtime identifier `" ++ qroot ++ "` at comptime",
                                 e.span
                         ))
                     }
-                    if !qbase.is_empty() && env.lookup(qbase).is_none() {
-                        if list_contains_name(self.runtime_locals, qbase) {
-                            return CtFlow.fail(ComptimeError.eval_err(
-                                    "cannot evaluate runtime identifier `" ++ qbase ++ "` at comptime",
-                                    e.span
-                            ))
-                        }
+                    if !qbase.is_empty() && env.lookup(qroot).is_none() {
                         is_static_recv = true
                         static_tname = rn.text
                         match self.ctx.resolve_imported_pkg(qbase) {
