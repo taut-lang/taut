@@ -637,13 +637,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.bin`.
 /// Bump whenever verifier semantics, serialized `VerifiedHir`, or proof attribution change so
 /// previously cached PASS reports from older verifier versions are explicitly invalidated.
-pub const VERIFY_CACHE_VERSION: &str = "v99";
+pub const VERIFY_CACHE_VERSION: &str = "v100";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.bin`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v3";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v3";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.bin` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v89";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v90";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

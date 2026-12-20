@@ -51,11 +51,13 @@ impl ProofEndpoint {
     }
 }
 
-/// Fail-closed per-layer coverage verdict (`BudgetExhausted` is distinct from `Covered` and `Failed`).
+/// Fail-closed per-layer coverage verdict (`NoObligations` and `BudgetExhausted` are strictly
+/// distinct from `Covered`, `Uncovered`, and `Failed` — `0/0` obligations NEVER report `Covered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoverageVerdict {
     Covered,
+    NoObligations,
     Uncovered,
     BudgetExhausted,
     Failed,
@@ -104,6 +106,9 @@ pub struct LayerCoverageEntry {
     pub failed_obligations: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedObligationEntry>,
+    /// Public non-test/non-ghost functions in scope lacking any functional `ensures` postcondition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unspec_pub_fns: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,30 +126,79 @@ pub struct LayerCoverageEntry {
 
 impl LayerCoverageEntry {
     /// Deterministic fail-closed verdict computed solely from obligation counts and skips.
+    /// Zero expected obligations (`0/0`) ALWAYS yields `NoObligations` — NEVER `Covered`.
     pub fn expected_verdict(&self) -> CoverageVerdict {
         if self.failed_obligations > 0 {
             CoverageVerdict::Failed
         } else if self.budget_exhausted > 0 {
             CoverageVerdict::BudgetExhausted
+        } else if !self.skipped.is_empty() {
+            CoverageVerdict::Uncovered
+        } else if self.expected_obligations == 0 {
+            CoverageVerdict::NoObligations
         } else if self.layer == "lean4_export" {
-            if (self.expected_obligations > 0
-                && (self.generated_obligations == 0
-                    || self.generated_obligations < self.expected_obligations))
-                || !self.skipped.is_empty()
+            if self.generated_obligations == 0
+                || self.generated_obligations < self.expected_obligations
             {
                 CoverageVerdict::Uncovered
             } else {
                 CoverageVerdict::Covered
             }
-        } else if (self.expected_obligations > 0
-            && (self.generated_obligations == 0
-                || self.verified_obligations < self.expected_obligations))
-            || !self.skipped.is_empty()
+        } else if self.generated_obligations == 0
+            || self.verified_obligations < self.expected_obligations
         {
             CoverageVerdict::Uncovered
         } else {
             CoverageVerdict::Covered
         }
+    }
+
+    /// Returns `true` for backend lowering / translation-validation layers (`kova_mir_kir_tv`,
+    /// `llvm_mir_ir_tv`, etc.) as opposed to functional specification (`ensures`) proof layers.
+    pub fn is_lowering_layer(&self) -> bool {
+        matches!(self.layer.as_str(), "kova_mir_kir_tv" | "llvm_mir_ir_tv")
+            || self.layer.ends_with("_tv")
+            || self.layer.ends_with("_lowering")
+    }
+
+    /// Returns `true` for layers that prove functional specification (`ensures`) obligations.
+    pub fn is_functional_spec_layer(&self) -> bool {
+        matches!(
+            self.layer.as_str(),
+            "frontend_smt" | "lean4_replay" | "dep_kernel_replay"
+        )
+    }
+
+    /// Returns `true` when this layer establishes safety or lowering verification at `self.endpoint`.
+    /// Note: `frontend_smt` with `NoObligations` (0 `ensures`, 0 errors/timeouts/skips) still
+    /// establishes safety verification at `Hir`/`Mir`, while NEVER inflating `functional_spec_endpoint`.
+    pub fn proves_safety_or_lowering(&self) -> bool {
+        match self.verdict {
+            CoverageVerdict::Covered => self.layer != "lean4_export",
+            CoverageVerdict::NoObligations => {
+                self.layer == "frontend_smt"
+                    && self.failed_obligations == 0
+                    && self.budget_exhausted == 0
+                    && self.skipped.is_empty()
+            }
+            CoverageVerdict::Uncovered
+            | CoverageVerdict::BudgetExhausted
+            | CoverageVerdict::Failed => false,
+        }
+    }
+
+    /// Returns `true` ONLY when a functional-specification layer actually proved `>= 1`
+    /// `ensures` obligation(s) with verdict `Covered` (never `NoObligations` or lowering-only TV).
+    pub fn proves_functional_spec(&self) -> bool {
+        self.is_functional_spec_layer()
+            && self.expected_obligations > 0
+            && match self.verdict {
+                CoverageVerdict::Covered => true,
+                CoverageVerdict::NoObligations
+                | CoverageVerdict::Uncovered
+                | CoverageVerdict::BudgetExhausted
+                | CoverageVerdict::Failed => false,
+            }
     }
 }
 
@@ -210,10 +264,10 @@ fn collect_in_scope_user_fns<'a>(
     let mut out = Vec::new();
     for item in &program.items {
         match item {
-            Item::Fn(f)
-                if !f.is_comptime && (include_std || !is_std_file(program, f.span.file_id)) =>
-            {
-                out.push((f.name.clone(), f));
+            Item::Fn(f) => {
+                if !f.is_comptime && (include_std || !is_std_file(program, f.span.file_id)) {
+                    out.push((f.name.clone(), f));
+                }
             }
             Item::Impl(imp) => {
                 let tn = imp.target_ty.display_name();
@@ -223,10 +277,36 @@ fn collect_in_scope_user_fns<'a>(
                     }
                 }
             }
-            _ => {}
+            Item::Import { .. }
+            | Item::Macro(_)
+            | Item::AttrDecl(_)
+            | Item::ComptimeBlock(_)
+            | Item::MacroCall { .. }
+            | Item::TypeAlias(_)
+            | Item::Record(_)
+            | Item::Enum(_)
+            | Item::Interface(_)
+            | Item::ExternFn(_)
+            | Item::Bitfield(_)
+            | Item::Union(_)
+            | Item::Const(_) => {}
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Collects sorted symbol names of all in-scope `pub` non-test, non-ghost functions/methods
+/// that lack any functional `ensures` postcondition.
+pub(crate) fn collect_unspec_pub_fns(program: &Program, include_std: bool) -> Vec<String> {
+    let fns = collect_in_scope_user_fns(program, include_std);
+    let mut out: Vec<String> = fns
+        .into_iter()
+        .filter(|(_, f)| f.is_pub && !f.is_test && !f.is_ghost && f.ensures.is_empty())
+        .map(|(sym, _)| sym)
+        .collect();
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -333,6 +413,7 @@ pub(crate) fn build_frontend_smt_coverage(
         generated_obligations = in_scope_proofs;
         verified_obligations = in_scope_proofs;
     }
+    let unspec_pub_fns = collect_unspec_pub_fns(program, include_std);
     let mut entry = LayerCoverageEntry {
         layer: "frontend_smt".into(),
         endpoint: if mir_verify_enabled {
@@ -347,6 +428,7 @@ pub(crate) fn build_frontend_smt_coverage(
         budget_exhausted,
         failed_obligations,
         skipped: Vec::new(),
+        unspec_pub_fns,
         root_id: if fns.len() == 1 {
             Some(fns[0].0.clone())
         } else {
@@ -357,7 +439,7 @@ pub(crate) fn build_frontend_smt_coverage(
         approved_axiom_policy: Vec::new(),
         axiom_policy_status: AxiomPolicyStatus::Unchecked,
         lean_metrics: None,
-        verdict: CoverageVerdict::Covered,
+        verdict: CoverageVerdict::NoObligations,
     };
     entry.verdict = entry.expected_verdict();
     entry
@@ -423,6 +505,7 @@ pub fn build_lean4_export_coverage(
     } else {
         None
     };
+    let unspec_pub_fns = collect_unspec_pub_fns(program, include_std);
     let mut entry = LayerCoverageEntry {
         layer: "lean4_export".into(),
         endpoint: ProofEndpoint::Hir,
@@ -433,6 +516,7 @@ pub fn build_lean4_export_coverage(
         budget_exhausted: 0,
         failed_obligations: 0,
         skipped,
+        unspec_pub_fns,
         root_id,
         artifact_digest,
         transitive_axioms: Vec::new(),
@@ -448,7 +532,7 @@ pub fn build_lean4_export_coverage(
             proof_term_total_roots: generated_obligations,
             axiom_policy_compliance: AxiomPolicyStatus::Unchecked,
         }),
-        verdict: CoverageVerdict::Covered,
+        verdict: CoverageVerdict::NoObligations,
     };
     entry.verdict = entry.expected_verdict();
     entry
@@ -462,6 +546,7 @@ pub fn build_lean4_export_failed_coverage(
 ) -> LayerCoverageEntry {
     let fns = collect_in_scope_user_fns(program, include_std);
     let expected_obligations: usize = fns.iter().map(|(_, f)| f.ensures.len()).sum();
+    let unspec_pub_fns = collect_unspec_pub_fns(program, include_std);
     let mut entry = LayerCoverageEntry {
         layer: "lean4_export".into(),
         endpoint: ProofEndpoint::Hir,
@@ -476,6 +561,7 @@ pub fn build_lean4_export_failed_coverage(
             property: "lean4_export".into(),
             reason: error_reason.into(),
         }],
+        unspec_pub_fns,
         root_id: None,
         artifact_digest: None,
         transitive_axioms: Vec::new(),
@@ -570,21 +656,30 @@ pub fn build_kova_tv_coverage(
         budget_exhausted: 0,
         failed_obligations: 0,
         skipped,
+        unspec_pub_fns: Vec::new(),
         root_id,
         artifact_digest,
         transitive_axioms: Vec::new(),
         approved_axiom_policy: Vec::new(),
         axiom_policy_status: AxiomPolicyStatus::Unchecked,
         lean_metrics: None,
-        verdict: CoverageVerdict::Covered,
+        verdict: CoverageVerdict::NoObligations,
     };
     entry.verdict = entry.expected_verdict();
     entry
 }
 
-/// Validates internal consistency of `layer_coverage` inside `verify_receipt_integrity`.
+/// Validates internal consistency of `layer_coverage` and split proof endpoints inside
+/// `verify_receipt_integrity`.
 pub(crate) fn verify_layer_coverage_integrity(receipt: &VerificationReceipt) -> Result<(), String> {
     if receipt.layer_coverage.is_empty() && receipt.layer_coverage_sha256.is_empty() {
+        if receipt.safety_lowering_endpoint.is_some()
+            || receipt.functional_spec_endpoint.is_some()
+        {
+            return Err(
+                "invalid receipt: endpoint claimed without any sealed layer_coverage entries".into(),
+            );
+        }
         return Ok(());
     }
     let exp_cov = compute_layer_coverage_sha256(&receipt.layer_coverage);
@@ -599,16 +694,19 @@ pub(crate) fn verify_layer_coverage_integrity(receipt: &VerificationReceipt) -> 
                 entry.layer, entry.verdict, exp_v
             ));
         }
-        if entry.axiom_policy_status == AxiomPolicyStatus::Compliant {
-            let (_, bad) =
-                evaluate_axiom_policy(&entry.transitive_axioms, &entry.approved_axiom_policy);
-            if !bad.is_empty() {
-                return Err(format!(
-                    "invalid layer_coverage `{}`: COMPLIANT status contradicts disallowed axiom(s) [{}]",
-                    entry.layer,
-                    bad.join(", ")
-                ));
+        match entry.axiom_policy_status {
+            AxiomPolicyStatus::Compliant => {
+                let (_, bad) =
+                    evaluate_axiom_policy(&entry.transitive_axioms, &entry.approved_axiom_policy);
+                if !bad.is_empty() {
+                    return Err(format!(
+                        "invalid layer_coverage `{}`: COMPLIANT status contradicts disallowed axiom(s) [{}]",
+                        entry.layer,
+                        bad.join(", ")
+                    ));
+                }
             }
+            AxiomPolicyStatus::DisallowedAxiom | AxiomPolicyStatus::Unchecked => {}
         }
         if let Some(ref lm) = entry.lean_metrics {
             if lm.axiom_policy_compliance != entry.axiom_policy_status {
@@ -624,6 +722,20 @@ pub(crate) fn verify_layer_coverage_integrity(receipt: &VerificationReceipt) -> 
                 ));
             }
         }
+    }
+    let exp_sl = receipt.compute_safety_lowering_endpoint();
+    if receipt.safety_lowering_endpoint.is_some() && receipt.safety_lowering_endpoint != exp_sl {
+        return Err(format!(
+            "invalid receipt: safety_lowering_endpoint {:?} contradicts layer_coverage {:?}",
+            receipt.safety_lowering_endpoint, exp_sl
+        ));
+    }
+    let exp_fs = receipt.compute_functional_spec_endpoint();
+    if receipt.functional_spec_endpoint.is_some() && receipt.functional_spec_endpoint != exp_fs {
+        return Err(format!(
+            "invalid receipt: functional_spec_endpoint {:?} contradicts layer_coverage {:?}",
+            receipt.functional_spec_endpoint, exp_fs
+        ));
     }
     Ok(())
 }
@@ -673,6 +785,14 @@ pub fn evaluate_receipt_gates(
         for entry in &receipt.layer_coverage {
             match entry.verdict {
                 CoverageVerdict::Covered => {}
+                CoverageVerdict::NoObligations => {
+                    violations.push(format!(
+                        "NO_OBLIGATIONS [layer={} endpoint={}]: expected=0 obligations (NOT covered; unspec_pub_fns=[{}])",
+                        entry.layer,
+                        entry.endpoint.as_str(),
+                        entry.unspec_pub_fns.join(", ")
+                    ));
+                }
                 CoverageVerdict::Uncovered => {
                     let skips = entry
                         .skipped
@@ -777,6 +897,7 @@ pub pure fn max_u8(x UInt8, y UInt8) UInt8
             budget_exhausted: 0,
             failed_obligations: 0,
             skipped: Vec::new(),
+            unspec_pub_fns: Vec::new(),
             root_id: Some("Max.taut_obl_max_u8_ensures_0".into()),
             artifact_digest: None,
             transitive_axioms: vec!["propext".into(), "Taut.CertifiedOmega".into()],
@@ -793,6 +914,144 @@ pub pure fn max_u8(x UInt8, y UInt8) UInt8
             verify_receipt_integrity(&r).is_err(),
             "re-sealed COMPLIANT receipt with disallowed axiom MUST fail integrity check"
         );
+    }
+
+    #[test]
+    fn zero_obligations_yields_no_obligations_and_separates_safety_vs_functional_endpoints() {
+        let src = r#"
+pub pure fn safety_only_api(xs List[Int]) Int
+    requires len(xs) > 0
+{
+    xs[0]
+}
+
+pure fn private_helper(x Int) Int {
+    x
+}
+"#;
+        let prog = parse(src).expect("parse safety_only_api");
+        let rep = crate::check_program(&prog);
+        assert!(rep.ok, "diags: {:?}", rep.diagnostics);
+
+        let r = build_verification_receipt(
+            &prog,
+            &rep,
+            &ReceiptBuildOptions {
+                target: "safety_only.taut".into(),
+                compiler_version: "0.6.1".into(),
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&r).expect("safety-only receipt valid");
+        assert_eq!(r.layer_coverage.len(), 1);
+        assert_eq!(r.layer_coverage[0].expected_obligations, 0);
+        assert_eq!(r.layer_coverage[0].verdict, CoverageVerdict::NoObligations);
+        // Only `pub` functions without `ensures` appear in `unspec_pub_fns` (not private helpers).
+        assert_eq!(r.unspec_pub_fns, vec!["safety_only_api".to_string()]);
+        assert_eq!(
+            r.layer_coverage[0].unspec_pub_fns,
+            vec!["safety_only_api".to_string()]
+        );
+        assert_eq!(r.safety_lowering_endpoint(), Some(ProofEndpoint::Hir));
+        assert_eq!(r.functional_spec_endpoint(), None);
+        assert_eq!(r.achieved_endpoint(), None);
+
+        // Gate check under `require_covered` MUST fail closed on `NoObligations`!
+        let violations = evaluate_receipt_gates(
+            &r,
+            &ReceiptGateOptions {
+                require_covered: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            violations.iter().any(|v| v.contains("NO_OBLIGATIONS")),
+            "expected NO_OBLIGATIONS violation, got: {:?}",
+            violations
+        );
+
+        // Forging 0/0 verdict as `Covered` MUST fail integrity check even after resealing!
+        let mut forged_verdict = r.clone();
+        forged_verdict.layer_coverage[0].verdict = CoverageVerdict::Covered;
+        forged_verdict.reseal();
+        assert!(
+            verify_receipt_integrity(&forged_verdict).is_err(),
+            "forged 0/0 verdict=Covered MUST fail integrity check"
+        );
+
+        // Forging `functional_spec_endpoint = Some(Hir)` on 0-ensures receipt MUST fail integrity check!
+        let mut forged_ep = r.clone();
+        forged_ep.functional_spec_endpoint = Some(ProofEndpoint::Hir);
+        forged_ep.receipt_sha256 = crate::receipt::compute_receipt_sha256(&forged_ep);
+        assert!(
+            verify_receipt_integrity(&forged_ep).is_err(),
+            "forged functional_spec_endpoint on 0-ensures receipt MUST fail integrity check"
+        );
+
+        // Mixed module: 1 specified pub fn + 1 unspecified pub fn -> `Covered` on specified obligation
+        // AND `unspec_pub_fns` explicitly flags the unspecified public API!
+        let mixed_src = r#"
+pub pure fn spec_api(x UInt8, y UInt8) UInt8
+    ensures result >= x && result >= y
+{
+    if x < y { y } else { x }
+}
+
+pub pure fn unspec_api(x Int) Int {
+    x
+}
+"#;
+        let mprog = parse(mixed_src).expect("parse mixed");
+        let mrep = crate::check_program(&mprog);
+        assert!(mrep.ok, "diags: {:?}", mrep.diagnostics);
+        let mut mr = build_verification_receipt(
+            &mprog,
+            &mrep,
+            &ReceiptBuildOptions {
+                target: "mixed.taut".into(),
+                compiler_version: "0.6.1".into(),
+                mir_verify_enabled: true,
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&mr).expect("mixed receipt valid");
+        assert_eq!(mr.layer_coverage[0].verdict, CoverageVerdict::Covered);
+        assert_eq!(mr.unspec_pub_fns, vec!["unspec_api".to_string()]);
+        assert_eq!(mr.safety_lowering_endpoint(), Some(ProofEndpoint::Mir));
+        assert_eq!(mr.functional_spec_endpoint(), Some(ProofEndpoint::Mir));
+
+        // Appending covered Kova TV advances `safety_lowering_endpoint` to `Kir`, while
+        // `functional_spec_endpoint` stays honestly at `Mir`.
+        mr.append_layer_coverage(build_kova_tv_coverage(
+            2,
+            2,
+            0,
+            0,
+            0,
+            0,
+            &["spec_api".into(), "unspec_api".into()],
+            &[],
+            "mixed",
+            Path::new("nonexistent.o"),
+        ));
+        verify_receipt_integrity(&mr).expect("mixed + TV receipt valid");
+        assert_eq!(mr.safety_lowering_endpoint(), Some(ProofEndpoint::Kir));
+        assert_eq!(mr.functional_spec_endpoint(), Some(ProofEndpoint::Mir));
+
+        // 0/0 Kova TV entry MUST yield `NoObligations` (NEVER `Covered`)!
+        let empty_tv = build_kova_tv_coverage(
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &[],
+            &[],
+            "empty",
+            Path::new("nonexistent.o"),
+        );
+        assert_eq!(empty_tv.verdict, CoverageVerdict::NoObligations);
     }
 }
 

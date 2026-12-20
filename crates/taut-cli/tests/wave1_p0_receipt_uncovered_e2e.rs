@@ -535,6 +535,7 @@ fn test4_axiom_policy_budget_exhausted_and_tamper_negative_controls() {
             budget_exhausted: 0,
             failed_obligations: 0,
             skipped: Vec::new(),
+            unspec_pub_fns: Vec::new(),
             root_id: Some("Max.taut_obl_max_u8_ensures_0".into()),
             artifact_digest: Some("deadbeef".into()),
             transitive_axioms: vec!["propext".into(), disallowed_ax.into()],
@@ -607,6 +608,7 @@ fn test4_axiom_policy_budget_exhausted_and_tamper_negative_controls() {
         budget_exhausted: 1,
         failed_obligations: 0,
         skipped: Vec::new(),
+        unspec_pub_fns: Vec::new(),
         root_id: Some("Max.taut_obl_max_u8_ensures_0".into()),
         artifact_digest: None,
         transitive_axioms: Vec::new(),
@@ -676,4 +678,187 @@ fn test4_axiom_policy_budget_exhausted_and_tamper_negative_controls() {
             "expected SHA-256 integrity mismatch for `{tag}`, got:\n{t_err}"
         );
     }
+}
+
+#[test]
+fn test5_zero_obligations_never_covered_and_split_safety_vs_functional_endpoints() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let dir = temp_dir("zero_obl_split_endpoints");
+
+    // 1. Public function with 0 `ensures` (safety-only):
+    //    - `frontend_smt.verdict` MUST be `NoObligations` (NEVER `Covered`!)
+    //    - `unspec_pub_fns` MUST include `safety_only_pub`
+    //    - `safety_lowering_endpoint` == Some(Hir), `functional_spec_endpoint` == None
+    //    - `--strict-coverage` and `receipt verify --require-covered` MUST fail closed with `NO_OBLIGATIONS`!
+    let unspec_src = r#"pub pure fn safety_only_pub(xs List[Int]) Int
+    requires len(xs) > 0
+{
+    xs[0]
+}
+"#;
+    let unspec_path = dir.join("safety_only_pub.taut");
+    let unspec_rec = dir.join("safety_only_pub_receipt.json");
+    fs::write(&unspec_path, unspec_src).expect("write safety_only_pub.taut");
+
+    let out = Command::new(taut_bin)
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "check",
+            unspec_path.to_str().unwrap(),
+            "--receipt-out",
+            unspec_rec.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check safety_only_pub");
+    assert!(
+        out.status.success(),
+        "default check without --strict-coverage should exit 0:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rec = load_receipt(&unspec_rec);
+    assert_eq!(rec.layer_coverage.len(), 1);
+    assert_eq!(rec.layer_coverage[0].verdict, CoverageVerdict::NoObligations);
+    assert_eq!(rec.layer_coverage[0].expected_obligations, 0);
+    assert_eq!(rec.unspec_pub_fns, vec!["safety_only_pub".to_string()]);
+    assert_eq!(
+        rec.layer_coverage[0].unspec_pub_fns,
+        vec!["safety_only_pub".to_string()]
+    );
+    assert_eq!(rec.safety_lowering_endpoint(), Some(ProofEndpoint::Hir));
+    assert_eq!(rec.functional_spec_endpoint(), None);
+    assert_eq!(rec.achieved_endpoint(), None);
+
+    // `--strict-coverage` MUST reject 0/0 `NoObligations` fail-closed!
+    let strict_fail = Command::new(taut_bin)
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "check",
+            unspec_path.to_str().unwrap(),
+            "--strict-coverage",
+        ])
+        .output()
+        .expect("run taut check --strict-coverage on 0-ensures fn");
+    assert!(
+        !strict_fail.status.success(),
+        "0-ensures function MUST fail closed under --strict-coverage"
+    );
+    let strict_err = String::from_utf8_lossy(&strict_fail.stderr);
+    assert!(
+        strict_err.contains("NO_OBLIGATIONS") && strict_err.contains("safety_only_pub"),
+        "expected NO_OBLIGATIONS mentioning safety_only_pub, got:\n{strict_err}"
+    );
+
+    // `taut receipt verify --require-covered` MUST fail closed on `NoObligations` receipt!
+    let verify_fail = Command::new(taut_bin)
+        .args(["receipt", "verify", unspec_rec.to_str().unwrap(), "--require-covered"])
+        .output()
+        .expect("run taut receipt verify --require-covered on NoObligations");
+    assert!(!verify_fail.status.success());
+    let verify_err = String::from_utf8_lossy(&verify_fail.stderr);
+    assert!(
+        verify_err.contains("NO_OBLIGATIONS"),
+        "expected NO_OBLIGATIONS in receipt verify stderr, got:\n{verify_err}"
+    );
+
+    // `taut receipt inspect` clearly displays both endpoints and `unspec_pub_fns`.
+    let inspect = Command::new(taut_bin)
+        .args(["receipt", "inspect", unspec_rec.to_str().unwrap()])
+        .output()
+        .expect("run taut receipt inspect");
+    assert!(inspect.status.success());
+    let inspect_out = String::from_utf8_lossy(&inspect.stdout);
+    assert!(
+        inspect_out.contains("safety_lowering_endpoint=hir")
+            && inspect_out.contains("functional_spec_endpoint=none")
+            && inspect_out.contains("NoObligations")
+            && inspect_out.contains("unspec_pub_fns")
+            && inspect_out.contains("safety_only_pub"),
+        "inspect output must distinguish safety_lowering vs functional_spec endpoints:\n{inspect_out}"
+    );
+
+    // 2. Adding a covered Kova lowering TV layer onto a 0-ensures function advances ONLY
+    //    `safety_lowering_endpoint` to `Kir`, NEVER `functional_spec_endpoint` (stays `None`)!
+    let mut tv_unspec = rec.clone();
+    tv_unspec.append_layer_coverage(taut_verify::build_kova_tv_coverage(
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        &["safety_only_pub".to_string()],
+        &[],
+        "safety_only_pub",
+        &unspec_path,
+    ));
+    verify_receipt_integrity(&tv_unspec).expect("honest safety+lowering receipt valid");
+    assert_eq!(tv_unspec.safety_lowering_endpoint(), Some(ProofEndpoint::Kir));
+    assert_eq!(tv_unspec.functional_spec_endpoint(), None);
+
+    // Forging `functional_spec_endpoint = Some(Kir)` on a 0-ensures receipt MUST fail integrity!
+    let mut forged_fs = tv_unspec.clone();
+    forged_fs.functional_spec_endpoint = Some(ProofEndpoint::Kir);
+    forged_fs.receipt_sha256 = taut_verify::compute_receipt_sha256(&forged_fs);
+    assert!(
+        verify_receipt_integrity(&forged_fs).is_err(),
+        "forged functional_spec_endpoint=Kir on 0-ensures receipt MUST fail integrity check"
+    );
+
+    // 3. Function WITH `ensures` + covered lowering TV reports BOTH endpoints accurately
+    //    (`functional_spec_endpoint = Hir`, `safety_lowering_endpoint = Kir`), while a skipped
+    //    `non_scalar` lowering layer NEVER inflates either endpoint to `Kir`!
+    let max_path = dir.join("max_u8.taut");
+    let max_rec_path = dir.join("max_u8_receipt.json");
+    fs::write(&max_path, MAX_U8_SRC).expect("write max_u8.taut");
+    let max_out = Command::new(taut_bin)
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "check",
+            max_path.to_str().unwrap(),
+            "--receipt-out",
+            max_rec_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check max_u8");
+    assert!(max_out.status.success());
+    let max_base = load_receipt(&max_rec_path);
+    assert!(max_base.unspec_pub_fns.is_empty());
+    assert_eq!(max_base.safety_lowering_endpoint(), Some(ProofEndpoint::Hir));
+    assert_eq!(max_base.functional_spec_endpoint(), Some(ProofEndpoint::Hir));
+
+    let mut max_with_kir = max_base.clone();
+    max_with_kir.append_layer_coverage(taut_verify::build_kova_tv_coverage(
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        &["max_u8".to_string()],
+        &[],
+        "max_u8",
+        &max_path,
+    ));
+    verify_receipt_integrity(&max_with_kir).expect("max_u8 + kova TV valid");
+    assert_eq!(max_with_kir.safety_lowering_endpoint(), Some(ProofEndpoint::Kir));
+    assert_eq!(max_with_kir.functional_spec_endpoint(), Some(ProofEndpoint::Hir));
+
+    let mut max_with_skip = max_base.clone();
+    max_with_skip.append_layer_coverage(taut_verify::build_kova_tv_coverage(
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        &["touch_float_slice".to_string()],
+        &["touch_float_slice".to_string()],
+        "touch_float_slice",
+        &max_path,
+    ));
+    verify_receipt_integrity(&max_with_skip).expect("skipped TV receipt valid");
+    assert_eq!(max_with_skip.layer_coverage[1].verdict, CoverageVerdict::Uncovered);
+    assert_eq!(max_with_skip.safety_lowering_endpoint(), Some(ProofEndpoint::Hir));
+    assert_eq!(max_with_skip.functional_spec_endpoint(), Some(ProofEndpoint::Hir));
 }

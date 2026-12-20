@@ -11,12 +11,14 @@
 import std.collections
 import std.crypto
 import std.encoding.json
+import std.ffi
 import std.math.bigint as bi
 import std.text
 import std.verify
 
-pub const KERNEL_PROOF_FORMAT     Text = "taut-kernel-proof-cert-v1"
-pub const DEP_KERNEL_CERT_FORMAT  Text = "taut-dep-kernel-cert-v1"
+pub const KERNEL_PROOF_FORMAT          Text = "taut-kernel-proof-cert-v1"
+pub const DEP_KERNEL_CERT_FORMAT       Text = "taut-dep-kernel-cert-v1"
+pub const VERIFICATION_RECEIPT_FORMAT  Text = "taut-receipt-v1"
 
 // =========================================================================
 // 1. Pinned Pure Verification Helper & Canonical SHA-256 Commitments
@@ -475,6 +477,9 @@ impl ReceiptAuditor {
         }
         if fmt == DEP_KERNEL_CERT_FORMAT {
             return DepBundleCodec.audit_bundle(root)
+        }
+        if fmt == VERIFICATION_RECEIPT_FORMAT {
+            return self.audit_verification_receipt(root)
         }
         AuditReport.fail(
             fmt,
@@ -1056,4 +1061,507 @@ impl ReceiptAuditor {
         CheckResult.verified(1)
     }
 
+    // ---------------------------------------------------------------------
+    // Format 3: `taut-receipt-v1` Layer Coverage & Split Endpoint Auditor
+    // ---------------------------------------------------------------------
+
+    /// Audits a `taut-receipt-v1` JSON object fail-closed:
+    ///   - rejects `0/0` forged as `COVERED` (MUST be `NO_OBLIGATIONS`),
+    ///   - rejects skipped/budget-exhausted/failed layers forged as `COVERED`,
+    ///   - enforces strict separation between `safety_lowering_endpoint` and
+    ///     `functional_spec_endpoint` (lowering TV / `NO_OBLIGATIONS` MUST NEVER
+    ///     inflate `functional_spec_endpoint`),
+    ///   - validates `unspec_pub_fns` string-array schema.
+    pub pure fn audit_verification_receipt(self, root json.JsonValue) AuditReport {
+        let schema_ver = match root.get_int("schema_version") {
+            Some(v) => v
+            None => {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "missing integer `schema_version`")
+                )
+            }
+        }
+        if schema_ver != 1 {
+            return AuditReport.fail(
+                VERIFICATION_RECEIPT_FORMAT,
+                0,
+                0,
+                CheckResult.rejected(InvalidFormat, "unsupported `taut-receipt-v1` schema_version")
+            )
+        }
+        let sha = match root.get_str("receipt_sha256") {
+            Some(s) => s
+            None => {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "missing `receipt_sha256`")
+                )
+            }
+        }
+        if !is_lower_hex_digest(sha) {
+            return AuditReport.fail(
+                VERIFICATION_RECEIPT_FORMAT,
+                0,
+                0,
+                CheckResult.tampered("malformed `receipt_sha256` digest")
+            )
+        }
+        let receipt_verdict = root.get_str("verdict") ?? ""
+        let is_failed = receipt_verdict == "FAILED"
+
+        match root.get("unspec_pub_fns") {
+            Some(uval) => {
+                match parse_json_text_list(uval) {
+                    Err(e) => {
+                        return AuditReport.fail(
+                            VERIFICATION_RECEIPT_FORMAT,
+                            0,
+                            0,
+                            CheckResult.rejected(e.code, "invalid `unspec_pub_fns`: " ++ e.detail)
+                        )
+                    }
+                    Ok(_) => {}
+                }
+            }
+            None => {}
+        }
+
+        let layers_raw = match root.get("layer_coverage") {
+            None => {
+                let has_sl = root.get_str("safety_lowering_endpoint").is_some()
+                let has_fs = root.get_str("functional_spec_endpoint").is_some()
+                if has_sl || has_fs {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        0,
+                        0,
+                        CheckResult.tampered("endpoint claimed without any layer_coverage entries")
+                    )
+                }
+                return AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, 0, 0)
+            }
+            Some(v) => v
+        }
+        let layers_arr = match json_as_array(layers_raw) {
+            Some(a) => a
+            None => {
+                return AuditReport.fail(
+                    VERIFICATION_RECEIPT_FORMAT,
+                    0,
+                    0,
+                    CheckResult.rejected(InvalidFormat, "`layer_coverage` is not an array")
+                )
+            }
+        }
+        let n = layers_arr.len()
+        var entries List[LayerCoverageRecord] = []
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            match LayerCoverageRecord.from_json(layers_arr[i]) {
+                Err(e) => {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        n,
+                        i,
+                        CheckResult.rejected(e.code, e.detail)
+                    )
+                }
+                Ok(entry) => {
+                    let exp = entry.expected_verdict()
+                    if entry.verdict != exp {
+                        return AuditReport.fail(
+                            VERIFICATION_RECEIPT_FORMAT,
+                            n,
+                            i,
+                            CheckResult.tampered(
+                                "layer `" ++ entry.layer ++ "` verdict `" ++ entry.verdict.label()
+                                ++ "` contradicts expected `" ++ exp.label() ++ "`"
+                            )
+                        )
+                    }
+                    entries.push(entry)
+                }
+            }
+            i = step_inc(i)
+        }
+
+        let exp_sl = LayerCoverageRecord.compute_safety_lowering_endpoint(entries, is_failed)
+        let exp_fs = LayerCoverageRecord.compute_functional_spec_endpoint(entries, is_failed)
+
+        match root.get_str("safety_lowering_endpoint") {
+            Some(raw_sl) => {
+                let parsed_sl = match ProofEndpoint.parse(raw_sl) {
+                    Some(ep) => ep
+                    None => {
+                        return AuditReport.fail(
+                            VERIFICATION_RECEIPT_FORMAT,
+                            n,
+                            0,
+                            CheckResult.rejected(InvalidFormat, "invalid `safety_lowering_endpoint` `" ++ raw_sl ++ "`")
+                        )
+                    }
+                }
+                let ok_sl = match exp_sl {
+                    Some(ep) => ep == parsed_sl
+                    None => false
+                }
+                if !ok_sl {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        n,
+                        0,
+                        CheckResult.tampered("`safety_lowering_endpoint` contradicts `layer_coverage`")
+                    )
+                }
+            }
+            None => {}
+        }
+
+        match root.get_str("functional_spec_endpoint") {
+            Some(raw_fs) => {
+                let parsed_fs = match ProofEndpoint.parse(raw_fs) {
+                    Some(ep) => ep
+                    None => {
+                        return AuditReport.fail(
+                            VERIFICATION_RECEIPT_FORMAT,
+                            n,
+                            0,
+                            CheckResult.rejected(InvalidFormat, "invalid `functional_spec_endpoint` `" ++ raw_fs ++ "`")
+                        )
+                    }
+                }
+                let ok_fs = match exp_fs {
+                    Some(ep) => ep == parsed_fs
+                    None => false
+                }
+                if !ok_fs {
+                    return AuditReport.fail(
+                        VERIFICATION_RECEIPT_FORMAT,
+                        n,
+                        0,
+                        CheckResult.tampered("`functional_spec_endpoint` contradicts `layer_coverage`")
+                    )
+                }
+            }
+            None => {}
+        }
+
+        AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, n, n)
+    }
+}
+
+// =========================================================================
+// 4. `taut-receipt-v1` Per-Layer Coverage & Split Endpoint Schema (`D-81`)
+// =========================================================================
+
+/// Proof endpoint reached by a verification layer (mirrors `taut_verify::ProofEndpoint`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ProofEndpoint {
+    Hir         = 0
+    Mir         = 1
+    Kir         = 2
+    Object      = 3
+    LinkedImage = 4
+    Process     = 5
+}
+
+impl ProofEndpoint {
+    pub pure fn parse(s Text) Option[ProofEndpoint] {
+        match s {
+            "hir" => Some(ProofEndpoint.Hir)
+            "mir" => Some(ProofEndpoint.Mir)
+            "kir" => Some(ProofEndpoint.Kir)
+            "object" | "obj" => Some(ProofEndpoint.Object)
+            "linked_image" | "linked-image" | "image" => Some(ProofEndpoint.LinkedImage)
+            "process" => Some(ProofEndpoint.Process)
+            _ => None
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            Hir => "hir"
+            Mir => "mir"
+            Kir => "kir"
+            Object => "object"
+            LinkedImage => "linked_image"
+            Process => "process"
+        }
+    }
+
+    pub pure fn rank(self) Int
+        ensures result >= 0 && result <= 5
+    {
+        match self {
+            Hir => 0
+            Mir => 1
+            Kir => 2
+            Object => 3
+            LinkedImage => 4
+            Process => 5
+        }
+    }
+}
+
+/// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CoverageVerdict {
+    Covered         = 0
+    NoObligations   = 1
+    Uncovered       = 2
+    BudgetExhausted = 3
+    Failed          = 4
+}
+
+impl CoverageVerdict {
+    pub pure fn parse(s Text) Option[CoverageVerdict] {
+        match s {
+            "COVERED" => Some(CoverageVerdict.Covered)
+            "NO_OBLIGATIONS" => Some(CoverageVerdict.NoObligations)
+            "UNCOVERED" => Some(CoverageVerdict.Uncovered)
+            "BUDGET_EXHAUSTED" => Some(CoverageVerdict.BudgetExhausted)
+            "FAILED" => Some(CoverageVerdict.Failed)
+            _ => None
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            Covered => "COVERED"
+            NoObligations => "NO_OBLIGATIONS"
+            Uncovered => "UNCOVERED"
+            BudgetExhausted => "BUDGET_EXHAUSTED"
+            Failed => "FAILED"
+        }
+    }
+}
+
+pure fn parse_json_text_list(v json.JsonValue) Result[List[Text], KernelErr] {
+    let arr = match json_as_array(v) {
+        Some(a) => a
+        None => { return Err(KernelErr.new(InvalidFormat, "expected JSON string array")) }
+    }
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        match arr[i].as_str() {
+            Some(s) => out.push(s)
+            None => { return Err(KernelErr.new(InvalidFormat, "non-string element in JSON array")) }
+        }
+        i = step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn get_nonneg_int_or(obj json.JsonValue, key Text, default_val Int) Result[Int, KernelErr]
+    requires default_val >= 0
+{
+    match obj.get(key) {
+        None => Ok(default_val)
+        Some(v) => {
+            match v.as_int() {
+                Some(n) => {
+                    if n < 0 {
+                        Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
+                    } else {
+                        Ok(n)
+                    }
+                }
+                None => Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
+            }
+        }
+    }
+}
+
+/// Pure-Taut mirror of `taut_verify::LayerCoverageEntry` enforcing non-vacuity and
+/// strict separation of `safety_lowering_endpoint` vs `functional_spec_endpoint`.
+pub record LayerCoverageRecord {
+    pub layer                 Text
+    pub endpoint              ProofEndpoint
+    pub expected_obligations  Int
+    pub generated_obligations Int
+    pub verified_obligations  Int
+    pub budget_exhausted      Int
+    pub failed_obligations    Int
+    pub skipped_count         Int
+    pub unspec_pub_fns        List[Text]
+    pub verdict               CoverageVerdict
+    where expected_obligations >= 0
+        && generated_obligations >= 0
+        && verified_obligations >= 0
+        && budget_exhausted >= 0
+        && failed_obligations >= 0
+        && skipped_count >= 0
+}
+
+impl LayerCoverageRecord {
+    pub pure fn from_json(obj json.JsonValue) Result[LayerCoverageRecord, KernelErr] {
+        let layer = match obj.get_str("layer") {
+            Some(s) => s
+            None => { return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `layer`")) }
+        }
+        let ep_str = match obj.get_str("endpoint") {
+            Some(s) => s
+            None => { return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `endpoint`")) }
+        }
+        let endpoint = match ProofEndpoint.parse(ep_str) {
+            Some(ep) => ep
+            None => { return Err(KernelErr.new(InvalidFormat, "invalid endpoint `" ++ ep_str ++ "`")) }
+        }
+        let v_str = match obj.get_str("verdict") {
+            Some(s) => s
+            None => { return Err(KernelErr.new(InvalidFormat, "layer_coverage entry missing `verdict`")) }
+        }
+        let verdict = match CoverageVerdict.parse(v_str) {
+            Some(v) => v
+            None => { return Err(KernelErr.new(InvalidFormat, "invalid verdict `" ++ v_str ++ "`")) }
+        }
+        let expected_obligations = get_nonneg_int_or(obj, "expected_obligations", 0)?
+        let generated_obligations = get_nonneg_int_or(obj, "generated_obligations", 0)?
+        let verified_obligations = get_nonneg_int_or(obj, "verified_obligations", 0)?
+        let budget_exhausted = get_nonneg_int_or(obj, "budget_exhausted", 0)?
+        let failed_obligations = get_nonneg_int_or(obj, "failed_obligations", 0)?
+        if expected_obligations < 0
+            || generated_obligations < 0
+            || verified_obligations < 0
+            || budget_exhausted < 0
+            || failed_obligations < 0
+        {
+            return Err(KernelErr.new(InvalidFormat, "negative obligation count in layer_coverage"))
+        }
+        let skipped_count = match obj.get("skipped") {
+            None => 0
+            Some(sv) => {
+                match json_as_array(sv) {
+                    Some(a) => a.len()
+                    None => { return Err(KernelErr.new(InvalidFormat, "`skipped` is not an array")) }
+                }
+            }
+        }
+        let unspec_pub_fns = match obj.get("unspec_pub_fns") {
+            None => []
+            Some(uv) => parse_json_text_list(uv)?
+        }
+        Ok(LayerCoverageRecord {
+                layer,
+                endpoint,
+                expected_obligations,
+                generated_obligations,
+                verified_obligations,
+                budget_exhausted,
+                failed_obligations,
+                skipped_count,
+                unspec_pub_fns,
+                verdict,
+        })
+    }
+
+    /// Deterministic fail-closed verdict matching Rust `LayerCoverageEntry::expected_verdict`.
+    pub pure fn expected_verdict(self) CoverageVerdict {
+        if self.failed_obligations > 0 {
+            return CoverageVerdict.Failed
+        }
+        if self.budget_exhausted > 0 {
+            return CoverageVerdict.BudgetExhausted
+        }
+        if self.skipped_count > 0 {
+            return CoverageVerdict.Uncovered
+        }
+        if self.expected_obligations == 0 {
+            return CoverageVerdict.NoObligations
+        }
+        if self.layer == "lean4_export" {
+            if self.generated_obligations == 0 || self.generated_obligations < self.expected_obligations {
+                return CoverageVerdict.Uncovered
+            }
+            return CoverageVerdict.Covered
+        }
+        if self.generated_obligations == 0 || self.verified_obligations < self.expected_obligations {
+            return CoverageVerdict.Uncovered
+        }
+        CoverageVerdict.Covered
+    }
+
+    pub pure fn is_functional_spec_layer(self) Bool {
+        match self.layer {
+            "frontend_smt" | "lean4_replay" | "dep_kernel_replay" => true
+            _ => false
+        }
+    }
+
+    pub pure fn proves_safety_or_lowering(self) Bool {
+        match self.verdict {
+            Covered => self.layer != "lean4_export"
+            NoObligations => {
+                self.layer == "frontend_smt"
+                    && self.failed_obligations == 0
+                    && self.budget_exhausted == 0
+                    && self.skipped_count == 0
+            }
+            Uncovered | BudgetExhausted | Failed => false
+        }
+    }
+
+    pub pure fn proves_functional_spec(self) Bool {
+        if !self.is_functional_spec_layer() || self.expected_obligations == 0 {
+            return false
+        }
+        match self.verdict {
+            Covered => true
+            NoObligations | Uncovered | BudgetExhausted | Failed => false
+        }
+    }
+
+    pub pure fn compute_safety_lowering_endpoint(
+        entries List[LayerCoverageRecord],
+        receipt_failed Bool
+    ) Option[ProofEndpoint] {
+        if receipt_failed {
+            return None
+        }
+        var best Option[ProofEndpoint] = None
+        var i = 0
+        while i < entries.len() {
+            let e = entries[i]
+            if e.proves_safety_or_lowering() {
+                best = match best {
+                    None => Some(e.endpoint)
+                    Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
+                }
+            }
+            i = step_inc(i)
+        }
+        best
+    }
+
+    pub pure fn compute_functional_spec_endpoint(
+        entries List[LayerCoverageRecord],
+        receipt_failed Bool
+    ) Option[ProofEndpoint] {
+        if receipt_failed {
+            return None
+        }
+        var best Option[ProofEndpoint] = None
+        var i = 0
+        while i < entries.len() {
+            let e = entries[i]
+            if e.proves_functional_spec() {
+                best = match best {
+                    None => Some(e.endpoint)
+                    Some(cur) => if e.endpoint.rank() > cur.rank() { Some(e.endpoint) } else { Some(cur) }
+                }
+            }
+            i = step_inc(i)
+        }
+        best
+    }
 }

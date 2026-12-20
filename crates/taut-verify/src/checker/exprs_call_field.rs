@@ -394,6 +394,10 @@ impl CheckerCtx {
                         } else {
                             let raw_fty = self.infer_expr_type(callee, var_types);
                             if let TypeExpr::Fn { params, ret, contract, .. } = self.resolve_base_type(&raw_fty) {
+                                if callee.id.is_valid() {
+                                    self.fn_state.cur_expr_types.insert(callee.id, raw_fty.clone());
+                                    self.acc.hir.record_expr_type(callee.id, &raw_fty);
+                                }
                                 self.check_indirect_fn_call_with_contract(
                                     &format!("{}.{}", recv_ty.display_name(), field),
                                     &params,
@@ -580,6 +584,10 @@ impl CheckerCtx {
                     } else {
                         let raw_fty = self.infer_expr_type(callee, var_types);
                         if let TypeExpr::Fn { params, ret, contract, .. } = self.resolve_base_type(&raw_fty) {
+                            if callee.id.is_valid() {
+                                self.fn_state.cur_expr_types.insert(callee.id, raw_fty.clone());
+                                self.acc.hir.record_expr_type(callee.id, &raw_fty);
+                            }
                             self.check_indirect_fn_call_with_contract(
                                 &format!("{}.{}", recv_ty.display_name(), field),
                                 &params,

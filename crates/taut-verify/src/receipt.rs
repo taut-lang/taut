@@ -19,7 +19,9 @@ pub use crate::receipt_coverage::{
     collect_tv_fn_metadata, compute_layer_coverage_sha256, evaluate_axiom_policy,
     evaluate_receipt_gates,
 };
-use crate::receipt_coverage::{build_frontend_smt_coverage, verify_layer_coverage_integrity};
+use crate::receipt_coverage::{
+    build_frontend_smt_coverage, collect_unspec_pub_fns, verify_layer_coverage_integrity,
+};
 use crate::trust_report::compute_obligation_classes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -185,6 +187,16 @@ pub struct VerificationReceipt {
     /// Canonical SHA-256 binding over `layer_coverage` (omitted when empty for legacy compatibility).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub layer_coverage_sha256: String,
+    /// Highest proof endpoint established by safety or lowering verification (e.g. `hir`, `mir`, `kir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_lowering_endpoint: Option<ProofEndpoint>,
+    /// Highest proof endpoint established by a `Covered` functional-specification (`ensures`) layer
+    /// (strictly separated from `safety_lowering_endpoint`; `None` when 0 functional `ensures` exist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functional_spec_endpoint: Option<ProofEndpoint>,
+    /// Public non-test/non-ghost functions in scope lacking any functional `ensures` postcondition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unspec_pub_fns: Vec<String>,
     /// Per-layer proof & endpoint coverage ledger (D-53 non-conflating, fail-closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layer_coverage: Vec<LayerCoverageEntry>,
@@ -193,23 +205,68 @@ pub struct VerificationReceipt {
 }
 
 impl VerificationReceipt {
-    /// Highest proof endpoint achieved by a `Covered` layer (uncovered/budget-exhausted layers never count).
-    pub fn achieved_endpoint(&self) -> Option<ProofEndpoint> {
+    /// Recomputes the highest proof endpoint established by safety or lowering layers.
+    pub fn compute_safety_lowering_endpoint(&self) -> Option<ProofEndpoint> {
+        if self.verdict == ReceiptVerdict::Failed {
+            return None;
+        }
         self.layer_coverage
             .iter()
-            .filter(|e| e.verdict == CoverageVerdict::Covered)
+            .filter(|e| e.proves_safety_or_lowering())
             .map(|e| e.endpoint)
             .max()
     }
 
-    /// Appends a layer coverage entry, updates `layer_coverage_sha256`, and re-seals `receipt_sha256`.
+    /// Recomputes the highest proof endpoint established by a `Covered` functional-specification
+    /// (`ensures`) layer — NEVER inflated by `NoObligations` or lowering-only TV layers.
+    pub fn compute_functional_spec_endpoint(&self) -> Option<ProofEndpoint> {
+        if self.verdict == ReceiptVerdict::Failed {
+            return None;
+        }
+        self.layer_coverage
+            .iter()
+            .filter(|e| e.proves_functional_spec())
+            .map(|e| e.endpoint)
+            .max()
+    }
+
+    /// Highest proof endpoint established by safety or lowering verification.
+    pub fn safety_lowering_endpoint(&self) -> Option<ProofEndpoint> {
+        self.safety_lowering_endpoint
+            .or_else(|| self.compute_safety_lowering_endpoint())
+    }
+
+    /// Highest proof endpoint established by functional specification (`ensures`) verification.
+    pub fn functional_spec_endpoint(&self) -> Option<ProofEndpoint> {
+        self.functional_spec_endpoint
+            .or_else(|| self.compute_functional_spec_endpoint())
+    }
+
+    /// Highest proof endpoint achieved by a `Covered` layer (uncovered/no-obligations/budget-exhausted layers never count).
+    pub fn achieved_endpoint(&self) -> Option<ProofEndpoint> {
+        self.layer_coverage
+            .iter()
+            .filter(|e| match e.verdict {
+                CoverageVerdict::Covered => true,
+                CoverageVerdict::NoObligations
+                | CoverageVerdict::Uncovered
+                | CoverageVerdict::BudgetExhausted
+                | CoverageVerdict::Failed => false,
+            })
+            .map(|e| e.endpoint)
+            .max()
+    }
+
+    /// Appends a layer coverage entry, updates split endpoints & `layer_coverage_sha256`, and re-seals `receipt_sha256`.
     pub fn append_layer_coverage(&mut self, entry: LayerCoverageEntry) {
         self.layer_coverage.push(entry);
         self.reseal();
     }
 
-    /// Recomputes `layer_coverage_sha256` and `receipt_sha256`.
+    /// Recomputes `safety_lowering_endpoint`, `functional_spec_endpoint`, `layer_coverage_sha256`, and `receipt_sha256`.
     pub fn reseal(&mut self) {
+        self.safety_lowering_endpoint = self.compute_safety_lowering_endpoint();
+        self.functional_spec_endpoint = self.compute_functional_spec_endpoint();
         self.layer_coverage_sha256 = if self.layer_coverage.is_empty() {
             String::new()
         } else {
@@ -341,7 +398,7 @@ impl<'ast> AstVisitor<'ast> for SymbolRefCollector<'_> {
             TypeExpr::Dyn { interface, .. } => {
                 self.0.insert(interface.clone());
             }
-            _ => {}
+            TypeExpr::Tuple(_, _) | TypeExpr::Fn { .. } | TypeExpr::Array { .. } => {}
         }
         walk_type_expr(self, ty);
     }
@@ -360,7 +417,44 @@ impl<'ast> AstVisitor<'ast> for SymbolRefCollector<'_> {
             ExprKind::RecordLit { name, .. } => {
                 self.0.insert(name.clone());
             }
-            _ => {}
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
+            | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::GenericInst { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Range { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::RecordUpdate { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Await(_)
+            | ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::UnitValue { .. } => {}
         }
         walk_expr(self, expr);
     }
@@ -397,7 +491,16 @@ fn block_has_unsafe(blk: &Block) -> bool {
                     self.visit_block(body);
                 }
                 Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
-                _ => walk_stmt(self, stmt),
+                Stmt::Let { .. }
+                | Stmt::LetTuple { .. }
+                | Stmt::LetRecord { .. }
+                | Stmt::Assign { .. }
+                | Stmt::Return { .. }
+                | Stmt::Assert { .. }
+                | Stmt::Phase { .. }
+                | Stmt::Break { .. }
+                | Stmt::Defer { .. }
+                | Stmt::Expr { .. } => walk_stmt(self, stmt),
             }
         }
         fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -463,8 +566,10 @@ fn collect_program_defs(program: &Program) -> ProgramDefs<'_> {
     };
     for item in &program.items {
         match item {
-            Item::Fn(f) if !f.is_comptime => {
-                defs.fn_defs.entry(f.name.clone()).or_default().push(f);
+            Item::Fn(f) => {
+                if !f.is_comptime {
+                    defs.fn_defs.entry(f.name.clone()).or_default().push(f);
+                }
             }
             Item::Impl(imp) => {
                 let tn = imp.target_ty.display_name();
@@ -492,7 +597,14 @@ fn collect_program_defs(program: &Program) -> ProgramDefs<'_> {
             Item::ExternFn(ef) => {
                 defs.extern_defs.insert(ef.name.clone(), ef);
             }
-            _ => {}
+            Item::Import { .. }
+            | Item::Macro(_)
+            | Item::AttrDecl(_)
+            | Item::ComptimeBlock(_)
+            | Item::MacroCall { .. }
+            | Item::Interface(_)
+            | Item::Bitfield(_)
+            | Item::Union(_) => {}
         }
     }
     defs
@@ -601,8 +713,8 @@ fn compute_spec_surface(
     let mut spec_surface: Vec<SpecSurfaceEntry> = Vec::new();
     for item in &program.items {
         match item {
-            Item::Fn(f) if !f.is_comptime => {
-                if !include_std && is_std_file(program, f.span.file_id) {
+            Item::Fn(f) => {
+                if f.is_comptime || (!include_std && is_std_file(program, f.span.file_id)) {
                     continue;
                 }
                 let direct = canonical_fn_spec_json(f);
@@ -645,7 +757,13 @@ fn compute_spec_surface(
                     });
                 }
             }
-            Item::Record(r) if !r.where_clauses.is_empty() || r.fields.iter().any(|fl| fl.predicate.is_some()) || r.is_linear => {
+            Item::Record(r) => {
+                if r.where_clauses.is_empty()
+                    && !r.fields.iter().any(|fl| fl.predicate.is_some())
+                    && !r.is_linear
+                {
+                    continue;
+                }
                 if !include_std && is_std_file(program, r.span.file_id) {
                     continue;
                 }
@@ -671,8 +789,8 @@ fn compute_spec_surface(
                     spec_cone_deps: deps,
                 });
             }
-            Item::TypeAlias(ta) if ta.predicate.is_some() => {
-                if !include_std && is_std_file(program, ta.span.file_id) {
+            Item::TypeAlias(ta) => {
+                if ta.predicate.is_none() || (!include_std && is_std_file(program, ta.span.file_id)) {
                     continue;
                 }
                 let direct = canonical_ast_json(ta);
@@ -692,7 +810,17 @@ fn compute_spec_surface(
                     spec_cone_deps: deps,
                 });
             }
-            _ => {}
+            Item::Import { .. }
+            | Item::Macro(_)
+            | Item::AttrDecl(_)
+            | Item::ComptimeBlock(_)
+            | Item::MacroCall { .. }
+            | Item::Enum(_)
+            | Item::Interface(_)
+            | Item::ExternFn(_)
+            | Item::Bitfield(_)
+            | Item::Union(_)
+            | Item::Const(_) => {}
         }
     }
     spec_surface.sort_by(|a, b| a.symbol.cmp(&b.symbol).then_with(|| a.kind.cmp(&b.kind)));
@@ -1161,6 +1289,7 @@ pub fn build_verification_receipt(
     ));
     layer_coverage.extend(opts.extra_layer_coverage.iter().cloned());
     let layer_coverage_sha256 = compute_layer_coverage_sha256(&layer_coverage);
+    let unspec_pub_fns = collect_unspec_pub_fns(program, opts.include_std);
 
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -1195,9 +1324,14 @@ pub fn build_verification_receipt(
         assumptions,
         optimality: opts.optimality.clone(),
         layer_coverage_sha256,
+        safety_lowering_endpoint: None,
+        functional_spec_endpoint: None,
+        unspec_pub_fns,
         layer_coverage,
         receipt_sha256: String::new(),
     };
+    receipt.safety_lowering_endpoint = receipt.compute_safety_lowering_endpoint();
+    receipt.functional_spec_endpoint = receipt.compute_functional_spec_endpoint();
     receipt.receipt_sha256 = compute_receipt_sha256(&receipt);
     receipt
 }
@@ -1504,8 +1638,21 @@ pub pure fn refuted_fn(x Int) Int
             .items
             .iter()
             .find_map(|it| match it {
-                Item::Fn(f) if f.name == "ok_fn" => Some(f.span),
-                _ => None,
+                Item::Fn(f) => (f.name == "ok_fn").then_some(f.span),
+                Item::Import { .. }
+                | Item::Macro(_)
+                | Item::AttrDecl(_)
+                | Item::ComptimeBlock(_)
+                | Item::MacroCall { .. }
+                | Item::TypeAlias(_)
+                | Item::Record(_)
+                | Item::Enum(_)
+                | Item::Interface(_)
+                | Item::Impl(_)
+                | Item::ExternFn(_)
+                | Item::Bitfield(_)
+                | Item::Union(_)
+                | Item::Const(_) => None,
             })
             .expect("find ok_fn");
         rep.proofs.push(crate::checker::ProofRecord::new(

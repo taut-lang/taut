@@ -96,7 +96,10 @@ impl<'a> CallableIndex<'a> {
                         }
                     }
                 }
-                Item::Fn(f) if !f.is_ghost => {
+                Item::Fn(f) => {
+                    if f.is_ghost {
+                        continue;
+                    }
                     let idx = callables.len();
                     let mut local_types = BTreeMap::new();
                     for p in &f.params {
@@ -156,7 +159,10 @@ impl<'a> CallableIndex<'a> {
                             .push(idx);
                     }
                 }
-                _ => {}
+                Item::Import { .. } | Item::Macro(_) | Item::AttrDecl(_)
+                | Item::ComptimeBlock(_) | Item::MacroCall { .. } | Item::TypeAlias(_)
+                | Item::Record(_) | Item::Enum(_) | Item::ExternFn(_)
+                | Item::Bitfield(_) | Item::Union(_) | Item::Const(_) => {}
             }
         }
 
@@ -208,7 +214,7 @@ fn is_non_int_arith(
                         | "Bool"
                 ) || ctx.defs.records.contains_key(name)
             }
-            _ => false,
+            TypeExpr::Dyn { .. } | TypeExpr::Tuple(_, _) | TypeExpr::Fn { .. } | TypeExpr::Array { .. } => false,
         }
     };
     expr_is_non_int(left) || right.is_some_and(expr_is_non_int)
@@ -298,7 +304,9 @@ impl<'ast> AstVisitor<'ast> for LocalCheckScanner<'_> {
             | Stmt::Ghost { .. }
             | Stmt::Break { .. }
             | Stmt::Continue { .. } => {}
-            _ => walk_stmt(self, stmt),
+            Stmt::Let { .. } | Stmt::LetTuple { .. } | Stmt::LetRecord { .. }
+            | Stmt::Return { .. } | Stmt::Phase { .. } | Stmt::Defer { .. }
+            | Stmt::Expr { .. } => walk_stmt(self, stmt),
         }
     }
 
@@ -393,19 +401,18 @@ impl<'ast> AstVisitor<'ast> for LocalCheckScanner<'_> {
                 self.visit_block(b);
                 self.in_wrapping = prev;
             }
-            ExprKind::Lambda { .. }
-            | ExprKind::Old(_)
-            | ExprKind::Quantifier { .. }
-            | ExprKind::Comptime(_)
-            | ExprKind::ComptimeIf { .. }
-            | ExprKind::ComptimeFor { .. }
-            | ExprKind::MacroCall { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_)
-            | ExprKind::Range { .. }
-            | ExprKind::RecordUpdate { .. } => {}
-            _ => walk_expr(self, expr),
+            ExprKind::Lambda { .. } | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. } | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) | ExprKind::Range { .. } | ExprKind::RecordUpdate { .. } => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_) | ExprKind::Call { .. }
+            | ExprKind::GenericInst { .. } | ExprKind::Field { .. } | ExprKind::TupleIndex { .. }
+            | ExprKind::Try(_) | ExprKind::RecordLit { .. } | ExprKind::Tuple(_)
+            | ExprKind::List(_) | ExprKind::ArrayRepeat { .. } | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+            | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+            | ExprKind::UnitValue { .. } => walk_expr(self, expr),
         }
     }
 }
@@ -589,8 +596,61 @@ impl<'a> CallSiteCollector<'a> {
                     span: expr.span,
                 }
             }
-            _ => ArgSource::Other(expr.span),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. } | ExprKind::Call { .. } | ExprKind::GenericInst { .. }
+            | ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+            | ExprKind::Try(_) | ExprKind::Range { .. } | ExprKind::RecordLit { .. }
+            | ExprKind::RecordUpdate { .. } | ExprKind::Tuple(_) | ExprKind::List(_)
+            | ExprKind::ArrayRepeat { .. } | ExprKind::Cast { .. } | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_) | ExprKind::Wrapping(_) | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. } | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) | ExprKind::MatchPred { .. } | ExprKind::Await(_)
+            | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+            | ExprKind::UnitValue { .. } => ArgSource::Other(expr.span),
         }
+    }
+
+    fn is_callable_field_expr(&self, recv: &Expr, field: &str, callee: &Expr) -> bool {
+        if let Some(ty) = self.ctx.acc.hir.expr_type(callee.id)
+            && matches!(self.ctx.resolve_base_type(ty), TypeExpr::Fn { .. })
+        {
+            return true;
+        }
+        let recv_ty = self
+            .ctx
+            .acc
+            .hir
+            .expr_type(recv.id)
+            .cloned()
+            .unwrap_or_else(|| self.ctx.infer_expr_type(recv, &self.local_types));
+        if let TypeExpr::Named { name, args, .. } = self.ctx.resolve_base_type(&recv_ty) {
+            if let Some(rec) = self.ctx.defs.records.get(&name)
+                && let Some(fdecl) = rec.fields.iter().find(|fl| fl.name == field)
+            {
+                let fty = if !rec.type_params.is_empty() && !args.is_empty() {
+                    let mut subst = BTreeMap::new();
+                    for (tp, ra) in rec.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ra.clone());
+                    }
+                    subst_type_expr(&fdecl.ty, &subst)
+                } else {
+                    fdecl.ty.clone()
+                };
+                if matches!(self.ctx.resolve_base_type(&fty), TypeExpr::Fn { .. }) {
+                    return true;
+                }
+            }
+            if let Some(u) = self.ctx.defs.unions.get(&name)
+                && let Some(fdecl) = u.fields.iter().find(|fl| fl.name == field)
+                && matches!(self.ctx.resolve_base_type(&fdecl.ty), TypeExpr::Fn { .. })
+            {
+                return true;
+            }
+        }
+        let inferred = self.ctx.infer_expr_type(callee, &self.local_types);
+        matches!(self.ctx.resolve_base_type(&inferred), TypeExpr::Fn { .. })
     }
 
     fn resolve_args_for_params(&self, params: &[ParamDecl], args: &[CallArg]) -> Vec<ArgSource> {
@@ -621,14 +681,16 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
     fn visit_block(&mut self, blk: &'ast Block) {
         let saved_shadow = self.shadowed_locals.clone();
         let saved_aliases = self.local_fn_aliases.clone();
+        let saved_types = self.local_types.clone();
         walk_block(self, blk);
         self.shadowed_locals = saved_shadow;
         self.local_fn_aliases = saved_aliases;
+        self.local_types = saved_types;
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            Stmt::Let { name, value, is_mut, .. } => {
+            Stmt::Let { name, ty, value, is_mut, .. } => {
                 // Visit value (unless it's a lambda stored into a local alias, whose inner calls
                 // are recorded inside the alias when invoked).
                 if !matches!(value.kind, ExprKind::Lambda { .. }) {
@@ -636,6 +698,11 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                 }
                 if name != "_" {
                     self.shadowed_locals.insert(name.clone());
+                    let inferred_ty = ty
+                        .clone()
+                        .or_else(|| self.ctx.acc.hir.expr_type(value.id).cloned())
+                        .unwrap_or_else(|| self.ctx.infer_expr_type(value, &self.local_types));
+                    self.local_types.insert(name.clone(), inferred_ty);
                     if !*is_mut {
                         let classified = self.classify_arg(value);
                         if !matches!(classified, ArgSource::Other(_)) {
@@ -654,6 +721,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                     if n != "_" {
                         self.shadowed_locals.insert(n.clone());
                         self.local_fn_aliases.remove(n);
+                        self.local_types.remove(n);
                     }
                 }
             }
@@ -663,6 +731,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                     if b != "_" {
                         self.shadowed_locals.insert(b.clone());
                         self.local_fn_aliases.remove(b);
+                        self.local_types.remove(b);
                     }
                 }
             }
@@ -680,31 +749,37 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                 }
                 let saved_shadow = self.shadowed_locals.clone();
                 let saved_aliases = self.local_fn_aliases.clone();
+                let saved_types = self.local_types.clone();
                 match binding {
-                    ForBinding::Ident(n) if n != "_" => {
-                        self.shadowed_locals.insert(n.clone());
-                        self.local_fn_aliases.remove(n);
+                    ForBinding::Ident(n) => {
+                        if n != "_" {
+                            self.shadowed_locals.insert(n.clone());
+                            self.local_fn_aliases.remove(n);
+                            self.local_types.remove(n);
+                        }
                     }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
                             if n != "_" {
                                 self.shadowed_locals.insert(n.clone());
                                 self.local_fn_aliases.remove(n);
+                                self.local_types.remove(n);
                             }
                         }
                     }
-                    _ => {}
                 }
                 self.visit_block(body);
                 self.shadowed_locals = saved_shadow;
                 self.local_fn_aliases = saved_aliases;
+                self.local_types = saved_types;
             }
             Stmt::Assert { cond, proof: None, .. } => self.visit_expr(cond),
             Stmt::Assert { proof: Some(_), .. }
             | Stmt::Ghost { .. }
             | Stmt::Break { .. }
             | Stmt::Continue { .. } => {}
-            _ => walk_stmt(self, stmt),
+            Stmt::Return { .. } | Stmt::Phase { .. } | Stmt::While { .. }
+            | Stmt::Defer { .. } | Stmt::Expr { .. } => walk_stmt(self, stmt),
         }
     }
 
@@ -713,7 +788,21 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
             ExprKind::Call { callee, args } => {
                 let base_callee = match &callee.kind {
                     ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                    _ => callee.as_ref(),
+                    ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+                    | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_)
+                    | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Call { .. }
+                    | ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+                    | ExprKind::Try(_) | ExprKind::Range { .. } | ExprKind::Lambda { .. }
+                    | ExprKind::RecordLit { .. } | ExprKind::RecordUpdate { .. }
+                    | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::ArrayRepeat { .. }
+                    | ExprKind::Cast { .. } | ExprKind::TryCast { .. } | ExprKind::Unsafe(_)
+                    | ExprKind::Wrapping(_) | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. } | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+                    | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+                    | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+                    | ExprKind::UnitValue { .. } => callee.as_ref(),
                 };
                 // Visit non-lambda argument subexpressions (e.g. nested calls in args).
                 for a in args {
@@ -869,83 +958,129 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                                 args: mapped,
                                 span: expr.span,
                             });
+                        } else if let Some((cdecl, _, _)) = self.ctx.defs.consts.get(fname)
+                            && matches!(self.ctx.resolve_base_type(&cdecl.ty), TypeExpr::Fn { .. })
+                        {
+                            self.calls.push(CallSite {
+                                target: CallTarget::DynamicIndirect { desc: fname.clone() },
+                                args: Vec::new(),
+                                span: expr.span,
+                            });
                         }
                         // Else: builtin / enum variant / extern "C" (not a user-defined managed fn).
                     }
                     ExprKind::Field { target: recv, field } => {
                         self.visit_expr(recv);
-                        let (label, cands, builtin_cb, is_dyn, dyn_cf) =
-                            if let Some(mc) = self.ctx.acc.hir.method_calls.get(&expr.id) {
-                                let recv_base = self.ctx.resolve_base_type(&mc.receiver_ty);
-                                let (recv_head, is_dyn_ty, dyn_cf_ok) = match &recv_base {
-                                    TypeExpr::Dyn { interface, .. } => (
-                                        interface.clone(),
-                                        true,
-                                        self.index
-                                            .dyn_method_checkfree
-                                            .contains(&(interface.clone(), mc.method_name.clone())),
-                                    ),
-                                    _ => (type_head_name(&recv_base), false, false),
-                                };
-                                let label = format!("{}.{}", recv_head, mc.method_name);
-                                let cb_slot =
-                                    builtin_combinator_cb_slot(&recv_head, &mc.method_name, args.len());
-                                let mut cands = Vec::new();
-                                if let Some(def_sp) = mc.method_def_span
-                                    && let Some(&idx) = self.index.method_by_span.get(&(
-                                        recv_head.clone(),
-                                        mc.method_name.clone(),
-                                        (def_sp.file_id, def_sp.start, def_sp.end),
-                                    ))
-                                {
-                                    cands.push(idx);
-                                } else if let Some(list) = self
-                                    .index
-                                    .method_by_name
-                                    .get(&(recv_head.clone(), mc.method_name.clone()))
-                                {
-                                    cands.extend(list.iter().copied());
-                                }
-                                (label, cands, cb_slot, is_dyn_ty, dyn_cf_ok)
-                            } else {
-                                let recv_ty = self
-                                    .ctx
-                                    .acc
-                                    .hir
-                                    .expr_type(recv.id)
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        self.ctx.infer_expr_type(recv, &self.local_types)
-                                    });
-                                let recv_head = type_head_name(&self.ctx.resolve_base_type(&recv_ty));
-                                let cb_slot =
-                                    builtin_combinator_cb_slot(&recv_head, field, args.len());
-                                (format!("{}.{}", recv_head, field), Vec::new(), cb_slot, false, false)
-                            };
-                        let mapped = if cands.len() == 1 {
-                            let ci = &self.index.callables[cands[0]];
-                            let explicit_ps = if ci.has_self && !ci.params.is_empty() {
-                                &ci.params[1..]
-                            } else {
-                                ci.params
-                            };
-                            self.resolve_args_for_params(explicit_ps, args)
+                        let resolved_mc = self.ctx.acc.hir.method_calls.get(&expr.id);
+                        if resolved_mc.is_none() && self.is_callable_field_expr(recv, field, base_callee) {
+                            let recv_ty = self
+                                .ctx
+                                .acc
+                                .hir
+                                .expr_type(recv.id)
+                                .cloned()
+                                .unwrap_or_else(|| self.ctx.infer_expr_type(recv, &self.local_types));
+                            let recv_head = type_head_name(&self.ctx.resolve_base_type(&recv_ty));
+                            self.calls.push(CallSite {
+                                target: CallTarget::DynamicIndirect {
+                                    desc: format!("{}.{}", recv_head, field),
+                                },
+                                args: Vec::new(),
+                                span: expr.span,
+                            });
                         } else {
-                            args.iter().map(|a| self.classify_arg(&a.value)).collect()
-                        };
-                        self.calls.push(CallSite {
-                            target: CallTarget::Method {
-                                label,
-                                cands,
-                                builtin_combinator_slot: builtin_cb,
-                                is_dyn,
-                                dyn_is_checkfree: dyn_cf,
-                            },
-                            args: mapped,
-                            span: expr.span,
-                        });
+                            let (label, cands, builtin_cb, is_dyn, dyn_cf) =
+                                if let Some(mc) = resolved_mc {
+                                    let recv_base = self.ctx.resolve_base_type(&mc.receiver_ty);
+                                    let (recv_head, is_dyn_ty, dyn_cf_ok) = match &recv_base {
+                                        TypeExpr::Dyn { interface, .. } => (
+                                            interface.clone(),
+                                            true,
+                                            self.index
+                                                .dyn_method_checkfree
+                                                .contains(&(interface.clone(), mc.method_name.clone())),
+                                        ),
+                                        TypeExpr::Named { .. }
+                                        | TypeExpr::Tuple(_, _)
+                                        | TypeExpr::Fn { .. }
+                                        | TypeExpr::Array { .. } => {
+                                            (type_head_name(&recv_base), false, false)
+                                        }
+                                    };
+                                    let label = format!("{}.{}", recv_head, mc.method_name);
+                                    let cb_slot =
+                                        builtin_combinator_cb_slot(&recv_head, &mc.method_name, args.len());
+                                    let mut cands = Vec::new();
+                                    if let Some(def_sp) = mc.method_def_span
+                                        && let Some(&idx) = self.index.method_by_span.get(&(
+                                            recv_head.clone(),
+                                            mc.method_name.clone(),
+                                            (def_sp.file_id, def_sp.start, def_sp.end),
+                                        ))
+                                    {
+                                        cands.push(idx);
+                                    } else if let Some(list) = self
+                                        .index
+                                        .method_by_name
+                                        .get(&(recv_head.clone(), mc.method_name.clone()))
+                                    {
+                                        cands.extend(list.iter().copied());
+                                    }
+                                    (label, cands, cb_slot, is_dyn_ty, dyn_cf_ok)
+                                } else {
+                                    let recv_ty = self
+                                        .ctx
+                                        .acc
+                                        .hir
+                                        .expr_type(recv.id)
+                                        .cloned()
+                                        .unwrap_or_else(|| {
+                                            self.ctx.infer_expr_type(recv, &self.local_types)
+                                        });
+                                    let recv_head = type_head_name(&self.ctx.resolve_base_type(&recv_ty));
+                                    let cb_slot =
+                                        builtin_combinator_cb_slot(&recv_head, field, args.len());
+                                    (format!("{}.{}", recv_head, field), Vec::new(), cb_slot, false, false)
+                                };
+                            let mapped = if cands.len() == 1 {
+                                let ci = &self.index.callables[cands[0]];
+                                let explicit_ps = if ci.has_self && !ci.params.is_empty() {
+                                    &ci.params[1..]
+                                } else {
+                                    ci.params
+                                };
+                                self.resolve_args_for_params(explicit_ps, args)
+                            } else {
+                                args.iter().map(|a| self.classify_arg(&a.value)).collect()
+                            };
+                            self.calls.push(CallSite {
+                                target: CallTarget::Method {
+                                    label,
+                                    cands,
+                                    builtin_combinator_slot: builtin_cb,
+                                    is_dyn,
+                                    dyn_is_checkfree: dyn_cf,
+                                },
+                                args: mapped,
+                                span: expr.span,
+                            });
+                        }
                     }
-                    _ => {
+                    ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+                    | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Binary { .. }
+                    | ExprKind::Unary { .. } | ExprKind::Call { .. } | ExprKind::GenericInst { .. }
+                    | ExprKind::TupleIndex { .. } | ExprKind::Index { .. } | ExprKind::Try(_)
+                    | ExprKind::Range { .. } | ExprKind::Lambda { .. } | ExprKind::RecordLit { .. }
+                    | ExprKind::RecordUpdate { .. } | ExprKind::Tuple(_) | ExprKind::List(_)
+                    | ExprKind::ArrayRepeat { .. } | ExprKind::Cast { .. }
+                    | ExprKind::TryCast { .. } | ExprKind::Unsafe(_) | ExprKind::Wrapping(_)
+                    | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. } | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+                    | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+                    | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+                    | ExprKind::UnitValue { .. } => {
                         self.visit_expr(callee);
                         self.calls.push(CallSite {
                             target: CallTarget::DynamicIndirect {
@@ -962,6 +1097,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                 for arm in arms {
                     let saved_shadow = self.shadowed_locals.clone();
                     let saved_aliases = self.local_fn_aliases.clone();
+                    let saved_types = self.local_types.clone();
                     let mut bound = Vec::new();
                     for p in &arm.patterns {
                         collect_pattern_bound_vars(p, &mut bound);
@@ -969,6 +1105,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                     for b in bound {
                         self.shadowed_locals.insert(b.clone());
                         self.local_fn_aliases.remove(&b);
+                        self.local_types.remove(&b);
                     }
                     if let Some(g) = &arm.guard {
                         self.visit_expr(g);
@@ -976,19 +1113,23 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
                     self.visit_expr(&arm.body);
                     self.shadowed_locals = saved_shadow;
                     self.local_fn_aliases = saved_aliases;
+                    self.local_types = saved_types;
                 }
             }
-            ExprKind::Lambda { .. }
-            | ExprKind::Old(_)
-            | ExprKind::Quantifier { .. }
-            | ExprKind::Comptime(_)
-            | ExprKind::ComptimeIf { .. }
-            | ExprKind::ComptimeFor { .. }
-            | ExprKind::MacroCall { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
+            ExprKind::Lambda { .. } | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. } | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
             | ExprKind::QuoteMatchArms(_) => {}
-            _ => walk_expr(self, expr),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_)
+            | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::GenericInst { .. }
+            | ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+            | ExprKind::Try(_) | ExprKind::Range { .. } | ExprKind::RecordLit { .. }
+            | ExprKind::RecordUpdate { .. } | ExprKind::Tuple(_) | ExprKind::List(_)
+            | ExprKind::ArrayRepeat { .. } | ExprKind::Cast { .. } | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_) | ExprKind::Wrapping(_) | ExprKind::If { .. }
+            | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+            | ExprKind::UnitValue { .. } => walk_expr(self, expr),
         }
     }
 }
@@ -996,6 +1137,7 @@ impl<'ast> AstVisitor<'ast> for CallSiteCollector<'_> {
 fn eval_arg_as_invoked_callback(
     arg: &ArgSource,
     via_label: &str,
+    callable_has_self: &[bool],
     own_failure: &[Option<String>],
     invoked_params: &[BTreeSet<usize>],
     out_failure: &mut Option<(String, Span)>,
@@ -1063,7 +1205,14 @@ fn eval_arg_as_invoked_callback(
                 return;
             }
             for cs in inner_calls {
-                eval_call_site(cs, own_failure, invoked_params, out_failure, out_invoked);
+                eval_call_site(
+                    cs,
+                    callable_has_self,
+                    own_failure,
+                    invoked_params,
+                    out_failure,
+                    out_invoked,
+                );
             }
         }
         ArgSource::Choice(branches) => {
@@ -1071,6 +1220,7 @@ fn eval_arg_as_invoked_callback(
                 eval_arg_as_invoked_callback(
                     br,
                     via_label,
+                    callable_has_self,
                     own_failure,
                     invoked_params,
                     out_failure,
@@ -1094,6 +1244,7 @@ fn eval_arg_as_invoked_callback(
 
 fn eval_call_site(
     cs: &CallSite,
+    callable_has_self: &[bool],
     own_failure: &[Option<String>],
     invoked_params: &[BTreeSet<usize>],
     out_failure: &mut Option<(String, Span)>,
@@ -1129,11 +1280,20 @@ fn eval_call_site(
                         eval_arg_as_invoked_callback(
                             arg,
                             name,
+                            callable_has_self,
                             own_failure,
                             invoked_params,
                             out_failure,
                             out_invoked,
                         );
+                    } else if out_failure.is_none() {
+                        *out_failure = Some((
+                            format!(
+                                "callback argument slot #{} passed to `{}` cannot be statically proved check-free",
+                                slot, name
+                            ),
+                            cs.span,
+                        ));
                     }
                 }
             }
@@ -1170,19 +1330,40 @@ fn eval_call_site(
                         ));
                     }
                 }
+                let has_self = callable_has_self.get(cand).copied().unwrap_or(false);
                 for &slot in &invoked_params[cand] {
-                    // For `self`-taking methods, explicit arg index is `slot - 1`.
-                    let arg_idx = if slot > 0 { slot - 1 } else { 0 };
+                    if has_self && slot == 0 {
+                        if out_failure.is_none() {
+                            *out_failure = Some((
+                                format!(
+                                    "method `{}` invokes callable receiver `self` which cannot be statically proved check-free",
+                                    label
+                                ),
+                                cs.span,
+                            ));
+                        }
+                        continue;
+                    }
+                    let arg_idx = if has_self { slot - 1 } else { slot };
                     checked_arg_slots.insert(arg_idx);
                     if let Some(arg) = cs.args.get(arg_idx) {
                         eval_arg_as_invoked_callback(
                             arg,
                             label,
+                            callable_has_self,
                             own_failure,
                             invoked_params,
                             out_failure,
                             out_invoked,
                         );
+                    } else if out_failure.is_none() {
+                        *out_failure = Some((
+                            format!(
+                                "callback argument slot #{} passed to `{}` cannot be statically proved check-free",
+                                arg_idx, label
+                            ),
+                            cs.span,
+                        ));
                     }
                 }
             }
@@ -1193,6 +1374,7 @@ fn eval_call_site(
                 eval_arg_as_invoked_callback(
                     arg,
                     label,
+                    callable_has_self,
                     own_failure,
                     invoked_params,
                     out_failure,
@@ -1253,8 +1435,10 @@ impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
                 }
                 let saved = self.shadowed.clone();
                 match binding {
-                    ForBinding::Ident(n) if n != "_" => {
-                        self.shadowed.insert(n.clone());
+                    ForBinding::Ident(n) => {
+                        if n != "_" {
+                            self.shadowed.insert(n.clone());
+                        }
                     }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
@@ -1263,7 +1447,6 @@ impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
                             }
                         }
                     }
-                    _ => {}
                 }
                 self.visit_block(body);
                 self.shadowed = saved;
@@ -1273,7 +1456,8 @@ impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
             | Stmt::Ghost { .. }
             | Stmt::Break { .. }
             | Stmt::Continue { .. } => {}
-            _ => walk_stmt(self, stmt),
+            Stmt::Assign { .. } | Stmt::Return { .. } | Stmt::Phase { .. }
+            | Stmt::While { .. } | Stmt::Defer { .. } | Stmt::Expr { .. } => walk_stmt(self, stmt),
         }
     }
 
@@ -1287,7 +1471,21 @@ impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
             ExprKind::Call { callee, args } => {
                 let base_callee = match &callee.kind {
                     ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                    _ => callee.as_ref(),
+                    ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+                    | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_)
+                    | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Call { .. }
+                    | ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+                    | ExprKind::Try(_) | ExprKind::Range { .. } | ExprKind::Lambda { .. }
+                    | ExprKind::RecordLit { .. } | ExprKind::RecordUpdate { .. }
+                    | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::ArrayRepeat { .. }
+                    | ExprKind::Cast { .. } | ExprKind::TryCast { .. } | ExprKind::Unsafe(_)
+                    | ExprKind::Wrapping(_) | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. } | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+                    | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+                    | ExprKind::Old(_) | ExprKind::Quantifier { .. }
+                    | ExprKind::UnitValue { .. } => callee.as_ref(),
                 };
                 if let ExprKind::Ident(fname) = &base_callee.kind
                     && !self.shadowed.contains(fname)
@@ -1330,16 +1528,20 @@ impl<'ast> AstVisitor<'ast> for ProgramFnRefAudit<'_> {
                     self.shadowed = saved;
                 }
             }
-            ExprKind::Old(_)
-            | ExprKind::Quantifier { .. }
-            | ExprKind::Comptime(_)
-            | ExprKind::ComptimeIf { .. }
-            | ExprKind::ComptimeFor { .. }
-            | ExprKind::MacroCall { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
+            ExprKind::Old(_) | ExprKind::Quantifier { .. } | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. } | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
             | ExprKind::QuoteMatchArms(_) => {}
-            _ => walk_expr(self, expr),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. } | ExprKind::GenericInst { .. } | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. } | ExprKind::Index { .. } | ExprKind::Try(_)
+            | ExprKind::Range { .. } | ExprKind::RecordLit { .. } | ExprKind::RecordUpdate { .. }
+            | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Cast { .. } | ExprKind::TryCast { .. } | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_) | ExprKind::If { .. } | ExprKind::MatchPred { .. }
+            | ExprKind::Block(_) | ExprKind::Await(_)
+            | ExprKind::UnitValue { .. } => walk_expr(self, expr),
         }
     }
 }
@@ -1447,7 +1649,11 @@ impl NarrowedL0Prover<'_> {
                 }
                 let mut loop_env = env.clone();
                 match binding {
-                    ForBinding::Ident(n) if n != "_" => loop_env.remove_var_and_fields(n),
+                    ForBinding::Ident(n) => {
+                        if n != "_" {
+                            loop_env.remove_var_and_fields(n);
+                        }
+                    }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
                             if n != "_" {
@@ -1455,7 +1661,6 @@ impl NarrowedL0Prover<'_> {
                             }
                         }
                     }
-                    _ => {}
                 }
                 self.eval_block(body, &mut loop_env);
             }
@@ -1463,7 +1668,13 @@ impl NarrowedL0Prover<'_> {
                 self.eval_expr(cond, env);
                 env.assume_expr(cond, None);
             }
-            _ => {}
+            Stmt::Return { value: None, .. }
+            | Stmt::Assert { proof: Some(_), .. }
+            | Stmt::Phase { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Defer { .. }
+            | Stmt::Ghost { .. } => {}
         }
     }
 
@@ -1531,7 +1742,11 @@ impl NarrowedL0Prover<'_> {
                                 self.new_no_ovf.push(expr.id);
                             }
                         }
-                        _ => {}
+                        BinOp::Add | BinOp::Sub | BinOp::Mul
+                        | BinOp::Or | BinOp::And | BinOp::Implies
+                        | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        | BinOp::MatMul | BinOp::Concat
+                        | BinOp::BitOr | BinOp::BitXor | BinOp::BitAnd => {}
                     }
                 }
             }
@@ -1597,7 +1812,27 @@ impl NarrowedL0Prover<'_> {
                     self.eval_expr(v, env);
                 }
             }
-            _ => {}
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.eval_expr(base, env);
+                for (_, v) in fields {
+                    self.eval_expr(v, env);
+                }
+            }
+            ExprKind::ArrayRepeat { value, len: _ } => {
+                self.eval_expr(value, env);
+            }
+            ExprKind::Range { start, end, .. } => {
+                self.eval_expr(start, env);
+                self.eval_expr(end, env);
+            }
+            ExprKind::MatchPred { scrutinee, .. } => self.eval_expr(scrutinee, env),
+            ExprKind::GenericInst { expr: inner, .. } => self.eval_expr(inner, env),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_)
+            | ExprKind::Lambda { .. } | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. } | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_)
+            | ExprKind::Old(_) | ExprKind::Quantifier { .. } | ExprKind::UnitValue { .. } => {}
         }
     }
 }
@@ -1654,14 +1889,16 @@ fn prove_private_helper_ops_under_call_bounds(ctx: &mut CheckerCtx, program: &Pr
     };
     for item in &program.items {
         match item {
-            Item::Fn(f) if !f.is_ghost => {
-                audit.shadowed = f
-                    .params
-                    .iter()
-                    .filter(|p| p.name != "_")
-                    .map(|p| p.name.clone())
-                    .collect();
-                audit.visit_block(&f.body);
+            Item::Fn(f) => {
+                if !f.is_ghost {
+                    audit.shadowed = f
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "_")
+                        .map(|p| p.name.clone())
+                        .collect();
+                    audit.visit_block(&f.body);
+                }
             }
             Item::Impl(imp) => {
                 for m in &imp.methods {
@@ -1680,7 +1917,9 @@ fn prove_private_helper_ops_under_call_bounds(ctx: &mut CheckerCtx, program: &Pr
                 audit.shadowed.clear();
                 audit.visit_expr(&c.value);
             }
-            _ => {}
+            Item::Import { .. } | Item::Macro(_) | Item::AttrDecl(_) | Item::ComptimeBlock(_)
+            | Item::MacroCall { .. } | Item::TypeAlias(_) | Item::Record(_) | Item::Enum(_)
+            | Item::Interface(_) | Item::ExternFn(_) | Item::Bitfield(_) | Item::Union(_) => {}
         }
     }
 
@@ -1773,12 +2012,15 @@ fn prove_private_helper_ops_under_call_bounds(ctx: &mut CheckerCtx, program: &Pr
 /// Whole-program post-pass enforcing `@verify.checkfree` call-chain soundness (`E0622`).
 pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Program) {
     let has_any_checkfree = program.items.iter().any(|it| match it {
-        Item::Fn(f) if !f.is_ghost => f.attrs.iter().any(|a| a.name == "verify.checkfree"),
+        Item::Fn(f) => !f.is_ghost && f.attrs.iter().any(|a| a.name == "verify.checkfree"),
         Item::Impl(imp) => imp
             .methods
             .iter()
             .any(|m| !m.is_ghost && m.attrs.iter().any(|a| a.name == "verify.checkfree")),
-        _ => false,
+        Item::Import { .. } | Item::Macro(_) | Item::AttrDecl(_) | Item::ComptimeBlock(_)
+        | Item::MacroCall { .. } | Item::TypeAlias(_) | Item::Record(_) | Item::Enum(_)
+        | Item::Interface(_) | Item::ExternFn(_) | Item::Bitfield(_) | Item::Union(_)
+        | Item::Const(_) => false,
     });
     if !has_any_checkfree {
         return;
@@ -1850,6 +2092,8 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
         all_calls.push(collector.calls);
     }
 
+    let callable_has_self: Vec<bool> = index.callables.iter().map(|ci| ci.has_self).collect();
+
     // Monotone least-fixpoint propagation over (own_failure, invoked_params).
     for _ in 0..(n + 4) {
         let mut changed = false;
@@ -1857,7 +2101,14 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
             let mut new_fail: Option<(String, Span)> = None;
             let mut new_inv: BTreeSet<usize> = BTreeSet::new();
             for cs in &all_calls[idx] {
-                eval_call_site(cs, &own_failure, &invoked_params, &mut new_fail, &mut new_inv);
+                eval_call_site(
+                    cs,
+                    &callable_has_self,
+                    &own_failure,
+                    &invoked_params,
+                    &mut new_fail,
+                    &mut new_inv,
+                );
             }
             if own_failure[idx].is_none()
                 && let Some((reason, _)) = new_fail
@@ -1893,7 +2144,14 @@ pub(super) fn verify_checkfree_call_chains(ctx: &mut CheckerCtx, program: &Progr
         for cs in &all_calls[idx] {
             let mut site_fail: Option<(String, Span)> = None;
             let mut site_inv: BTreeSet<usize> = BTreeSet::new();
-            eval_call_site(cs, &own_failure, &invoked_params, &mut site_fail, &mut site_inv);
+            eval_call_site(
+                cs,
+                &callable_has_self,
+                &own_failure,
+                &invoked_params,
+                &mut site_fail,
+                &mut site_inv,
+            );
             if let Some((reason, sp)) = site_fail {
                 let err_span = if sp.end > sp.start { sp } else { cs.span };
                 // Avoid duplicate `E0622` when `verify_checkfree_function` already emitted

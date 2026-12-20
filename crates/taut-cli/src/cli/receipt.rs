@@ -42,12 +42,25 @@ fn print_layer_coverage_lines(receipt: &VerificationReceipt) {
         return;
     }
     println!(
-        "  layer_coverage: {} layer(s), highest_covered_endpoint={}",
+        "  layer_coverage: {} layer(s), safety_lowering_endpoint={}, functional_spec_endpoint={}, highest_covered_endpoint={}",
         receipt.layer_coverage.len(),
+        receipt
+            .safety_lowering_endpoint()
+            .map_or("none", ProofEndpoint::as_str),
+        receipt
+            .functional_spec_endpoint()
+            .map_or("none", ProofEndpoint::as_str),
         receipt
             .achieved_endpoint()
             .map_or("none", ProofEndpoint::as_str),
     );
+    if !receipt.unspec_pub_fns.is_empty() {
+        println!(
+            "  unspec_pub_fns ({}): [{}]",
+            receipt.unspec_pub_fns.len(),
+            receipt.unspec_pub_fns.join(", ")
+        );
+    }
     for lc in &receipt.layer_coverage {
         println!(
             "    - [{}] verdict={:?} endpoint={} expected={} generated={} verified={} budget_exhausted={} skipped={}",
@@ -60,6 +73,9 @@ fn print_layer_coverage_lines(receipt: &VerificationReceipt) {
             lc.budget_exhausted,
             lc.skipped.len(),
         );
+        if !lc.unspec_pub_fns.is_empty() {
+            println!("        unspec_pub_fns: [{}]", lc.unspec_pub_fns.join(", "));
+        }
         for sk in &lc.skipped {
             println!("        skip: {} ({}) -> {}", sk.fn_name, sk.property, sk.reason);
         }

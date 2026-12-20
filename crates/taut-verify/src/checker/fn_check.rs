@@ -972,21 +972,7 @@ impl CheckerCtx {
             } else {
                 None
             };
-            let initial_locals: BTreeSet<String> = f
-                .params
-                .iter()
-                .filter(|p| p.name != "_")
-                .map(|p| p.name.clone())
-                .collect();
-            self.check_block_effects(
-                &f.body,
-                f.is_async,
-                f.is_pure,
-                no_heap,
-                &f.name,
-                false,
-                initial_locals,
-            );
+            self.check_fn_body_effects(f, no_heap);
             self.fn_state.cur_io_caps = prev_io_caps;
             self.fn_state.cur_effect_params = prev_eff_params;
         }

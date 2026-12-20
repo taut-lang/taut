@@ -932,3 +932,129 @@ fn test_trust_report_lean4_receipt_states_and_obligation_classes() {
         }
     }
 }
+
+@test
+fn test_verification_receipt_no_obligations_and_split_endpoints() {
+    let aud = ReceiptAuditor.new()
+    let valid_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    // 1. 0/0 public function: `NO_OBLIGATIONS` + `unspec_pub_fns` + `safety_lowering_endpoint=hir` + no `functional_spec_endpoint`
+    let zero_layer = json.JsonValue.object()
+    .set("layer", json.JStr("frontend_smt"))
+    .set("endpoint", json.JStr("hir"))
+    .set("expected_obligations", json.JInt(0))
+    .set("generated_obligations", json.JInt(2))
+    .set("verified_obligations", json.JInt(2))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+    .set("verdict", json.JStr("NO_OBLIGATIONS"))
+
+    let honest_zero = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("safety_lowering_endpoint", json.JStr("hir"))
+    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+    .set("layer_coverage", json.JArr([zero_layer]))
+    .set("receipt_sha256", json.JStr(valid_sha))
+    .stringify()
+
+    let rep_ok = aud.audit_json(honest_zero)
+    testing.assert_true(rep_ok.result.is_verified(), "honest NO_OBLIGATIONS receipt must pass kernel audit")
+
+    // 2. Forging 0/0 verdict as `COVERED` MUST fail closed!
+    let forged_zero = honest_zero.replace_all("NO_OBLIGATIONS", "COVERED")
+    let rep_forged = aud.audit_json(forged_zero)
+    testing.assert_true(rep_forged.result.is_tampered(), "forged 0/0 COVERED verdict must fail closed")
+
+    // 3. Safety+lowering (`frontend_smt: NO_OBLIGATIONS @ hir` + `kova_mir_kir_tv: COVERED @ kir`):
+    //    `safety_lowering_endpoint=kir` passes, while forging `functional_spec_endpoint=kir` MUST fail closed!
+    let kir_tv = json.JsonValue.object()
+    .set("layer", json.JStr("kova_mir_kir_tv"))
+    .set("endpoint", json.JStr("kir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("verdict", json.JStr("COVERED"))
+
+    let honest_lowering_only = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("safety_lowering_endpoint", json.JStr("kir"))
+    .set("unspec_pub_fns", json.JArr([json.JStr("safety_only_pub")]))
+    .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
+    .set("receipt_sha256", json.JStr(valid_sha))
+    .stringify()
+    testing.assert_true(aud.audit_json(honest_lowering_only).result.is_verified(), "safety+lowering KIR receipt must pass")
+
+    let forged_conflated = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("safety_lowering_endpoint", json.JStr("kir"))
+    .set("functional_spec_endpoint", json.JStr("kir"))
+    .set("layer_coverage", json.JArr([zero_layer, kir_tv]))
+    .set("receipt_sha256", json.JStr(valid_sha))
+    .stringify()
+    testing.assert_true(
+        aud.audit_json(forged_conflated).result.is_tampered(),
+        "conflating lowering KIR into functional_spec_endpoint must fail closed"
+    )
+
+    // 4. Functional spec (`frontend_smt: COVERED @ hir`) + lowering (`kova_mir_kir_tv: COVERED @ kir`):
+    //    `safety_lowering_endpoint=kir`, `functional_spec_endpoint=hir` passes!
+    let spec_layer = json.JsonValue.object()
+    .set("layer", json.JStr("frontend_smt"))
+    .set("endpoint", json.JStr("hir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("verdict", json.JStr("COVERED"))
+
+    let honest_both = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("safety_lowering_endpoint", json.JStr("kir"))
+    .set("functional_spec_endpoint", json.JStr("hir"))
+    .set("layer_coverage", json.JArr([spec_layer, kir_tv]))
+    .set("receipt_sha256", json.JStr(valid_sha))
+    .stringify()
+    testing.assert_true(aud.audit_json(honest_both).result.is_verified(), "honest split endpoints receipt must pass")
+
+    // 5. Skipped `non_scalar` lowering layer MUST stay `UNCOVERED` and NEVER inflate endpoint to `kir`!
+    let skip_entry = json.JsonValue.object()
+    .set("fn_name", json.JStr("touch_float_slice"))
+    .set("property", json.JStr("mir_kir_equiv"))
+    .set("reason", json.JStr("non_scalar"))
+    let skipped_kir = json.JsonValue.object()
+    .set("layer", json.JStr("kova_mir_kir_tv"))
+    .set("endpoint", json.JStr("kir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(0))
+    .set("verified_obligations", json.JInt(0))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("skipped", json.JArr([skip_entry]))
+    .set("verdict", json.JStr("UNCOVERED"))
+
+    let forged_skip_ep = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("safety_lowering_endpoint", json.JStr("kir"))
+    .set("functional_spec_endpoint", json.JStr("hir"))
+    .set("layer_coverage", json.JArr([spec_layer, skipped_kir]))
+    .set("receipt_sha256", json.JStr(valid_sha))
+    .stringify()
+    testing.assert_true(
+        aud.audit_json(forged_skip_ep).result.is_tampered(),
+        "skipped non_scalar layer must not inflate safety_lowering_endpoint to kir"
+    )
+}

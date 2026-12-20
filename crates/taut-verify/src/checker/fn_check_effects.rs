@@ -33,7 +33,10 @@ impl CheckerCtx {
     ) -> Option<FnDecl> {
         let expected_arity = expected_fn_ty.and_then(|ty| match self.resolve_base_type(ty) {
             TypeExpr::Fn { params, .. } => Some(params.len()),
-            _ => None,
+            TypeExpr::Named { .. }
+            | TypeExpr::Dyn { .. }
+            | TypeExpr::Tuple(_, _)
+            | TypeExpr::Array { .. } => None,
         });
         if let Some(cands) = self.defs.fn_overloads.get(name) {
             let visible: Vec<&FnDecl> = cands
@@ -82,6 +85,54 @@ impl CheckerCtx {
         !is_overloaded && self.defs.inferred_pure_fns.contains(name)
     }
 
+    /// Collects parameter names of `f` that are explicitly effect-polymorphic callbacks
+    /// (i.e. `fn(...) / E` where `E` is declared in `f`'s `[effect E]` AND propagated in `f`'s
+    /// return effects). Unconstrained `fn(...)` parameters are intentionally excluded so
+    /// `@mem.no_heap` fails closed on arbitrary callbacks.
+    fn collect_effect_poly_fn_params(&self, f: &FnDecl) -> BTreeSet<String> {
+        let eff_params = f.effect_params();
+        let decl_effs = f.declared_effects();
+        let mut out = BTreeSet::new();
+        if eff_params.is_empty() || decl_effs.is_empty() {
+            return out;
+        }
+        for p in &f.params {
+            if p.name == "_" {
+                continue;
+            }
+            if let TypeExpr::Fn { effects, .. } = self.resolve_base_type(&p.ty)
+                && !effects.is_empty()
+                && effects.iter().any(|e| eff_params.contains(e))
+                && effects
+                    .iter()
+                    .all(|e| e == "pure" || (eff_params.contains(e) && decl_effs.contains(e)))
+            {
+                out.insert(p.name.clone());
+            }
+        }
+        out
+    }
+
+    pub(super) fn check_fn_body_effects(&mut self, f: &FnDecl, no_heap: bool) {
+        let initial_locals: BTreeSet<String> = f
+            .params
+            .iter()
+            .filter(|p| p.name != "_")
+            .map(|p| p.name.clone())
+            .collect();
+        let effect_poly_fn_params = self.collect_effect_poly_fn_params(f);
+        self.check_block_effects(
+            &f.body,
+            f.is_async,
+            f.is_pure,
+            no_heap,
+            &f.name,
+            false,
+            initial_locals,
+            effect_poly_fn_params,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_block_effects(
         &mut self,
@@ -92,8 +143,12 @@ impl CheckerCtx {
         fn_name: &str,
         inside_block_on: bool,
         initial_locals: BTreeSet<String>,
+        effect_poly_fn_params: BTreeSet<String>,
     ) {
-        let enclosing_params = initial_locals.clone();
+        let enclosing_params: BTreeMap<String, bool> = initial_locals
+            .iter()
+            .map(|p| (p.clone(), effect_poly_fn_params.contains(p)))
+            .collect();
         EffectsVisitor {
             ctx: self,
             in_async,
@@ -112,8 +167,10 @@ impl CheckerCtx {
 
 #[derive(Clone)]
 enum NoHeapFnSource {
-    /// Unshadowed parameter of the enclosing `@mem.no_heap` function (enforced at callers).
-    Param,
+    /// Unshadowed effect-polymorphic callback parameter (`fn(...) / E` with enclosing `[effect E] / E`).
+    EffectPolyParam,
+    /// Unshadowed unconstrained callback parameter (`fn(...)` without enclosing effect-poly propagation).
+    UnconstrainedParam(String, Span),
     /// Named top-level function identifier and its source span.
     NamedFn(String, Span),
     /// Inline lambda literal (body & captures already checked by `EffectsVisitor::visit_expr`).
@@ -131,7 +188,9 @@ struct EffectsVisitor<'a> {
     no_heap: bool,
     fn_name: &'a str,
     inside_block_on: bool,
-    enclosing_params: BTreeSet<String>,
+    /// Maps unshadowed parameter name -> `true` if effect-polymorphic callback (`fn(...) / E`),
+    /// `false` if unconstrained parameter.
+    enclosing_params: BTreeMap<String, bool>,
     enclosing_locals: BTreeSet<String>,
     local_fn_aliases: BTreeMap<String, NoHeapFnSource>,
     in_non_escaping_hof_slot: bool,
@@ -153,14 +212,67 @@ impl EffectsVisitor<'_> {
         self.diag("E0701", msg, span, note);
     }
 
+    fn is_callable_field_call(&self, recv: &Expr, field: &str, callee: &Expr) -> bool {
+        if let Some(ty) = self
+            .ctx
+            .fn_state
+            .cur_expr_types
+            .get(&callee.id)
+            .or_else(|| self.ctx.acc.hir.expr_type(callee.id))
+            && matches!(self.ctx.resolve_base_type(ty), TypeExpr::Fn { .. })
+        {
+            return true;
+        }
+        let Some(recv_ty) = self
+            .ctx
+            .fn_state
+            .cur_expr_types
+            .get(&recv.id)
+            .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+            .cloned()
+        else {
+            return false;
+        };
+        let recv_base = self.ctx.resolve_base_type(&recv_ty);
+        if let TypeExpr::Named { name, args, .. } = recv_base {
+            if let Some(rec) = self.ctx.defs.records.get(&name)
+                && let Some(fdecl) = rec.fields.iter().find(|fl| fl.name == field)
+            {
+                let fty = if !rec.type_params.is_empty() && !args.is_empty() {
+                    let mut subst = BTreeMap::new();
+                    for (tp, ra) in rec.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ra.clone());
+                    }
+                    subst_type_expr(&fdecl.ty, &subst)
+                } else {
+                    fdecl.ty.clone()
+                };
+                if matches!(self.ctx.resolve_base_type(&fty), TypeExpr::Fn { .. }) {
+                    return true;
+                }
+            }
+            if let Some(u) = self.ctx.defs.unions.get(&name)
+                && let Some(fdecl) = u.fields.iter().find(|fl| fl.name == field)
+                && matches!(self.ctx.resolve_base_type(&fdecl.ty), TypeExpr::Fn { .. })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn classify_no_heap_fn_source(&self, expr: &Expr) -> NoHeapFnSource {
         match &expr.kind {
             ExprKind::Ident(id) => {
                 if let Some(alias) = self.local_fn_aliases.get(id) {
                     return alias.clone();
                 }
-                if self.enclosing_params.contains(id) {
-                    return NoHeapFnSource::Param;
+                if let Some(&is_eff_poly) = self.enclosing_params.get(id) {
+                    return if is_eff_poly {
+                        NoHeapFnSource::EffectPolyParam
+                    } else {
+                        NoHeapFnSource::UnconstrainedParam(id.clone(), expr.span)
+                    };
                 }
                 if !self.enclosing_locals.contains(id)
                     && (self.ctx.defs.all_fns.contains_key(id)
@@ -210,7 +322,42 @@ impl EffectsVisitor<'_> {
                     .collect();
                 NoHeapFnSource::Choice(branches, expr.span)
             }
-            _ => NoHeapFnSource::Unknown(expr.span),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
+            | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::GenericInst { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Range { .. }
+            | ExprKind::RecordLit { .. }
+            | ExprKind::RecordUpdate { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Await(_)
+            | ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::UnitValue { .. } => NoHeapFnSource::Unknown(expr.span),
         }
     }
 
@@ -222,7 +369,19 @@ impl EffectsVisitor<'_> {
         use_span: Span,
     ) {
         match src {
-            NoHeapFnSource::Param | NoHeapFnSource::Lambda => {}
+            NoHeapFnSource::EffectPolyParam | NoHeapFnSource::Lambda => {}
+            NoHeapFnSource::UnconstrainedParam(pname, sp) => {
+                self.no_heap_err(
+                    format!(
+                        "unconstrained callback parameter `{}` invoked/passed via `{}` cannot be statically proved `@mem.no_heap`",
+                        pname, via_label
+                    ),
+                    if use_span.end > use_span.start { use_span } else { *sp },
+                    Some(
+                        "make the higher-order function effect-polymorphic `[effect E](..., f fn(...) / E) ... / E` or pass a concrete `@mem.no_heap` function".into(),
+                    ),
+                );
+            }
             NoHeapFnSource::NamedFn(cb_name, def_span) => {
                 let cur_fid = self.ctx.fn_state.cur_file_id;
                 let is_no_heap = if let Some(cb_decl) =
@@ -264,13 +423,18 @@ impl EffectsVisitor<'_> {
                 }
             }
             NoHeapFnSource::Unknown(sp) => {
-                self.no_heap_err(
+                let detail = if via_label == "<indirect call>" {
+                    "indirect call cannot be statically proved `@mem.no_heap`".to_string()
+                } else {
                     format!(
                         "callback argument passed to `{}` cannot be statically proved `@mem.no_heap`",
                         via_label
-                    ),
+                    )
+                };
+                self.no_heap_err(
+                    detail,
                     if use_span.end > use_span.start { use_span } else { *sp },
-                    Some("pass a `@mem.no_heap` function, non-capturing lambda, or `@mem.no_heap` HOF parameter directly".into()),
+                    Some("pass a `@mem.no_heap` function, non-capturing lambda, or effect-polymorphic `[effect E]` callback directly".into()),
                 );
             }
         }
@@ -331,10 +495,10 @@ impl EffectsVisitor<'_> {
     }
 
     fn check_ident_callee(&mut self, fname: &str, callee_expr: &Expr, expr: &Expr, args: &[CallArg]) {
-        if self.ctx.defs.fn_overloads.get(fname).is_some_and(|v| v.len() > 1) {
+        let is_local_fn = self.enclosing_locals.contains(fname);
+        if !is_local_fn && self.ctx.defs.fn_overloads.get(fname).is_some_and(|v| v.len() > 1) {
             return;
         }
-        let is_local_fn = self.enclosing_locals.contains(fname);
         if !is_local_fn && self.ctx.defs.async_fns.contains(fname) && !self.in_async && !self.inside_block_on {
             self.diag(
                 "E0601",
@@ -503,11 +667,29 @@ impl EffectsVisitor<'_> {
                 }
             } else if self.ctx.defs.enum_variants.contains_key(fname) {
                 self.no_heap_err(format!("enum allocation `{}(...)`", fname), expr.span, None);
+            } else if let Some((cdecl, _, _)) = self.ctx.defs.consts.get(fname)
+                && matches!(self.ctx.resolve_base_type(&cdecl.ty), TypeExpr::Fn { .. })
+            {
+                self.no_heap_err(
+                    format!(
+                        "indirect call through global/const callable `{}` cannot be statically proved `@mem.no_heap`",
+                        fname
+                    ),
+                    expr.span,
+                    Some("call a `@mem.no_heap` function directly instead of invoking a global function value".into()),
+                );
             }
         }
     }
 
-    fn check_field_callee(&mut self, recv: &Expr, field: &str, expr: &Expr, args: &[CallArg]) {
+    fn check_field_callee(
+        &mut self,
+        recv: &Expr,
+        field: &str,
+        callee: &Expr,
+        expr: &Expr,
+        args: &[CallArg],
+    ) {
         if matches!(field, "remove" | "clear" | "compact" | "swap_remove" | "truncate" | "drain")
             && let Some(root) = self.active_pinned_root(recv)
         {
@@ -544,13 +726,39 @@ impl EffectsVisitor<'_> {
             self.no_heap_err("`.parse(...)` allocates a Result/Record", expr.span, None);
         }
         if self.no_heap {
-            let recv_ty = self
-                .ctx
-                .fn_state
-                .cur_expr_types
-                .get(&recv.id)
-                .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
-                .cloned();
+            let resolved_mc = self.ctx.acc.hir.method_calls.get(&expr.id).cloned();
+            if resolved_mc.is_none() && self.is_callable_field_call(recv, field, callee) {
+                let recv_desc = self
+                    .ctx
+                    .fn_state
+                    .cur_expr_types
+                    .get(&recv.id)
+                    .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+                    .map(|t| t.display_name())
+                    .unwrap_or_else(|| "<record>".to_string());
+                self.no_heap_err(
+                    format!(
+                        "indirect call through field `{}.{}` cannot be statically proved `@mem.no_heap`",
+                        recv_desc, field
+                    ),
+                    expr.span,
+                    Some(
+                        "pass a `@mem.no_heap` function or effect-polymorphic `[effect E]` callback directly instead of invoking a callable field".into(),
+                    ),
+                );
+                return;
+            }
+            let recv_ty = resolved_mc
+                .as_ref()
+                .map(|mc| mc.receiver_ty.clone())
+                .or_else(|| {
+                    self.ctx
+                        .fn_state
+                        .cur_expr_types
+                        .get(&recv.id)
+                        .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+                        .cloned()
+                });
             if let Some(ref rty) = recv_ty {
                 let rbase = self.ctx.resolve_base_type(rty);
                 let is_list = matches!(rbase, TypeExpr::Named { ref name, .. } if name == "List");
@@ -570,32 +778,280 @@ impl EffectsVisitor<'_> {
                         self.check_no_heap_fn_source(&src, &label, None, cb_arg.value.span);
                     }
                 }
-                if !checked_list_comb
-                    && let Some(mdecl) = self
-                        .ctx
-                        .resolve_method_candidates(rty, field)
-                        .into_iter()
-                        .find(|m| m.attrs.iter().any(|a| a.name == "mem.no_heap"))
-                {
-                    let explicit_params =
-                        if mdecl.params.first().is_some_and(|p| p.name == "self") {
-                            &mdecl.params[1..]
-                        } else {
-                            &mdecl.params[..]
-                        };
-                    let resolved_slots = resolve_call_args_best_effort(explicit_params, args);
-                    let label = format!("{}.{}", rty.display_name(), field);
-                    for (p, opt_ra) in explicit_params.iter().zip(resolved_slots.iter()) {
-                        let Some(ra) = opt_ra else { continue; };
-                        if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
-                            continue;
+                if !checked_list_comb {
+                    let is_assoc = resolved_mc.as_ref().is_some_and(|mc| !mc.has_self);
+                    let mdecl_opt = if is_assoc {
+                        let tname = type_head_name(&rbase);
+                        self.ctx
+                            .resolve_assoc_method_candidates(&tname, field)
+                            .into_iter()
+                            .find(|m| m.attrs.iter().any(|a| a.name == "mem.no_heap"))
+                    } else {
+                        self.ctx
+                            .resolve_method_candidates(rty, field)
+                            .into_iter()
+                            .find(|m| m.attrs.iter().any(|a| a.name == "mem.no_heap"))
+                    };
+                    if let Some(mdecl) = mdecl_opt {
+                        let explicit_params =
+                            if !is_assoc && mdecl.params.first().is_some_and(|p| p.name == "self") {
+                                &mdecl.params[1..]
+                            } else {
+                                &mdecl.params[..]
+                            };
+                        let resolved_slots = resolve_call_args_best_effort(explicit_params, args);
+                        let label = format!("{}.{}", rty.display_name(), field);
+                        for (p, opt_ra) in explicit_params.iter().zip(resolved_slots.iter()) {
+                            let Some(ra) = opt_ra else { continue; };
+                            if !matches!(self.ctx.resolve_base_type(&p.ty), TypeExpr::Fn { .. }) {
+                                continue;
+                            }
+                            let src = self.classify_no_heap_fn_source(&ra.arg.value);
+                            self.check_no_heap_fn_source(&src, &label, Some(&p.ty), ra.arg.value.span);
                         }
-                        let src = self.classify_no_heap_fn_source(&ra.arg.value);
-                        self.check_no_heap_fn_source(&src, &label, Some(&p.ty), ra.arg.value.span);
                     }
                 }
             }
         }
+    }
+
+    #[inline(never)]
+    fn visit_call_expr<'ast>(&mut self, expr: &'ast Expr, callee: &'ast Expr, args: &'ast [CallArg]) {
+        self.in_non_escaping_hof_slot = false;
+        let base_callee = match &callee.kind {
+            ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Ident(_)
+            | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Call { .. }
+            | ExprKind::Field { .. } | ExprKind::TupleIndex { .. } | ExprKind::Index { .. }
+            | ExprKind::Try(_) | ExprKind::Range { .. } | ExprKind::Lambda { .. }
+            | ExprKind::RecordLit { .. } | ExprKind::RecordUpdate { .. }
+            | ExprKind::Tuple(_) | ExprKind::List(_) | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Cast { .. } | ExprKind::TryCast { .. } | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_) | ExprKind::Comptime(_) | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. } | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_)
+            | ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::MatchPred { .. }
+            | ExprKind::Block(_) | ExprKind::Await(_) | ExprKind::Old(_)
+            | ExprKind::Quantifier { .. } | ExprKind::UnitValue { .. } => callee,
+        };
+        let is_block_on = matches!(
+            &base_callee.kind,
+            ExprKind::Ident(s) if s == "block_on" || s == "async_task"
+        );
+        let mut non_esc_arg_idxs: BTreeSet<usize> = BTreeSet::new();
+        let mut param_explicit_caps: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        match &base_callee.kind {
+            ExprKind::Ident(fname) => {
+                self.check_ident_callee(fname, base_callee, expr, args);
+                if !self.enclosing_locals.contains(fname) {
+                    if let Some(slots) = self.ctx.defs.non_escaping_hof_slots.get(fname) {
+                        if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
+                            for (arg_i, a) in args.iter().enumerate() {
+                                let p_idx = if let Some(ref k) = a.name {
+                                    fdecl.params.iter().position(|p| p.name == *k)
+                                } else {
+                                    Some(arg_i)
+                                };
+                                if let Some(pi) = p_idx
+                                    && slots.contains(&pi)
+                                {
+                                    non_esc_arg_idxs.insert(arg_i);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
+                        let eff_params = fdecl.effect_params();
+                        for (arg_i, a) in args.iter().enumerate() {
+                            let p_idx = if let Some(ref k) = a.name {
+                                fdecl.params.iter().position(|p| p.name == *k)
+                            } else {
+                                Some(arg_i)
+                            };
+                            if let Some(pi) = p_idx
+                                && let Some(p) = fdecl.params.get(pi)
+                                && let TypeExpr::Fn { effects, .. } = self.ctx.resolve_base_type(&p.ty)
+                                && !effects.is_empty()
+                                && !effects.iter().any(|e| eff_params.contains(e))
+                            {
+                                let mut has_cap = false;
+                                let mut caps = BTreeSet::new();
+                                for eff in &effects {
+                                    if eff == "io[]" {
+                                        has_cap = true;
+                                    } else if let Some(inner) = eff.strip_prefix("io[").and_then(|s| s.strip_suffix(']')) {
+                                        has_cap = true;
+                                        for c in inner.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+                                            caps.insert(c.to_string());
+                                        }
+                                    }
+                                }
+                                if has_cap {
+                                    param_explicit_caps.insert(arg_i, caps);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Field { target: recv, field } => {
+                self.check_field_callee(recv, field, base_callee, expr, args);
+                let recv_is_list = self
+                    .ctx
+                    .fn_state
+                    .cur_expr_types
+                    .get(&recv.id)
+                    .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
+                    .is_some_and(|ty| {
+                        matches!(
+                            self.ctx.resolve_base_type(ty),
+                            TypeExpr::Named { ref name, .. } if name == "List"
+                        )
+                    });
+                if recv_is_list {
+                    match (field.as_str(), args.len()) {
+                        ("fold", 2) => {
+                            non_esc_arg_idxs.insert(1);
+                        }
+                        ("any" | "all", 1) => {
+                            non_esc_arg_idxs.insert(0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. } | ExprKind::Call { .. } | ExprKind::GenericInst { .. }
+            | ExprKind::TupleIndex { .. } | ExprKind::Index { .. } | ExprKind::Try(_)
+            | ExprKind::Range { .. } | ExprKind::Lambda { .. } | ExprKind::RecordLit { .. }
+            | ExprKind::RecordUpdate { .. } | ExprKind::Tuple(_) | ExprKind::List(_)
+            | ExprKind::ArrayRepeat { .. } | ExprKind::Cast { .. } | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_) | ExprKind::Wrapping(_) | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. } | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } | ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) | ExprKind::If { .. } | ExprKind::Match { .. }
+            | ExprKind::MatchPred { .. } | ExprKind::Block(_) | ExprKind::Await(_)
+            | ExprKind::Old(_) | ExprKind::Quantifier { .. } | ExprKind::UnitValue { .. } => {
+                if self.no_heap {
+                    let src = self.classify_no_heap_fn_source(base_callee);
+                    self.check_no_heap_fn_source(&src, "<indirect call>", None, expr.span);
+                }
+            }
+        }
+        self.visit_expr(callee);
+        let skip_const_str_arg = matches!(
+            &base_callee.kind,
+            ExprKind::Ident(n) if n == "raw_asm" || n == "offset_of" || n == "text_cstr_ptr"
+        ) || matches!(
+            &base_callee.kind,
+            ExprKind::Field { target, field }
+                if field == "offset_of"
+                    && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
+        );
+        let prev = self.inside_block_on;
+        self.inside_block_on = prev || is_block_on;
+        for (arg_i, a) in args.iter().enumerate() {
+            if skip_const_str_arg && matches!(a.value.kind, ExprKind::Str(_)) {
+                continue;
+            }
+            let prev_non_esc = self.in_non_escaping_hof_slot;
+            self.in_non_escaping_hof_slot = non_esc_arg_idxs.contains(&arg_i);
+            if let Some(exp_caps) = param_explicit_caps.get(&arg_i)
+                && matches!(a.value.kind, ExprKind::Lambda { .. })
+            {
+                let prev_caps = self.ctx.fn_state.cur_io_caps.clone();
+                let merged = match &prev_caps {
+                    Some(cur) => cur.intersection(exp_caps).cloned().collect(),
+                    None => exp_caps.clone(),
+                };
+                self.ctx.fn_state.cur_io_caps = Some(merged);
+                self.visit_expr(&a.value);
+                self.ctx.fn_state.cur_io_caps = prev_caps;
+            } else {
+                self.visit_expr(&a.value);
+            }
+            self.in_non_escaping_hof_slot = prev_non_esc;
+        }
+        self.inside_block_on = prev;
+    }
+
+    #[inline(never)]
+    fn visit_match_expr<'ast>(&mut self, scrutinee: &'ast Expr, arms: &'ast [MatchArm]) {
+        self.in_non_escaping_hof_slot = false;
+        self.visit_expr(scrutinee);
+        for arm in arms {
+            let saved = self.enclosing_locals.clone();
+            let saved_params = self.enclosing_params.clone();
+            let saved_aliases = self.local_fn_aliases.clone();
+            let mut bound_vec = Vec::new();
+            for p in &arm.patterns {
+                collect_pattern_bound_vars(p, &mut bound_vec);
+            }
+            for b in &bound_vec {
+                self.enclosing_params.remove(b);
+                self.local_fn_aliases.remove(b);
+            }
+            self.enclosing_locals.extend(bound_vec);
+            if let Some(g) = &arm.guard {
+                self.visit_expr(g);
+            }
+            self.visit_expr(&arm.body);
+            self.enclosing_locals = saved;
+            self.enclosing_params = saved_params;
+            self.local_fn_aliases = saved_aliases;
+        }
+    }
+
+    #[inline(never)]
+    fn visit_lambda_expr<'ast>(&mut self, span: Span, params: &'ast [LambdaParam], body: &'ast Expr) {
+        let in_non_esc = std::mem::replace(&mut self.in_non_escaping_hof_slot, false);
+        if self.no_heap {
+            let mut lam_bound = BTreeSet::new();
+            for p in params {
+                if p.name != "_" {
+                    lam_bound.insert(p.name.clone());
+                }
+            }
+            let mut free_idents = BTreeSet::new();
+            collect_free_idents_expr(body, &lam_bound, &mut free_idents);
+            let captures: Vec<String> = free_idents
+                .into_iter()
+                .filter(|id| self.enclosing_locals.contains(id))
+                .collect();
+            if !in_non_esc {
+                self.no_heap_err(
+                    "closure allocation",
+                    span,
+                    Some("non-specialized or escaping closures allocate on the heap; pass a non-capturing closure directly to a non-escaping higher-order function".into()),
+                );
+            } else if !captures.is_empty() {
+                self.no_heap_err(
+                    format!("capturing closure allocation (captures: {})", captures.join(", ")),
+                    span,
+                    Some("capturing closures are not permitted in `@mem.no_heap`; pass captured values explicitly as parameters".into()),
+                );
+            }
+        }
+        let saved_locals = self.enclosing_locals.clone();
+        let saved_params = self.enclosing_params.clone();
+        let saved_aliases = self.local_fn_aliases.clone();
+        for p in params {
+            if p.name != "_" {
+                self.enclosing_locals.insert(p.name.clone());
+                self.enclosing_params.remove(&p.name);
+                self.local_fn_aliases.remove(&p.name);
+            }
+        }
+        let (prev_async, prev_block_on) = (self.in_async, self.inside_block_on);
+        self.in_async = false;
+        self.inside_block_on = false;
+        self.visit_expr(body);
+        (self.in_async, self.inside_block_on) = (prev_async, prev_block_on);
+        self.enclosing_locals = saved_locals;
+        self.enclosing_params = saved_params;
+        self.local_fn_aliases = saved_aliases;
     }
 }
 
@@ -730,10 +1186,12 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 let saved_params = self.enclosing_params.clone();
                 let saved_aliases = self.local_fn_aliases.clone();
                 match binding {
-                    ForBinding::Ident(n) if n != "_" => {
-                        self.enclosing_locals.insert(n.clone());
-                        self.enclosing_params.remove(n);
-                        self.local_fn_aliases.remove(n);
+                    ForBinding::Ident(n) => {
+                        if n != "_" {
+                            self.enclosing_locals.insert(n.clone());
+                            self.enclosing_params.remove(n);
+                            self.local_fn_aliases.remove(n);
+                        }
                     }
                     ForBinding::Tuple(ns) => {
                         for n in ns {
@@ -744,14 +1202,17 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                             }
                         }
                     }
-                    _ => {}
                 }
                 self.visit_block(body);
                 self.enclosing_locals = saved;
                 self.enclosing_params = saved_params;
                 self.local_fn_aliases = saved_aliases;
             }
-            _ => walk_stmt(self, stmt),
+            Stmt::Return { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Defer { .. }
+            | Stmt::Expr { .. } => walk_stmt(self, stmt),
         }
     }
 
@@ -820,132 +1281,7 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                self.in_non_escaping_hof_slot = false;
-                let base_callee = match &callee.kind {
-                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                    _ => callee.as_ref(),
-                };
-                let is_block_on = matches!(
-                    &base_callee.kind,
-                    ExprKind::Ident(s) if s == "block_on" || s == "async_task"
-                );
-                let mut non_esc_arg_idxs: BTreeSet<usize> = BTreeSet::new();
-                let mut param_explicit_caps: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-                if let ExprKind::Ident(fname) = &base_callee.kind {
-                    self.check_ident_callee(fname, base_callee, expr, args);
-                    if !self.enclosing_locals.contains(fname) {
-                        if let Some(slots) = self.ctx.defs.non_escaping_hof_slots.get(fname) {
-                            if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
-                                // Map positional & named args back to parameter indices.
-                                for (arg_i, a) in args.iter().enumerate() {
-                                    let p_idx = if let Some(ref k) = a.name {
-                                        fdecl.params.iter().position(|p| p.name == *k)
-                                    } else {
-                                        Some(arg_i)
-                                    };
-                                    if let Some(pi) = p_idx
-                                        && slots.contains(&pi)
-                                    {
-                                        non_esc_arg_idxs.insert(arg_i);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(fdecl) = self.ctx.defs.all_fns.get(fname) {
-                            let eff_params = fdecl.effect_params();
-                            for (arg_i, a) in args.iter().enumerate() {
-                                let p_idx = if let Some(ref k) = a.name {
-                                    fdecl.params.iter().position(|p| p.name == *k)
-                                } else {
-                                    Some(arg_i)
-                                };
-                                if let Some(pi) = p_idx
-                                    && let Some(p) = fdecl.params.get(pi)
-                                    && let TypeExpr::Fn { effects, .. } = self.ctx.resolve_base_type(&p.ty)
-                                    && !effects.is_empty()
-                                    && !effects.iter().any(|e| eff_params.contains(e))
-                                {
-                                    let mut has_cap = false;
-                                    let mut caps = BTreeSet::new();
-                                    for eff in &effects {
-                                        if eff == "io[]" {
-                                            has_cap = true;
-                                        } else if let Some(inner) = eff.strip_prefix("io[").and_then(|s| s.strip_suffix(']')) {
-                                            has_cap = true;
-                                            for c in inner.split(',').map(str::trim).filter(|c| !c.is_empty()) {
-                                                caps.insert(c.to_string());
-                                            }
-                                        }
-                                    }
-                                    if has_cap {
-                                        param_explicit_caps.insert(arg_i, caps);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let ExprKind::Field { target: recv, field } = &base_callee.kind {
-                    self.check_field_callee(recv, field, expr, args);
-                    let recv_is_list = self
-                        .ctx
-                        .fn_state
-                        .cur_expr_types
-                        .get(&recv.id)
-                        .or_else(|| self.ctx.acc.hir.expr_type(recv.id))
-                        .is_some_and(|ty| {
-                            matches!(
-                                self.ctx.resolve_base_type(ty),
-                                TypeExpr::Named { ref name, .. } if name == "List"
-                            )
-                        });
-                    if recv_is_list {
-                        match (field.as_str(), args.len()) {
-                            ("fold", 2) => {
-                                non_esc_arg_idxs.insert(1);
-                            }
-                            ("any" | "all", 1) => {
-                                non_esc_arg_idxs.insert(0);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                self.visit_expr(callee);
-                let skip_const_str_arg = matches!(
-                    &base_callee.kind,
-                    ExprKind::Ident(n) if n == "raw_asm" || n == "offset_of" || n == "text_cstr_ptr"
-                ) || matches!(
-                    &base_callee.kind,
-                    ExprKind::Field { target, field }
-                        if field == "offset_of"
-                            && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
-                );
-                let prev = self.inside_block_on;
-                self.inside_block_on = prev || is_block_on;
-                for (arg_i, a) in args.iter().enumerate() {
-                    if skip_const_str_arg && matches!(a.value.kind, ExprKind::Str(_)) {
-                        continue;
-                    }
-                    let prev_non_esc = self.in_non_escaping_hof_slot;
-                    self.in_non_escaping_hof_slot = non_esc_arg_idxs.contains(&arg_i);
-                    if let Some(exp_caps) = param_explicit_caps.get(&arg_i)
-                        && matches!(a.value.kind, ExprKind::Lambda { .. })
-                    {
-                        let prev_caps = self.ctx.fn_state.cur_io_caps.clone();
-                        let merged = match &prev_caps {
-                            Some(cur) => cur.intersection(exp_caps).cloned().collect(),
-                            None => exp_caps.clone(),
-                        };
-                        self.ctx.fn_state.cur_io_caps = Some(merged);
-                        self.visit_expr(&a.value);
-                        self.ctx.fn_state.cur_io_caps = prev_caps;
-                    } else {
-                        self.visit_expr(&a.value);
-                    }
-                    self.in_non_escaping_hof_slot = prev_non_esc;
-                }
-                self.inside_block_on = prev;
+                self.visit_call_expr(expr, callee, args);
             }
             ExprKind::Binary { op, .. } => {
                 if self.no_heap && matches!(op, BinOp::Concat) {
@@ -964,77 +1300,10 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 walk_expr(self, expr);
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.in_non_escaping_hof_slot = false;
-                self.visit_expr(scrutinee);
-                for arm in arms {
-                    let saved = self.enclosing_locals.clone();
-                    let saved_params = self.enclosing_params.clone();
-                    let saved_aliases = self.local_fn_aliases.clone();
-                    let mut bound_vec = Vec::new();
-                    for p in &arm.patterns {
-                        collect_pattern_bound_vars(p, &mut bound_vec);
-                    }
-                    for b in &bound_vec {
-                        self.enclosing_params.remove(b);
-                        self.local_fn_aliases.remove(b);
-                    }
-                    self.enclosing_locals.extend(bound_vec);
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                    self.enclosing_locals = saved;
-                    self.enclosing_params = saved_params;
-                    self.local_fn_aliases = saved_aliases;
-                }
+                self.visit_match_expr(scrutinee, arms);
             }
             ExprKind::Lambda { params, body, .. } => {
-                let in_non_esc = std::mem::replace(&mut self.in_non_escaping_hof_slot, false);
-                if self.no_heap {
-                    let mut lam_bound = BTreeSet::new();
-                    for p in params {
-                        if p.name != "_" {
-                            lam_bound.insert(p.name.clone());
-                        }
-                    }
-                    let mut free_idents = BTreeSet::new();
-                    collect_free_idents_expr(body, &lam_bound, &mut free_idents);
-                    let captures: Vec<String> = free_idents
-                        .into_iter()
-                        .filter(|id| self.enclosing_locals.contains(id))
-                        .collect();
-                    if !in_non_esc {
-                        self.no_heap_err(
-                            "closure allocation",
-                            expr.span,
-                            Some("non-specialized or escaping closures allocate on the heap; pass a non-capturing closure directly to a non-escaping higher-order function".into()),
-                        );
-                    } else if !captures.is_empty() {
-                        self.no_heap_err(
-                            format!("capturing closure allocation (captures: {})", captures.join(", ")),
-                            expr.span,
-                            Some("capturing closures are not permitted in `@mem.no_heap`; pass captured values explicitly as parameters".into()),
-                        );
-                    }
-                }
-                let saved_locals = self.enclosing_locals.clone();
-                let saved_params = self.enclosing_params.clone();
-                let saved_aliases = self.local_fn_aliases.clone();
-                for p in params {
-                    if p.name != "_" {
-                        self.enclosing_locals.insert(p.name.clone());
-                        self.enclosing_params.remove(&p.name);
-                        self.local_fn_aliases.remove(&p.name);
-                    }
-                }
-                let (prev_async, prev_block_on) = (self.in_async, self.inside_block_on);
-                self.in_async = false;
-                self.inside_block_on = false;
-                self.visit_expr(body);
-                (self.in_async, self.inside_block_on) = (prev_async, prev_block_on);
-                self.enclosing_locals = saved_locals;
-                self.enclosing_params = saved_params;
-                self.local_fn_aliases = saved_aliases;
+                self.visit_lambda_expr(expr.span, params, body);
             }
             ExprKind::Comptime(b) => {
                 let prev = self.no_heap;
@@ -1060,7 +1329,31 @@ impl<'ast> AstVisitor<'ast> for EffectsVisitor<'_> {
                 self.visit_block(body);
             }
             ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
-            _ => {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
+            | ExprKind::Ident(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::GenericInst { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Range { .. }
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::MacroCall { .. }
+            | ExprKind::If { .. }
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::UnitValue { .. } => {
                 self.in_non_escaping_hof_slot = false;
                 walk_expr(self, expr);
             }

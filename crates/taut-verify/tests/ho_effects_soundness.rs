@@ -736,3 +736,197 @@ pub pure fn caller_valid(n Int, kind Int where 0 <= self && self <= 63) UInt32 {
         rep.diagnostics
     );
 }
+
+#[test]
+fn p0_indirect_field_and_unconstrained_callback_fail_closed_under_no_heap_and_checkfree() {
+    let header = r#"
+import std.mem
+import std.verify
+
+pub record Box { pub f fn(Int) Int }
+pub record Outer { pub inner Box }
+pub record Wrap[T] { pub f T }
+
+@mem.no_heap
+pub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+@mem.no_heap
+pub pure fn ident(x Int) Int { x }
+pub pure fn alloc_fn(x Int) Int { let ys = [x]; ys[0] }
+pub pure fn inc(x Int) Int { x + 1 }
+"#;
+
+    // 1. Negative controls under `@verify.checkfree`: EVERY indirect field / local / formal /
+    //    nested / generic / container-extracted / transitive indirect call MUST fail with E0622!
+    let bad_checkfree_cases = [
+        (
+            "check_field_call",
+            "@verify.checkfree\npub fn test(x Int) Int { let r = Box { f = inc }; (r.f)(x) }",
+        ),
+        (
+            "check_field_indirect",
+            "@verify.checkfree\npub fn test(x Int, r Box) Int { (r.f)(x) }",
+        ),
+        (
+            "check_field_caller",
+            "@verify.checkfree\npub fn app(x Int, r Box) Int { (r.f)(x) }\npub fn caller(x Int) Int { app(x, Box { f = inc }) }",
+        ),
+        (
+            "check_field_local",
+            "@verify.checkfree\npub fn test(x Int) Int { let r = Box { f = inc }; let cb = r.f; cb(x) }",
+        ),
+        (
+            "check_field_pass",
+            "@verify.checkfree\npub fn test(x Int, r Box) Int { apply(x, r.f) }",
+        ),
+        (
+            "check_field_nested",
+            "@verify.checkfree\npub fn test(x Int, o Outer) Int { (o.inner.f)(x) }",
+        ),
+        (
+            "check_field_generic",
+            "@verify.checkfree\npub fn test(x Int, w Wrap[fn(Int) Int]) Int { (w.f)(x) }",
+        ),
+        (
+            "check_field_transitive_helper",
+            "pub fn helper(x Int, r Box) Int { (r.f)(x) }\n@verify.checkfree\npub fn test(x Int, r Box) Int { helper(x, r) }",
+        ),
+        (
+            "check_formal",
+            "@verify.checkfree\npub fn test(x Int, f fn(Int) Int) Int { f(x) }",
+        ),
+        (
+            "check_viaformal",
+            "@verify.checkfree\npub fn test(x Int, f fn(Int) Int) Int { apply(x, f) }",
+        ),
+        (
+            "check_array_elem_call",
+            "@verify.checkfree\npub fn test(x Int, fs [fn(Int) Int; 1]) Int { (fs[0])(x) }",
+        ),
+        (
+            "check_tuple_elem_call",
+            "@verify.checkfree\npub fn test(x Int, pair (fn(Int) Int, Int)) Int { (pair.0)(x) }",
+        ),
+        (
+            "check_option_match_call",
+            "@verify.checkfree\npub fn test(x Int, opt Option[fn(Int) Int]) Int { match opt { Some(cb) => cb(x), None => 0 } }",
+        ),
+        (
+            "check_direct_alias_bad",
+            "@verify.checkfree\npub fn test(x Int) Int { let cb = inc; cb(x) }",
+        ),
+    ];
+    for (name, body) in bad_checkfree_cases {
+        let src = format!("{header}\n{body}\n");
+        let rep = check_program(&parse(&src).unwrap_or_else(|e| panic!("parse {name}: {e}")));
+        assert!(
+            !rep.ok && has_code(&rep, "E0622"),
+            "checkfree case `{name}` MUST fail closed with E0622, got ok={} diags={:#?}",
+            rep.ok,
+            rep.diagnostics
+        );
+    }
+
+    // 2. Negative controls under `@mem.no_heap`: EVERY indirect field / unconstrained param /
+    //    via-formal / caller / nested / generic / array / tuple / option / unpropagated effect-poly
+    //    call MUST fail closed with E0701!
+    let bad_no_heap_cases = [
+        (
+            "heap_formal",
+            "@mem.no_heap\npub fn test(x Int, f fn(Int) Int) Int { f(x) }",
+        ),
+        (
+            "heap_caller",
+            "@mem.no_heap\npub fn app(x Int, f fn(Int) Int) Int { f(x) }\npub fn caller(x Int) Int { app(x, alloc_fn) }",
+        ),
+        (
+            "heap_viaformal",
+            "@mem.no_heap\npub fn test(x Int, f fn(Int) Int) Int { apply(x, f) }",
+        ),
+        (
+            "heap_swallowed_effect_param",
+            "@mem.no_heap\npub fn test[effect E](x Int, f fn(Int) Int / E) Int { f(x) }",
+        ),
+        (
+            "heap_unbound_fn_with_effect_param",
+            "@mem.no_heap\npub fn test[effect E](x Int, f fn(Int) Int) Int / E { f(x) }",
+        ),
+        (
+            "heap_field_indirect",
+            "@mem.no_heap\npub fn test(x Int, r Box) Int { (r.f)(x) }",
+        ),
+        (
+            "heap_field_caller",
+            "@mem.no_heap\npub fn app(x Int, r Box) Int { (r.f)(x) }\npub fn caller(x Int) Int { app(x, Box { f = alloc_fn }) }",
+        ),
+        (
+            "heap_field_call",
+            "@mem.no_heap\npub fn test(x Int) Int { let r = Box { f = alloc_fn }; (r.f)(x) }",
+        ),
+        (
+            "heap_field_local",
+            "@mem.no_heap\npub fn test(x Int) Int { let r = Box { f = alloc_fn }; let cb = r.f; cb(x) }",
+        ),
+        (
+            "heap_field_pass",
+            "@mem.no_heap\npub fn test(x Int, r Box) Int { apply(x, r.f) }",
+        ),
+        (
+            "heap_field_nested",
+            "@mem.no_heap\npub fn test(x Int, o Outer) Int { (o.inner.f)(x) }",
+        ),
+        (
+            "heap_field_generic",
+            "@mem.no_heap\npub fn test(x Int, w Wrap[fn(Int) Int]) Int { (w.f)(x) }",
+        ),
+        (
+            "heap_array_elem_call",
+            "@mem.no_heap\npub fn test(x Int, fs [fn(Int) Int; 1]) Int { (fs[0])(x) }",
+        ),
+        (
+            "heap_tuple_elem_call",
+            "@mem.no_heap\npub fn test(x Int, pair (fn(Int) Int, Int)) Int { (pair.0)(x) }",
+        ),
+        (
+            "heap_option_match_call",
+            "@mem.no_heap\npub fn test(x Int, opt Option[fn(Int) Int]) Int { match opt { Some(cb) => cb(x), None => 0 } }",
+        ),
+        (
+            "heap_direct_alias_bad",
+            "@mem.no_heap\npub fn test(x Int) Int { let cb = alloc_fn; cb(x) }",
+        ),
+        (
+            "heap_param_alias_bad",
+            "@mem.no_heap\npub fn test(x Int, f fn(Int) Int) Int { let g = f; g(x) }",
+        ),
+    ];
+    for (name, body) in bad_no_heap_cases {
+        let src = format!("{header}\n{body}\n");
+        let rep = check_program(&parse(&src).unwrap_or_else(|e| panic!("parse {name}: {e}")));
+        assert!(
+            !rep.ok && has_code(&rep, "E0701"),
+            "no_heap case `{name}` MUST fail closed with E0701, got ok={} diags={:#?}",
+            rep.ok,
+            rep.diagnostics
+        );
+    }
+
+    // 3. Positive controls: effect-polymorphic HOFs + direct/aliased safe callbacks MUST pass!
+    let ok_src = format!(
+        "{header}\n\
+         @mem.no_heap\n\
+         pub fn wrap_poly[effect F](x Int, f fn(Int) Int / F) Int / F {{ let g = f; apply(x, g) }}\n\
+         @verify.checkfree\n\
+         pub fn ok_check(x Int) Int {{ let cb = ident; wrap_poly(x, cb) }}\n\
+         @mem.no_heap\n\
+         pub fn ok_heap(x Int) Int {{ let cb = ident; wrap_poly(x, cb) }}\n\
+         @mem.no_heap\n\
+         @verify.checkfree\n\
+         pub fn ok_both_direct(x Int) Int {{ ident(x) }}\n"
+    );
+    let rep_ok = check_program(&parse(&ok_src).expect("parse positive indirect controls"));
+    assert!(
+        rep_ok.ok,
+        "positive effect-poly HOF & safe direct/aliased callbacks MUST pass, got: {:#?}",
+        rep_ok.diagnostics
+    );
+}
