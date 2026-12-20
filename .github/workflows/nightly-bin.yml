@@ -17,6 +17,7 @@ on:
       - 'packages/taut-wasm/**'
       - 'packages/taut-gpu/**'
       - 'packages/taut-compiler/syntax/**'
+      - 'scripts/stage0_input_hash.py'
       - '.github/workflows/nightly-bin.yml'
   workflow_dispatch:
 
@@ -31,8 +32,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Stage 1: Fast Linux & Windows builds (~5m) published immediately so downstream repos
-  # never suffer a 30m source-rebuild blackout waiting on scarce macOS runner queues.
+  # Stage 1: Fast Linux & Windows builds (~1m on Stage-0 binary cache hit, ~5m on cold crates/ build)
+  # published immediately so downstream repos never suffer a source-rebuild blackout.
   build-nightly-fast:
     name: Build Nightly (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -61,24 +62,91 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo artifacts
+      - name: Compute Stage-0 compile-time & toolchain fingerprint
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY="python3"
+          if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
+          BIN_HASH=$("$PY" scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked --short 16)
+          echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache"
+          echo "Stage-0 bin_hash=${BIN_HASH}"
+
+      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
+        id: stage0_bin
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/stage0-bin-cache
+          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+
+      - name: Cache Cargo artifacts (on Stage-0 cache miss)
+        if: steps.stage0_bin.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           key: nightly-bin-${{ matrix.target }}
 
-      - name: Install Linux build dependencies
+      - name: Install Linux build & prewarm dependencies
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends z3 libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+          if [ "${{ steps.stage0_bin.outputs.cache-hit }}" = "true" ]; then
+            sudo apt-get install -y -qq --no-install-recommends z3
+          else
+            sudo apt-get install -y -qq --no-install-recommends z3 libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+          fi
 
-      - name: Build release taut binary
+      - name: Cache Z3 binary (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: C:\taut-ci-z3
+          key: windows-z3-bin-v1-${{ runner.arch }}
+
+      - name: Ensure release taut binary (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p taut-cli --bin taut
+          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
+          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache"
+          if [ -f "$CACHE_BIN" ]; then
+            chmod +x "$CACHE_BIN"
+          fi
+          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
+            cp "$CACHE_BIN" target/release/taut
+            chmod +x target/release/taut
+            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
+          else
+            cargo build --release --locked --bin taut
+            cp target/release/taut "$CACHE_BIN"
+            chmod +x "$CACHE_BIN"
+          fi
+
+      - name: Ensure release taut binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $CacheDir = "${{ runner.temp }}\stage0-bin-cache"
+          $CacheBin = Join-Path $CacheDir "taut.exe"
+          New-Item -ItemType Directory -Force -Path "target\release", $CacheDir | Out-Null
+          $reuse = $false
+          if (Test-Path $CacheBin) {
+            & $CacheBin --version | Out-Null
+            if ($LASTEXITCODE -eq 0) { $reuse = $true }
+          }
+          if ($reuse) {
+            Copy-Item $CacheBin "target\release\taut.exe" -Force
+            Write-Host "Reusing cached Stage-0 release taut.exe for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
+          } else {
+            cargo build --release --locked --bin taut
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+            Copy-Item "target\release\taut.exe" $CacheBin -Force
+          }
 
       - name: Package & smoke-test nightly archive (Unix)
         if: runner.os != 'Windows'
@@ -169,13 +237,16 @@ jobs:
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
-          if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
-            choco install -y z3 --no-progress | Out-Null
-            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($realZ3) {
-              $env:PATH = "$($realZ3.DirectoryName);$env:PATH"
+          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
+            if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
+              choco install -y z3 --no-progress | Out-Null
             }
+            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
+            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
+            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
           }
+          $env:PATH = "C:\taut-ci-z3;$env:PATH"
           if (Get-Command z3 -ErrorAction SilentlyContinue) {
             & "$PkgDir\bin\taut.exe" check --prewarm-std-cache "$PkgDir\share\taut\std_meta"
           }
@@ -289,7 +360,25 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo artifacts
+      - name: Compute Stage-0 compile-time & toolchain fingerprint
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked --short 16)
+          echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache"
+          echo "Stage-0 bin_hash=${BIN_HASH}"
+
+      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
+        id: stage0_bin
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/stage0-bin-cache
+          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+
+      - name: Cache Cargo artifacts (on Stage-0 cache miss)
+        if: steps.stage0_bin.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           key: nightly-bin-aarch64-apple-darwin
@@ -299,11 +388,24 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
-      - name: Build release taut binary
+      - name: Ensure release taut binary
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p taut-cli --bin taut
+          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
+          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache"
+          if [ -f "$CACHE_BIN" ]; then
+            chmod +x "$CACHE_BIN"
+          fi
+          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
+            cp "$CACHE_BIN" target/release/taut
+            chmod +x target/release/taut
+            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
+          else
+            cargo build --release --locked --bin taut
+            cp target/release/taut "$CACHE_BIN"
+            chmod +x "$CACHE_BIN"
+          fi
 
       - name: Package & smoke-test nightly archive (macOS ARM64)
         shell: bash
