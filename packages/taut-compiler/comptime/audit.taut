@@ -893,3 +893,127 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
     }
     Ok(true)
 }
+
+/// Fast O(N) flat-arena predicate: returns `true` iff `arena` contains ANY metaprogramming,
+/// macro, `comptime`, `quote`/`unquote`, `@derive_impl`, `@comptime.check`, or `.type` reflection
+/// node that requires `ComptimeExpander` expansion or fail-closed auditing (`E0900`–`E0909`).
+/// Uses strictly exhaustive matches (`@deny(wildcard_match)`) over closed AST enums so adding
+/// any new AST variant forces a compile-time audit here.
+@deny(wildcard_match)
+pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
+    var di = 0
+    while di < len(arena.decls) {
+        let d = arena.decls[di]
+        if d.is_comptime || d.name.starts_with("__unquote") || d.target_name.starts_with("__unquote") {
+            return true
+        }
+        let d_needs = match d.kind {
+            syntax.DeclKind.DkMacro | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => true
+            syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl
+                | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar
+                | syntax.DeclKind.DkAttr | syntax.DeclKind.DkExtern => false
+        }
+        if d_needs {
+            return true
+        }
+        var ai = 0
+        while ai < len(d.attrs) {
+            if d.attrs[ai].path == "derive_impl" || d.attrs[ai].path == "comptime.check" {
+                return true
+            }
+            ai = ct_step_inc(ai)
+        }
+        var fi = 0
+        while fi < len(d.fields) {
+            let f = d.fields[fi]
+            if f.comptime_expr.is_some() || f.name == "__comptime_splice" || f.name.starts_with("__unquote") {
+                return true
+            }
+            fi = ct_step_inc(fi)
+        }
+        var vi = 0
+        while vi < len(d.variants) {
+            let v = d.variants[vi]
+            if v.comptime_expr.is_some() || v.name == "__comptime_splice" || v.name.starts_with("__unquote") {
+                return true
+            }
+            vi = ct_step_inc(vi)
+        }
+        di = ct_step_inc(di)
+    }
+
+    var ei = 0
+    while ei < len(arena.exprs) {
+        let e = arena.exprs[ei]
+        let e_needs = match e.kind {
+            syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote => true
+            syntax.ExprKind.ExField => e.text == "type"
+            syntax.ExprKind.ExMethodCall => e.text == "unquote_ident" || e.text == "unquote_path"
+            syntax.ExprKind.ExRecordLit => e.text == "__unquote_path" || e.text.starts_with("__unquote_ident__(")
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+        if e_needs {
+            return true
+        }
+        var ani = 0
+        while ani < len(e.arg_names) {
+            if e.arg_names[ani] == "__comptime_splice" || e.arg_names[ani].starts_with("__unquote") {
+                return true
+            }
+            ani = ct_step_inc(ani)
+        }
+        var mi = 0
+        while mi < len(e.arms) {
+            if !e.arms[mi].pat.is_some() {
+                return true
+            }
+            mi = ct_step_inc(mi)
+        }
+        ei = ct_step_inc(ei)
+    }
+
+    var si = 0
+    while si < len(arena.stmts) {
+        let s = arena.stmts[si]
+        if s.name == "__comptime_splice" || s.name.starts_with("__unquote") {
+            return true
+        }
+        si = ct_step_inc(si)
+    }
+
+    var pi = 0
+    while pi < len(arena.pats) {
+        let p = arena.pats[pi]
+        let p_needs = match p.kind {
+            syntax.PatKind.PatUnquote => true
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent | syntax.PatKind.PatInt | syntax.PatKind.PatBool
+                | syntax.PatKind.PatStr | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatVariant
+                | syntax.PatKind.PatRecord | syntax.PatKind.PatOr | syntax.PatKind.PatBind => p.name.starts_with("__unquote")
+        }
+        if p_needs {
+            return true
+        }
+        pi = ct_step_inc(pi)
+    }
+
+    var ti = 0
+    while ti < len(arena.types) {
+        let t = arena.types[ti]
+        if t.name == "unquote_ident" || t.name == "unquote_path" || t.name.starts_with("__unquote") {
+            return true
+        }
+        ti = ct_step_inc(ti)
+    }
+    false
+}

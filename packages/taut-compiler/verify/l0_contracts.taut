@@ -407,6 +407,53 @@ impl L0Verifier {
             }
             return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
         }
+        // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
+        // unfold non-recursive single-expression pure helper body with parameter bound to `result`!
+        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+            let arg_is_result = match arena_get_expr(arena, en.args[0]) {
+                Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
+                None => false
+            }
+            if arg_is_result {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cn) => {
+                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            var di = 0
+                            while di < len(arena.decls) {
+                                let pd = arena.decls[di]
+                                if pd.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                    && pd.is_pure && pd.name == cn.text
+                                    && len(pd.params) == 1 && len(pd.body) == 1 {
+                                    match arena_get_stmt(arena, pd.body[0]) {
+                                        Some(bs) => {
+                                            if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
+                                                let p0 = pd.params[0].name
+                                                var pred_env = L0Env.new()
+                                                pred_env.set(p0, ret_iv)
+                                                return self.verify_pred_expr(
+                                                    arena,
+                                                    bs.expr,
+                                                    polarity,
+                                                    pred_env,
+                                                    syntax.ExprId.none(),
+                                                    ret_iv,
+                                                    false,
+                                                    types,
+                                                    1
+                                                )
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                di = v_inc(di)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
             return AtomicCheckRes.unsupported("non-comparison predicate unsupported by L0 (fail-closed)")
         }
@@ -521,6 +568,7 @@ impl L0Verifier {
         }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
+        //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
         if lhs_is_res {
             match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
                 Some(c) => {
@@ -538,6 +586,22 @@ impl L0Verifier {
                     else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
                     else { op_tag }
                     return check_scalar_result_bound(ret_iv, swapped, c)
+                }
+                None => {}
+            }
+        }
+        if !allow_result {
+            match extract_ident_or_raw_in_env(arena, en.lhs, ens_eval_env) {
+                Some(lname) => {
+                    match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
+                        Some(c) => {
+                            let liv = ens_eval_env.get(lname)
+                            if !liv.is_top() {
+                                return check_scalar_result_bound(liv, op_tag, c)
+                            }
+                        }
+                        None => {}
+                    }
                 }
                 None => {}
             }

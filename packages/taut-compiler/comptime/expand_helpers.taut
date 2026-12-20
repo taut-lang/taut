@@ -150,4 +150,57 @@ impl ComptimeExpander {
         }
         changed
     }
+
+    /// Folds bare `D-76` compile-time type-reflection projections (`T.type.size`, `T.type.align`,
+    /// `T.type.name`, `T.type.size_bytes`, `T.type.align_bytes`, `T.type.offset_of(field)`) outside
+    /// explicit `comptime { ... }` blocks when `T` resolves to a known non-shadowed type.
+    pure fn try_fold_dot_type_expr(
+        inout ev ComptimeEvaluator,
+        eid syntax.ExprId
+    ) Result[Option[syntax.ExprId], ComptimeError] {
+        let e = match ev.ctx.get_expr(eid) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        let is_prop = e.kind.tag() == syntax.ExprKind.ExField.tag()
+            && e.text.match("size" | "size_bytes" | "align" | "align_bytes" | "name")
+        let is_off = e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && e.text == "offset_of" && len(e.args) == 1
+        if !is_prop && !is_off {
+            return Ok(None)
+        }
+        let lhs = match ev.ctx.get_expr(e.lhs) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        if lhs.kind.tag() != syntax.ExprKind.ExField.tag() || lhs.text != "type" {
+            return Ok(None)
+        }
+        let recv = match ev.ctx.get_expr(lhs.lhs) {
+            Some(x) => x
+            None => { return Ok(None) }
+        }
+        if recv.kind.tag() != syntax.ExprKind.ExIdent.tag() && recv.kind.tag() != syntax.ExprKind.ExField.tag() {
+            return Ok(None)
+        }
+        let tq = if recv.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            recv.text
+        } else {
+            ev.ctx.expr_to_str(lhs.lhs)
+        }
+        let troot = match tq.find(".") {
+            Some(dot) => tq[0..dot]
+            None => tq
+        }
+        if list_contains_name(ev.runtime_locals, troot) || !ev.ctx.is_known_type_strict(tq) {
+            return Ok(None)
+        }
+        var env = CtEnv.new()
+        let flow = ev.eval_expr(eid, env)
+        if !flow.is_normal() {
+            return Err(flow.err)
+        }
+        let folded = ev.ctval_to_ast_expr(flow.val, e.span, 0)?
+        Ok(Some(folded))
+    }
 }

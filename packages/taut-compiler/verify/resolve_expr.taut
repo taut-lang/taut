@@ -377,6 +377,10 @@ impl Resolver {
                     if type_qual_name == "TextBuilder" || type_qual_name == "Bytes" || type_qual_name == "List" {
                         return self.types.lookup_named_type(type_qual_name)
                     }
+                    if type_qual_name == "Text"
+                        && en.text.match("from_int" | "from_float" | "from_bool" | "from_byte") {
+                        return self.types.ty_text()
+                    }
                     if type_qual_name == "Float" && (en.text == "parse_lossy" || en.text == "from_bits") {
                         return self.types.ty_float()
                     }

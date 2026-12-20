@@ -756,3 +756,80 @@ pub fn use_both() Int {
     let (bad_e, bad_v) = lo.find_enum_variant("Other", "E.V")
     assert bad_e == -1 && bad_v == -1
 }
+
+@test
+fn test_wave_t4_nested_pattern_matching_and_diverging_if_expr_lowering() {
+    let src = """
+import std.text
+
+pub record Info {
+    pub name Text
+    pub score Int
+}
+
+pub pure fn lookup_info(flag Int) Result[Option[Info], Text] {
+    if flag == 0 {
+        Ok(None)
+    } else if flag == 1 {
+        Ok(Some(Info { name = "ok.mod", score = 42 }))
+    } else {
+        Err("bad")
+    }
+}
+
+pub pure fn extract_score(flag Int) Int {
+    match lookup_info(flag) {
+        Ok(Some(ti)) => {
+            let leaf = if ti.score > 0 {
+                ti.name
+            } else if flag == 1 {
+                "fallback"
+            } else {
+                return -1
+            }
+            match leaf.rfind(".") {
+                Some(dot) => ti.score + dot
+                None => ti.score
+            }
+        }
+        Ok(None) | Err(_) => 0
+    }
+}
+
+pub pure fn unpack_nested_tuple(opt Option[(Int, Int)]) Int {
+    match opt {
+        Some((a, b)) => a + b
+        None => 0
+    }
+}
+
+pub pure fn let_else_nested(flag Int) Int {
+    let Ok(Some(ti)) = lookup_info(flag) else {
+        return -99
+    }
+    ti.score
+}
+
+pub fn main() Int {
+    extract_score(1) + unpack_nested_tuple(Some((10, 20))) + let_else_nested(1)
+}
+"""
+    let m = match mir.AstLowerer.lower_source("nested_pat_demo", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert m.find_func("extract_score") >= 0
+    assert m.find_func("unpack_nested_tuple") >= 0
+    assert m.find_func("let_else_nested") >= 0
+    let emitter = mir.KbcEmitter.new()
+    match emitter.emit_module(m) {
+        Ok(kbc) => {
+            assert mir.KbcEmitter.validate_header(kbc).is_ok()
+        }
+        Err(_) => { assert false }
+    }
+}

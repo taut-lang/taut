@@ -363,12 +363,15 @@ impl ExpandFmt {
                 b.push("](")
                 var pi = 0
                 while pi + 1 < len(e.args) {
-                    if pi > 0 {
-                        b.push(", ")
+                    let p1 = pi + 1
+                    if pi < len(e.args) && p1 < len(e.args) {
+                        if pi > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_expr(arena, e.args[pi], b, indent, ct_step_inc(depth))
+                        b.push(": ")
+                        ExpandFmt.fmt_expr(arena, e.args[p1], b, indent, ct_step_inc(depth))
                     }
-                    ExpandFmt.fmt_expr(arena, e.args[pi], b, indent, ct_step_inc(depth))
-                    b.push(": ")
-                    ExpandFmt.fmt_expr(arena, e.args[pi + 1], b, indent, ct_step_inc(depth))
                     pi = ct_step_inc(ct_step_inc(pi))
                 }
                 b.push(")")

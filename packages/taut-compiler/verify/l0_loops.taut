@@ -82,6 +82,37 @@ impl L0Verifier {
             }
             return types.ty_unknown()
         }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return types.ty_float()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some() {
+            let tidx = en.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            if en.rhs.is_some() {
+                let rtid = self.infer_l0_ty_id(arena, en.rhs, types, v_inc(depth))
+                if types.get(rtid).kind.tag() != TyKind.TyUnknown.tag() {
+                    return rtid
+                }
+            }
+            let n_st = len(en.stmts)
+            if n_st > 0 {
+                let last_idx = v_dec(n_st)
+                let last_s = en.stmts[last_idx]
+                match arena_get_stmt(arena, last_s) {
+                    Some(ls) => {
+                        if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                            return self.infer_l0_ty_id(arena, ls.expr, types, v_inc(depth))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return types.ty_unknown()
+        }
         if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
             return self.lookup_ty_id_by_name(en.text, types)
         }
@@ -162,7 +193,7 @@ impl L0Verifier {
             Some(ei) => { return ei.ty_id }
             None => {}
         }
-        types.ty_unknown()
+        types.lookup_named_type(tname)
     }
 
     pure fn infer_l0_ty_name(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Text {
@@ -240,6 +271,43 @@ impl L0Verifier {
             Some(aname) => { env.add_eq_len(name, aname) }
             None => {}
         }
+        match expr_arr_key_in_env(arena, init_eid, env) {
+            Some(src_k) => {
+                if src_k != name {
+                    env.set_len(name, env.get_len(src_k))
+                    let tok = if name < src_k { "#eqlen:" ++ name ++ ":" ++ src_k } else { "#eqlen:" ++ src_k ++ ":" ++ name }
+                    env.add_eq_len(tok, name)
+                    env.add_eq_len(tok, src_k)
+                    var cp_lt List[Text] = []
+                    var kli = 0
+                    while kli < len(env.lt_len) {
+                        if env.lt_len[kli].arr_var == src_k {
+                            cp_lt.push(env.lt_len[kli].idx_var)
+                        }
+                        kli = v_inc(kli)
+                    }
+                    var ci = 0
+                    while ci < len(cp_lt) {
+                        env.add_lt_len(cp_lt[ci], name)
+                        ci = v_inc(ci)
+                    }
+                    var cp_le List[Text] = []
+                    var kle = 0
+                    while kle < len(env.le_len) {
+                        if env.le_len[kle].arr_var == src_k {
+                            cp_le.push(env.le_len[kle].idx_var)
+                        }
+                        kle = v_inc(kle)
+                    }
+                    var cj = 0
+                    while cj < len(cp_le) {
+                        env.add_le_len(cp_le[cj], name)
+                        cj = v_inc(cj)
+                    }
+                }
+            }
+            None => {}
+        }
         match arena_get_expr(arena, init_eid) {
             Some(in_e) => {
                 if in_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -269,7 +337,7 @@ impl L0Verifier {
                     match arena_get_expr(arena, in_e.lhs) {
                         Some(cn) => {
                             if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && (cn.text == "v_dec" || cn.text == "step_dec") {
+                                && cn.text.match("v_dec" | "step_dec" | "ct_step_dec" | "d_dec" | "mir_dec") {
                                 match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                                     Some(arg_v) => {
                                         let aiv = env.get(arg_v)
@@ -946,4 +1014,401 @@ impl L0Verifier {
         }
         if joined.empty { Interval.top() } else { joined }
     }
+
+    /// Recognizes canonical saturating-decrement self-updates (`i = ct_step_dec(i)`, `v_dec(i)`,
+    /// `step_dec(i)`, `d_dec(i)`, `mir_dec(i)`) where `i >= 1` guarantees `new_i == i - 1`.
+    pure fn is_sat_dec_self_call(arena syntax.AstArena, eid syntax.ExprId, var_name Text) Bool {
+        match arena_get_expr(arena, eid) {
+            Some(re) => {
+                if re.kind.tag() == syntax.ExprKind.ExCall.tag() && len(re.args) == 1 {
+                    match arena_get_expr(arena, re.lhs) {
+                        Some(cn) => {
+                            if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && cn.text.match("v_dec" | "step_dec" | "ct_step_dec" | "d_dec" | "mir_dec") {
+                                match arena_get_expr(arena, re.args[0]) {
+                                    Some(a0) => {
+                                        return a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == var_name
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// Returns `true` iff `eid` is provably an IEEE-754 floating-point expression
+    /// (`Float` / `Float32` / `Float64` / `Float16` / `BFloat16`), where `/` never traps on zero.
+    pure fn is_float_expr(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+        if depth > 8 || !eid.is_some() {
+            return false
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return true
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some() {
+            let tidx = en.ty.raw() - 1
+            if tidx >= 0 && tidx < len(arena.types) {
+                return arena.types[tidx].name.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16")
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.match(
+            syntax.BinOpKind.BinAdd
+            | syntax.BinOpKind.BinSub
+            | syntax.BinOpKind.BinMul
+            | syntax.BinOpKind.BinDiv
+        ) {
+            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+                || self.is_float_expr(arena, en.rhs, types, v_inc(depth))
+        }
+        let tn = self.infer_l0_ty_name(arena, eid, types, 0)
+        if tn.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
+            return true
+        }
+        let tid = self.infer_l0_ty_id(arena, eid, types, 0)
+        types.get(tid).kind.tag() == TyKind.TyFloat.tag()
+    }
+
+    /// Executes one dry `while` loop body step from `in_env`, returning the joined back-edge environment.
+    pure fn eval_while_step_once(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        in_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        types TypeTable,
+        depth Int
+    ) (Bool, L0Env) {
+        self.has_loop_break = false
+        self.has_loop_break_lbl = false
+        self.loop_break_env = L0Env.new()
+        self.has_loop_cont = false
+        self.loop_cont_env = L0Env.new()
+        var body_env = in_env.clone_env()
+        discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
+        refine_env_from_cond(arena, st.expr, true, body_env, 0)
+        discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
+        var has_out = false
+        var out_env = in_env.clone_env()
+        if !body_env.is_unreachable() {
+            var step_out = in_env.clone_env()
+            step_out.commit_block_scope(body_env, body_locals, body_writes)
+            out_env = step_out
+            has_out = true
+        }
+        if self.has_loop_cont {
+            var cont_out = in_env.clone_env()
+            cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_writes)
+            if !has_out {
+                out_env = cont_out
+                has_out = true
+            } else {
+                out_env = out_env.join(cont_out)
+            }
+        }
+        (has_out, out_env)
+    }
+
+    /// Verified Cousot–Cousot post-fixpoint narrowing (`entry ⊆ cand ∧ F(cand) ⊆ cand`) after widening:
+    /// tightens widened loop bounds (e.g. `n <= 64`, `mask <= 65535`, `count <= i <= 64`) ONLY for
+    /// variables whose narrowed interval is mathematically verified as a Knaster–Tarski post-fixpoint.
+    pure fn narrow_while_loop_env(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        entry_env L0Env,
+        inout loop_env L0Env,
+        body_locals List[Text],
+        body_writes List[Text],
+        types TypeTable,
+        depth Int
+    ) {
+        let step1 = self.eval_while_step_once(arena, st, loop_env, body_locals, body_writes, types, depth)
+        var cand = if step1.0 { entry_env.join(step1.1) } else { entry_env.clone_env() }
+        // Seed candidate upper bounds from relational invariants preserved in `loop_env` (`v - u <= k`)
+        var ri = 0
+        while ri < len(loop_env.rel_le) {
+            let rb = loop_env.rel_le[ri]
+            let u_iv = cand.get(rb.rhs)
+            if !u_iv.empty && u_iv.hi < VERIFY_I64_MAX {
+                match v_checked_add(u_iv.hi, rb.max_diff) {
+                    Some(lim) => {
+                        let v_cur = cand.get(rb.lhs)
+                        if !v_cur.empty && lim < v_cur.hi && entry_env.get(rb.lhs).hi <= lim {
+                            cand.set(rb.lhs, v_cur.refine_le(lim))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ri = v_inc(ri)
+        }
+        // Build combined candidate env (keeping widened sym/len/rel facts, intersecting binding intervals)
+        var trial = loop_env.clone_env()
+        var bi = 0
+        while bi < len(trial.bindings) {
+            let nm = trial.bindings[bi].name
+            let c_iv = cand.get(nm)
+            if !c_iv.empty {
+                let tight = trial.bindings[bi].iv.intersect(c_iv)
+                if !tight.empty {
+                    trial.set(nm, tight)
+                }
+            }
+            bi = v_inc(bi)
+        }
+        // Fail-closed Knaster–Tarski post-fixpoint verification: require `entry ⊆ trial` AND `F(trial) ⊆ trial`
+        let step2 = self.eval_while_step_once(arena, st, trial, body_locals, body_writes, types, depth)
+        var all_verified = true
+        var vi = 0
+        while vi < len(trial.bindings) {
+            let nm = trial.bindings[vi].name
+            let t_iv = trial.get(nm)
+            let e_iv = entry_env.get(nm)
+            let e_ok = e_iv.empty || iv_subset(e_iv.lo, e_iv.hi, t_iv.lo, t_iv.hi)
+            let s_ok = if step2.0 {
+                let s_iv = step2.1.get(nm)
+                s_iv.empty || iv_subset(s_iv.lo, s_iv.hi, t_iv.lo, t_iv.hi)
+            } else {
+                true
+            }
+            if !e_ok || !s_ok {
+                all_verified = false
+                break
+            }
+            vi = v_inc(vi)
+        }
+        if all_verified {
+            var ai = 0
+            while ai < len(trial.bindings) {
+                let nm = trial.bindings[ai].name
+                loop_env.set(nm, trial.get(nm))
+                ai = v_inc(ai)
+            }
+            // Inductive coupled counter invariant: if `entry(v).hi <= entry(u).lo`, `max_inc(body, v) <= min_inc(body, u)`,
+            // and `u` has verified bound `u <= hi_u`, then `v <= u <= hi_u` holds on every iteration (`scalar_popcnt64`).
+            if !stmt_list_has_continue_or_nested_loop(arena, st.body, 0) {
+                var wi = 0
+                while wi < len(body_writes) {
+                    let v = body_writes[wi]
+                    let v_cur = loop_env.get(v)
+                    if !v_cur.empty && v_cur.hi == VERIFY_I64_MAX {
+                        match max_const_inc_stmts(arena, st.body, v, 0) {
+                            Some(max_dv) => {
+                                if max_dv >= 0 {
+                                    var ui = 0
+                                    while ui < len(body_writes) {
+                                        let u = body_writes[ui]
+                                        if u != v {
+                                            let u_iv = loop_env.get(u)
+                                            let ev_iv = entry_env.get(v)
+                                            let eu_iv = entry_env.get(u)
+                                            if !u_iv.empty && u_iv.hi < VERIFY_I64_MAX
+                                                && !ev_iv.empty && !eu_iv.empty && ev_iv.hi <= eu_iv.lo {
+                                                match min_uncond_inc_stmts(arena, st.body, u) {
+                                                    Some(min_du) => {
+                                                        if max_dv <= min_du {
+                                                            loop_env.set(v, v_cur.refine_le(u_iv.hi))
+                                                            loop_env.add_rel_le(v, u, 0)
+                                                            break
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        ui = v_inc(ui)
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    wi = v_inc(wi)
+                }
+            }
+        }
+    }
+}
+
+/// Fail-closed check: returns `true` if `stmts` contains `continue` or any nested loop.
+pure fn stmt_list_has_continue_or_nested_loop(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                if s.kind.match(syntax.StmtKind.StContinue | syntax.StmtKind.StWhile | syntax.StmtKind.StFor) {
+                    return true
+                }
+                if stmt_list_has_continue_or_nested_loop(arena, s.body, v_inc(depth))
+                    || stmt_list_has_continue_or_nested_loop(arena, s.else_body, v_inc(depth)) {
+                    return true
+                }
+                if s.expr.is_some() {
+                    match arena_get_expr(arena, s.expr) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                if stmt_list_has_continue_or_nested_loop(arena, en.stmts, v_inc(depth)) {
+                                    return true
+                                }
+                                if en.rhs.is_some() {
+                                    match arena_get_expr(arena, en.rhs) {
+                                        Some(rn) => {
+                                            if stmt_list_has_continue_or_nested_loop(arena, rn.stmts, v_inc(depth)) {
+                                                return true
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                if stmt_list_has_continue_or_nested_loop(arena, en.stmts, v_inc(depth)) {
+                                    return true
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Computes a sound syntactic upper bound on the net non-negative increment of `v` across one execution
+/// of `stmts`. Fails closed (`None`) on any non-constant / non-additive write to `v`.
+pure fn max_const_inc_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], v Text, depth Int) Option[Int] {
+    if depth > 12 {
+        return None
+    }
+    var total = 0
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    match arena_get_expr(arena, s.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == v {
+                                if s.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                    match eval_const_int_expr(arena, s.expr, 0) {
+                                        Some(c) => {
+                                            if c < 0 { return None }
+                                            total = v_checked_add(total, c) ?? { return None }
+                                        }
+                                        None => { return None }
+                                    }
+                                } else {
+                                    return None
+                                }
+                            }
+                        }
+                        None => { return None }
+                    }
+                } else if s.kind.tag() == syntax.StmtKind.StExpr.tag() && s.expr.is_some() {
+                    match arena_get_expr(arena, s.expr) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                let t_inc = match max_const_inc_stmts(arena, en.stmts, v, v_inc(depth)) {
+                                    Some(k) => k
+                                    None => { return None }
+                                }
+                                var e_inc = 0
+                                if en.rhs.is_some() {
+                                    match arena_get_expr(arena, en.rhs) {
+                                        Some(rn) => {
+                                            if rn.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                                e_inc = match max_const_inc_stmts(arena, rn.stmts, v, v_inc(depth)) {
+                                                    Some(k) => k
+                                                    None => { return None }
+                                                }
+                                            } else {
+                                                return None
+                                            }
+                                        }
+                                        None => { return None }
+                                    }
+                                }
+                                let branch_max = if t_inc >= e_inc { t_inc } else { e_inc }
+                                total = v_checked_add(total, branch_max) ?? { return None }
+                            } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                let b_inc = match max_const_inc_stmts(arena, en.stmts, v, v_inc(depth)) {
+                                    Some(k) => k
+                                    None => { return None }
+                                }
+                                total = v_checked_add(total, b_inc) ?? { return None }
+                            }
+                        }
+                        None => {}
+                    }
+                } else if s.kind.match(syntax.StmtKind.StWhile | syntax.StmtKind.StFor) {
+                    return None
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    Some(total)
+}
+
+/// Computes a sound syntactic lower bound on the guaranteed unconditional increment of `u` across
+/// one non-exiting execution of `stmts`. Fails closed (`None`) if `u` is modified inside any branch.
+pure fn min_uncond_inc_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], u Text) Option[Int] {
+    var total = 0
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => {
+                if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    match arena_get_expr(arena, s.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == u {
+                                if s.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                    match eval_const_int_expr(arena, s.expr, 0) {
+                                        Some(c) => {
+                                            if c < 0 { return None }
+                                            total = v_checked_add(total, c) ?? { return None }
+                                        }
+                                        None => { return None }
+                                    }
+                                } else {
+                                    return None
+                                }
+                            }
+                        }
+                        None => { return None }
+                    }
+                } else {
+                    let sub_writes = collect_outer_writes_stmts(arena, [stmts[i]], [], 0)
+                    if list_has_text(sub_writes, u) {
+                        return None
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    if total > 0 { Some(total) } else { None }
 }

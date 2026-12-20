@@ -36,54 +36,77 @@ pub pure fn endpoint_create_order() ApiEnvelope {
     ApiEnvelope { status = 201, code = "CREATED", message = "order accepted" }
 }
 
-/// Pure-Taut compile-time OpenAPI 3.1 catalog built from generic `fns_with_attr(attr_id(api_endpoint))`!
-pub comptime fn build_openapi_31_catalog() Text {
+/// Pure-Taut compile-time OpenAPI 3.1 catalog built via hygienic AST `quote items`
+/// from generic `fns_with_attr(attr_id(api_endpoint))`!
+pub comptime fn build_openapi_31_catalog() {
     let eps = fns_with_attr(attr_id(api_endpoint))
     let b = builder.TextBuilder.new()
-    b.push("pub pure fn service_openapi_31_json() Text {\n    \"{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"taut-web\\\",\\\"version\\\":\\\"0.1.0\\\"},\\\"paths\\\":{")
+    b.push("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"taut-web\",\"version\":\"0.1.0\"},\"paths\":{")
     var i = 0
     while i < len(eps) {
         let ep = eps[i]
         if i > 0 {
             b.push(",")
         }
-        b.push("\\\"")
+        b.push("\"")
         b.push(ep.arg)
-        b.push("\\\":{\\\"operationId\\\":\\\"")
+        b.push("\":{\"operationId\":\"")
         b.push(ep.name)
-        b.push("\\\",\\\"response\\\":\\\"")
+        b.push("\",\"response\":\"")
         b.push(ep.ret_ty)
-        b.push("\\\"}")
+        b.push("\"}")
         i += 1
     }
-    b.push("}}\"\n}\n")
-    b.finish()
+    b.push("}}")
+    let spec = b.finish()
+    quote items {
+        pub pure fn service_openapi_31_json() Text {
+            unquote(spec)
+        }
+    }
 }
 
-/// Pure-Taut compile-time zero-overhead static route dispatcher generated from `@api_endpoint`.
-pub comptime fn build_static_endpoint_dispatcher() Text {
+/// Pure-Taut compile-time zero-overhead static route dispatcher generated via hygienic AST
+/// `quote items` + `comptime for` from `@api_endpoint`!
+pub comptime fn build_static_endpoint_dispatcher() {
     let eps = fns_with_attr(attr_id(api_endpoint))
-    let b = builder.TextBuilder.new()
-    b.push("pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {\n")
-    var i = 0
-    while i < len(eps) {
-        let ep = eps[i]
-        b.push("    if method_path == \"")
-        b.push(ep.arg)
-        b.push("\" { return Some(")
-        b.push(ep.name)
-        b.push("()) }\n")
-        i += 1
+    quote items {
+        pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {
+            comptime for ep in eps {
+                if method_path == unquote(ep.arg) {
+                    return Some(unquote_ident(ep.name)())
+                }
+            }
+            None
+        }
     }
-    b.push("    None\n}\n")
-    b.finish()
 }
 
 build_openapi_31_catalog!()
 build_static_endpoint_dispatcher!()
 
-/// Verified API response envelope with compile-time derived JSON codec & JSON Schema!
-@derive(Serialize, Deserialize, JsonSchema)
+/// Pure-Taut hygienic AST `quote items` `@derive_impl(ApiMeta)` (zero string concatenation!):
+/// uses `type_of(info.name)` + `unquote(...)` directly inside `quote items`, compatible with BOTH
+/// Stage-0 `taut` and Pure-Taut `tautc-pure expand`.
+@derive_impl(ApiMeta)
+pub comptime fn derive_api_meta(info TypeInfo) {
+    let Target = type_of(info.name)
+    let type_name = info.name
+    let field_count = len(info.fields)
+    quote items {
+        impl Target {
+            pub pure fn api_type_name() Text {
+                unquote(type_name)
+            }
+            pub pure fn api_field_count() Int {
+                unquote(field_count)
+            }
+        }
+    }
+}
+
+/// Verified API response envelope with compile-time derived JSON codec, JSON Schema & AST `ApiMeta`!
+@derive(Serialize, Deserialize, JsonSchema, ApiMeta)
 pub record ApiEnvelope {
     pub status  Int where self >= 100 && self <= 599
     pub code    Text

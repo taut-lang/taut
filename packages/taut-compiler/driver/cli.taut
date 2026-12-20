@@ -3,6 +3,7 @@
 //   tautc-pure check [--strict-overflow] [--json] [--std <dir>] <path>
 //   tautc-pure build <file.taut> -o <out_bin> [--opt O0|O2|O3] [--emit-kbc <out.kbc>] [--emit-obj <out.o>] [--strict-overflow] [--skip-verify]
 //   tautc-pure run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]
+//   tautc-pure expand [--no-origins] [--std <dir>] <file|pkg>
 //   tautc-pure fmt [--check] <file.taut>
 //   tautc-pure lsp [--stdio] [--std <dir>]
 //   tautc-pure verify-receipt <receipt.json>
@@ -39,6 +40,7 @@ impl TautcDriver {
         b.push_line("  tautc-pure check [--strict-coverage] [--receipt-out <file>] [--json] [--std <dir>] <path>")
         b.push_line("  tautc-pure build <file.taut> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file.taut> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
+        b.push_line("  tautc-pure expand [--no-origins] [--std <dir>] <file|pkg>")
         b.push_line("  tautc-pure fmt [--check] <file.taut>")
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
@@ -189,6 +191,8 @@ impl TautcDriver {
                 opts.json_output = true
             } else if a == "--check" {
                 opts.fmt_check_only = true
+            } else if a == "--no-origins" {
+                opts.no_origins = true
             } else if a == "--stdio" {
                 // default mode for `lsp`
             } else if a == "-o" && d_inc(i) < len(argv) {
@@ -389,6 +393,34 @@ impl TautcDriver {
                     Ok(rep) => {
                         io.print(rep.format_human())
                         if rep.is_bit_exact() { 0 } else { 1 }
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+            }
+            CmdExpand => {
+                if target.is_empty() {
+                    io.eprintln("error: `expand` requires <file|pkg>")
+                    return 2
+                }
+                match CompilerPipeline.expand_path(target, opts) {
+                    Ok(mods) => {
+                        if len(mods) == 1 {
+                            io.print(mods[0].source)
+                        } else {
+                            var mi = 0
+                            while mi < len(mods) {
+                                if mi > 0 {
+                                    io.println("")
+                                }
+                                io.println("// === module: " ++ mods[mi].pkg_name ++ " (" ++ mods[mi].file_path ++ ") ===")
+                                io.print(mods[mi].source)
+                                mi = d_inc(mi)
+                            }
+                        }
+                        0
                     }
                     Err(e) => {
                         io.eprintln(e)

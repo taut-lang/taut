@@ -742,10 +742,19 @@ impl ComptimeExpander {
                 }
             }
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+            let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
+                || pty.match("Text" | "Int" | "Bool" | "Float")
+            let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env)
-                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
+                if af.is_normal() {
+                    af.val
+                } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(af.err)
+                } else {
+                    ev.heap.alloc_quote_expr(cloned_arg)
+                }
             } else {
                 ev.heap.alloc_quote_expr(cloned_arg)
             }
@@ -839,10 +848,19 @@ impl ComptimeExpander {
             }
             cloned_arg_exprs.push(cloned_arg)
             let pty = if mdecl.params[pi].ty.is_some() { ev.ctx.type_to_str(mdecl.params[pi].ty) } else { "" }
-            let arg_val = if pty.match("Text" | "Int" | "Bool" | "Float") {
+            let eval_eager = (mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime)
+                || pty.match("Text" | "Int" | "Bool" | "Float")
+            let arg_val = if eval_eager {
                 var arg_env = CtEnv.new()
                 let af = ev.eval_expr(cloned_arg, arg_env)
-                if af.is_normal() { af.val } else { ev.heap.alloc_quote_expr(cloned_arg) }
+                if af.is_normal() {
+                    af.val
+                } else if mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime {
+                    ev.macro_depth = ct_step_dec(ev.macro_depth)
+                    return Err(af.err)
+                } else {
+                    ev.heap.alloc_quote_expr(cloned_arg)
+                }
             } else {
                 ev.heap.alloc_quote_expr(cloned_arg)
             }
@@ -1189,6 +1207,10 @@ impl ComptimeExpander {
             var env = CtEnv.new()
             let inst = ev.instantiate_expr(eid, env, 0)?
             return ComptimeExpander.expand_in_expr(ev, m, inst, ct_step_inc(depth))
+        }
+        match ComptimeExpander.try_fold_dot_type_expr(ev, eid)? {
+            Some(folded) => { return Ok(folded) }
+            None => {}
         }
         // Handle call-arg splices (`unquote_args`, `comptime for`/`if`/`match`) in ANY expression
         // position including `const` initializers & default args (P1-8 Cases 73 & 74) + parsed `type_args` (R5-1)!

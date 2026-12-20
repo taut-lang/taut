@@ -52,6 +52,8 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     }
     let schema = ApiEnvelope.json_schema().stringify()
     assert len(schema) > 20
+    assert ApiEnvelope.api_type_name() == "ApiEnvelope"
+    assert ApiEnvelope.api_field_count() == 3
 
     // 4. Deterministic StateMachine replay for order lifecycle
     let w0 = OrderWorkflow { order_id = 101, stage = Pending }

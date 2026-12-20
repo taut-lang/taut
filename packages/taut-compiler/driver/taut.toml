@@ -6,5 +6,6 @@ description = "Unified Pure-Taut Self-Hosting Compiler Driver (tautc-pure) & 3-S
 
 [dependencies]
 taut_compiler = { path = ".." }
+taut_comptime_pure = { path = "../comptime" }
 taut_verify_pure = { path = "../verify" }
 taut_kernel = { path = "../../taut-kernel" }

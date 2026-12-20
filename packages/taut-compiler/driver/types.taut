@@ -100,6 +100,7 @@ pub record CompileOptions {
     pub skip_verify      Bool
     pub json_output      Bool
     pub fmt_check_only   Bool
+    pub no_origins       Bool
 }
 
 impl CompileOptions {
@@ -120,6 +121,7 @@ impl CompileOptions {
             skip_verify = false
             json_output = false
             fmt_check_only = false
+            no_origins = false
         }
     }
 }

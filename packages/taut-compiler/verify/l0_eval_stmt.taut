@@ -94,6 +94,7 @@ impl L0Verifier {
                                                     let src_ty = self.lookup_active_var_ty(ie.text)
                                                     if !src_ty.is_empty() { src_ty } else { "Any" }
                                                 }
+                                                else if self.is_float_expr(arena, st.expr, types, 0) { "Float" }
                                                 else { "Any" }
                                                 None => "Any"
                                             }
@@ -298,6 +299,11 @@ impl L0Verifier {
                                                     }
                                                 }
                                                 None => {}
+                                            }
+                                            if !kept_dec && env.get(ln.text).lo >= 1
+                                                && L0Verifier.is_sat_dec_self_call(arena, st.expr, ln.text) {
+                                                env.promote_le_to_lt_on_dec(ln.text)
+                                                kept_dec = true
                                             }
                                             if !kept_dec {
                                                 let assign_self_rebind = match arena_get_expr(arena, st.expr) {
@@ -671,9 +677,10 @@ impl L0Verifier {
                             let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
                             let prev_sup = self.suppress_diags
                             self.suppress_diags = true
+                            let entry_env = env.clone_env()
                             var loop_env = env.clone_env()
                             var it = 0
-                            while it < 2 {
+                            while it < 3 {
                                 self.has_loop_break = false
                                 self.has_loop_break_lbl = false
                                 self.loop_break_env = L0Env.new()
@@ -686,15 +693,18 @@ impl L0Verifier {
                                 if !body_env.is_unreachable() {
                                     var step_out = loop_env.clone_env()
                                     step_out.commit_block_scope(body_env, body_locals, body_writes)
-                                    loop_env = loop_env.widen(step_out)
+                                    loop_env = if it == 0 { loop_env.join(step_out) } else { loop_env.widen(step_out) }
                                 }
                                 if self.has_loop_cont {
                                     var cont_out = loop_env.clone_env()
                                     cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_writes)
-                                    loop_env = loop_env.widen(cont_out)
+                                    loop_env = if it == 0 { loop_env.join(cont_out) } else { loop_env.widen(cont_out) }
                                 }
                                 it = v_inc(it)
                             }
+                            self.narrow_while_loop_env(
+                                arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
+                            )
                             self.suppress_diags = prev_sup
                             self.has_loop_break = false
                             self.has_loop_break_lbl = false

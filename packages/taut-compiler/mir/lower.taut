@@ -181,6 +181,50 @@ impl AstLowerer {
         if tname.starts_with("Option[") && tname.ends_with("]") && tname.len() > 8 {
             return MirType.enum_of("Option", tname[7..tname.len() - 1])
         }
+        if tname.starts_with("Result[") && tname.ends_with("]") && tname.len() > 8 {
+            let inner = tname[7..tname.len() - 1]
+            var depth = 0
+            var split = -1
+            var ri = 0
+            while ri < inner.len() {
+                let ch = inner.byte_at(ri)
+                if ch == b'[' {
+                    depth = mir_inc(depth)
+                } else if ch == b']' && depth > 0 {
+                    depth = depth - 1
+                } else if ch == b',' && depth == 0 {
+                    split = ri
+                    break
+                }
+                ri = mir_inc(ri)
+            }
+            if split >= 0 && mir_inc(split) <= inner.len() {
+                let ok_k = inner[0..split]
+                let err_k = if mir_inc(split) < inner.len() { inner[mir_inc(split)..inner.len()] } else { "" }
+                return MirType.result_of(ok_k, err_k)
+            }
+            return MirType.result_of(inner, "")
+        }
+        if tname.starts_with("Tuple[") && tname.ends_with("]") && tname.len() > 7 {
+            let inner = tname[6..tname.len() - 1]
+            var depth = 0
+            var count = 1
+            var ti = 0
+            while ti < inner.len() {
+                let ch = inner.byte_at(ti)
+                if ch == b'[' {
+                    depth = mir_inc(depth)
+                } else if ch == b']' && depth > 0 {
+                    depth = depth - 1
+                } else if ch == b';' && depth == 0 {
+                    count = mir_inc(count)
+                }
+                ti = mir_inc(ti)
+            }
+            var tty = MirType.tuple_ty(count)
+            tty.elem_name = inner
+            return tty
+        }
         if tname == "Bytes" {
             return MirType.bytes_ty()
         }
@@ -229,6 +273,12 @@ impl AstLowerer {
         if t.name == "Option" && !t.elem_name.is_empty() {
             return "Option[" ++ t.elem_name ++ "]"
         }
+        if t.name == "Result" && (!t.elem_name.is_empty() || !t.err_name.is_empty()) {
+            return "Result[" ++ t.elem_name ++ "," ++ t.err_name ++ "]"
+        }
+        if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
+            return "Tuple[" ++ t.elem_name ++ "]"
+        }
         t.name
     }
 
@@ -239,10 +289,21 @@ impl AstLowerer {
         let s = tty.elem_name
         var cur = 0
         var start = 0
+        var depth = 0
         var i = 0
         while i <= s.len() {
             let at_end = i == s.len()
-            let is_sep = if !at_end { s.byte_at(i) == b';' } else { true }
+            var is_sep = at_end
+            if !at_end {
+                let ch = s.byte_at(i)
+                if ch == b'[' {
+                    depth = mir_inc(depth)
+                } else if ch == b']' && depth > 0 {
+                    depth = depth - 1
+                } else if ch == b';' && depth == 0 {
+                    is_sep = true
+                }
+            }
             if is_sep {
                 if cur == idx {
                     if i > start {
@@ -287,25 +348,13 @@ impl AstLowerer {
         }
         if (tn.name == "List" || tn.name == "Option" || tn.name == "Result") && len(tn.args) > 0 {
             let inner = self.resolve_type_id(tn.args[0])
-            let inner_key = if inner.kind.tag() == MirTypeKind.MtList.tag() && !inner.elem_name.is_empty() {
-                "List[" ++ inner.elem_name ++ "]"
-            } else if inner.name == "Option" && !inner.elem_name.is_empty() {
-                "Option[" ++ inner.elem_name ++ "]"
-            } else {
-                inner.name
-            }
+            let inner_key = AstLowerer.mir_type_key(inner)
             if tn.name == "List" {
                 return MirType.list_of(inner_key)
             }
             if tn.name == "Result" {
                 let err_ty = if len(tn.args) > 1 { self.resolve_type_id(tn.args[1]) } else { MirType.unit() }
-                let err_nm = if err_ty.kind.tag() == MirTypeKind.MtList.tag() && !err_ty.elem_name.is_empty() {
-                    "List[" ++ err_ty.elem_name ++ "]"
-                } else if len(tn.args) > 1 {
-                    err_ty.name
-                } else {
-                    ""
-                }
+                let err_nm = if len(tn.args) > 1 { AstLowerer.mir_type_key(err_ty) } else { "" }
                 return MirType.result_of(inner_key, err_nm)
             }
             return MirType.enum_of(tn.name, inner_key)
@@ -618,7 +667,12 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkImpl => {
-                            let ty_name = d.name
+                            let owner_ty = d.name
+                            let pfx = if !d.target_name.is_empty() {
+                                d.name ++ "__" ++ d.target_name ++ "__"
+                            } else {
+                                d.name ++ "__"
+                            }
                             var mi = 0
                             while mi < len(d.methods) {
                                 let mdid = d.methods[mi]
@@ -627,7 +681,7 @@ impl AstLowerer {
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                            self.register_fn_sig(md, ty_name ++ "__" ++ md.name, ty_name, false)
+                                            self.register_fn_sig(md, pfx ++ md.name, owner_ty, false)
                                         }
                                     }
                                 }
@@ -716,7 +770,12 @@ impl AstLowerer {
                             }
                         }
                         syntax.DeclKind.DkImpl => {
-                            let ty_name = d.name
+                            let owner_ty = d.name
+                            let pfx = if !d.target_name.is_empty() {
+                                d.name ++ "__" ++ d.target_name ++ "__"
+                            } else {
+                                d.name ++ "__"
+                            }
                             var mi = 0
                             while mi < len(d.methods) {
                                 let mdid = d.methods[mi]
@@ -725,7 +784,7 @@ impl AstLowerer {
                                     if midx >= 0 && midx < len(self.arena.decls) {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                            match self.lower_fn_body(md, ty_name ++ "__" ++ md.name, ty_name) {
+                                            match self.lower_fn_body(md, pfx ++ md.name, owner_ty) {
                                                 Ok(_) => {}
                                                 Err(e) => { return Err(e) }
                                             }

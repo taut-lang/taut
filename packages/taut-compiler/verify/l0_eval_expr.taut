@@ -153,7 +153,19 @@ impl L0Verifier {
                 }
                 let a = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let b = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
-                let res_iv = self.eval_binop(en.bin_op, a, b, en.span)
+                if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag()
+                    && (self.is_float_expr(arena, en.lhs, types, 0) || self.is_float_expr(arena, en.rhs, types, 0)) {
+                    return Interval.top()
+                }
+                let div_nz = if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
+                    match extract_ident_or_raw_in_env(arena, en.rhs, env) {
+                        Some(rk) => env.excludes_const(rk, 0)
+                        None => false
+                    }
+                } else {
+                    false
+                }
+                let res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
                 if en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
                     self.check_narrow_arith_overflow(arena, eid, res_iv, types, en.span)
                 } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {

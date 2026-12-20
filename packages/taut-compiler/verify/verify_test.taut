@@ -2681,3 +2681,116 @@ pub fn bad_take(inout inv Inventory, q Int)
 """
     testing.assert_true(!PureVerifier.check_source(bad_stale_rel, false).ok, "mutating inv.avail after guard must invalidate stale rel_le before inv.reserve(q)")
 }
+
+@test
+pub fn test_wave_t4_verifier_float_div_eq_len_loop_narrowing_and_pred_ensures() {
+    // 1. IEEE-754 float division vs integer div-by-zero fail-closed control
+    let ok_fdiv = """
+pub pure fn float_ratio(a Float, b Float) Float {
+    a / b
+}
+pub pure fn safe_idiv(a Int, d Int) Int {
+    if d != 0 { a / d } else { 0 }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_fdiv, false).ok, "Float division and d != 0 guarded Int division must PASS")
+
+    let bad_idiv = """
+pub pure fn unsafe_idiv(a Int, d Int) Int {
+    if d != 1 { a / d } else { 0 }
+}
+"""
+    let r_bad_div = PureVerifier.check_source(bad_idiv, false)
+    testing.assert_true(!r_bad_div.ok && r_bad_div.has_code(DiagCode.E0413), "Int division with d != 1 (zero still possible) must FAIL with E0413")
+
+    // 2. len(a) == len(b) canonical length sharing + negative control
+    let ok_eqlen = """
+pub pure fn sum_paired(a List[Int], b List[Int]) Int {
+    if len(a) != len(b) { return 0 }
+    var acc = 0
+    var i = 0
+    while i < len(a) {
+        acc = wrapping { acc + a[i] + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_eqlen, false).ok, "guarded len(a) == len(b) paired indexing must PASS")
+
+    let bad_eqlen = """
+pub pure fn sum_unpaired(a List[Int], b List[Int]) Int {
+    var acc = 0
+    var i = 0
+    while i < len(a) {
+        acc = wrapping { acc + a[i] + b[i] }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+"""
+    let r_bad_eq = PureVerifier.check_source(bad_eqlen, false)
+    testing.assert_true(!r_bad_eq.ok && r_bad_eq.has_code(DiagCode.E0410), "unguarded b[i] inside while i < len(a) must FAIL with E0410")
+
+    // 3. Verified Cousot-Cousot loop narrowing + coupled-counter inductive invariant (+2 negative control!)
+    let ok_narrow = """
+pub pure fn count_capped(xs List[Int]) Int
+    ensures result >= 0 && result <= 64
+{
+    var count = 0
+    var i = 0
+    while i < len(xs) && count < 64 {
+        if xs[i] > 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_narrow, false).ok, "unit-increment coupled counter loop narrowing count <= 64 must PASS")
+
+    let bad_narrow = """
+pub pure fn count_step2_bug(xs List[Int]) Int
+    ensures result >= 0 && result <= 64
+{
+    var count = 0
+    var i = 0
+    while i < len(xs) && count < 64 {
+        if xs[i] > 0 {
+            count = count + 2
+        }
+        i = i + 1
+    }
+    count
+}
+"""
+    let r_bad_nar = PureVerifier.check_source(bad_narrow, false)
+    testing.assert_true(!r_bad_nar.ok && (r_bad_nar.has_code(DiagCode.E0411) || r_bad_nar.has_code(DiagCode.E0414)), "step-2 counter can reach 65 and MUST fail closed (inferred [0, 65] vs <= 64)")
+
+    // 4. Pure 1-arg predicate ensures unfolding (positive + refutation negative control)
+    let ok_pred = """
+pub pure fn mask16_ok(v Int) Bool {
+    v >= 0 && v <= 65535
+}
+pub pure fn clamp_mask(x Int) Int
+    ensures mask16_ok(result)
+{
+    if x < 0 { 0 } else if x > 65535 { 65535 } else { x }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(ok_pred, false).ok, "unfolded pure 1-arg predicate ensures mask16_ok(result) must PASS")
+
+    let bad_pred = """
+pub pure fn mask16_ok(v Int) Bool {
+    v >= 0 && v <= 65535
+}
+pub pure fn bad_mask(x Int) Int
+    ensures mask16_ok(result)
+{
+    70000
+}
+"""
+    let r_bad_pr = PureVerifier.check_source(bad_pred, false)
+    testing.assert_true(!r_bad_pr.ok && r_bad_pr.has_code(DiagCode.E0414), "unfolded pure 1-arg predicate ensures violated by 70000 must FAIL with E0414")
+}

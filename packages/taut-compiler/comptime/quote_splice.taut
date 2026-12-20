@@ -753,6 +753,9 @@ impl ComptimeEvaluator {
                     }
                     let raw_p = self.heap.get(vf.val).text_val
                     let segs = validate_path_strict(raw_p, e.span)?
+                    if len(segs) == 0 {
+                        return Err(ComptimeError.invalid_path("empty path in `unquote_path`", e.span))
+                    }
                     rname = segs[len(segs) - 1]
                     if len(segs) > 1 {
                         var prefix List[Text] = []
@@ -1320,14 +1323,26 @@ impl ComptimeEvaluator {
                     let ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
                     let nparams = self.instantiate_params(d.params, env, ct_step_inc(depth))?
                     let nret = self.instantiate_type(d.ret_ty, env, ct_step_inc(depth))?
-                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && nret.is_some() {
-                        match self.ctx.get_type(nret) {
-                            Some(rt) => {
-                                if !rt.name.is_empty() {
-                                    nname = rt.name
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        if nret.is_some() {
+                            match self.ctx.get_type(nret) {
+                                Some(rt) => {
+                                    if !rt.name.is_empty() {
+                                        nname = rt.name
+                                    }
                                 }
+                                None => {}
                             }
-                            None => {}
+                        } else {
+                            match env.lookup(nname) {
+                                Some(vid) => {
+                                    let vn = self.heap.get(vid)
+                                    if vn.kind.tag() == CtValKind.CvType.tag() && !vn.type_name.is_empty() {
+                                        nname = vn.type_name
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                     }
                     let nfields = self.instantiate_fields(d.fields, env, ct_step_inc(depth))?

@@ -142,31 +142,8 @@ impl AstLowerer {
             let pidx = s.pat.raw() - 1
             if pidx >= 0 && pidx < len(self.arena.pats) {
                 let pn = self.arena.pats[pidx]
-                if pn.kind.tag() == syntax.PatKind.PatTuple.tag() {
-                    var ti = 0
-                    while ti < len(pn.sub_pats) {
-                        let sp = pn.sub_pats[ti]
-                        if sp.is_some() {
-                            let sidx = sp.raw() - 1
-                            if sidx >= 0 && sidx < len(self.arena.pats) {
-                                let spn = self.arena.pats[sidx]
-                                if spn.kind.tag() == syntax.PatKind.PatIdent.tag() {
-                                    let ety = self.tuple_elem_type(self.val_type(rhs), ti)
-                                    let fval = self.fresh_val(ety)
-                                    var fg = MirInst.make(fval, MirOpKind.OpFieldGet, ety)
-                                    fg.a0 = rhs
-                                    fg.imm_int = ti
-                                    self.emit_inst(fg)
-                                    let lid = self.bind_local(spn.name, ety, is_mut)
-                                    var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ety)
-                                    st.local_id = lid
-                                    st.a0 = fval
-                                    self.emit_inst(st)
-                                }
-                            }
-                        }
-                        ti = mir_inc(ti)
-                    }
+                if pn.kind.tag() == syntax.PatKind.PatTuple.tag() && len(s.else_body) == 0 {
+                    self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 32)
                     return Ok(true)
                 }
                 // Refutable `let pat = expr else { ... }`
@@ -180,11 +157,7 @@ impl AstLowerer {
                         tg.a0 = rhs
                         self.emit_inst(tg)
                     }
-                    let (
-                        cond_v,
-                        bind_name,
-                        bind_payload
-                    ) = self.lower_match_pattern_test(s.pat, sty, rhs, tag_val, is_enum)
+                    let cond_v = self.lower_pat_test(s.pat, sty, rhs, tag_val, is_enum, 32)
                     let ok_bb = self.fresh_block("let_else_ok")
                     let else_bb = self.fresh_block("let_else_fail")
                     self.emit_term(MirTerm.branch(cond_v, ok_bb, [], else_bb, []))
@@ -197,22 +170,7 @@ impl AstLowerer {
                         self.emit_term(MirTerm.unreachable_term())
                     }
                     self.cur_bb = ok_bb
-                    if !bind_name.is_empty() {
-                        var bval = rhs
-                        if bind_payload {
-                            let pay_ty = self.resolve_variant_payload_ty(sty, s.pat)
-                            bval = self.fresh_val(pay_ty)
-                            var pl = MirInst.make(bval, MirOpKind.OpEnumPayload, pay_ty)
-                            pl.a0 = rhs
-                            pl.imm_int = 0
-                            self.emit_inst(pl)
-                        }
-                        let lid = self.bind_local(bind_name, self.val_type(bval), is_mut)
-                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, self.val_type(bval))
-                        st.local_id = lid
-                        st.a0 = bval
-                        self.emit_inst(st)
-                    }
+                    self.lower_pat_bind(s.pat, sty, rhs, is_mut, 32)
                     return Ok(true)
                 }
             }

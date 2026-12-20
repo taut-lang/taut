@@ -346,7 +346,9 @@ impl Hygienizer {
                             s.name = self.rename_binder(s.name)
                         }
                     }
-                    arena.stmts[idx] = s
+                    if idx < len(arena.stmts) {
+                        arena.stmts[idx] = s
+                    }
                 }
                 if len(s.else_body) > 0 {
                     self.hygienize_stmts(arena, s.else_body, ct_step_inc(depth))
@@ -387,7 +389,9 @@ impl Hygienizer {
                             s.name = self.rename_binder(s.name)
                         }
                     }
-                    arena.stmts[idx] = s
+                    if idx < len(arena.stmts) {
+                        arena.stmts[idx] = s
+                    }
                 }
                 self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
                 self.restore_renames(saved_len)
@@ -478,7 +482,9 @@ impl Hygienizer {
                     si = ct_step_inc(si)
                 }
                 e.arg_names = new_arg_names
-                arena.exprs[idx] = e
+                if idx < len(arena.exprs) {
+                    arena.exprs[idx] = e
+                }
                 // 3. Hygienize trigger args and quantifier body with the fresh binder renames active!
                 var ti = 0
                 while ti < len(e.args) {
@@ -678,10 +684,12 @@ impl Hygienizer {
                     let nexpr = Hygienizer.subst_params_expr(arena, s.expr, pnames, pargs, ct_step_inc(depth))?
                     discard Hygienizer.subst_params_stmts(arena, s.body, pnames, pargs, ct_step_inc(depth))?
                     discard Hygienizer.subst_params_stmts(arena, s.else_body, pnames, pargs, ct_step_inc(depth))?
-                    var ns = arena.stmts[idx]
-                    ns.lhs = nlhs
-                    ns.expr = nexpr
-                    arena.stmts[idx] = ns
+                    if idx < len(arena.stmts) {
+                        var ns = arena.stmts[idx]
+                        ns.lhs = nlhs
+                        ns.expr = nexpr
+                        arena.stmts[idx] = ns
+                    }
                 }
             }
             i = ct_step_inc(i)
@@ -781,13 +789,15 @@ impl Hygienizer {
             narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
             mi = ct_step_inc(mi)
         }
-        var ne = arena.exprs[idx]
-        ne.lhs = nlhs
-        ne.rhs = nrhs
-        ne.cond = ncond
-        ne.args = nargs
-        ne.arms = narms
-        arena.exprs[idx] = ne
+        if idx < len(arena.exprs) {
+            var ne = arena.exprs[idx]
+            ne.lhs = nlhs
+            ne.rhs = nrhs
+            ne.cond = ncond
+            ne.args = nargs
+            ne.arms = narms
+            arena.exprs[idx] = ne
+        }
         Ok(eid)
     }
 }

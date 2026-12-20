@@ -522,6 +522,9 @@ impl ComptimeEvaluator {
             // `unquote_path(...)` in type position: validates qualified path or clean parameterized type path!
             let parsed_ty = validate_type_path_strict(raw_ty, t.span)?
             let imported = AstCloner.import_program_decls(parsed_ty.arena, parsed_ty.program, self.ctx.arena)?
+            if len(imported) == 0 {
+                return Err(ComptimeError.invalid_path("failed to import parsed type", t.span))
+            }
             let ad = match self.ctx.get_decl(imported[0]) {
                 Some(d) => d
                 None => { return Err(ComptimeError.invalid_path("failed to import parsed type", t.span)) }
@@ -537,7 +540,9 @@ impl ComptimeEvaluator {
                         rn.args.push(self.instantiate_type(t.args[ai], env, ct_step_inc(depth))?)
                         ai = ct_step_inc(ai)
                     }
-                    self.ctx.arena.types[ridx] = rn
+                    if ridx < len(self.ctx.arena.types) {
+                        self.ctx.arena.types[ridx] = rn
+                    }
                 }
             }
             return Ok(res_tid)
@@ -557,6 +562,17 @@ impl ComptimeEvaluator {
         let idx = tid.raw() - 1
         if idx >= 0 && idx < len(self.ctx.arena.types) {
             var nt = self.ctx.arena.types[idx]
+            if nt.kind.tag() == syntax.TypeKind.TyNamed.tag() && !nt.name.is_empty() {
+                match env.lookup(nt.name) {
+                    Some(vid) => {
+                        let vn = self.heap.get(vid)
+                        if vn.kind.tag() == CtValKind.CvType.tag() && !vn.type_name.is_empty() {
+                            nt.name = vn.type_name
+                        }
+                    }
+                    None => {}
+                }
+            }
             nt.args = nargs
             nt.ret_ty = nret
             nt.arr_len = nlen
