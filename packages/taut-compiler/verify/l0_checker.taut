@@ -37,6 +37,7 @@ pub record L0Verifier {
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
     pub active_params       List[Text]
+    pub active_all_params   List[Text]
     pub active_inout_params List[Text]
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
@@ -86,6 +87,7 @@ impl L0Verifier {
             active_ensures = []
             active_requires = []
             active_params = []
+            active_all_params = []
             active_inout_params = []
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
@@ -379,11 +381,13 @@ impl L0Verifier {
         self.active_var_tys = []
         self.active_var_elems = []
         var int_params List[Text] = []
+        var all_params List[Text] = []
         var inout_params List[Text] = []
         // 1. Seed parameter intervals from refined/scalar types & D-80 generic typeclass axioms
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            all_params.push(p.name)
             if p.is_inout {
                 inout_params.push(p.name)
             }
@@ -484,6 +488,7 @@ impl L0Verifier {
         self.active_ensures = ens_clauses
         self.active_requires = req_clauses
         self.active_params = int_params
+        self.active_all_params = all_params
         self.active_inout_params = inout_params
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
@@ -598,6 +603,7 @@ impl L0Verifier {
         self.active_ensures = []
         self.active_requires = []
         self.active_params = []
+        self.active_all_params = []
         self.active_inout_params = []
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""

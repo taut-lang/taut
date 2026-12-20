@@ -314,7 +314,7 @@ impl L0Verifier {
     }
 
     pure fn is_active_param(self, name Text) Bool {
-        list_has_text(self.active_params, name)
+        list_has_text(self.active_all_params, name)
     }
 
     pure fn mark_shadowed_if_inout(self, inout env L0Env, name Text) {
@@ -458,10 +458,11 @@ impl L0Verifier {
         var ens_eval_env = env.clone_env()
         if allow_result {
             var pi = 0
-            while pi < len(self.active_params) {
-                let pname = self.active_params[pi]
+            while pi < len(self.active_all_params) {
+                let pname = self.active_all_params[pi]
                 if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
+                    ens_eval_env.set_len(pname, self.active_entry_env.get_len(pname))
                     ens_eval_env.clear_ne_consts(pname)
                 }
                 pi = v_inc(pi)
@@ -473,6 +474,7 @@ impl L0Verifier {
                     // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
                     ens_eval_env.mark_mutated(ip)
                     ens_eval_env.set(ip, Interval.top())
+                    ens_eval_env.set_len(ip, Interval.non_neg())
                     ens_eval_env.clear_ne_consts(ip)
                     ens_eval_env.clear_sym_lin(ip)
                     ens_eval_env.invalidate_dotted_under(ip)
@@ -564,23 +566,6 @@ impl L0Verifier {
                         if diff.is_const() {
                             return eval_diff_against_zero(Interval.point(diff.const_val), op_tag)
                         }
-                        match diff.as_diff_pair() {
-                            Some(dp) => {
-                                if !(allow_result && (dp.lhs == "result" || dp.rhs == "result")) {
-                                    let rel_env = if allow_result
-                                        && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
-                                        self.active_entry_env
-                                    } else {
-                                        lin_env
-                                    }
-                                    match check_rel_diff_pair(rel_env, dp, op_tag) {
-                                        Some(res) => { return res }
-                                        None => {}
-                                    }
-                                }
-                            }
-                            None => {}
-                        }
                         var env_with_res = lin_env.clone_env()
                         if allow_result {
                             // Free symbols in `LinExpr` (from `old(v)`, unmutated `v`, or `sym_lin`) denote
@@ -603,7 +588,24 @@ impl L0Verifier {
                                 }
                                 bi = v_inc(bi)
                             }
-                            env_with_res.set("result", ret_iv)
+                            env_with_res.set("$result", ret_iv)
+                        }
+                        match diff.as_diff_pair() {
+                            Some(dp) => {
+                                let rel_env = if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
+                                    env_with_res
+                                } else if allow_result
+                                    && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
+                                    self.active_entry_env
+                                } else {
+                                    lin_env
+                                }
+                                match check_rel_diff_pair(rel_env, dp, op_tag) {
+                                    Some(res) => { return res }
+                                    None => {}
+                                }
+                            }
+                            None => {}
                         }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
@@ -622,30 +624,72 @@ impl L0Verifier {
         match extract_ident_or_raw(arena, en.lhs) {
             Some(lname) => match extract_len_target_name(arena, en.rhs) {
                 Some(aname) => {
-                    let check_nm = if lname == "result" && allow_result && ret_eid.is_some() {
-                        extract_ident_or_raw(arena, ret_eid) ?? lname
-                    } else {
-                        lname
-                    }
-                    if op_tag == syntax.BinOpKind.BinLt.tag() {
-                        if env.proves_lt_len(check_nm, aname) {
-                            let fk = KernelProofBridge.certify_relational_lt_farkas(check_nm, aname ++ "_len")
-                            let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
-                            return AtomicCheckRes.proved(tier, "relational < len proved", fk)
+                    let aname_shadowed = allow_result
+                        && ((list_has_text(self.active_all_params, aname)
+                            && !list_has_text(self.active_inout_params, aname)
+                            && env.is_mutated(aname))
+                        || (list_has_text(self.active_inout_params, aname) && env.is_shadowed_inout(aname)))
+                    let lname_shadowed = allow_result
+                        && lname != "result"
+                        && ((list_has_text(self.active_all_params, lname)
+                            && !list_has_text(self.active_inout_params, lname)
+                            && env.is_mutated(lname))
+                        || (list_has_text(self.active_inout_params, lname) && env.is_shadowed_inout(lname)))
+                    if !aname_shadowed {
+                        let check_nm_opt = if lname == "result" && allow_result {
+                            if ret_eid.is_some() {
+                                extract_ident_or_raw(arena, ret_eid)
+                            } else {
+                                None
+                            }
+                        } else if !lname_shadowed {
+                            Some(lname)
+                        } else {
+                            None
                         }
-                        if lname == "result" && allow_result && !ret_iv.empty {
-                            let lv = env.get_len(aname)
-                            if !lv.empty && ret_iv.hi < lv.lo {
-                                return AtomicCheckRes.proved(
-                                    ProofTier.TierL0Interval,
-                                    "result interval < len proved",
-                                    false
-                                )
+                        if op_tag == syntax.BinOpKind.BinLt.tag() {
+                            match check_nm_opt {
+                                Some(check_nm) => {
+                                    if env.proves_lt_len(check_nm, aname) {
+                                        let fk = KernelProofBridge.certify_relational_lt_farkas(
+                                            check_nm,
+                                            aname ++ "_len"
+                                        )
+                                        let tier = if fk {
+                                            ProofTier.TierKernelFarkas
+                                        } else {
+                                            ProofTier.TierL0Interval
+                                        }
+                                        return AtomicCheckRes.proved(tier, "relational < len proved", fk)
+                                    }
+                                }
+                                None => {}
+                            }
+                            if lname == "result" && allow_result && !ret_iv.empty {
+                                let lv = env.get_len(aname)
+                                if !lv.empty && ret_iv.hi < lv.lo {
+                                    return AtomicCheckRes.proved(
+                                        ProofTier.TierL0Interval,
+                                        "result interval < len proved",
+                                        false
+                                    )
+                                }
                             }
                         }
-                    }
-                    if op_tag == syntax.BinOpKind.BinLe.tag() && env.proves_le_len(check_nm, aname) {
-                        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational <= len proved", false)
+                        if op_tag == syntax.BinOpKind.BinLe.tag() {
+                            match check_nm_opt {
+                                Some(check_nm) => {
+                                    if env.proves_le_len(check_nm, aname) {
+                                        return AtomicCheckRes.proved(
+                                            ProofTier.TierL0Interval,
+                                            "relational <= len proved",
+                                            false
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
                     }
                 }
                 None => {}
@@ -659,10 +703,11 @@ impl L0Verifier {
             // Restore entry intervals for any shadowed/mutated parameters so `ensures` always refers
             // to parameter entry domains rather than shadowed local bindings (`DEF-228`).
             var pi = 0
-            while pi < len(self.active_params) {
-                let pname = self.active_params[pi]
+            while pi < len(self.active_all_params) {
+                let pname = self.active_all_params[pi]
                 if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
+                    eval_env.set_len(pname, self.active_entry_env.get_len(pname))
                 }
                 pi = v_inc(pi)
             }
@@ -671,6 +716,7 @@ impl L0Verifier {
                 let ip = self.active_inout_params[ipi]
                 if env.is_shadowed_inout(ip) {
                     eval_env.set(ip, Interval.top())
+                    eval_env.set_len(ip, Interval.non_neg())
                     eval_env.clear_ne_consts(ip)
                     eval_env.clear_sym_lin(ip)
                     eval_env.invalidate_dotted_under(ip)

@@ -756,7 +756,7 @@ pub pure fn expr_to_lin(
             }
             return match ret_lin_opt {
                 Some(rl) => Some(rl)
-                None => Some(LinExpr.var_term("result"))
+                None => Some(LinExpr.var_term("$result"))
             }
         }
         match env.get_sym_lin(en.text) {

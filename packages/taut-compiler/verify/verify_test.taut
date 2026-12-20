@@ -1891,4 +1891,32 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_rp.ok && r_rp.clauses_proved == 0, "Codex-425 R8: param named result must not satisfy ensures old(x) == result")
+
+    // Codex R9a: non-linear return expression `2 / 2` uses `$result` sentinel so `old(x) < result` proves without I64_MIN underflow
+    let r_old_div = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x <= 0 ensures old(x) < result { 2 / 2 }\n",
+        false
+    )
+    testing.assert_true(r_old_div.ok && r_old_div.clauses_proved == 1, "Codex-425 R9a: old(x) < result with 2 / 2 must prove")
+
+    // Codex R9b: mutated inout `x` before `2 / 2` still proves `old(x) < result` against entry-state `x`
+    let r_old_div_mut = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x >= -1000 && x <= 0 ensures old(x) < result { x = x + 100; 2 / 2 }\n",
+        false
+    )
+    testing.assert_true(r_old_div_mut.ok && r_old_div_mut.clauses_proved == 1, "Codex-425 R9b: mutated inout x before 2 / 2 must still prove old(x) < result")
+
+    // Codex R9c: Step 4 symbolic len check must not fall back to param `result` when returning non-ident `len(xs)`
+    let r_res_len = PureVerifier.check_source(
+        "pub fn probe(result Int, xs List[Int]) Int requires result < len(xs) ensures result < len(xs) { len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_res_len.ok && r_res_len.clauses_proved == 0, "Codex-425 R9c: param named result must not satisfy ensures result < len(xs) when returning len(xs)")
+
+    // Codex R9d: shadowed `xs` local binding must not satisfy `ensures result < len(xs)`
+    let r_shadow_xs = PureVerifier.check_source(
+        "pub fn probe(xs List[Int]) Int ensures result < len(xs) { let xs = [1, 2, 3]; 0 }\n",
+        false
+    )
+    testing.assert_true(!r_shadow_xs.ok && r_shadow_xs.clauses_proved == 0, "Codex-425 R9d: shadowed xs must not prove ensures result < len(xs)")
 }
