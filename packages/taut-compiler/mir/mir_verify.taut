@@ -128,6 +128,19 @@ impl MirModule {
                             return Err("SSA error in `" ++ f.name ++ "`: local index out of range")
                         }
                     }
+                    if ins.op.tag() == MirOpKind.OpEnumNew.tag() && len(ins.args) > 100000 {
+                        return Err("SSA error in `" ++ f.name ++ "`: enum payload count exceeds 100000")
+                    }
+                    if ins.op.tag() == MirOpKind.OpEnumPayload.tag() && (ins.imm_int < 0 || ins.imm_int > 100000) {
+                        return Err("SSA error in `" ++ f.name ++ "`: enum payload slot index out of range")
+                    }
+                    if ins.op.tag() == MirOpKind.OpAllocRecord.tag() && len(ins.args) > 100000 {
+                        return Err("SSA error in `" ++ f.name ++ "`: record field count exceeds 100000")
+                    }
+                    if (ins.op.tag() == MirOpKind.OpFieldGet.tag() || ins.op.tag() == MirOpKind.OpFieldSet.tag())
+                        && (ins.imm_int < 0 || ins.imm_int > 100000) {
+                        return Err("SSA error in `" ++ f.name ++ "`: field slot index out of range")
+                    }
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
                 }

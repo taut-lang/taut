@@ -1309,7 +1309,13 @@ fn test_wave_t4_gate_c2_taut_kernel_and_taut_rt_kbc_probe() {
     assert !rt_vm_vrep.has_code(taut_verify_pure.DiagCode.E0201)
     // Tracked Stage-3 L0 gap: nonlinear bitvector clauses not yet delegated to Z3/Lean4 MUST fail closed!
     assert rt_vm_vrep.clauses_unsupported > 0
-    assert CompilerPipeline.compile_source_to_kbc("taut_rt_verified_math", rt_vm_src, false, false).is_err()
+    match CompilerPipeline.compile_source_to_kbc("taut_rt_verified_math", rt_vm_src, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("FAIL-CLOSED verification gate rejected `taut_rt_verified_math`")
+            assert msg.contains("E0411")
+        }
+    }
     var vm_m1 = match mir.AstLowerer.lower_source("taut_rt_verified_math", rt_vm_src) {
         Ok(mm) => mm
         Err(_) => {
@@ -1379,7 +1385,12 @@ fn test_wave_t4_gate_c2_taut_kernel_and_taut_rt_kbc_probe() {
     let k_vrep = taut_verify_pure.PureVerifier.check_source(kernel_bundle, false)
     assert k_vrep.clauses_refuted == 0
     assert !k_vrep.has_code(taut_verify_pure.DiagCode.E0701)
-    assert CompilerPipeline.compile_source_to_kbc("taut_kernel_core", kernel_bundle, false, false).is_err()
+    match CompilerPipeline.compile_source_to_kbc("taut_kernel_core", kernel_bundle, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("FAIL-CLOSED verification gate rejected `taut_kernel_core`")
+        }
+    }
     var k_m1 = match mir.AstLowerer.lower_source("taut_kernel_core", kernel_bundle) {
         Ok(mm) => mm
         Err(_) => {

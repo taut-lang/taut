@@ -58,6 +58,7 @@ pub const K_OP_FNEG       Int = 74
 pub const K_OP_SITOFP     Int = 76
 pub const K_OP_FPTOSI     Int = 77
 pub const K_OP_FEXT       Int = 78
+pub const K_OP_FTRUNC     Int = 79
 pub const K_OP_BITCAST    Int = 87
 
 pub const K_ICMP_EQ  Int = 0

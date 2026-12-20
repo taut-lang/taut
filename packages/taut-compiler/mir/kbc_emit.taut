@@ -48,7 +48,8 @@ impl KbcEmitter {
         var fi = 0
         while fi < user_nf {
             let mf = m.funcs[fi]
-            fbs.push(self.emit_func(m, mf, rt))
+            let fbuf = self.emit_func(m, mf, rt)?
+            fbs.push(fbuf)
             fi = mir_inc(fi)
         }
         rt.append_helpers(fbs)
@@ -111,7 +112,7 @@ impl KbcEmitter {
         }
     }
 
-    pure fn emit_func(self, m MirModule, mf MirFunc, rt KbcRtSyms) KbcFnBuf {
+    pure fn emit_func(self, m MirModule, mf MirFunc, rt KbcRtSyms) Result[KbcFnBuf, Text] {
         var ptys List[Int] = []
         var pi = 0
         while pi < len(mf.params) {
@@ -127,7 +128,7 @@ impl KbcEmitter {
             rtys = [raw_rty]
         }
         if mf.is_extern {
-            return KbcFnBuf.new_extern(mf.name, ptys, rtys)
+            return Ok(KbcFnBuf.new_extern(mf.name, ptys, rtys))
         }
         var fb = KbcFnBuf.new_defined(mf.name, ptys, rtys)
         let vcap = mir_inc(mf.next_val)
@@ -181,7 +182,7 @@ impl KbcEmitter {
             var ii = 0
             while ii < len(blk.insts) {
                 let ins = blk.insts[ii]
-                let kvid = KbcEmitter.emit_inst(fb, m, ins, m2k, m2k_ty, loc_slots, rt)
+                let kvid = KbcEmitter.emit_inst(fb, m, ins, m2k, m2k_ty, loc_slots, rt)?
                 if ins.dst.is_some() && ins.dst.raw() < len(m2k) {
                     m2k[ins.dst.raw()] = kvid
                     m2k_ty[ins.dst.raw()] = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
@@ -233,7 +234,7 @@ impl KbcEmitter {
             }
             bi = mir_inc(bi)
         }
-        fb
+        Ok(fb)
     }
 
     pure fn inst_result_kty(m MirModule, ins MirInst, m2k_ty List[Int]) Int {
@@ -246,7 +247,7 @@ impl KbcEmitter {
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat => K_TY_PTR
             MirOpKind.OpEnumTag | MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
                 | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-                | MirOpKind.OpFloatFromF32Bits => K_TY_I64
+                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits => K_TY_I64
             MirOpKind.OpCall => {
                 if ins.imm_int >= 0 && ins.imm_int < len(m.funcs) {
                     let k = kbc_type_of_mir(m.funcs[ins.imm_int].ret_ty)
@@ -336,13 +337,13 @@ impl KbcEmitter {
         m2k_ty List[Int],
         loc_slots List[Int],
         rt KbcRtSyms
-    ) Int {
+    ) Result[Int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
         let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
         let a1 = kbc_map_v(m2k, ins.a1.raw())
         let a1_ty = kbc_map_v(m2k_ty, ins.a1.raw())
-        match ins.op {
+        let res_vid = match ins.op {
             MirOpKind.OpConstInt => fb.const_int(if kty == K_TY_I32 { K_TY_I32 } else { K_TY_I64 }, ins.imm_int)
             MirOpKind.OpConstBool => fb.const_int(K_TY_I1, if ins.imm_int != 0 { 1 } else { 0 })
             MirOpKind.OpConstStr => fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
@@ -535,16 +536,22 @@ impl KbcEmitter {
                 0
             }
             MirOpKind.OpAllocRecord => {
+                if len(ins.args) > 100000 {
+                    return Err("KBC emit error: record field count exceeds 100000")
+                }
                 let nf = if len(ins.args) > 0 { len(ins.args) } else { 1 }
-                let bytes_sz = if nf <= 100000 { nf * 8 } else { 8 }
+                let bytes_sz = nf * 8
                 let sz_v = fb.const_int(K_TY_I64, bytes_sz)
                 let ptr_v = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
                 var fi = 0
                 while fi < len(ins.args) {
+                    if fi > 100000 {
+                        return Err("KBC emit error: record field slot index exceeds 100000")
+                    }
                     let fv_raw = kbc_map_v(m2k, ins.args[fi].raw())
                     let fv_ty = kbc_map_v(m2k_ty, ins.args[fi].raw())
                     let fv = KbcEmitter.coerce_to_i64(fb, fv_raw, fv_ty)
-                    let off_b = if fi >= 0 && fi <= 100000 { fi * 8 } else { 0 }
+                    let off_b = fi * 8
                     let fptr = if off_b == 0 {
                         ptr_v
                     } else {
@@ -557,7 +564,10 @@ impl KbcEmitter {
                 ptr_v
             }
             MirOpKind.OpFieldGet => {
-                let off_b = if ins.imm_int >= 0 && ins.imm_int <= 100000 { ins.imm_int * 8 } else { 0 }
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC emit error: field slot index out of range")
+                }
+                let off_b = ins.imm_int * 8
                 let base_p = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
                 let fptr = if off_b == 0 {
                     base_p
@@ -570,7 +580,10 @@ impl KbcEmitter {
                 KbcEmitter.coerce_from_i64(fb, raw, ld_ty)
             }
             MirOpKind.OpFieldSet => {
-                let off_b = if ins.imm_int >= 0 && ins.imm_int <= 100000 { ins.imm_int * 8 } else { 0 }
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC emit error: field slot index out of range")
+                }
+                let off_b = ins.imm_int * 8
                 let base_p = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
                 let fptr = if off_b == 0 {
                     base_p
@@ -583,18 +596,24 @@ impl KbcEmitter {
                 0
             }
             MirOpKind.OpEnumNew => {
+                if len(ins.args) > 100000 {
+                    return Err("KBC emit error: enum payload count exceeds 100000")
+                }
                 let n_pay = if len(ins.args) > 0 { len(ins.args) } else { 1 }
-                let sz_bytes = if n_pay <= 100000 { mir_inc(n_pay) * 8 } else { 16 }
+                let sz_bytes = (n_pay + 1) * 8
                 let sz_v = fb.const_int(K_TY_I64, sz_bytes)
                 let ptr_v = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
                 let tag_v = fb.const_int(K_TY_I64, ins.imm_int)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, ptr_v, tag_v, MK_A0_A1_VID)
                 var pi = 0
                 while pi < len(ins.args) {
+                    if pi > 100000 {
+                        return Err("KBC emit error: enum payload slot index exceeds 100000")
+                    }
                     let pv_raw = kbc_map_v(m2k, ins.args[pi].raw())
                     let pv_ty = kbc_map_v(m2k_ty, ins.args[pi].raw())
                     let pv = KbcEmitter.coerce_to_i64(fb, pv_raw, pv_ty)
-                    let off_b = if pi >= 0 && pi <= 100000 { mir_inc(pi) * 8 } else { 8 }
+                    let off_b = (pi + 1) * 8
                     let ov = fb.const_int(K_TY_I64, off_b)
                     let pptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
                     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pptr, pv, MK_A0_A1_VID)
@@ -607,8 +626,11 @@ impl KbcEmitter {
                 fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
             }
             MirOpKind.OpEnumPayload => {
+                if ins.imm_int < 0 || ins.imm_int > 100000 {
+                    return Err("KBC emit error: enum payload slot index out of range")
+                }
                 let ep = KbcEmitter.coerce_val(fb, a0, a0_ty, K_TY_PTR)
-                let off_b = if ins.imm_int >= 0 && ins.imm_int <= 100000 { mir_inc(ins.imm_int) * 8 } else { 8 }
+                let off_b = (ins.imm_int + 1) * 8
                 let ov = fb.const_int(K_TY_I64, off_b)
                 let pptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ep, ov, MK_A0_A1_VID)
                 let ld_ty = if kty == K_TY_VOID { K_TY_I64 } else { kty }
@@ -751,6 +773,13 @@ impl KbcEmitter {
                 let f64_v = fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f32_v, 0, MK_A0_VID)
                 fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f64_v, 0, MK_A0_VID)
             }
+            MirOpKind.OpFloatToF32Bits => {
+                let v0 = KbcEmitter.coerce_to_i64(fb, a0, a0_ty)
+                let f64_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
+                let f32_v = fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, f64_v, 0, MK_A0_VID)
+                let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, f32_v, 0, MK_A0_VID)
+                fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
+            }
             MirOpKind.OpTextFromFloat => {
                 let v0 = KbcEmitter.coerce_to_i64(fb, a0, a0_ty)
                 fb.emit_call(rt.text_ffloat_idx, K_TY_PTR, [v0])
@@ -790,5 +819,6 @@ impl KbcEmitter {
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc | MirOpKind.OpRcInc
                 | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => 0
         }
+        Ok(res_vid)
     }
 }

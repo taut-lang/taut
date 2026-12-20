@@ -192,6 +192,7 @@ impl EffectAnalyzer {
         l0_traps List[FnTrapInfo]
     ) {
         // Pass 1a: Collect transparent type aliases (incl. generic `alias Id[T] = T`), record type params & extern "C" first
+        var record_names List[Text] = []
         var i0 = 0
         while i0 < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i0]) {
@@ -204,9 +205,6 @@ impl EffectAnalyzer {
                                         type_params = d.type_params
                                         target_ty = d.ret_ty
                                 })
-                            } else if d.is_distinct && !d.name.is_empty()
-                                && !list_has_text(self.nominal_types, d.name) {
-                                self.nominal_types.push(d.name)
                             }
                         }
                         syntax.DeclKind.DkEnum => {
@@ -216,6 +214,9 @@ impl EffectAnalyzer {
                             }
                         }
                         syntax.DeclKind.DkRecord => {
+                            if !d.name.is_empty() && !list_has_text(record_names, d.name) {
+                                record_names.push(d.name)
+                            }
                             if len(d.type_params) > 0 {
                                 self.record_tparams.push(RecordTypeParams {
                                         rec_name = d.name
@@ -249,6 +250,23 @@ impl EffectAnalyzer {
             i0 = v_inc(i0)
         }
 
+        // Pass 1a2: Register ONLY nominal `type`s whose resolved base is a non-heap primitive
+        // and which do NOT collide with any user record name (`R2 #9`).
+        var i_nom = 0
+        while i_nom < len(prog.decls) {
+            match arena_get_decl(arena, prog.decls[i_nom]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.is_distinct && !d.name.is_empty()
+                        && !list_has_text(record_names, d.name)
+                        && !list_has_text(self.nominal_types, d.name)
+                        && effect_is_no_heap_prim_type_id(self.type_aliases, arena, d.ret_ty, 0) {
+                        self.nominal_types.push(d.name)
+                    }
+                }
+                None => {}
+            }
+            i_nom = v_inc(i_nom)
+        }
         // Pass 1b: Collect traits (incl. default method bodies + inout params + return types)
         var decl_ids List[syntax.DeclId] = []
         var i1 = 0

@@ -166,7 +166,10 @@ impl AstLowerer {
         if tname == "Bool" {
             return MirType.bool_ty()
         }
-        if tname.match("Float" | "Float64" | "Float32") {
+        if tname == "Float32" {
+            return MirType.float32()
+        }
+        if tname == "Float" || tname == "Float64" {
             return MirType.float64()
         }
         if tname == "Text" || tname == "CStr" {
@@ -396,16 +399,27 @@ impl AstLowerer {
         if ka.is_empty() {
             return kb
         }
-        if kb.is_empty() || ka == kb || depth <= 0 {
+        if kb.is_empty() || ka == kb {
             return ka
+        }
+        if depth <= 0 {
+            return ""
         }
         if ka.starts_with("Option[") && ka.ends_with("]") && kb.starts_with("Option[") && kb.ends_with("]")
             && ka.len() > 8 && kb.len() > 8 {
-            return "Option[" ++ AstLowerer.merge_type_keys(ka[7..ka.len() - 1], kb[7..kb.len() - 1], depth - 1) ++ "]"
+            let m = AstLowerer.merge_type_keys(ka[7..ka.len() - 1], kb[7..kb.len() - 1], depth - 1)
+            if m.is_empty() {
+                return ""
+            }
+            return "Option[" ++ m ++ "]"
         }
         if ka.starts_with("List[") && ka.ends_with("]") && kb.starts_with("List[") && kb.ends_with("]")
             && ka.len() > 6 && kb.len() > 6 {
-            return "List[" ++ AstLowerer.merge_type_keys(ka[5..ka.len() - 1], kb[5..kb.len() - 1], depth - 1) ++ "]"
+            let m = AstLowerer.merge_type_keys(ka[5..ka.len() - 1], kb[5..kb.len() - 1], depth - 1)
+            if m.is_empty() {
+                return ""
+            }
+            return "List[" ++ m ++ "]"
         }
         if ka.starts_with("Result[") && ka.ends_with("]") && kb.starts_with("Result[") && kb.ends_with("]")
             && ka.len() > 8 && kb.len() > 8 {
@@ -417,6 +431,10 @@ impl AstLowerer {
             let er_b = if len(pb) > 1 { pb[1] } else { "" }
             let mok = AstLowerer.merge_type_keys(ok_a, ok_b, depth - 1)
             let mer = AstLowerer.merge_type_keys(er_a, er_b, depth - 1)
+            if (!ok_a.is_empty() && !ok_b.is_empty() && mok.is_empty())
+                || (!er_a.is_empty() && !er_b.is_empty() && mer.is_empty()) {
+                return ""
+            }
             return "Result[" ++ mok ++ "," ++ mer ++ "]"
         }
         if ka.starts_with("Tuple[") && ka.ends_with("]") && kb.starts_with("Tuple[") && kb.ends_with("]")
@@ -431,7 +449,11 @@ impl AstLowerer {
                     if ti > 0 {
                         tb.push(";")
                     }
-                    tb.push(AstLowerer.merge_type_keys(pa[ti], pb[ti], depth - 1))
+                    let mt = AstLowerer.merge_type_keys(pa[ti], pb[ti], depth - 1)
+                    if !pa[ti].is_empty() && !pb[ti].is_empty() && mt.is_empty() {
+                        return ""
+                    }
+                    tb.push(mt)
                     ti = mir_inc(ti)
                 }
                 tb.push("]")
@@ -443,8 +465,8 @@ impl AstLowerer {
 
     pub pure fn merge_mir_types(a MirType, b MirType) MirType {
         if a.kind.tag() == b.kind.tag() && a.name == b.name {
-            let elem = AstLowerer.merge_type_keys(a.elem_name, b.elem_name, 16)
-            let err = AstLowerer.merge_type_keys(a.err_name, b.err_name, 16)
+            let elem = AstLowerer.merge_type_keys(a.elem_name, b.elem_name, 64)
+            let err = AstLowerer.merge_type_keys(a.err_name, b.err_name, 64)
             return MirType {
                 kind = a.kind
                 name = a.name

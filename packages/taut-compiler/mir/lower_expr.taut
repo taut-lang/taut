@@ -152,13 +152,14 @@ impl AstLowerer {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
-        let sub_is_f = self.val_type(sub).kind.tag() == MirTypeKind.MtFloat.tag()
+        let sub_ty = self.val_type(sub)
+        let sub_is_f = sub_ty.kind.tag() == MirTypeKind.MtFloat.tag()
         let (mop, rty) = match e.un_op {
             syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
             syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, MirType.int64())
             syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnAwait => (
                 if self.in_wrapping || sub_is_f { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
-                if sub_is_f { MirType.float64() } else { MirType.int64() }
+                if sub_is_f { sub_ty } else { MirType.int64() }
             )
         }
         let dst = self.fresh_val(rty)
@@ -232,7 +233,15 @@ impl AstLowerer {
         }
         let is_float_op = self.val_type(lv).kind.tag() == MirTypeKind.MtFloat.tag()
             || self.val_type(rv).kind.tag() == MirTypeKind.MtFloat.tag()
-        let num_ty = if is_float_op { MirType.float64() } else { MirType.int64() }
+        let num_ty = if is_float_op {
+            if self.val_type(lv).name == "Float32" && self.val_type(rv).name == "Float32" {
+                MirType.float32()
+            } else {
+                MirType.float64()
+            }
+        } else {
+            MirType.int64()
+        }
         let (mop, rty) = match e.bin_op {
             syntax.BinOpKind.BinAdd => (if self.in_wrapping || is_float_op { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }, num_ty)
             syntax.BinOpKind.BinSub => (if self.in_wrapping || is_float_op { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }, num_ty)
@@ -704,7 +713,7 @@ impl AstLowerer {
                         }
                     }
                     // Associated static method (inherent or trait impl): `Point.new(...)`
-                    let static_name = self.find_method_func(ln.text, e.text)
+                    let static_name = self.find_method_func(ln.text, e.text)?
                     if !static_name.is_empty() {
                         return self.emit_direct_call(static_name, arg_vals)
                     }
@@ -749,7 +758,7 @@ impl AstLowerer {
                             return Ok(dst)
                         }
                     }
-                    let static_name_q = self.find_method_func(ln.text, e.text)
+                    let static_name_q = self.find_method_func(ln.text, e.text)?
                     if !static_name_q.is_empty() {
                         return self.emit_direct_call(static_name_q, arg_vals)
                     }
@@ -770,7 +779,7 @@ impl AstLowerer {
             Err(err) => { return Err(err) }
         }
         let rty = self.val_type(recv)
-        let resolved_m = self.find_method_func(rty.name, e.text)
+        let resolved_m = self.find_method_func(rty.name, e.text)?
         let mname = if !resolved_m.is_empty() { resolved_m } else { rty.name ++ "__" ++ e.text }
         var full_args List[MirValId] = [recv]
         var ai = 0
@@ -782,14 +791,15 @@ impl AstLowerer {
     }
 
     /// Resolves inherent `Type__method` first, then unique trait-impl `Type__Trait__method`
-    /// (also stripping any module qualifier on `ty_name`). Returns `""` if not found or ambiguous.
-    pub pure fn find_method_func(self, ty_name Text, method_name Text) Text {
+    /// (also stripping any module qualifier on `ty_name`). Fails closed with `Err(...)` on
+    /// ambiguous multiple trait impls (`hits > 1`); returns `Ok("")` only when no impl exists.
+    pub pure fn find_method_func(self, ty_name Text, method_name Text) Result[Text, Text] {
         if ty_name.is_empty() || method_name.is_empty() {
-            return ""
+            return Ok("")
         }
         let direct = ty_name ++ "__" ++ method_name
         if self.module.find_func(direct) >= 0 {
-            return direct
+            return Ok(direct)
         }
         let pfx = ty_name ++ "__"
         let sfx = "__" ++ method_name
@@ -805,7 +815,10 @@ impl AstLowerer {
             fi = mir_inc(fi)
         }
         if hits == 1 {
-            return found
+            return Ok(found)
+        }
+        if hits > 1 {
+            return Err("ambiguous trait method `" ++ ty_name ++ "." ++ method_name ++ "` in `" ++ self.cur_fn.name ++ "`")
         }
         var dot = -1
         var di = 0
@@ -818,10 +831,11 @@ impl AstLowerer {
         if dot >= 0 && mir_inc(dot) < ty_name.len() {
             return self.find_method_func(ty_name[mir_inc(dot)..ty_name.len()], method_name)
         }
-        ""
+        Ok("")
     }
 
     pub pure fn emit_const_float_lit(inout self, raw Text) MirValId {
+        let is_f32 = raw.ends_with("f32") || raw.ends_with("F32")
         let tb = text.TextBuilder.new()
         var i = 0
         while i < raw.len() {
@@ -844,8 +858,9 @@ impl AstLowerer {
         si.imm_int = sidx
         si.imm_str = lit
         self.emit_inst(si)
-        let dst = self.fresh_val(MirType.float64())
-        var pi = MirInst.make(dst, MirOpKind.OpFloatParse, MirType.float64())
+        let fty = if is_f32 { MirType.float32() } else { MirType.float64() }
+        let dst = self.fresh_val(fty)
+        var pi = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
         pi.a0 = sv
         self.emit_inst(pi)
         dst
@@ -855,7 +870,7 @@ impl AstLowerer {
         if len(arg_vals) != 1 {
             return MirValId.none()
         }
-        let fty = MirType.float64()
+        let fty = if type_name == "Float32" { MirType.float32() } else { MirType.float64() }
         if method_name == "from_int" {
             let dst = self.fresh_val(fty)
             var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)

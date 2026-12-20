@@ -268,6 +268,68 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
     None
 }
 
+/// Fail-closed check: returns `true` ONLY when `tid` resolves (following `alias` & nominal `type`
+/// declarations) to a discrete reflexive primitive `TyKind`. Float types, float aliases, generic
+/// type parameters (`TyUnknown`), and unknown/compound types return `false` (non-reflexive).
+pure fn is_definitely_reflexive_param_type(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    types TypeTable,
+    depth Int
+) Bool {
+    if depth > 16 || !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() {
+        return false
+    }
+    if tn.name.match("NonNegative" | "Positive" | "NonZero") && len(tn.args) >= 1 {
+        return is_definitely_reflexive_param_type(arena, tn.args[0], types, v_inc(depth))
+    }
+    if tn.name == "Finite" {
+        return false
+    }
+    let resolved = types.lookup_named_type(tn.name)
+    let st = types.get(resolved)
+    match st.kind {
+        TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
+            | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
+            | TyKind.TyText | TyKind.TyBytes => true
+        TyKind.TyDistinct => match types.find_distinct(st.name) {
+            Some(di) => {
+                let bt = types.get(di.base_ty)
+                match bt.kind {
+                    TyKind.TyUnit | TyKind.TyBool | TyKind.TyInt | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyInt32
+                        | TyKind.TyInt64 | TyKind.TyUInt8 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64
+                        | TyKind.TyText | TyKind.TyBytes => true
+                    TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyUnknown | TyKind.TyList | TyKind.TyOption
+                        | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn
+                        | TyKind.TyTuple | TyKind.TyError => false
+                }
+            }
+            None => false
+        }
+        TyKind.TyUnknown => {
+            var di = 0
+            while di < len(arena.decls) {
+                let d = arena.decls[di]
+                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == tn.name && d.ret_ty.is_some() {
+                    return is_definitely_reflexive_param_type(arena, d.ret_ty, types, v_inc(depth))
+                }
+                di = v_inc(di)
+            }
+            false
+        }
+        TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+            | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
+    }
+}
+
 impl L0Verifier {
     pub pure fn record_clause_outcome(
         inout self,
@@ -448,10 +510,15 @@ impl L0Verifier {
                                                 } else {
                                                     ""
                                                 }
-                                                let p0_is_float = p0_ty_nm.match("Float" | "Float32" | "Float64" |
-                                                    "Float16" | "BFloat16")
+                                                let p0_is_refl = is_definitely_reflexive_param_type(
+                                                    arena,
+                                                    pd.params[0].ty,
+                                                    types,
+                                                    0
+                                                )
+                                                let p0_non_refl = !p0_is_refl
                                                 var pred_env = L0Env.new()
-                                                pred_env.set(p0, if p0_is_float { Interval.top() } else { ret_iv })
+                                                pred_env.set(p0, if p0_non_refl { Interval.top() } else { ret_iv })
                                                 let saved_vn = self.active_var_names
                                                 let saved_vt = self.active_var_tys
                                                 let saved_ve = self.active_var_elems
@@ -459,7 +526,7 @@ impl L0Verifier {
                                                 self.active_var_names = if !p0_ty_nm.is_empty() { [p0] } else { [] }
                                                 self.active_var_tys = if !p0_ty_nm.is_empty() { [p0_ty_nm] } else { [] }
                                                 self.active_var_elems = if !p0_ty_nm.is_empty() { [""] } else { [] }
-                                                self.active_non_refl = if p0_is_float { [p0] } else { [] }
+                                                self.active_non_refl = if p0_non_refl { [p0] } else { [] }
                                                 var reqs_ok = true
                                                 var rqi = 0
                                                 while rqi < len(pd.clauses) && rqi < len(pd.clause_kinds) {

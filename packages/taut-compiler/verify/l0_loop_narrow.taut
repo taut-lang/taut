@@ -126,6 +126,33 @@ impl L0Verifier {
             }
             ei = v_inc(ei)
         }
+        var ri = 0
+        while ri < len(cand.rel_le) {
+            let rb = cand.rel_le[ri]
+            let e_iv_l = entry_env.get(rb.lhs)
+            let e_iv_r = entry_env.get(rb.rhs)
+            let e_iv_ok = !e_iv_l.empty && !e_iv_r.empty && rb.max_diff >= 0 && e_iv_l.hi <= e_iv_r.lo
+            let e_ok = e_iv_ok || match entry_env.best_diff_le(rb.lhs, rb.rhs) {
+                Some(d) => d <= rb.max_diff
+                None => false
+            }
+            if !e_ok {
+                return false
+            }
+            if has_step {
+                let s_iv_l = step_env.get(rb.lhs)
+                let s_iv_r = step_env.get(rb.rhs)
+                let s_iv_ok = !s_iv_l.empty && !s_iv_r.empty && rb.max_diff >= 0 && s_iv_l.hi <= s_iv_r.lo
+                let s_ok = s_iv_ok || match step_env.best_diff_le(rb.lhs, rb.rhs) {
+                    Some(d) => d <= rb.max_diff
+                    None => false
+                }
+                if !s_ok {
+                    return false
+                }
+            }
+            ri = v_inc(ri)
+        }
         true
     }
 
@@ -207,6 +234,7 @@ impl L0Verifier {
                                         && !ev_iv.empty && !eu_iv.empty
                                         && ev_iv.lo >= 0 && eu_iv.lo >= 0
                                         && ev_iv.hi <= eu_iv.lo
+                                        && coupled_expr_is_pure_acyclic(arena, st.expr, v, u, false, false, 0)
                                         && coupled_stmts_are_pure_acyclic(arena, st.body, v, u, false, 0) {
                                         match coupled_min_uncond_inc(arena, st.body, u) {
                                             Some(min_du) => {
@@ -437,9 +465,17 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
     while i < len(stmts) {
         match arena_get_stmt(arena, stmts[i]) {
             Some(s) => {
-                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && s.name == v {
-                    return None
+                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+                    if s.name == v {
+                        return None
+                    }
+                    if s.expr.is_some() && list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), v) {
+                        return None
+                    }
                 } else if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    if list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), v) {
+                        return None
+                    }
                     match arena_get_expr(arena, s.lhs) {
                         Some(ln) => {
                             if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == v {
@@ -449,6 +485,8 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
                                     }
                                     None => { return None }
                                 }
+                            } else if list_has_text(collect_outer_writes_expr(arena, s.lhs, [], 0), v) {
+                                return None
                             }
                         }
                         None => { return None }
@@ -457,6 +495,9 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
                     match arena_get_expr(arena, s.expr) {
                         Some(en) => {
                             if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                if list_has_text(collect_outer_writes_expr(arena, en.cond, [], 0), v) {
+                                    return None
+                                }
                                 let t_inc = match coupled_max_const_inc(arena, en.stmts, v, v_inc(depth)) {
                                     Some(k) => k
                                     None => { return None }
@@ -516,9 +557,17 @@ pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId],
     while i < len(stmts) {
         match arena_get_stmt(arena, stmts[i]) {
             Some(s) => {
-                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && s.name == u {
-                    return None
+                if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+                    if s.name == u {
+                        return None
+                    }
+                    if s.expr.is_some() && list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), u) {
+                        return None
+                    }
                 } else if s.kind.tag() == syntax.StmtKind.StAssign.tag() {
+                    if list_has_text(collect_outer_writes_expr(arena, s.expr, [], 0), u) {
+                        return None
+                    }
                     match arena_get_expr(arena, s.lhs) {
                         Some(ln) => {
                             if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == u {
@@ -528,6 +577,8 @@ pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId],
                                     }
                                     None => { return None }
                                 }
+                            } else if list_has_text(collect_outer_writes_expr(arena, s.lhs, [], 0), u) {
+                                return None
                             }
                         }
                         None => { return None }
@@ -710,11 +761,14 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
 }
 
 /// O(1) lookup checking whether `eid` is a call `f(arg)` to a precomputed semantically-verified
-/// positive-decrement-by-one function (NEVER trusting spelling!) and returning `Some(arg_expr_id)`.
+/// positive-decrement-by-one function (NEVER trusting spelling, AND rejecting any call whose callee
+/// name is shadowed by a local variable or parameter in the current function scope!).
 pure fn match_verified_pos_dec_call(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    pos_dec_fns List[Text]
+    pos_dec_fns List[Text],
+    shadowed_names List[Text],
+    env L0Env
 ) Option[syntax.ExprId] {
     if len(pos_dec_fns) == 0 {
         return None
@@ -725,6 +779,16 @@ pure fn match_verified_pos_dec_call(
                 match arena_get_expr(arena, re.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            if list_has_text(shadowed_names, cn.text) {
+                                return None
+                            }
+                            var bi = 0
+                            while bi < len(env.bindings) {
+                                if env.bindings[bi].name == cn.text {
+                                    return None
+                                }
+                                bi = v_inc(bi)
+                            }
                             var pi = 0
                             while pi < len(pos_dec_fns) {
                                 if pos_dec_fns[pi] == cn.text {

@@ -1249,6 +1249,31 @@ impl ComptimeContext {
         None
     }
 
+    pure fn find_imported_comptime_fn(
+        self,
+        target_pkg Text,
+        raw_path Text,
+        sp syntax.Span
+    ) Result[Option[IndexedDecl], ComptimeError] {
+        var fj = len(self.fn_decls)
+        while fj > 0 {
+            fj = ct_step_dec(fj)
+            let f = self.fn_decls[fj]
+            if f.name == raw_path && f.pkg_name == target_pkg {
+                match self.get_decl(f.decl_id) {
+                    Some(fd) => {
+                        if fd.is_comptime {
+                            discard self.check_decl_visibility(f.pkg_name, "comptime fn", raw_path, f.decl_id, sp)?
+                            return Ok(Some(f))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Resolves local `my_macro!` or cross-package qualified `pkg.my_macro!`, enforcing visibility (`E0105`).
     pub pure fn lookup_macro(
         self,
@@ -1268,8 +1293,9 @@ impl ComptimeContext {
                         return Ok(m)
                     }
                 }
-                // Check selective/glob imports (save non-privacy selective errors until `comptime fn` fallback runs!)
-                var first_sel_err Option[ComptimeError] = None
+                // Check selective/glob imports: for selective `import a.{foo}`, check `a`'s `comptime fn`
+                // fallback immediately before returning `Err(e)` so an unresolved `a.foo` NEVER falls through
+                // to a later `import b.*` glob!
                 var imp_i = 0
                 while imp_i < len(imports) {
                     let imp = imports[imp_i]
@@ -1297,20 +1323,29 @@ impl ComptimeContext {
                                             name = exp.symbol_name
                                     })
                                 }
+                                if !imp.is_glob {
+                                    match self.find_imported_comptime_fn(imp.pkg_path, raw_path, sp)? {
+                                        Some(cf) => { return Ok(cf) }
+                                        None => {}
+                                    }
+                                }
                             }
                             Err(e) => {
                                 if e.kind.tag() == ComptimeErrKind.ErrPrivateSymbol.tag() {
                                     return Err(e)
                                 }
-                                if !imp.is_glob && first_sel_err.is_none() {
-                                    first_sel_err = Some(e)
+                                if !imp.is_glob {
+                                    match self.find_imported_comptime_fn(imp.pkg_path, raw_path, sp)? {
+                                        Some(cf) => { return Ok(cf) }
+                                        None => { return Err(e) }
+                                    }
                                 }
                             }
                         }
                     }
                     imp_i = ct_step_inc(imp_i)
                 }
-                // Stage-0 parity: `comptime fn foo(...)` may also be invoked as `foo!(...)`
+                // Stage-0 parity: local `comptime fn foo(...)` and glob-imported `comptime fn` fallback
                 var fi = len(self.fn_decls)
                 while fi > 0 {
                     fi = ct_step_dec(fi)
@@ -1329,47 +1364,15 @@ impl ComptimeContext {
                 var imp_f = 0
                 while imp_f < len(imports) {
                     let imp = imports[imp_f]
-                    var allowed = imp.is_glob
-                    if !allowed {
-                        var si = 0
-                        while si < len(imp.selective_names) {
-                            if imp.selective_names[si] == raw_path {
-                                allowed = true
-                                break
-                            }
-                            si = ct_step_inc(si)
-                        }
-                    }
-                    if allowed {
-                        var fj = len(self.fn_decls)
-                        while fj > 0 {
-                            fj = ct_step_dec(fj)
-                            let f = self.fn_decls[fj]
-                            if f.name == raw_path && f.pkg_name == imp.pkg_path {
-                                match self.get_decl(f.decl_id) {
-                                    Some(fd) => {
-                                        if fd.is_comptime {
-                                            discard self.check_decl_visibility(
-                                                f.pkg_name,
-                                                "comptime fn",
-                                                raw_path,
-                                                f.decl_id,
-                                                sp
-                                            )?
-                                            return Ok(f)
-                                        }
-                                    }
-                                    None => {}
-                                }
-                            }
+                    if imp.is_glob {
+                        match self.find_imported_comptime_fn(imp.pkg_path, raw_path, sp)? {
+                            Some(cf) => { return Ok(cf) }
+                            None => {}
                         }
                     }
                     imp_f = ct_step_inc(imp_f)
                 }
-                match first_sel_err {
-                    Some(se) => Err(se)
-                    None => Err(ComptimeError.unresolved_macro("unresolved macro `" ++ raw_path ++ "!`", sp))
-                }
+                Err(ComptimeError.unresolved_macro("unresolved macro `" ++ raw_path ++ "!`", sp))
             }
             Some(dot) => {
                 let qpkg = raw_path[0..dot]

@@ -5,6 +5,60 @@
 import std.text
 import taut_compiler.syntax
 
+/// Exhaustive fail-closed identifier mention check (0 `_ =>`) for local-shadowing protection in `infer_l0_ty_id`.
+pure fn expr_mentions_any_ident(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    names List[Text],
+    depth Int
+) Bool {
+    if depth > 12 || !eid.is_some() || len(names) == 0 {
+        return depth > 12
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIdent => list_has_text(names, en.text)
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExSlice => {
+                expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.cond, names, v_inc(depth))
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits => {
+                if expr_mentions_any_ident(arena, en.lhs, names, v_inc(depth))
+                    || expr_mentions_any_ident(arena, en.rhs, names, v_inc(depth)) {
+                    return true
+                }
+                var ai = 0
+                while ai < len(en.args) {
+                    if expr_mentions_any_ident(arena, en.args[ai], names, v_inc(depth)) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => true
+        }
+        None => true
+    }
+}
+
 impl L0Verifier {
     pure fn set_active_var_ty(inout self, name Text, ty_name Text) {
         if name.is_empty() || ty_name.is_empty() {
@@ -95,9 +149,13 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
             if len(en.stmts) > 0 {
                 let last_idx = len(en.stmts) - 1
+                let blk_decls = collect_block_local_decls(arena, en.stmts)
                 match arena_get_stmt(arena, en.stmts[last_idx]) {
                     Some(ls) => {
                         if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                            if len(blk_decls) > 0 && expr_mentions_any_ident(arena, ls.expr, blk_decls, 0) {
+                                return types.ty_unknown()
+                            }
                             return self.infer_l0_ty_id(arena, ls.expr, types, v_inc(depth))
                         }
                     }
@@ -116,9 +174,13 @@ impl L0Verifier {
                 return types.ty_unknown()
             }
             let last_idx = len(en.stmts) - 1
+            let then_decls = collect_block_local_decls(arena, en.stmts)
             match arena_get_stmt(arena, en.stmts[last_idx]) {
                 Some(ls) => {
                     if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
+                        if len(then_decls) > 0 && expr_mentions_any_ident(arena, ls.expr, then_decls, 0) {
+                            return types.ty_unknown()
+                        }
                         let ltid = self.infer_l0_ty_id(arena, ls.expr, types, v_inc(depth))
                         let lty = types.get(ltid)
                         if lty.kind.tag() == rty.kind.tag() && lty.name == rty.name {
@@ -351,7 +413,7 @@ impl L0Verifier {
                 } else if in_e.kind.tag() == syntax.ExprKind.ExStr.tag() {
                     env.set_len(name, Interval.point(in_e.text.len()))
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 1 {
-                    match match_verified_pos_dec_call(arena, init_eid, self.pos_dec_fns) {
+                    match match_verified_pos_dec_call(arena, init_eid, self.pos_dec_fns, self.active_var_names, env) {
                         Some(dec_arg) => {
                             match extract_ident_or_raw_in_env(arena, dec_arg, env) {
                                 Some(arg_v) => {

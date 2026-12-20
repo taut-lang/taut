@@ -3034,3 +3034,125 @@ pub pure fn ok_nom_and_clz(x Int) Int {
 """
     testing.assert_true(PureVerifier.check_source(ok_nominal_bitops, false).ok, "#9 genuine @distinct T.from + UInt64.clz inside @mem.no_heap must PASS")
 }
+
+@test
+fn test_wave_t4_codex_r2_7_verifier_soundness_controls() {
+    // R2 #3: Loop guard calling an `inout` mutator on `v` MUST fail closed (coupled-counter screened!)
+    let bad_guard_mut = """
+pub fn guard_bump(inout v Int, u Int) Bool {
+    v += 2
+    u < 10
+}
+pub fn bad_guard() Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    while guard_bump(v, u) {
+        u += 1
+    }
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_guard_mut, false).ok, "R2 #3 loop guard mutating v MUST fail closed")
+
+    // R2 #4: Nested block write to `v` inside RHS of assignment to unrelated `tmp` MUST fail closed
+    let bad_rhs_write = """
+pub pure fn bad_rhs_mut() Int
+    ensures result <= 10
+{
+    var v = 0
+    var u = 0
+    var tmp = 0
+    while u < 10 {
+        tmp = { v += 2; 0 }
+        u += 1
+    }
+    discard tmp
+    v
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_rhs_write, false).ok, "R2 #4 nested block write inside RHS of tmp MUST fail closed")
+
+    // R2 #6: Local parameter shadowing a verified `pos_dec_fns` helper MUST NOT get decrement-by-one trust!
+    let bad_shadow_dec = """
+pub pure fn my_dec(i Int) Int {
+    if i <= 0 { 0 } else { i - 1 }
+}
+pub fn bad_shadow_pos_dec(my_dec fn(Int) Int, a List[Int]) Int {
+    var i = len(a)
+    while i > 0 {
+        i = my_dec(i)
+        let _x = a[i]
+        discard _x
+    }
+    0
+}
+"""
+    let r_sdec = PureVerifier.check_source(bad_shadow_dec, false)
+    testing.assert_true(!r_sdec.ok && r_sdec.has_code(DiagCode.E0410), "R2 #6 local parameter shadowing my_dec MUST fail closed with E0410")
+
+    // R2 #7: Float alias `alias F = Float` and generic `T` in predicate ensures MUST be non-reflexive!
+    let bad_float_alias_refl = """
+pub alias F = Float
+pub pure fn refl_alias(v F) Bool { v == v }
+pub pure fn use_alias(x F) F
+    ensures refl_alias(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_float_alias_refl, false).ok, "R2 #7 float alias predicate ensures MUST fail closed on NaN")
+
+    let bad_gen_refl = """
+pub pure fn refl_gen[T](v T) Bool { v == v }
+pub pure fn use_gen[T](x T) T
+    ensures refl_gen(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_gen_refl, false).ok, "R2 #7 generic T predicate ensures MUST fail closed")
+
+    // R2 #8: Block tail referencing a block-local shadowing outer Float `d` MUST NOT inherit Float type!
+    let bad_block_shadow_div = """
+pub fn block_shadow_div(d Float) Int {
+    let denom = {
+        let d = 0
+        d
+    }
+    1 / denom
+}
+"""
+    let r_bsd = PureVerifier.check_source(bad_block_shadow_div, false)
+    testing.assert_true(!r_bsd.ok && r_bsd.has_code(DiagCode.E0413), "R2 #8 block-local shadow of outer Float d MUST NOT suppress E0413")
+
+    // R2 #9: Nominal `type` wrapping a heap type (`Text`/`List`) OR shadowed by local variable MUST fail `@mem.no_heap` (`E0701`)!
+    let bad_heap_nom = """
+pub type HeapWrap = List[Int]
+@mem.no_heap
+pub fn bad_nom_heap(xs List[Int]) HeapWrap {
+    HeapWrap.from(xs)
+}
+"""
+    let r_hnom = PureVerifier.check_source(bad_heap_nom, false)
+    testing.assert_true(!r_hnom.ok && r_hnom.has_code(DiagCode.E0701), "R2 #9 nominal type over heap List[Int] MUST fail @mem.no_heap with E0701")
+
+    let bad_shadow_nom = """
+pub type ArenaOff = Int where self >= 0
+pub record AllocMaker { pub k Int }
+impl AllocMaker {
+    pub fn from(self, x Int) Int {
+        var xs List[Int] = []
+        xs.push(x)
+        len(xs)
+    }
+}
+@mem.no_heap
+pub fn bad_shadow_recv(ArenaOff AllocMaker, x Int) Int {
+    ArenaOff.from(x)
+}
+"""
+    let r_snom = PureVerifier.check_source(bad_shadow_nom, false)
+    testing.assert_true(!r_snom.ok && r_snom.has_code(DiagCode.E0701), "R2 #9 local parameter shadowing nominal type ArenaOff MUST fail @mem.no_heap with E0701")
+}

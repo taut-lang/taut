@@ -1048,7 +1048,8 @@ impl AstLowerer {
         }
         if rty.kind.tag() == MirTypeKind.MtFloat.tag() && method_name == "to_bits" && len(arg_vals) == 0 {
             let dst = self.fresh_val(MirType.int64())
-            var cp = MirInst.make(dst, MirOpKind.OpCopy, MirType.int64())
+            let bop = if rty.name == "Float32" { MirOpKind.OpFloatToF32Bits } else { MirOpKind.OpCopy }
+            var cp = MirInst.make(dst, bop, MirType.int64())
             cp.a0 = recv
             self.emit_inst(cp)
             return Ok(dst)

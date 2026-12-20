@@ -306,7 +306,13 @@ impl L0Verifier {
                                                 None => {}
                                             }
                                             if !kept_dec && env.get(ln.text).lo >= 1 {
-                                                match match_verified_pos_dec_call(arena, st.expr, self.pos_dec_fns) {
+                                                match match_verified_pos_dec_call(
+                                                    arena,
+                                                    st.expr,
+                                                    self.pos_dec_fns,
+                                                    self.active_var_names,
+                                                    env
+                                                ) {
                                                     Some(dec_arg) => {
                                                         match arena_get_expr(arena, dec_arg) {
                                                             Some(a0) => {

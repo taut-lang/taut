@@ -235,6 +235,7 @@ pub enum MirOpKind {
     OpFloatParse = 67
     OpFloatFromF32Bits = 68
     OpTextFromFloat = 69
+    OpFloatToF32Bits = 70
 }
 
 /// Centralized total classification methods on `MirOpKind` (zero `_ =>` wildcards):
@@ -258,7 +259,8 @@ impl MirOpKind {
                 | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
                 | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
-                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat => false
+                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
+                | MirOpKind.OpFloatToF32Bits => false
         }
     }
 
@@ -280,7 +282,7 @@ impl MirOpKind {
                 | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop
                 | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat => false
+                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits => false
         }
     }
 
@@ -303,7 +305,8 @@ impl MirOpKind {
                 | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
                 | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
                 | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTbPushStr
-                | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits => false
+                | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
+                | MirOpKind.OpFloatToF32Bits => false
         }
     }
 
@@ -325,7 +328,8 @@ impl MirOpKind {
                 | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
                 | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
-                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat => false
+                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
+                | MirOpKind.OpFloatToF32Bits => false
         }
     }
 
@@ -348,7 +352,7 @@ impl MirOpKind {
                 | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
-                | MirOpKind.OpTextFromFloat => false
+                | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits => false
         }
     }
 }
@@ -395,6 +399,10 @@ impl MirType {
 
     pub pure fn float64() MirType {
         MirType { kind = MirTypeKind.MtFloat, name = "Float", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn float32() MirType {
+        MirType { kind = MirTypeKind.MtFloat, name = "Float32", word_len = 1, elem_name = "", err_name = "" }
     }
 
     pub pure fn ptr_ty() MirType {

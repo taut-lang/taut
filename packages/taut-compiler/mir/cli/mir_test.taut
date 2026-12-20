@@ -995,6 +995,19 @@ pub pure fn diverging_match_in_if(flag Int, opt Option[Int]) Int {
     lbl.len()
 }
 
+pub pure fn diverging_bool_opt_in_if(flag Int, opt Option[Bool]) Int {
+    let lbl = if flag == 0 {
+        match opt {
+            Some(true) => { return 11 }
+            Some(false) => { return 22 }
+            None => { return 33 }
+        }
+    } else {
+        "alive"
+    }
+    lbl.len()
+}
+
 pub pure fn nested_merge_len(flag Int) Int {
     let nested = if flag == 1 {
         Some(Ok(1))
@@ -1018,6 +1031,10 @@ pub fn main() Int {
     let d1 = diverging_match_in_if(0, Some(3))
     let d2 = diverging_match_in_if(0, None)
     let d3 = diverging_match_in_if(1, None)
+    let db1 = diverging_bool_opt_in_if(0, Some(true))
+    let db2 = diverging_bool_opt_in_if(0, Some(false))
+    let db3 = diverging_bool_opt_in_if(0, None)
+    let db4 = diverging_bool_opt_in_if(1, None)
     let g1 = nested_merge_len(1)
     let g2 = nested_merge_len(0)
     let met = Metric { base = 4, bonus = 2 }
@@ -1028,11 +1045,20 @@ pub fn main() Int {
     let f4 = Text.from_float(1.5 + 2.75)
     let f5 = Text.from_float(Float.from_bits(0x4009000000000000))
     let f6 = Text.from_f32(Float32.from_bits(0x3FC00000))
+    let f32_b = Float32.from_bits(0x3FC00000).to_bits()
+    let f32_nb = Float32.from_bits(0xBFC00000).to_bits()
+    let f64_b = Float.from_bits(0x4009000000000000).to_bits()
+    let fs1 = Text.from_float(Float.parse_lossy("0.0000001"))
+    let fs2 = Text.from_float(Float.parse_lossy("-0.00000025"))
+    let fs3 = Text.from_float(0.0)
     println("OR=" ++ Text.from_int(o1) ++ "," ++ Text.from_int(o2) ++ "," ++ Text.from_int(o3))
     println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
     println("DIV=" ++ Text.from_int(d1) ++ "," ++ Text.from_int(d2) ++ "," ++ Text.from_int(d3))
+    println("DIVB=" ++ Text.from_int(db1) ++ "," ++ Text.from_int(db2) ++ "," ++ Text.from_int(db3) ++ "," ++ Text.from_int(db4))
     println("MERGE=" ++ Text.from_int(g1) ++ "," ++ Text.from_int(g2) ++ " TRAIT=" ++ Text.from_int(tr))
     println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6)
+    println("F32=" ++ Text.from_int(f32_b) ++ "," ++ Text.from_int(f32_nb) ++ "," ++ Text.from_int(f64_b))
+    println("SMALL=" ++ fs1 ++ "," ++ fs2 ++ "," ++ fs3)
     0
 }
 """
@@ -1063,9 +1089,68 @@ pub fn main() Int {
     }
     let (rc, out) = run_kbc_native_for_test("mir_codex_exec", kbc)
     assert rc == 0
-    assert out.contains("OR=5,7,-1")
-    assert out.contains("MULTI=100,14,42")
-    assert out.contains("DIV=13,77,5")
-    assert out.contains("MERGE=1,5 TRAIT=42")
-    assert out.contains("FLT=42.0,3.25,-0.125,4.25,3.125,1.5")
+    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5\nF32=1069547520,3217031168,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
+    if out != expected {
+        io.println("EXPECTED:\n" ++ expected ++ "ACTUAL:\n" ++ out)
+    }
+    assert out == expected
+
+    // R2 #10: Fail-closed out-of-range OpEnumPayload / OpFieldGet slot index in validate_ssa AND KbcEmitter
+    var bad_m = mir.MirModule.new("bad_enum_slot")
+    var bad_f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let eb = mir.MirBlockId.entry()
+    let ev = bad_f.alloc_val()
+    var en_ins = mir.MirInst.make(ev, mir.MirOpKind.OpEnumNew, mir.MirType.enum_ty("E", 2))
+    en_ins.imm_int = 0
+    bad_f.push_inst(eb, en_ins)
+    let pv = bad_f.alloc_val()
+    var pl_ins = mir.MirInst.make(pv, mir.MirOpKind.OpEnumPayload, mir.MirType.int64())
+    pl_ins.a0 = ev
+    pl_ins.imm_int = 100001
+    bad_f.push_inst(eb, pl_ins)
+    bad_f.set_term(eb, mir.MirTerm.ret(pv))
+    bad_m.funcs.push(bad_f)
+    match bad_m.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("enum payload slot index out of range") }
+    }
+    match emitter.emit_module(bad_m) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("enum payload slot index out of range") }
+    }
+    bad_m.funcs[0].blocks[0].insts[1].imm_int = -1
+    assert bad_m.validate_ssa().is_err()
+    assert emitter.emit_module(bad_m).is_err()
+
+    // R2 #13: Ambiguous multiple trait impls fail closed (NEVER fall through to unqualified fn)
+    let ambig_trait_src = """
+pub record Dup { pub x Int }
+pub trait T1 { fn tag(self) Int }
+pub trait T2 { fn tag(self) Int }
+impl T1 for Dup { pub pure fn tag(self) Int { 1 } }
+impl T2 for Dup { pub pure fn tag(self) Int { 2 } }
+pub pure fn tag(d Dup) Int { 99 }
+pub fn main() Int {
+    let d = Dup { x = 1 }
+    d.tag()
+}
+"""
+    match mir.AstLowerer.lower_source("ambig_trait", ambig_trait_src) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("ambiguous trait method") }
+    }
+
+    // R2 #15: merge_type_keys handles >16 nested complementary Result types AND fails closed at depth 0
+    var deep_a = "Result[Int,]"
+    var deep_b = "Result[,Text]"
+    var deep_exp = "Result[Int,Text]"
+    var di = 0
+    while di < 20 {
+        deep_a = "Option[" ++ deep_a ++ "]"
+        deep_b = "Option[" ++ deep_b ++ "]"
+        deep_exp = "Option[" ++ deep_exp ++ "]"
+        di = mir.mir_inc(di)
+    }
+    assert mir.AstLowerer.merge_type_keys(deep_a, deep_b, 64) == deep_exp
+    assert mir.AstLowerer.merge_type_keys("Option[Result[Int,]]", "Option[Result[,Text]]", 0) == ""
 }

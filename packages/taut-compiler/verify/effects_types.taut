@@ -1374,6 +1374,40 @@ pure fn effect_is_combinator_method(mname Text) Bool {
     mname.match("map" | "filter" | "fold" | "any" | "all" | "and_then" | "map_err" | "unwrap_or_else" | "or_else")
 }
 
+pure fn effect_is_no_heap_prim_type_id(
+    aliases List[TypeAliasInfo],
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    depth Int
+) Bool {
+    if depth > 16 || !tid.is_some() {
+        return false
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return false
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() {
+        return false
+    }
+    if tn.name.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32"
+        | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Unit") {
+        return true
+    }
+    if tn.name.match("NonNegative" | "Positive" | "NonZero" | "Finite") && len(tn.args) >= 1 {
+        return effect_is_no_heap_prim_type_id(aliases, arena, tn.args[0], v_inc(depth))
+    }
+    var ai = 0
+    while ai < len(aliases) {
+        if aliases[ai].alias_name == tn.name {
+            return effect_is_no_heap_prim_type_id(aliases, arena, aliases[ai].target_ty, v_inc(depth))
+        }
+        ai = v_inc(ai)
+    }
+    false
+}
+
 pure fn effect_is_pure_builtin_method(mname Text) Bool {
     mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |

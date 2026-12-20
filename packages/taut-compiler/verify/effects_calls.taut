@@ -406,10 +406,23 @@ impl EffectAnalyzer {
                             depth
                         )
                     }
-                    if (mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text) {
-                        return res
-                    }
-                    if mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text) {
+                    let recv_is_unshadowed = !list_has_text(env.scope_vars, recv.text)
+                        && !list_has_text(outer_decls, recv.text)
+                        && env.lookup_var_ty(recv.text).is_empty()
+                        && self.find_idx(recv.text) < 0
+                    if recv_is_unshadowed
+                        && (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
+                        || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text))) {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
                         return res
                     }
                 }
