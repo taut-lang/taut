@@ -1846,4 +1846,17 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_fsh.ok && r_fsh.clauses_proved == 0, "Codex-425 R5b: for loop var shadowing inout x must fail ensures x >= 7")
+
+    // Codex R6: `let y = if flag { reset(x) } else { 1 }` side-effects & `let x = if flag { 7 } else { 8 }` shadowing `inout x`
+    let r_mai = PureVerifier.check_source(
+        "pub fn reset(inout x Int) Int { x = 0; 1 }\npub fn probe(inout x Int, flag Bool) Int requires x == 7 ensures x >= 7 { let y = if flag { reset(x) } else { 1 }; match 1 { x => x } }\n",
+        false
+    )
+    testing.assert_true(!r_mai.ok && r_mai.clauses_proved == 0, "Codex-425 R6a: let-if branch calling reset(x) must preserve side-effect")
+
+    let r_ish = PureVerifier.check_source(
+        "pub fn probe(inout x Int, flag Bool) Int requires x == 0 ensures x >= 7 { let x = if flag { 7 } else { 8 }; x }\n",
+        false
+    )
+    testing.assert_true(!r_ish.ok && r_ish.clauses_proved == 0, "Codex-425 R6b: let-if shadowing inout x must fail closed in ensures")
 }

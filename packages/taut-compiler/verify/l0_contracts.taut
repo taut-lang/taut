@@ -472,6 +472,7 @@ impl L0Verifier {
                 let ip = self.active_inout_params[ipi]
                 if env.is_shadowed_inout(ip) {
                     // An `inout` parameter shadowed by any local/pattern/loop binding MUST fail closed in `ensures`.
+                    ens_eval_env.mark_mutated(ip)
                     ens_eval_env.set(ip, Interval.top())
                     ens_eval_env.clear_ne_consts(ip)
                     ens_eval_env.clear_sym_lin(ip)
@@ -552,8 +553,9 @@ impl L0Verifier {
         } else {
             None
         }
-        let l_lin_opt = expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, 0)
-        let r_lin_opt = expr_to_lin(arena, en.rhs, env, ret_lin_opt, allow_result, 0)
+        let lin_env = if allow_result { ens_eval_env } else { env }
+        let l_lin_opt = expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
+        let r_lin_opt = expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
         match l_lin_opt {
             Some(ll) => match r_lin_opt {
                 Some(rl) => match ll.sub(rl) {
@@ -563,25 +565,16 @@ impl L0Verifier {
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
-                                match check_rel_diff_pair(env, dp, op_tag) {
+                                match check_rel_diff_pair(lin_env, dp, op_tag) {
                                     Some(res) => { return res }
                                     None => {}
                                 }
                             }
                             None => {}
                         }
-                        var env_with_res = env.clone_env()
+                        var env_with_res = lin_env.clone_env()
                         if allow_result {
                             env_with_res.set("result", ret_iv)
-                            var spi = 0
-                            while spi < len(self.active_inout_params) {
-                                let ip = self.active_inout_params[spi]
-                                if env.is_shadowed_inout(ip) {
-                                    env_with_res.set(ip, Interval.top())
-                                    env_with_res.invalidate_dotted_under(ip)
-                                }
-                                spi = v_inc(spi)
-                            }
                         }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
@@ -1257,12 +1250,18 @@ impl L0Verifier {
                                                 discard self.eval_expr_silent_mut(arena, ie.cond, cond_env, types)
                                                 var t_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, true, t_env, 0)
-                                                let t_iv = self.eval_expr_silent(arena, ts.expr, t_env, types)
+                                                let t_iv = self.eval_expr_silent_mut(arena, ts.expr, t_env, types)
+                                                if self.is_active_param(st.name) {
+                                                    t_env.mark_mutated(st.name)
+                                                    t_env.clear_sym_lin(st.name)
+                                                }
                                                 self.mark_shadowed_if_inout(t_env, st.name)
                                                 t_env.set(st.name, t_iv)
-                                                match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
-                                                    Some(tl) => { t_env.set_sym_lin(st.name, tl) }
-                                                    None => {}
+                                                if !self.is_active_param(st.name) {
+                                                    match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
+                                                        Some(tl) => { t_env.set_sym_lin(st.name, tl) }
+                                                        None => {}
+                                                    }
                                                 }
                                                 let r_then = self.verify_ensures_on_stmt_list(
                                                     arena,
@@ -1274,12 +1273,18 @@ impl L0Verifier {
                                                 )
                                                 var e_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, false, e_env, 0)
-                                                let e_iv = self.eval_expr_silent(arena, else_expr, e_env, types)
+                                                let e_iv = self.eval_expr_silent_mut(arena, else_expr, e_env, types)
+                                                if self.is_active_param(st.name) {
+                                                    e_env.mark_mutated(st.name)
+                                                    e_env.clear_sym_lin(st.name)
+                                                }
                                                 self.mark_shadowed_if_inout(e_env, st.name)
                                                 e_env.set(st.name, e_iv)
-                                                match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
-                                                    Some(el) => { e_env.set_sym_lin(st.name, el) }
-                                                    None => {}
+                                                if !self.is_active_param(st.name) {
+                                                    match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
+                                                        Some(el) => { e_env.set_sym_lin(st.name, el) }
+                                                        None => {}
+                                                    }
                                                 }
                                                 let r_else = self.verify_ensures_on_stmt_list(
                                                     arena,
