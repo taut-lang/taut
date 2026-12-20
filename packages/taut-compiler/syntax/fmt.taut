@@ -471,7 +471,7 @@ impl SyntaxFmt {
                 var has_udoc = false
                 var ui = 0
                 while ui < len(d.fields) {
-                    if !d.fields[ui].doc.is_empty() {
+                    if !d.fields[ui].doc.is_empty() || len(d.fields[ui].attrs) > 0 {
                         has_udoc = true
                         break
                     }
@@ -482,6 +482,14 @@ impl SyntaxFmt {
                     var k = 0
                     while k < len(d.fields) {
                         let f = d.fields[k]
+                        var fai = 0
+                        while fai < len(f.attrs) {
+                            SyntaxFmt.push_indent(b, step_inc(indent))
+                            b.push("@")
+                            b.push(f.attrs[fai].path)
+                            b.push("\n")
+                            fai = step_inc(fai)
+                        }
                         SyntaxFmt.fmt_doc_lines(f.doc, b, step_inc(indent))
                         SyntaxFmt.push_indent(b, step_inc(indent))
                         b.push(SyntaxFmt.vis_prefix(f.vis))

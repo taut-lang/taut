@@ -26,6 +26,7 @@ pub record ComptimeEvaluator {
     pub active_macro_hyg_id           HygieneId
     pub active_macro_avoid            List[Text]
     pub runtime_locals                List[Text]
+    pub in_quote                      Bool
 }
 
 impl ComptimeEvaluator {
@@ -41,6 +42,7 @@ impl ComptimeEvaluator {
             active_macro_hyg_id = HygieneId.none()
             active_macro_avoid = []
             runtime_locals = []
+            in_quote = false
         }
     }
 
@@ -713,15 +715,44 @@ impl ComptimeEvaluator {
                 match e.un_op {
                     UnNeg => {
                         if sn.kind.tag() == CtValKind.CvFloat.tag() {
-                            CtFlow.ok(self.heap.alloc_float(0.0 - sn.float_val))
-                        } else if !self.in_wrapping && sn.int_val == MIN_COMPTIME_INT {
-                            CtFlow.fail(ComptimeError.eval_err("comptime integer negation overflow", e.span))
+                            // Use unary `-` (NOT `0.0 - x`) so IEEE-754 `-0.0` sign bit is preserved (R3 `ieee`)!
+                            CtFlow.ok(self.heap.alloc_float(-sn.float_val))
                         } else {
-                            CtFlow.ok(self.heap.alloc_int(wrapping { 0 - sn.int_val }))
+                            let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
+                            if sn.is_unsigned {
+                                if !self.in_wrapping && sn.int_val != 0 {
+                                    return CtFlow.fail(ComptimeError.eval_err("cannot negate non-zero unsigned integer at comptime", e.span))
+                                }
+                                let w = wrap_unsigned_bits(wrapping { 0 - sn.int_val }, bits)
+                                return CtFlow.ok(self.heap.alloc_int_bits(w, bits, true))
+                            }
+                            let smin = if bits == 8 {
+                                -128
+                            } else if bits == 16 {
+                                -32768
+                            } else if bits == 32 {
+                                -2147483648
+                            } else {
+                                MIN_COMPTIME_INT
+                            }
+                            if sn.int_val == smin {
+                                if !self.in_wrapping {
+                                    return CtFlow.fail(ComptimeError.eval_err("comptime integer negation overflow", e.span))
+                                }
+                                return CtFlow.ok(self.heap.alloc_int_bits(smin, bits, false))
+                            }
+                            let neg = wrapping { 0 - sn.int_val }
+                            let res = if bits < 64 { wrap_signed_bits(neg, bits) } else { neg }
+                            CtFlow.ok(self.heap.alloc_int_bits(res, bits, false))
                         }
                     }
                     UnNot => CtFlow.ok(self.heap.alloc_bool(!sn.bool_val))
-                    UnBitNot => CtFlow.ok(self.heap.alloc_int(~sn.int_val))
+                    UnBitNot => {
+                        let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
+                        let raw = ~sn.int_val
+                        let res = if sn.is_unsigned { wrap_unsigned_bits(raw, bits) } else { wrap_signed_bits(raw, bits) }
+                        CtFlow.ok(self.heap.alloc_int_bits(res, bits, sn.is_unsigned))
+                    }
                     UnAwait => CtFlow.ok(sf.val)
                 }
             }
@@ -963,10 +994,18 @@ impl ComptimeEvaluator {
                 if e.lhs.is_some() {
                     let qstr = self.ctx.expr_to_str(e.lhs)
                     if !qstr.is_empty() {
-                        rec_pkg = self.ctx.resolve_import_alias(qstr)
+                        match self.ctx.resolve_imported_pkg(qstr) {
+                            Some(rp) => { rec_pkg = rp }
+                            None => {
+                                return CtFlow.fail(ComptimeError.eval_err(
+                                        "unknown or unimported package `" ++ qstr ++ "` in record literal",
+                                        e.span
+                                ))
+                            }
+                        }
                     }
                 } else {
-                    match self.ctx.lookup_record(e.text) {
+                    match self.ctx.lookup_record_in_scope("", e.text) {
                         Some(rd) => { rec_pkg = rd.pkg_name }
                         None => {}
                     }
@@ -1017,7 +1056,20 @@ impl ComptimeEvaluator {
     }
 
     pure fn ensure_type_splices_expanded(inout self, tname Text, sp syntax.Span) Result[Bool, ComptimeError] {
-        match self.ctx.lookup_record(tname) {
+        var tpkg = ""
+        var tleaf = tname
+        match tname.rfind(".") {
+            Some(dot) => {
+                let q = tname[0..dot]
+                tleaf = tname[ct_step_inc(dot)..tname.len()]
+                match self.ctx.resolve_imported_pkg(q) {
+                    Some(rp) => { tpkg = rp }
+                    None => { tpkg = q }
+                }
+            }
+            None => {}
+        }
+        match self.ctx.lookup_record_in_scope(tpkg, tleaf) {
             Some(rd) => {
                 match self.ctx.get_decl(rd.decl_id) {
                     Some(d) => {
@@ -1056,7 +1108,7 @@ impl ComptimeEvaluator {
             }
             None => {}
         }
-        match self.ctx.lookup_enum(tname) {
+        match self.ctx.lookup_enum_in_scope(tpkg, tleaf) {
             Some(ed) => {
                 match self.ctx.get_decl(ed.decl_id) {
                     Some(d) => {
@@ -1118,24 +1170,30 @@ impl ComptimeEvaluator {
     }
 
     pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
-        // `T.type` reflection projection (D-76): fail closed on unknown types (`badtype`: `missing.type.size`)!
+        // `T.type` or `pkg.T.type` reflection projection (D-76): fail closed on unknown types (`badtype`: `missing.type.size`)!
         if e.text == "type" {
             match self.ctx.get_expr(e.lhs) {
                 Some(le) => {
-                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        if !self.ctx.is_known_type_strict(le.text) {
+                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        || le.kind.tag() == syntax.ExprKind.ExField.tag() {
+                        let tq = if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            le.text
+                        } else {
+                            self.ctx.expr_to_str(e.lhs)
+                        }
+                        if !self.ctx.is_known_type_strict(tq) {
                             return CtFlow.fail(ComptimeError.eval_err(
-                                    "unknown type `" ++ le.text ++ "` in `.type` reflection",
+                                    "unknown type `" ++ tq ++ "` in `.type` reflection",
                                     e.span
                             ))
                         }
-                        // Ensure any `comptime for`/`if`/`match` field or variant splices on `le.text`
+                        // Ensure any `comptime for`/`if`/`match` field or variant splices on `tq`
                         // are expanded BEFORE constructing `TypeInfo` (R2 `reflect`/`reflect2`/`separate`)!
-                        match self.ensure_type_splices_expanded(le.text, e.span) {
+                        match self.ensure_type_splices_expanded(tq, e.span) {
                             Err(err) => { return CtFlow.fail(err) }
                             Ok(_) => {}
                         }
-                        let ti = self.ctx.build_type_info(le.text)
+                        let ti = self.ctx.build_type_info(tq)
                         return CtFlow.ok(self.heap.box_type_info(ti))
                     }
                 }
@@ -1152,7 +1210,7 @@ impl ComptimeEvaluator {
                                 e.span
                         ))
                     }
-                    match self.ctx.lookup_enum(le.text) {
+                    match self.ctx.lookup_enum_in_scope("", le.text) {
                         Some(ed) => {
                             return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
                         }
@@ -1188,9 +1246,22 @@ impl ComptimeEvaluator {
         }
         let tn = self.heap.get(tf.val)
         if tn.kind.tag() == CtValKind.CvType.tag() {
-            match self.ctx.lookup_enum(tn.type_name) {
+            var epkg = ""
+            var eleaf = tn.type_name
+            match tn.type_name.rfind(".") {
+                Some(dot) => {
+                    let qp = tn.type_name[0..dot]
+                    eleaf = tn.type_name[ct_step_inc(dot)..tn.type_name.len()]
+                    match self.ctx.resolve_imported_pkg(qp) {
+                        Some(rp) => { epkg = rp }
+                        None => { epkg = qp }
+                    }
+                }
+                None => {}
+            }
+            match self.ctx.lookup_enum_in_scope(epkg, eleaf) {
                 Some(ed) => {
-                    return CtFlow.ok(self.heap.alloc_enum(ed.name, e.text, []))
+                    return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
                 }
                 None => {}
             }

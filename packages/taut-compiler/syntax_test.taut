@@ -795,4 +795,34 @@ enum E {
             assert fmted.contains("/// after variant attr")
         }
     }
+
+    // Codex R3 Groups 5/6/8: union field attrs, leading `unquote(...) | 6` or-pattern, array-typed lambda param
+    let r3_src = """
+union Raw {
+    @tag
+    /// field doc
+    x Int
+}
+fn check(x Int) Int {
+    let g = |a [Int; 2], b Int| a[1] + b
+    let k = match x {
+        unquote(2 + 3) | 6 => 9
+        _ => 0
+    }
+    g([1, 2], k)
+}
+"""
+    match syntax.Parser.parse_source(r3_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let ud = p.arena.decls[p.program.decls[0].raw() - 1]
+            assert len(ud.fields) == 1
+            assert len(ud.fields[0].attrs) == 1
+            assert ud.fields[0].attrs[0].path == "tag"
+            assert ud.fields[0].doc == "field doc"
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag")
+            assert fmted.contains("/// field doc")
+        }
+    }
 }

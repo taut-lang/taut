@@ -380,7 +380,7 @@ impl Parser {
             self.skip_newlines()
             while !self.at(TokKind.Pipe) && !self.at_eof() {
                 if !first_p {
-                    pb.push(";")
+                    pb.push("\n")
                 }
                 first_p = false
                 let has_inout = self.eat(TokKind.KwInout)
@@ -551,7 +551,8 @@ impl Parser {
                 let utok = self.bump()
                 match self.parse_call_args() {
                     Ok(uargs) => {
-                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) && !self.at(TokKind.LParen) {
+                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) && !self.at(TokKind.LParen)
+                            && !self.at(TokKind.Pipe) && !self.at(TokKind.DotDot) && !self.at(TokKind.DotDotEq) {
                             let unid = self.arena.alloc_node_id()
                             var unode = ExprNode.make(unid, ExprKind.ExUnquote, utok.text, utok.span)
                             unode.args = uargs
@@ -858,22 +859,35 @@ impl Parser {
                 break
             }
         }
-        // Optional `@verify.trigger(...)` annotations before body (preserve raw slice for `expand_fmt`)
+        // Optional `@verify.trigger(...)` annotations before body: store trigger arg ExprIds in
+        // `binders` / `binder_names` (`"@<path>"`) so macros, hygiene, depth & E0905 audits traverse them (R3 `trigger`)!
         let trig_start = self.peek().span.start.raw()
         var trig_end = trig_start
         while self.at(TokKind.At) {
             match self.parse_attr() {
-                Ok(_) => {
+                Ok(at) => {
                     let prev_i = step_dec(self.pos.raw())
                     if prev_i >= 0 && prev_i < len(self.tokens) {
                         trig_end = self.tokens[prev_i].span.end.raw()
+                    }
+                    if len(at.args) == 0 {
+                        let an = self.arena.alloc_node_id()
+                        binder_names.push("@" ++ at.path)
+                        binders.push(self.arena.alloc_expr(ExprNode.make(an, ExprKind.ExTuple, "()", at.span)))
+                    } else {
+                        var tai = 0
+                        while tai < len(at.args) {
+                            binder_names.push("@" ++ at.path)
+                            binders.push(at.args[tai])
+                            tai = step_inc(tai)
+                        }
                     }
                 }
                 Err(e) => { return Err(e) }
             }
         }
         let trig_raw = if trig_end > trig_start && trig_start >= 0 && trig_end <= self.src.len() {
-            self.src[trig_start..trig_end].trim()
+            self.slice_source(trig_start, trig_end).trim()
         } else {
             ""
         }

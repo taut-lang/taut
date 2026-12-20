@@ -465,7 +465,7 @@ impl ComptimeEvaluator {
         }
         match self.ctx.lookup_enum_by_variant(vleaf) {
             Some(ed) => {
-                return CtFlow.ok(self.heap.alloc_enum(ed.name, vleaf, vals))
+                return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, vleaf, vals))
             }
             None => {}
         }
@@ -483,6 +483,13 @@ impl ComptimeEvaluator {
         match recv_node_opt {
             Some(rn) => {
                 if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none() {
+                    // Reject runtime param/local shadowing a package or type (`R3 shadowp`: `fn f(a Int) { comptime { a.foo() } }`)!
+                    if list_contains_name(self.runtime_locals, rn.text) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ rn.text ++ "` at comptime",
+                                e.span
+                        ))
+                    }
                     let is_const = match self.ctx.lookup_const_checked(rn.text, e.span) {
                         Ok(Some(_)) => true
                         Ok(None) => false
@@ -497,9 +504,27 @@ impl ComptimeEvaluator {
                     || self.ctx.lookup_record(rn.text).is_some()) {
                     let qbase = self.ctx.expr_to_str(rn.lhs)
                     if !qbase.is_empty() && env.lookup(qbase).is_none() {
+                        if list_contains_name(self.runtime_locals, qbase) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ qbase ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
                         is_static_recv = true
                         static_tname = rn.text
-                        static_owner_pkg = self.ctx.resolve_import_alias(qbase)
+                        match self.ctx.resolve_imported_pkg(qbase) {
+                            Some(rp) => { static_owner_pkg = rp }
+                            None => {
+                                if rn.text == "TextBuilder" && qbase.match("text" | "builder" | "std.text") {
+                                    static_owner_pkg = ""
+                                } else {
+                                    return CtFlow.fail(ComptimeError.eval_err(
+                                            "unknown or unimported package `" ++ qbase ++ "`",
+                                            e.span
+                                    ))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -614,15 +639,15 @@ impl ComptimeEvaluator {
                 let v = self.heap.get(vals[0]).int_val
                 return CtFlow.ok(self.heap.alloc_int(if v < 0 { 0 } else { v }))
             }
-            // Enum variant constructor `MyEnum.Var(x)`
-            match self.ctx.lookup_enum(tname) {
+            // Enum variant constructor `MyEnum.Var(x)` / `a.E.A(1)` — preserve defining `pkg_name` (R3 `enum`)!
+            match self.ctx.lookup_enum_in_scope(static_owner_pkg, tname) {
                 Some(ed) => {
                     match self.ctx.get_decl(ed.decl_id) {
                         Some(edecl) => {
                             var vi = 0
                             while vi < len(edecl.variants) {
                                 if edecl.variants[vi].name == method {
-                                    return CtFlow.ok(self.heap.alloc_enum(ed.name, method, vals))
+                                    return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, method, vals))
                                 }
                                 vi = ct_step_inc(vi)
                             }

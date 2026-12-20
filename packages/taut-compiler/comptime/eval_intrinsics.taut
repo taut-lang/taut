@@ -386,22 +386,41 @@ pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bo
     var out List[Float] = []
     var i = 0
     while i < len(a) && i < len(b) {
-        let x = if is_f32 { scalar_f32_round(a[i]) } else { a[i] }
-        let y = if is_f32 { scalar_f32_round(b[i]) } else { b[i] }
-        let r = if op == 0 {
-            x + y
-        } else if op == 1 {
-            x - y
-        } else if op == 2 {
-            x * y
-        } else if op == 3 {
-            x / y
-        } else if op == 4 {
-            if x < y { x } else { y }
+        if is_f32 {
+            let x32 = a[i].as!(Float32)
+            let y32 = b[i].as!(Float32)
+            let r32 = if op == 0 {
+                x32 + y32
+            } else if op == 1 {
+                x32 - y32
+            } else if op == 2 {
+                x32 * y32
+            } else if op == 3 {
+                x32 / y32
+            } else if op == 4 {
+                if x32 < y32 { x32 } else { y32 }
+            } else {
+                if x32 > y32 { x32 } else { y32 }
+            }
+            out.push(r32.as(Float))
         } else {
-            if x > y { x } else { y }
+            let x = a[i]
+            let y = b[i]
+            let r = if op == 0 {
+                x + y
+            } else if op == 1 {
+                x - y
+            } else if op == 2 {
+                x * y
+            } else if op == 3 {
+                x / y
+            } else if op == 4 {
+                if x < y { x } else { y }
+            } else {
+                if x > y { x } else { y }
+            }
+            out.push(r)
         }
-        out.push(if is_f32 { scalar_f32_round(r) } else { r })
         i = ct_step_inc(i)
     }
     out

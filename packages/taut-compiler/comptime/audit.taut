@@ -156,6 +156,8 @@ impl ComptimeExpander {
             ComptimeExpander.check_no_comptime_record_in_type(ctx, m, t.args[i], ct_step_inc(depth))?
             i = ct_step_inc(i)
         }
+        // Audit array length expressions (`[Int; T.value()]`, R3 `array`)!
+        ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, t.arr_len, [], ct_step_inc(depth))?
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, t.ret_ty, ct_step_inc(depth))
     }
 

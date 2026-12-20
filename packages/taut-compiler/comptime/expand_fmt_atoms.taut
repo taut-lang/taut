@@ -1,0 +1,328 @@
+// packages/taut-compiler/comptime/expand_fmt_atoms.taut
+// Formatting primitives for `ExpandFmt`: indentation, escaped literals, doc comments,
+// attributes, visibility/operator strings, types (`fmt_type`), and patterns (`fmt_pat`).
+
+import std.text
+import taut_compiler.syntax
+
+impl ExpandFmt {
+    pure fn push_indent(b text.TextBuilder, level Int) {
+        var i = 0
+        while i < level {
+            b.push("    ")
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn push_escaped_str(b text.TextBuilder, s Text) {
+        b.push_byte(b'"')
+        let n = s.len()
+        var i = 0
+        while i < n {
+            let ch = s.byte_at(i)
+            if ch == b'"' {
+                b.push("\\\"")
+            } else if ch == b'\\' {
+                b.push("\\\\")
+            } else if ch == 10 {
+                b.push("\\n")
+            } else if ch == 13 {
+                b.push("\\r")
+            } else if ch == 9 {
+                b.push("\\t")
+            } else if ch >= 32 && ch <= 126 {
+                b.push_byte(ch)
+            } else {
+                let hex = "0123456789abcdef"
+                b.push("\\x")
+                b.push_byte(hex.byte_at((ch / 16) & 15))
+                b.push_byte(hex.byte_at(ch & 15))
+            }
+            i = ct_step_inc(i)
+        }
+        b.push_byte(b'"')
+    }
+
+    pure fn push_doc(doc Text, b text.TextBuilder, indent Int) {
+        if doc.is_empty() {
+            return
+        }
+        let n = doc.len()
+        var start = 0
+        var i = 0
+        while i <= n {
+            if i == n || doc.byte_at(i) == 10 {
+                ExpandFmt.push_indent(b, indent)
+                if i > start {
+                    b.push("/// ")
+                    b.push(doc[start..i])
+                } else {
+                    b.push("///")
+                }
+                b.push("\n")
+                start = ct_step_inc(i)
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn vis_str(vis syntax.VisKind) Text {
+        match vis {
+            VisPub => "pub "
+            VisPubPkg => "pub(pkg) "
+            VisPrivate => ""
+        }
+    }
+
+    pure fn assign_op_str(op syntax.AssignOpKind) Text {
+        match op {
+            AssignEq => "="
+            AssignAdd => "+="
+            AssignSub => "-="
+            AssignMul => "*="
+            AssignDiv => "/="
+            AssignBitAnd => "&="
+            AssignBitOr => "|="
+            AssignBitXor => "^="
+            AssignShl => "<<="
+            AssignShr => ">>="
+        }
+    }
+
+    pure fn find_origin(origins List[ExpansionOrigin], nid syntax.NodeId) Option[ExpansionOrigin] {
+        if !nid.is_valid() {
+            return None
+        }
+        var i = len(origins)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if origins[i].node_id.raw() == nid.raw() {
+                return Some(origins[i])
+            }
+        }
+        None
+    }
+
+    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
+        var i = 0
+        while i < len(attrs) {
+            let a = attrs[i]
+            ExpandFmt.push_indent(b, indent)
+            b.push("@")
+            b.push(a.path)
+            if len(a.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(a.args) {
+                    if ai > 0 {
+                        b.push(", ")
+                    }
+                    let kn = if ai < len(a.arg_names) { a.arg_names[ai] } else { "" }
+                    if !kn.is_empty() {
+                        b.push(kn)
+                        b.push(" = ")
+                    }
+                    ExpandFmt.fmt_expr(arena, a.args[ai], b, indent, 0)
+                    ai = ct_step_inc(ai)
+                }
+                b.push(")")
+            }
+            b.push("\n")
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+        if !tid.is_some() || depth > 48 {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return
+        }
+        let t = arena.types[idx]
+        match t.kind {
+            TyNamed => {
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyDyn => {
+                b.push("dyn ")
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            TyArray => {
+                b.push("[")
+                if len(t.args) > 0 {
+                    ExpandFmt.fmt_type(arena, t.args[0], b, ct_step_inc(depth))
+                }
+                b.push("; ")
+                ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
+                b.push("]")
+            }
+            TyFn => {
+                b.push("fn(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    if i < len(t.param_inout) && t.param_inout[i] {
+                        b.push("inout ")
+                    }
+                    ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+                if t.ret_ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, t.ret_ty, b, ct_step_inc(depth))
+                }
+                if len(t.effects) > 0 {
+                    b.push(" / ")
+                    var ei = 0
+                    while ei < len(t.effects) {
+                        if ei > 0 {
+                            b.push(" + ")
+                        }
+                        b.push(t.effects[ei])
+                        ei = ct_step_inc(ei)
+                    }
+                }
+            }
+            TyInferred => {
+                b.push("_")
+            }
+        }
+    }
+
+    pure fn fmt_pat(arena syntax.AstArena, pid syntax.PatId, b text.TextBuilder, depth Int) {
+        if !pid.is_some() || depth > 48 {
+            b.push("_")
+            return
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(arena.pats) {
+            b.push("_")
+            return
+        }
+        let p = arena.pats[idx]
+        match p.kind {
+            PatWild => { b.push("_") }
+            PatIdent | PatBool => { b.push(p.name) }
+            PatStr => { ExpandFmt.push_escaped_str(b, p.name) }
+            PatInt => {
+                if p.bound_lo.is_some() {
+                    ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+                } else {
+                    b.push(p.name)
+                }
+            }
+            PatRange => {
+                ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+                b.push(if p.incl { "..=" } else { ".." })
+                ExpandFmt.fmt_expr(arena, p.bound_hi, b, 0, ct_step_inc(depth))
+            }
+            PatTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            PatVariant => {
+                b.push(p.name)
+                if len(p.sub_pats) > 0 {
+                    b.push("(")
+                    var i = 0
+                    while i < len(p.sub_pats) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push(")")
+                }
+            }
+            PatRecord => {
+                b.push(p.name)
+                b.push(" { ")
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                if p.incl {
+                    if len(p.sub_pats) > 0 {
+                        b.push(", ")
+                    }
+                    b.push("..")
+                }
+                b.push(" }")
+            }
+            PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(" | ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatBind => {
+                b.push(p.name)
+                b.push(" @ ")
+                if len(p.sub_pats) > 0 {
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[0], b, ct_step_inc(depth))
+                }
+            }
+            PatUnquote => {
+                ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+            }
+        }
+    }
+}

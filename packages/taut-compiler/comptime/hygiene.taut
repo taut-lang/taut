@@ -1,0 +1,601 @@
+// packages/taut-compiler/comptime/hygiene.taut
+// Hygienic macro alpha-renaming (`HygieneId`), caller-name collision avoidance,
+// quantifier/lambda/match-arm binder shadowing, and AST-template parameter substitution.
+
+import std.text
+import taut_compiler.syntax
+
+pub record NameRename {
+    pub from_name Text
+    pub to_name   Text
+}
+
+pub record Hygienizer {
+    pub hyg_id      HygieneId
+    pub params      List[Text]
+    pub renames     List[NameRename]
+    pub avoid_names List[Text]
+    pub salt        Int
+}
+
+pure fn quantifier_binder_var_name(raw Text) Text {
+    if raw.is_empty() || raw.starts_with("@") {
+        return ""
+    }
+    match raw.find(" ") {
+        Some(sp) => raw[0..sp].trim()
+        None => raw.trim()
+    }
+}
+
+impl Hygienizer {
+    pub pure fn new(hyg_id HygieneId, params List[Text]) Hygienizer {
+        Hygienizer {
+            hyg_id = hyg_id
+            params = params
+            renames = []
+            avoid_names = []
+            salt = 0
+        }
+    }
+
+    pub pure fn new_with_avoid(hyg_id HygieneId, params List[Text], avoid List[Text]) Hygienizer {
+        Hygienizer {
+            hyg_id = hyg_id
+            params = params
+            renames = []
+            avoid_names = avoid
+            salt = 0
+        }
+    }
+
+    pure fn is_avoided(self, name Text) Bool {
+        var i = 0
+        while i < len(self.avoid_names) {
+            if self.avoid_names[i] == name {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pure fn lookup(self, name Text) Option[Text] {
+        var i = len(self.renames)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.renames[i].from_name == name {
+                return Some(self.renames[i].to_name)
+            }
+        }
+        None
+    }
+
+    /// Generates a fresh hygienic binder name guaranteed not to collide with any caller
+    /// identifier in `self.avoid_names` (P0-4 Case 7). Also renames local binders that
+    /// shadow macro parameters (P0-4 Case 6) because RHS is hygienized BEFORE binder rename.
+    pure fn rename_binder(inout self, name Text) Text {
+        if name.is_empty() || name == "_" || name.starts_with("__unquote_ident__(") {
+            return name
+        }
+        var fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ name
+        while self.is_avoided(fresh) {
+            self.salt = ct_step_inc(self.salt)
+            fresh = "__hyg_" ++ text.from_int(self.hyg_id.raw()) ++ "_" ++ text.from_int(self.salt) ++ "_" ++ name
+        }
+        self.avoid_names.push(fresh)
+        self.renames.push(NameRename { from_name = name, to_name = fresh })
+        fresh
+    }
+
+    pure fn restore_renames(inout self, saved_len Int) {
+        var kept List[NameRename] = []
+        var k = 0
+        while k < saved_len && k < len(self.renames) {
+            kept.push(self.renames[k])
+            k = ct_step_inc(k)
+        }
+        self.renames = kept
+    }
+
+    /// Collects all identifier & binder names occurring in a module's AST so hygienic renames
+    /// NEVER collide with caller-spelled names like `let __hyg_1_z = 7` (P0-4 Case 7).
+    pub pure fn collect_names_decls(arena syntax.AstArena, decls List[syntax.DeclId], inout out List[Text], depth Int) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if !d.name.is_empty() {
+                        out.push(d.name)
+                    }
+                    var pi = 0
+                    while pi < len(d.params) {
+                        out.push(d.params[pi].name)
+                        pi = ct_step_inc(pi)
+                    }
+                    Hygienizer.collect_names_stmts(arena, d.body, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_expr(arena, d.expr, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_decls(arena, d.methods, out, ct_step_inc(depth))
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pub pure fn collect_names_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inout out List[Text], depth Int) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    if !s.name.is_empty() {
+                        out.push(s.name)
+                    }
+                    Hygienizer.collect_names_expr(arena, s.lhs, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_expr(arena, s.expr, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_stmts(arena, s.body, out, ct_step_inc(depth))
+                    Hygienizer.collect_names_stmts(arena, s.else_body, out, ct_step_inc(depth))
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pub pure fn collect_names_expr(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let e = arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() && !e.text.is_empty() {
+            out.push(e.text)
+        }
+        Hygienizer.collect_names_expr(arena, e.lhs, out, ct_step_inc(depth))
+        Hygienizer.collect_names_expr(arena, e.rhs, out, ct_step_inc(depth))
+        Hygienizer.collect_names_expr(arena, e.cond, out, ct_step_inc(depth))
+        var ai = 0
+        while ai < len(e.args) {
+            Hygienizer.collect_names_expr(arena, e.args[ai], out, ct_step_inc(depth))
+            ai = ct_step_inc(ai)
+        }
+        Hygienizer.collect_names_stmts(arena, e.stmts, out, ct_step_inc(depth))
+        var mi = 0
+        while mi < len(e.arms) {
+            Hygienizer.collect_names_expr(arena, e.arms[mi].guard, out, ct_step_inc(depth))
+            Hygienizer.collect_names_expr(arena, e.arms[mi].body, out, ct_step_inc(depth))
+            mi = ct_step_inc(mi)
+        }
+    }
+
+    pub pure fn hygienize_pat(inout self, inout arena syntax.AstArena, pid syntax.PatId, depth Int) {
+        if !pid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(arena.pats) {
+            return
+        }
+        var p = arena.pats[idx]
+        match p.kind {
+            PatIdent => {
+                p.name = self.rename_binder(p.name)
+                arena.pats[idx] = p
+            }
+            PatBind => {
+                p.name = self.rename_binder(p.name)
+                arena.pats[idx] = p
+                var i = 0
+                while i < len(p.sub_pats) {
+                    self.hygienize_pat(arena, p.sub_pats[i], ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatTuple | PatVariant | PatRecord | PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    self.hygienize_pat(arena, p.sub_pats[i], ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatWild | PatInt | PatBool | PatStr | PatRange | PatUnquote => {}
+        }
+    }
+
+    pub pure fn hygienize_stmts(inout self, inout arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) {
+        let saved_len = len(self.renames)
+        var i = 0
+        while i < len(stmts) {
+            self.hygienize_stmt(arena, stmts[i], ct_step_inc(depth))
+            i = ct_step_inc(i)
+        }
+        self.restore_renames(saved_len)
+    }
+
+    pub pure fn hygienize_stmt(inout self, inout arena syntax.AstArena, sid syntax.StmtId, depth Int) {
+        if !sid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(arena.stmts) {
+            return
+        }
+        var s = arena.stmts[idx]
+        match s.kind {
+            StLet | StVar => {
+                self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+                if s.pat.is_some() {
+                    self.hygienize_pat(arena, s.pat, ct_step_inc(depth))
+                } else {
+                    match s.name.find(",") {
+                        Some(cpos) => {
+                            let n1 = self.rename_binder(s.name[0..cpos].trim())
+                            let n2 = self.rename_binder(s.name[ct_step_inc(cpos)..s.name.len()].trim())
+                            s.name = n1 ++ ", " ++ n2
+                        }
+                        None => {
+                            s.name = self.rename_binder(s.name)
+                        }
+                    }
+                    arena.stmts[idx] = s
+                }
+                if len(s.else_body) > 0 {
+                    self.hygienize_stmts(arena, s.else_body, ct_step_inc(depth))
+                }
+            }
+            StAssign => {
+                self.hygienize_expr(arena, s.lhs, ct_step_inc(depth))
+                self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+            }
+            StExpr | StReturn | StBreak | StAssert | StDiscard | StDefer => {
+                self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+                if len(s.body) > 0 {
+                    self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+                }
+            }
+            StWhile => {
+                self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+                self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+            }
+            StFor => {
+                self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+                let saved_len = len(self.renames)
+                if s.pat.is_some() {
+                    self.hygienize_pat(arena, s.pat, ct_step_inc(depth))
+                } else {
+                    match s.name.find(",") {
+                        Some(cpos) => {
+                            let n1 = self.rename_binder(s.name[0..cpos].trim())
+                            let n2 = self.rename_binder(s.name[ct_step_inc(cpos)..s.name.len()].trim())
+                            s.name = n1 ++ ", " ++ n2
+                        }
+                        None => {
+                            s.name = self.rename_binder(s.name)
+                        }
+                    }
+                    arena.stmts[idx] = s
+                }
+                self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+                self.restore_renames(saved_len)
+            }
+            StContinue | StGhost | StProof | StPhase | StDecl => {}
+        }
+    }
+
+    pub pure fn hygienize_expr(inout self, inout arena syntax.AstArena, eid syntax.ExprId, depth Int) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        var e = arena.exprs[idx]
+        match e.kind {
+            ExUnquote => {
+                // Never hygienize inside `unquote(...)` — operand belongs to macro caller!
+            }
+            ExIdent => {
+                match self.lookup(e.text) {
+                    Some(fresh) => {
+                        e.text = fresh
+                        arena.exprs[idx] = e
+                    }
+                    None => {}
+                }
+            }
+            ExLambda => {
+                // Hygienize lambda parameter binders BEFORE body (R2 `lambda`/`qlambda`)!
+                let saved_len = len(self.renames)
+                var new_pnames List[Text] = []
+                var pi = 0
+                while pi < len(e.arg_names) {
+                    new_pnames.push(self.rename_binder(e.arg_names[pi]))
+                    pi = ct_step_inc(pi)
+                }
+                e.arg_names = new_pnames
+                arena.exprs[idx] = e
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                self.restore_renames(saved_len)
+            }
+            ExForall | ExExists => {
+                // Hygienize quantifier domains (outer scope), shadow quantifier binders, then
+                // hygienize trigger args and quantifier body (`R3 formal`/`marm`)!
+                var bi = 0
+                while bi < len(e.args) {
+                    let bname = if bi < len(e.arg_names) { e.arg_names[bi] } else { "" }
+                    if bname.ends_with(" in") {
+                        self.hygienize_expr(arena, e.args[bi], ct_step_inc(depth))
+                    }
+                    bi = ct_step_inc(bi)
+                }
+                let saved_len = len(self.renames)
+                var si = 0
+                while si < len(e.arg_names) {
+                    let v = quantifier_binder_var_name(e.arg_names[si])
+                    if !v.is_empty() {
+                        // Shadow quantifier binder cleanly so outer macro renames do not clobber `v`
+                        self.renames.push(NameRename { from_name = v, to_name = v })
+                    }
+                    si = ct_step_inc(si)
+                }
+                var ti = 0
+                while ti < len(e.args) {
+                    let bname = if ti < len(e.arg_names) { e.arg_names[ti] } else { "" }
+                    if bname.starts_with("@") {
+                        self.hygienize_expr(arena, e.args[ti], ct_step_inc(depth))
+                    }
+                    ti = ct_step_inc(ti)
+                }
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                self.restore_renames(saved_len)
+            }
+            ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField
+                | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
+                | ExRecordLit | ExPackBits | ExOld | ExBreak => {
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                self.hygienize_expr(arena, e.rhs, ct_step_inc(depth))
+                self.hygienize_expr(arena, e.cond, ct_step_inc(depth))
+                var ai = 0
+                while ai < len(e.args) {
+                    self.hygienize_expr(arena, e.args[ai], ct_step_inc(depth))
+                    ai = ct_step_inc(ai)
+                }
+            }
+            ExIf => {
+                self.hygienize_expr(arena, e.cond, ct_step_inc(depth))
+                self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                self.hygienize_expr(arena, e.rhs, ct_step_inc(depth))
+            }
+            ExMatch => {
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                var mi = 0
+                while mi < len(e.arms) {
+                    let saved_len = len(self.renames)
+                    self.hygienize_pat(arena, e.arms[mi].pat, ct_step_inc(depth))
+                    self.hygienize_expr(arena, e.arms[mi].guard, ct_step_inc(depth))
+                    self.hygienize_expr(arena, e.arms[mi].body, ct_step_inc(depth))
+                    self.restore_renames(saved_len)
+                    mi = ct_step_inc(mi)
+                }
+            }
+            ExBlock | ExUnsafe | ExWrapping | ExComptime => {
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExQuote | ExContinue => {}
+        }
+    }
+
+    /// Returns true if a macro body uses procedural `quote`/`comptime`/`unquote` constructs
+    /// (as opposed to an AST-template hygienic macro like `macro add_double(x) { let tmp = x * 2; tmp + 1 }`).
+    pub pure fn stmts_have_quote_or_comptime(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+        if depth > MAX_AST_DEPTH {
+            return false
+        }
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    if Hygienizer.expr_has_quote_or_comptime(arena, s.lhs, ct_step_inc(depth))
+                        || Hygienizer.expr_has_quote_or_comptime(arena, s.expr, ct_step_inc(depth))
+                        || Hygienizer.stmts_have_quote_or_comptime(arena, s.body, ct_step_inc(depth))
+                        || Hygienizer.stmts_have_quote_or_comptime(arena, s.else_body, ct_step_inc(depth)) {
+                        return true
+                    }
+                }
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pub pure fn expr_has_quote_or_comptime(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return false
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return false
+        }
+        let e = arena.exprs[idx]
+        match e.kind {
+            ExQuote | ExComptime | ExUnquote => { return true }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExIdent | ExContinue => { return false }
+            ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField
+                | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
+                | ExRecordLit | ExLambda | ExPackBits | ExOld | ExBreak | ExIf | ExMatch | ExBlock | ExUnsafe
+                | ExWrapping | ExForall | ExExists => {
+                if Hygienizer.expr_has_quote_or_comptime(arena, e.lhs, ct_step_inc(depth))
+                    || Hygienizer.expr_has_quote_or_comptime(arena, e.rhs, ct_step_inc(depth))
+                    || Hygienizer.expr_has_quote_or_comptime(arena, e.cond, ct_step_inc(depth))
+                    || Hygienizer.stmts_have_quote_or_comptime(arena, e.stmts, ct_step_inc(depth)) {
+                    return true
+                }
+                var ai = 0
+                while ai < len(e.args) {
+                    if Hygienizer.expr_has_quote_or_comptime(arena, e.args[ai], ct_step_inc(depth)) {
+                        return true
+                    }
+                    ai = ct_step_inc(ai)
+                }
+                var mi = 0
+                while mi < len(e.arms) {
+                    if Hygienizer.expr_has_quote_or_comptime(arena, e.arms[mi].guard, ct_step_inc(depth))
+                        || Hygienizer.expr_has_quote_or_comptime(arena, e.arms[mi].body, ct_step_inc(depth)) {
+                        return true
+                    }
+                    mi = ct_step_inc(mi)
+                }
+                return false
+            }
+        }
+    }
+
+    /// Substitutes macro parameter identifiers with cloned call-site argument ASTs across statements.
+    pub pure fn subst_params_stmts(
+        inout arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        pnames List[Text],
+        pargs List[syntax.ExprId],
+        depth Int
+    ) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    let nlhs = Hygienizer.subst_params_expr(arena, s.lhs, pnames, pargs, ct_step_inc(depth))
+                    let nexpr = Hygienizer.subst_params_expr(arena, s.expr, pnames, pargs, ct_step_inc(depth))
+                    Hygienizer.subst_params_stmts(arena, s.body, pnames, pargs, ct_step_inc(depth))
+                    Hygienizer.subst_params_stmts(arena, s.else_body, pnames, pargs, ct_step_inc(depth))
+                    var ns = arena.stmts[idx]
+                    ns.lhs = nlhs
+                    ns.expr = nexpr
+                    arena.stmts[idx] = ns
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    /// Substitutes macro parameter identifiers with cloned call-site argument ASTs inside an expression.
+    pub pure fn subst_params_expr(
+        inout arena syntax.AstArena,
+        eid syntax.ExprId,
+        pnames List[Text],
+        pargs List[syntax.ExprId],
+        depth Int
+    ) syntax.ExprId {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return eid
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return eid
+        }
+        let e = arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var pi = 0
+            while pi < len(pnames) && pi < len(pargs) {
+                if pnames[pi] == e.text {
+                    let src_copy = arena
+                    return AstCloner.clone_expr(src_copy, arena, pargs[pi], 0)
+                }
+                pi = ct_step_inc(pi)
+            }
+            return eid
+        }
+        // Respect lambda & quantifier binder shadowing when substituting macro params (R2 `lambda`, R3 `formal`)!
+        var eff_pnames = pnames
+        var eff_pargs = pargs
+        if e.kind.tag() == syntax.ExprKind.ExLambda.tag() && len(e.arg_names) > 0 {
+            eff_pnames = []
+            eff_pargs = []
+            var pi = 0
+            while pi < len(pnames) && pi < len(pargs) {
+                if !list_contains_name(e.arg_names, pnames[pi]) {
+                    eff_pnames.push(pnames[pi])
+                    eff_pargs.push(pargs[pi])
+                }
+                pi = ct_step_inc(pi)
+            }
+        } else if (e.kind.tag() == syntax.ExprKind.ExForall.tag() || e.kind.tag() == syntax.ExprKind.ExExists.tag())
+            && len(e.arg_names) > 0 {
+            var qbound List[Text] = []
+            var qi = 0
+            while qi < len(e.arg_names) {
+                let qv = quantifier_binder_var_name(e.arg_names[qi])
+                if !qv.is_empty() {
+                    qbound.push(qv)
+                }
+                qi = ct_step_inc(qi)
+            }
+            eff_pnames = []
+            eff_pargs = []
+            var pi = 0
+            while pi < len(pnames) && pi < len(pargs) {
+                if !list_contains_name(qbound, pnames[pi]) {
+                    eff_pnames.push(pnames[pi])
+                    eff_pargs.push(pargs[pi])
+                }
+                pi = ct_step_inc(pi)
+            }
+        }
+        let nlhs = Hygienizer.subst_params_expr(arena, e.lhs, eff_pnames, eff_pargs, ct_step_inc(depth))
+        let nrhs = Hygienizer.subst_params_expr(arena, e.rhs, eff_pnames, eff_pargs, ct_step_inc(depth))
+        let ncond = Hygienizer.subst_params_expr(arena, e.cond, eff_pnames, eff_pargs, ct_step_inc(depth))
+        var nargs List[syntax.ExprId] = []
+        var ai = 0
+        while ai < len(e.args) {
+            let is_qdom = (e.kind.tag() == syntax.ExprKind.ExForall.tag()
+                || e.kind.tag() == syntax.ExprKind.ExExists.tag())
+                && ai < len(e.arg_names) && e.arg_names[ai].ends_with(" in")
+            if is_qdom {
+                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], pnames, pargs, ct_step_inc(depth)))
+            } else {
+                nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], eff_pnames, eff_pargs, ct_step_inc(depth)))
+            }
+            ai = ct_step_inc(ai)
+        }
+        Hygienizer.subst_params_stmts(arena, e.stmts, eff_pnames, eff_pargs, ct_step_inc(depth))
+        var narms List[syntax.MatchArmNode] = []
+        var mi = 0
+        while mi < len(e.arms) {
+            let a = e.arms[mi]
+            let ng = Hygienizer.subst_params_expr(arena, a.guard, eff_pnames, eff_pargs, ct_step_inc(depth))
+            let nb = Hygienizer.subst_params_expr(arena, a.body, eff_pnames, eff_pargs, ct_step_inc(depth))
+            narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
+            mi = ct_step_inc(mi)
+        }
+        var ne = arena.exprs[idx]
+        ne.lhs = nlhs
+        ne.rhs = nrhs
+        ne.cond = ncond
+        ne.args = nargs
+        ne.arms = narms
+        arena.exprs[idx] = ne
+        eid
+    }
+}

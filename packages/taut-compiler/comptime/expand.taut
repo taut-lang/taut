@@ -604,6 +604,7 @@ impl ComptimeExpander {
         // ====================================================================
         var m6 = 0
         while m6 < len(modules) {
+            discard AstCloner.check_program_depth(ctx.arena, modules[m6].decls, MAX_AST_DEPTH)?
             ComptimeExpander.verify_module_cross_pkg_refs(ctx, modules, modules[m6])?
             assert_post_expansion_closed(ctx.arena, modules[m6].decls)?
             m6 = ct_step_inc(m6)
@@ -628,8 +629,15 @@ impl ComptimeExpander {
                 var ii = 0
                 while ii < len(m.imports) {
                     let imp = m.imports[ii]
-                    if imp.pkg_path == a.pkg_name || a.pkg_name.ends_with("." ++ imp.alias_name) {
-                        var imported = imp.is_glob || len(imp.selective_names) == 0
+                    if imp.pkg_path == a.pkg_name {
+                        let pkg_leaf = match imp.pkg_path.rfind(".") {
+                            Some(dot) => imp.pkg_path[ct_step_inc(dot)..imp.pkg_path.len()]
+                            None => imp.pkg_path
+                        }
+                        // Renamed alias (`import a as z`, `z != a`) requires `@z.tool` — NEVER match bare `@tool` (R3 `attrdefault`)!
+                        let is_renamed_alias = !imp.is_glob && len(imp.selective_names) == 0
+                            && imp.alias_name != pkg_leaf
+                        var imported = imp.is_glob || (len(imp.selective_names) == 0 && !is_renamed_alias)
                         if !imported {
                             var si = 0
                             while si < len(imp.selective_names) {
@@ -895,6 +903,7 @@ impl ComptimeExpander {
         let rec_res = ComptimeExpander.expand_in_expr(ev, m, res_eid, 0)
         ev.macro_depth = ct_step_dec(ev.macro_depth)
         let final_eid = rec_res?
+        discard AstCloner.check_expr_depth(ev.ctx.arena, final_eid, 0, MAX_AST_DEPTH)?
         match ev.ctx.get_expr(final_eid) {
             Some(fe) => {
                 ev.ctx.record_origin(fe.id, "macro", mpath ++ "!", mref.pkg_name, mref.file_path, mc.span)
@@ -922,23 +931,26 @@ impl ComptimeExpander {
         }
         var env = CtEnv.new()
         let raw_params = ev.instantiate_params(d.params, env, 0)?
-        // Expand macros/comptime inside parameter default expressions (P0-6 Case 32)!
+        // Expand macros/comptime inside parameter types & default expressions (P0-6 Case 32, R3 `array`)!
         var nparams List[syntax.ParamNode] = []
         var pi = 0
         while pi < len(raw_params) {
             var pm = raw_params[pi]
+            pm.ty = ComptimeExpander.expand_in_type(ev, m, pm.ty, ct_step_inc(depth))?
             if pm.def_expr.is_some() {
                 pm.def_expr = ComptimeExpander.expand_in_expr(ev, m, pm.def_expr, ct_step_inc(depth))?
             }
             nparams.push(pm)
             pi = ct_step_inc(pi)
         }
-        let nret = ev.instantiate_type(d.ret_ty, env, 0)?
+        let raw_ret = ev.instantiate_type(d.ret_ty, env, 0)?
+        let nret = ComptimeExpander.expand_in_type(ev, m, raw_ret, ct_step_inc(depth))?
         let raw_fields = ev.instantiate_fields(d.fields, env, 0)?
         var nfields List[syntax.FieldNode] = []
         var fi = 0
         while fi < len(raw_fields) {
             var fld = raw_fields[fi]
+            fld.ty = ComptimeExpander.expand_in_type(ev, m, fld.ty, ct_step_inc(depth))?
             if fld.def_expr.is_some() {
                 fld.def_expr = ComptimeExpander.expand_in_expr(ev, m, fld.def_expr, ct_step_inc(depth))?
             }
@@ -958,10 +970,18 @@ impl ComptimeExpander {
                 v.discr = ComptimeExpander.expand_in_expr(ev, m, v.discr, ct_step_inc(depth))?
             }
             v.attrs = ComptimeExpander.expand_in_attrs(ev, m, v.attrs, ct_step_inc(depth))?
+            var npay List[syntax.TypeId] = []
+            var vpi = 0
+            while vpi < len(v.payload) {
+                npay.push(ComptimeExpander.expand_in_type(ev, m, v.payload[vpi], ct_step_inc(depth))?)
+                vpi = ct_step_inc(vpi)
+            }
+            v.payload = npay
             var nvfields List[syntax.FieldNode] = []
             var vfi = 0
             while vfi < len(v.fields) {
                 var vfld = v.fields[vfi]
+                vfld.ty = ComptimeExpander.expand_in_type(ev, m, vfld.ty, ct_step_inc(depth))?
                 if vfld.def_expr.is_some() {
                     vfld.def_expr = ComptimeExpander.expand_in_expr(ev, m, vfld.def_expr, ct_step_inc(depth))?
                 }
@@ -1065,22 +1085,39 @@ impl ComptimeExpander {
             let sid = inst[i]
             match ev.ctx.get_stmt(sid) {
                 Some(s) => {
+                    let nty = ComptimeExpander.expand_in_type(ev, m, s.ty, ct_step_inc(depth))?
                     let nlhs = ComptimeExpander.expand_in_expr(ev, m, s.lhs, ct_step_inc(depth))?
                     let nexpr = ComptimeExpander.expand_in_expr(ev, m, s.expr, ct_step_inc(depth))?
-                    let nbody = ComptimeExpander.expand_in_stmts(ev, m, s.body, ct_step_inc(depth))?
+                    let pre_body_rt = ev.runtime_locals
+                    if s.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(ev.ctx.arena, s.pat, ev.runtime_locals, 0)
+                        } else {
+                            collect_for_binders(s.name, ev.runtime_locals)
+                        }
+                    } else if s.kind.tag() == syntax.StmtKind.StWhile.tag() && s.pat.is_some() {
+                        collect_pat_binders(ev.ctx.arena, s.pat, ev.runtime_locals, 0)
+                    }
+                    let nbody_res = ComptimeExpander.expand_in_stmts(ev, m, s.body, ct_step_inc(depth))
+                    ev.runtime_locals = pre_body_rt
+                    let nbody = nbody_res?
                     let nelse = ComptimeExpander.expand_in_stmts(ev, m, s.else_body, ct_step_inc(depth))?
                     let idx = sid.raw() - 1
                     if idx >= 0 && idx < len(ev.ctx.arena.stmts) {
                         var ns = ev.ctx.arena.stmts[idx]
+                        ns.ty = nty
                         ns.lhs = nlhs
                         ns.expr = nexpr
                         ns.body = nbody
                         ns.else_body = nelse
                         ev.ctx.arena.stmts[idx] = ns
                     }
-                    if (s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag())
-                        && !s.name.is_empty() {
-                        ev.runtime_locals.push(s.name)
+                    if s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(ev.ctx.arena, s.pat, ev.runtime_locals, 0)
+                        } else if !s.name.is_empty() {
+                            ev.runtime_locals.push(s.name)
+                        }
                     }
                     out.push(sid)
                 }
@@ -1166,8 +1203,21 @@ impl ComptimeExpander {
             var mi = 0
             while mi < len(inst_arms) {
                 let a = inst_arms[mi]
-                let ng = ComptimeExpander.expand_in_expr(ev, m, a.guard, ct_step_inc(depth))?
-                let nb = ComptimeExpander.expand_in_expr(ev, m, a.body, ct_step_inc(depth))?
+                let arm_rt = ev.runtime_locals
+                if a.pat.is_some() {
+                    collect_pat_binders(ev.ctx.arena, a.pat, ev.runtime_locals, 0)
+                }
+                let ng_res = ComptimeExpander.expand_in_expr(ev, m, a.guard, ct_step_inc(depth))
+                let ng = match ng_res {
+                    Ok(g) => g
+                    Err(err) => {
+                        ev.runtime_locals = arm_rt
+                        return Err(err)
+                    }
+                }
+                let nb_res = ComptimeExpander.expand_in_expr(ev, m, a.body, ct_step_inc(depth))
+                ev.runtime_locals = arm_rt
+                let nb = nb_res?
                 narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
                 mi = ct_step_inc(mi)
             }
@@ -1180,7 +1230,20 @@ impl ComptimeExpander {
             }
             return Ok(eid)
         }
-        let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
+        let nty = ComptimeExpander.expand_in_type(ev, m, e.ty, ct_step_inc(depth))?
+        let saved_lam_rt = ev.runtime_locals
+        if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+            var lpi = 0
+            while lpi < len(e.arg_names) {
+                if !e.arg_names[lpi].is_empty() {
+                    ev.runtime_locals.push(e.arg_names[lpi])
+                }
+                lpi = ct_step_inc(lpi)
+            }
+        }
+        let nlhs_res = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))
+        ev.runtime_locals = saved_lam_rt
+        let nlhs = nlhs_res?
         let nrhs = ComptimeExpander.expand_in_expr(ev, m, e.rhs, ct_step_inc(depth))?
         let ncond = ComptimeExpander.expand_in_expr(ev, m, e.cond, ct_step_inc(depth))?
         var nargs List[syntax.ExprId] = []
@@ -1189,11 +1252,17 @@ impl ComptimeExpander {
             nargs.push(ComptimeExpander.expand_in_expr(ev, m, e.args[ai], ct_step_inc(depth))?)
             ai = ct_step_inc(ai)
         }
-        let nstmts = if len(e.stmts) > 0 {
-            ComptimeExpander.expand_in_stmts(ev, m, e.stmts, ct_step_inc(depth))?
-        } else {
-            e.stmts
+        let if_rt = ev.runtime_locals
+        if e.kind.tag() == syntax.ExprKind.ExIf.tag() && e.pat.is_some() {
+            collect_pat_binders(ev.ctx.arena, e.pat, ev.runtime_locals, 0)
         }
+        let nstmts_res = if len(e.stmts) > 0 {
+            ComptimeExpander.expand_in_stmts(ev, m, e.stmts, ct_step_inc(depth))
+        } else {
+            Ok(e.stmts)
+        }
+        ev.runtime_locals = if_rt
+        let nstmts = nstmts_res?
         var narms List[syntax.MatchArmNode] = []
         var mi = 0
         while mi < len(e.arms) {
@@ -1206,6 +1275,7 @@ impl ComptimeExpander {
         let idx = eid.raw() - 1
         if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
             var ne = ev.ctx.arena.exprs[idx]
+            ne.ty = nty
             ne.lhs = nlhs
             ne.rhs = nrhs
             ne.cond = ncond
@@ -1215,6 +1285,41 @@ impl ComptimeExpander {
             ev.ctx.arena.exprs[idx] = ne
         }
         Ok(eid)
+    }
+
+    pure fn expand_in_type(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        tid syntax.TypeId,
+        depth Int
+    ) Result[syntax.TypeId, ComptimeError] {
+        if !tid.is_some() {
+            return Ok(tid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("type expansion depth exceeded", syntax.Span.zero()))
+        }
+        let t = match ev.ctx.get_type(tid) {
+            Some(x) => x
+            None => { return Ok(tid) }
+        }
+        var nargs List[syntax.TypeId] = []
+        var i = 0
+        while i < len(t.args) {
+            nargs.push(ComptimeExpander.expand_in_type(ev, m, t.args[i], ct_step_inc(depth))?)
+            i = ct_step_inc(i)
+        }
+        let nret = ComptimeExpander.expand_in_type(ev, m, t.ret_ty, ct_step_inc(depth))?
+        let nlen = ComptimeExpander.expand_in_expr(ev, m, t.arr_len, ct_step_inc(depth))?
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < len(ev.ctx.arena.types) {
+            var nt = ev.ctx.arena.types[idx]
+            nt.args = nargs
+            nt.ret_ty = nret
+            nt.arr_len = nlen
+            ev.ctx.arena.types[idx] = nt
+        }
+        Ok(tid)
     }
 
     pure fn expand_in_attrs(
