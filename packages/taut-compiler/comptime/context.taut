@@ -1,0 +1,1088 @@
+// packages/taut-compiler/comptime/context.taut
+// Whole-program & module-scoped `ComptimeContext`:
+//   - Unified AST indexing across single-file and multi-module programs
+//   - Strongly typed reflection queries (`FnInfo`, `TypeInfo`, `FieldInfo`, `ParamInfo`, `VariantInfo`, `AttrInfo`)
+//   - Attribute scope & import scope resolution (P0 #2)
+//   - Cross-package qualified macro lookup with visibility enforcement (P1 #6)
+//   - `comptime record` registry (P2 #7) and `NodeId`-keyed provenance origins (P1 #5)
+
+import std.text
+import taut_compiler.syntax
+
+pub record IndexedDecl {
+    pub pkg_name   Text
+    pub file_path  Text
+    pub decl_id    syntax.DeclId
+    pub owner_type Text
+    pub name       Text
+}
+
+pub record DeriveImplEntry {
+    pub trait_name Text
+    pub decl       IndexedDecl
+}
+
+pub record ComptimeContext {
+    pub arena                 syntax.AstArena
+    pub fn_decls              List[IndexedDecl]
+    pub method_decls          List[IndexedDecl]
+    pub record_decls          List[IndexedDecl]
+    pub enum_decls            List[IndexedDecl]
+    pub alias_decls           List[IndexedDecl]
+    pub const_decls           List[IndexedDecl]
+    pub macro_decls           List[IndexedDecl]
+    pub impl_decls            List[IndexedDecl]
+    pub attr_decls            List[AttrScopeEntry]
+    pub derive_impls          List[DeriveImplEntry]
+    pub comptime_record_names List[Text]
+    pub exports               ModuleExportTable
+    pub origins               List[ExpansionOrigin]
+    pub active_pkg            Text
+    pub active_file           Text
+    pub active_imports        List[ImportBinding]
+    pub active_attr_scope     List[AttrScopeEntry]
+    pub hygiene_counter       Int
+}
+
+impl ComptimeContext {
+    pub pure fn new() ComptimeContext {
+        ComptimeContext {
+            arena = syntax.AstArena.new()
+            fn_decls = []
+            method_decls = []
+            record_decls = []
+            enum_decls = []
+            alias_decls = []
+            const_decls = []
+            macro_decls = []
+            impl_decls = []
+            attr_decls = []
+            derive_impls = []
+            comptime_record_names = []
+            exports = ModuleExportTable.new()
+            origins = []
+            active_pkg = "main"
+            active_file = ""
+            active_imports = []
+            active_attr_scope = []
+            hygiene_counter = 0
+        }
+    }
+
+    pub pure fn fresh_hygiene_id(inout self) HygieneId {
+        let cur = if self.hygiene_counter < 0 {
+            0
+        } else if self.hygiene_counter >= MAX_COMPTIME_INT {
+            MAX_COMPTIME_INT - 1
+        } else {
+            self.hygiene_counter
+        }
+        let nxt = hygiene_id_next(cur)
+        self.hygiene_counter = nxt
+        HygieneId.from(nxt)
+    }
+
+    pub pure fn record_origin(
+        inout self,
+        nid syntax.NodeId,
+        kind Text,
+        label Text,
+        pkg Text,
+        file Text,
+        sp syntax.Span
+    ) {
+        if !nid.is_valid() {
+            return
+        }
+        self.origins.push(ExpansionOrigin.make(nid, kind, label, pkg, file, sp))
+    }
+
+    pub pure fn find_origin(self, nid syntax.NodeId) Option[ExpansionOrigin] {
+        if !nid.is_valid() {
+            return None
+        }
+        var i = len(self.origins)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.origins[i].node_id.raw() == nid.raw() {
+                return Some(self.origins[i])
+            }
+        }
+        None
+    }
+
+    pub pure fn get_decl(self, did syntax.DeclId) Option[syntax.DeclNode] {
+        if !did.is_some() {
+            return None
+        }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < len(self.arena.decls) {
+            Some(self.arena.decls[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn get_expr(self, eid syntax.ExprId) Option[syntax.ExprNode] {
+        if !eid.is_some() {
+            return None
+        }
+        let idx = eid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.exprs) {
+            Some(self.arena.exprs[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn get_stmt(self, sid syntax.StmtId) Option[syntax.StmtNode] {
+        if !sid.is_some() {
+            return None
+        }
+        let idx = sid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.stmts) {
+            Some(self.arena.stmts[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn get_type(self, tid syntax.TypeId) Option[syntax.TypeNode] {
+        if !tid.is_some() {
+            return None
+        }
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.types) {
+            Some(self.arena.types[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn get_pat(self, pid syntax.PatId) Option[syntax.PatNode] {
+        if !pid.is_some() {
+            return None
+        }
+        let idx = pid.raw() - 1
+        if idx >= 0 && idx < len(self.arena.pats) {
+            Some(self.arena.pats[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn is_comptime_record(self, name Text) Bool {
+        var i = 0
+        while i < len(self.comptime_record_names) {
+            let cn = self.comptime_record_names[i]
+            if cn == name || name.ends_with("." ++ cn) {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 Bool) {
+        let d = match self.get_decl(did) {
+            Some(x) => x
+            None => { return }
+        }
+        let entry = IndexedDecl {
+            pkg_name = pkg_name
+            file_path = file_path
+            decl_id = did
+            owner_type = ""
+            name = d.name
+        }
+        match d.kind {
+            DkFn => {
+                self.fn_decls.push(entry)
+                if !d.is_comptime {
+                    self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                }
+                var ai = 0
+                while ai < len(d.attrs) {
+                    if d.attrs[ai].path == "derive_impl" {
+                        var arg_i = 0
+                        while arg_i < len(d.attrs[ai].args) {
+                            match self.get_expr(d.attrs[ai].args[arg_i]) {
+                                Some(ae) => {
+                                    if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        self.derive_impls.push(DeriveImplEntry {
+                                                trait_name = ae.text
+                                                decl = entry
+                                        })
+                                    }
+                                }
+                                None => {}
+                            }
+                            arg_i = ct_step_inc(arg_i)
+                        }
+                    }
+                    ai = ct_step_inc(ai)
+                }
+            }
+            DkRecord => {
+                self.record_decls.push(entry)
+                if d.is_comptime {
+                    self.comptime_record_names.push(d.name)
+                } else {
+                    self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                }
+            }
+            DkEnum => {
+                self.enum_decls.push(entry)
+                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+            }
+            DkTypeAlias => {
+                self.alias_decls.push(entry)
+                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+            }
+            DkConst | DkStaticVar => {
+                self.const_decls.push(entry)
+                if !d.is_comptime {
+                    self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                }
+            }
+            DkMacro => {
+                self.macro_decls.push(entry)
+                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+            }
+            DkAttr => {
+                let canon = if pkg_name.is_empty() { d.name } else { pkg_name ++ "." ++ d.name }
+                self.attr_decls.push(AttrScopeEntry {
+                        short_name = d.name
+                        canonical_name = canon
+                        pkg_name = pkg_name
+                })
+                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+            }
+            DkImpl => {
+                self.impl_decls.push(entry)
+                var mi = 0
+                while mi < len(d.methods) {
+                    let mid = d.methods[mi]
+                    match self.get_decl(mid) {
+                        Some(md) => {
+                            if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                self.method_decls.push(IndexedDecl {
+                                        pkg_name = pkg_name
+                                        file_path = file_path
+                                        decl_id = mid
+                                        owner_type = d.name
+                                        name = md.name
+                                })
+                                if !self.is_comptime_record(d.name) {
+                                    self.exports.register(
+                                        pkg_name,
+                                        d.name ++ "." ++ md.name,
+                                        syntax.DeclKind.DkFn,
+                                        mid,
+                                        md.vis,
+                                        is_stage2,
+                                        file_path
+                                    )
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    mi = ct_step_inc(mi)
+                }
+            }
+            DkImport | DkUnion | DkTrait | DkExtern | DkComptime | DkMacroCall => {}
+        }
+    }
+
+    /// Formats a `TypeId` in `self.arena` to its canonical display string.
+    pub pure fn type_to_str(self, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return "Unit"
+        }
+        let b = text.TextBuilder.new()
+        self.write_type_str(tid, b, 0)
+        b.finish()
+    }
+
+    pure fn write_type_str(self, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+        if !tid.is_some() || depth > 32 {
+            return
+        }
+        let t = match self.get_type(tid) {
+            Some(x) => x
+            None => { return }
+        }
+        match t.kind {
+            TyNamed => {
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        self.write_type_str(t.args[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyDyn => {
+                b.push("dyn ")
+                b.push(t.name)
+            }
+            TyTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    self.write_type_str(t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            TyArray => {
+                b.push("[")
+                if len(t.args) > 0 {
+                    self.write_type_str(t.args[0], b, ct_step_inc(depth))
+                }
+                b.push("; ")
+                b.push(self.expr_to_str(t.arr_len))
+                b.push("]")
+            }
+            TyFn => {
+                b.push("fn(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    self.write_type_str(t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+                if t.ret_ty.is_some() {
+                    b.push(" ")
+                    self.write_type_str(t.ret_ty, b, ct_step_inc(depth))
+                }
+            }
+            TyInferred => {
+                b.push("_")
+            }
+        }
+    }
+
+    pub pure fn expr_to_str(self, eid syntax.ExprId) Text {
+        if !eid.is_some() {
+            return ""
+        }
+        let e = match self.get_expr(eid) {
+            Some(x) => x
+            None => { return "" }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExStr.tag() {
+            return e.text
+        }
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() || e.kind.tag() == syntax.ExprKind.ExInt.tag()
+            || e.kind.tag() == syntax.ExprKind.ExFloat.tag() || e.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            return e.text
+        }
+        let b = text.TextBuilder.new()
+        syntax.SyntaxFmt.fmt_expr(self.arena, eid, b, 0)
+        b.finish()
+    }
+
+    pub pure fn resolve_base_ty_name(self, ty_name Text) Text {
+        var cur = ty_name
+        var step = 0
+        while step < 8 {
+            var found = false
+            var i = 0
+            while i < len(self.alias_decls) {
+                match self.get_decl(self.alias_decls[i].decl_id) {
+                    Some(ad) => {
+                        if ad.name == cur && !ad.is_distinct && ad.ret_ty.is_some() {
+                            cur = self.type_to_str(ad.ret_ty)
+                            found = true
+                            break
+                        }
+                    }
+                    None => {}
+                }
+                i = ct_step_inc(i)
+            }
+            if !found {
+                break
+            }
+            step = ct_step_inc(step)
+        }
+        cur
+    }
+
+    pub pure fn build_attr_info(self, a syntax.AttrNode) AttrInfo {
+        var all_args List[Text] = []
+        var pos_args List[Text] = []
+        var named_keys List[Text] = []
+        var named_vals List[Text] = []
+        var i = 0
+        while i < len(a.args) {
+            let val_s = self.expr_to_str(a.args[i])
+            all_args.push(val_s)
+            let k = if i < len(a.arg_names) { a.arg_names[i] } else { "" }
+            if k.is_empty() {
+                pos_args.push(val_s)
+            } else {
+                named_keys.push(k)
+                named_vals.push(val_s)
+            }
+            i = ct_step_inc(i)
+        }
+        let arg0 = if len(all_args) > 0 { all_args[0] } else { "" }
+        AttrInfo {
+            name = a.path
+            display_name = a.path
+            arg = arg0
+            args = all_args
+            positional_args = pos_args
+            named_keys = named_keys
+            named_vals = named_vals
+            span = SpanInfo.from_span(0, a.span)
+        }
+    }
+
+    pub pure fn build_attr_infos(self, attrs List[syntax.AttrNode]) List[AttrInfo] {
+        var out List[AttrInfo] = []
+        var i = 0
+        while i < len(attrs) {
+            out.push(self.build_attr_info(attrs[i]))
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn build_fn_info(self, entry IndexedDecl) FnInfo {
+        let d = match self.get_decl(entry.decl_id) {
+            Some(x) => x
+            None => {
+                return FnInfo {
+                    name = entry.name
+                    full_name = entry.name
+                    owner_type = entry.owner_type
+                    pkg_name = entry.pkg_name
+                    attrs = []
+                    params = []
+                    ret_ty = "Unit"
+                    is_pub = false
+                    is_pure = false
+                    is_async = false
+                    is_unsafe = false
+                    is_ghost = false
+                    is_comptime = false
+                    requires_clauses = []
+                    ensures_clauses = []
+                    doc = ""
+                    span = SpanInfo.zero()
+                }
+            }
+        }
+        var pinfos List[ParamInfo] = []
+        var pi = 0
+        while pi < len(d.params) {
+            let pm = d.params[pi]
+            let tname = if pm.ty.is_some() { self.type_to_str(pm.ty) } else { entry.owner_type }
+            let bty = self.resolve_base_ty_name(tname)
+            pinfos.push(ParamInfo {
+                    name = pm.name
+                    ty = tname
+                    base_ty = bty
+                    index = pi
+                    is_inout = pm.is_inout
+                    has_default = pm.has_def
+                    default_src = if pm.has_def { self.expr_to_str(pm.def_expr) } else { "" }
+                    doc = pm.doc
+                    span = SpanInfo.from_span(0, pm.span)
+            })
+            pi = ct_step_inc(pi)
+        }
+        var reqs List[Text] = []
+        var enss List[Text] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "where" }
+            let cs = self.expr_to_str(d.clauses[ci])
+            if ck == "requires" {
+                reqs.push(cs)
+            } else if ck == "ensures" {
+                enss.push(cs)
+            }
+            ci = ct_step_inc(ci)
+        }
+        let full = if !entry.owner_type.is_empty() {
+            entry.owner_type ++ "." ++ d.name
+        } else if !entry.pkg_name.is_empty() && entry.pkg_name != "main" {
+            entry.pkg_name ++ "." ++ d.name
+        } else {
+            d.name
+        }
+        FnInfo {
+            name = d.name
+            full_name = full
+            owner_type = entry.owner_type
+            pkg_name = entry.pkg_name
+            attrs = self.build_attr_infos(d.attrs)
+            params = pinfos
+            ret_ty = if d.ret_ty.is_some() { self.type_to_str(d.ret_ty) } else { "Unit" }
+            is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
+            is_pure = d.is_pure
+            is_async = d.is_async
+            is_unsafe = d.is_unsafe
+            is_ghost = d.is_ghost
+            is_comptime = d.is_comptime
+            requires_clauses = reqs
+            ensures_clauses = enss
+            doc = d.doc
+            span = SpanInfo.from_span(0, d.span)
+        }
+    }
+
+    pub pure fn scalar_size_align(ty_name Text) (Int, Int) {
+        match ty_name {
+            "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
+            "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
+            "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
+            _ => (8, 8)
+        }
+    }
+
+    pub pure fn build_field_infos(self, fields List[syntax.FieldNode]) List[FieldInfo] {
+        var out List[FieldInfo] = []
+        var offset = 0
+        var i = 0
+        while i < len(fields) {
+            let f = fields[i]
+            let ty_s = self.type_to_str(f.ty)
+            let bty = self.resolve_base_ty_name(ty_s)
+            let (sz, al) = ComptimeContext.scalar_size_align(bty)
+            if al > 1 && offset % al != 0 {
+                let pad = al - (offset % al)
+                if offset <= MAX_COMPTIME_INT - pad {
+                    offset = offset + pad
+                }
+            }
+            let fref = if f.has_pred { self.expr_to_str(f.pred) } else { "" }
+            out.push(FieldInfo {
+                    name = f.name
+                    ty = ty_s
+                    base_ty = bty
+                    index = i
+                    vis = f.vis
+                    is_ghost = f.is_ghost
+                    bit_width = f.bit_w
+                    attrs = self.build_attr_infos(f.attrs)
+                    has_refinement = f.has_pred
+                    refinement = fref
+                    has_default = f.def_expr.is_some()
+                    default_src = if f.def_expr.is_some() { self.expr_to_str(f.def_expr) } else { "" }
+                    byte_offset = offset
+                    byte_size = sz
+                    align = al
+                    doc = f.doc
+                    span = SpanInfo.from_span(0, f.span)
+            })
+            if offset <= MAX_COMPTIME_INT - sz {
+                offset = offset + sz
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn build_type_info(self, name Text) TypeInfo {
+        // 1. Check records
+        var ri = 0
+        while ri < len(self.record_decls) {
+            let re = self.record_decls[ri]
+            if re.name == name || name.ends_with("." ++ re.name) {
+                match self.get_decl(re.decl_id) {
+                    Some(d) => {
+                        let finfos = self.build_field_infos(d.fields)
+                        var sz = 0
+                        var max_al = 1
+                        var fi = 0
+                        while fi < len(finfos) {
+                            let end_off = finfos[fi].byte_offset + finfos[fi].byte_size
+                            if end_off > sz {
+                                sz = end_off
+                            }
+                            if finfos[fi].align > max_al {
+                                max_al = finfos[fi].align
+                            }
+                            fi = ct_step_inc(fi)
+                        }
+                        if max_al > 1 && sz % max_al != 0 {
+                            sz = sz + (max_al - (sz % max_al))
+                        }
+                        var wcs List[Text] = []
+                        var wi = 0
+                        while wi < len(d.clauses) {
+                            wcs.push(self.expr_to_str(d.clauses[wi]))
+                            wi = ct_step_inc(wi)
+                        }
+                        return TypeInfo {
+                            name = d.name
+                            kind = "Record"
+                            is_distinct = false
+                            is_comptime = d.is_comptime
+                            is_unit_enum = false
+                            repr_ty = ""
+                            type_params = d.type_params
+                            fields = finfos
+                            variants = []
+                            attrs = self.build_attr_infos(d.attrs)
+                            where_clauses = wcs
+                            size = sz
+                            align = max_al
+                            doc = d.doc
+                            span = SpanInfo.from_span(0, d.span)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ri = ct_step_inc(ri)
+        }
+        // 2. Check enums
+        var ei = 0
+        while ei < len(self.enum_decls) {
+            let ee = self.enum_decls[ei]
+            if ee.name == name || name.ends_with("." ++ ee.name) {
+                match self.get_decl(ee.decl_id) {
+                    Some(d) => {
+                        var vinfos List[VariantInfo] = []
+                        var is_unit = true
+                        var next_disc = 0
+                        var vi = 0
+                        while vi < len(d.variants) {
+                            let v = d.variants[vi]
+                            if len(v.payload) > 0 || len(v.fields) > 0 {
+                                is_unit = false
+                            }
+                            let has_exp = v.discr.is_some()
+                            let disc = if has_exp {
+                                parse_int_lit_text(self.expr_to_str(v.discr))
+                            } else {
+                                next_disc
+                            }
+                            next_disc = ct_step_inc(disc)
+                            var ptypes List[Text] = []
+                            var pi = 0
+                            while pi < len(v.payload) {
+                                ptypes.push(self.type_to_str(v.payload[pi]))
+                                pi = ct_step_inc(pi)
+                            }
+                            let vfields = self.build_field_infos(v.fields)
+                            vinfos.push(VariantInfo {
+                                    name = v.name
+                                    index = vi
+                                    discriminant = disc
+                                    has_explicit_discriminant = has_exp
+                                    payload_types = ptypes
+                                    fields = vfields
+                                    has_named_fields = len(v.fields) > 0
+                                    attrs = self.build_attr_infos(v.attrs)
+                                    doc = v.doc
+                                    span = SpanInfo.from_span(0, v.span)
+                            })
+                            vi = ct_step_inc(vi)
+                        }
+                        let ainfos = self.build_attr_infos(d.attrs)
+                        let repr = attr_list_arg(ainfos, "ffi.repr")
+                        let (sz, al) = if !repr.is_empty() {
+                            ComptimeContext.scalar_size_align(repr)
+                        } else if is_unit {
+                            (1, 1)
+                        } else {
+                            (16, 8)
+                        }
+                        return TypeInfo {
+                            name = d.name
+                            kind = "Enum"
+                            is_distinct = false
+                            is_comptime = false
+                            is_unit_enum = is_unit
+                            repr_ty = repr
+                            type_params = d.type_params
+                            fields = []
+                            variants = vinfos
+                            attrs = ainfos
+                            where_clauses = []
+                            size = sz
+                            align = al
+                            doc = d.doc
+                            span = SpanInfo.from_span(0, d.span)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ei = ct_step_inc(ei)
+        }
+        // 3. Primitive / Unknown fallback
+        let (sz, al) = ComptimeContext.scalar_size_align(name)
+        TypeInfo {
+            name = name
+            kind = match name {
+                "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" => "Int"
+                "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" => "UInt"
+                "Float" | "Float32" | "Float64" => "Float"
+                "Bool" => "Bool"
+                "Text" => "Text"
+                _ => "Unknown"
+            }
+            is_distinct = false
+            is_comptime = false
+            is_unit_enum = false
+            repr_ty = ""
+            type_params = []
+            fields = []
+            variants = []
+            attrs = []
+            where_clauses = []
+            size = sz
+            align = al
+            doc = ""
+            span = SpanInfo.zero()
+        }
+    }
+
+    pub pure fn resolve_attr_target(self, target Text) Text {
+        var i = 0
+        while i < len(self.active_attr_scope) {
+            if self.active_attr_scope[i].short_name == target {
+                return self.active_attr_scope[i].canonical_name
+            }
+            i = ct_step_inc(i)
+        }
+        target
+    }
+
+    pub pure fn fns_with_attr(self, target Text) List[FnInfo] {
+        let resolved = self.resolve_attr_target(target)
+        var out List[FnInfo] = []
+        var i = 0
+        while i < len(self.fn_decls) {
+            let fi = self.build_fn_info(self.fn_decls[i])
+            if fi.has_attr(target) || fi.has_attr(resolved) {
+                out.push(fi)
+            }
+            i = ct_step_inc(i)
+        }
+        var mi = 0
+        while mi < len(self.method_decls) {
+            let fi = self.build_fn_info(self.method_decls[mi])
+            if fi.has_attr(target) || fi.has_attr(resolved) {
+                out.push(fi)
+            }
+            mi = ct_step_inc(mi)
+        }
+        out
+    }
+
+    pub pure fn all_fns(self) List[FnInfo] {
+        var out List[FnInfo] = []
+        var i = 0
+        while i < len(self.fn_decls) {
+            out.push(self.build_fn_info(self.fn_decls[i]))
+            i = ct_step_inc(i)
+        }
+        var mi = 0
+        while mi < len(self.method_decls) {
+            out.push(self.build_fn_info(self.method_decls[mi]))
+            mi = ct_step_inc(mi)
+        }
+        out
+    }
+
+    pub pure fn records_with_attr(self, target Text) List[TypeInfo] {
+        let resolved = self.resolve_attr_target(target)
+        var out List[TypeInfo] = []
+        var i = 0
+        while i < len(self.record_decls) {
+            let ti = self.build_type_info(self.record_decls[i].name)
+            if ti.has_attr(target) || ti.has_attr(resolved) {
+                out.push(ti)
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn enums_with_attr(self, target Text) List[TypeInfo] {
+        let resolved = self.resolve_attr_target(target)
+        var out List[TypeInfo] = []
+        var i = 0
+        while i < len(self.enum_decls) {
+            let ti = self.build_type_info(self.enum_decls[i].name)
+            if ti.has_attr(target) || ti.has_attr(resolved) {
+                out.push(ti)
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn lookup_fn(self, name Text) Option[IndexedDecl] {
+        // Prefer active package match first, then exact match, then leaf match
+        var i = len(self.fn_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let f = self.fn_decls[i]
+            if f.name == name && f.pkg_name == self.active_pkg {
+                return Some(f)
+            }
+        }
+        var j = len(self.fn_decls)
+        while j > 0 {
+            j = ct_step_dec(j)
+            let f = self.fn_decls[j]
+            if f.name == name || (f.pkg_name ++ "." ++ f.name) == name {
+                return Some(f)
+            }
+        }
+        // Check qualified `alias.fn_name` through active imports
+        match name.rfind(".") {
+            Some(dot) => {
+                let qpkg = name[0..dot]
+                let leaf = name[ct_step_inc(dot)..name.len()]
+                let resolved_pkg = self.resolve_import_alias(qpkg)
+                var k = len(self.fn_decls)
+                while k > 0 {
+                    k = ct_step_dec(k)
+                    let f = self.fn_decls[k]
+                    if f.name == leaf
+                        && (f.pkg_name == resolved_pkg || f.pkg_name == qpkg || f.pkg_name.ends_with("." ++ qpkg)) {
+                        return Some(f)
+                    }
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    pub pure fn resolve_import_alias(self, alias_name Text) Text {
+        var i = 0
+        while i < len(self.active_imports) {
+            let imp = self.active_imports[i]
+            if imp.alias_name == alias_name || imp.pkg_path == alias_name {
+                return imp.pkg_path
+            }
+            i = ct_step_inc(i)
+        }
+        alias_name
+    }
+
+    pub pure fn lookup_method(self, type_name Text, method_name Text, expects_self Bool) Option[IndexedDecl] {
+        let leaf = match type_name.rfind(".") {
+            Some(dot) => type_name[ct_step_inc(dot)..type_name.len()]
+            None => type_name
+        }
+        var i = len(self.method_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let m = self.method_decls[i]
+            if m.name != method_name {
+                continue
+            }
+            let mleaf = match m.owner_type.rfind(".") {
+                Some(dot) => m.owner_type[ct_step_inc(dot)..m.owner_type.len()]
+                None => m.owner_type
+            }
+            if m.owner_type != type_name && mleaf != leaf {
+                continue
+            }
+            match self.get_decl(m.decl_id) {
+                Some(md) => {
+                    let has_self = len(md.params) > 0 && md.params[0].name == "self"
+                    if has_self == expects_self {
+                        return Some(m)
+                    }
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_enum(self, name Text) Option[IndexedDecl] {
+        let leaf = match name.rfind(".") {
+            Some(dot) => name[ct_step_inc(dot)..name.len()]
+            None => name
+        }
+        var i = len(self.enum_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let e = self.enum_decls[i]
+            if e.name == name || e.name == leaf {
+                return Some(e)
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_enum_by_variant(self, vname Text) Option[IndexedDecl] {
+        var i = len(self.enum_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let e = self.enum_decls[i]
+            match self.get_decl(e.decl_id) {
+                Some(ed) => {
+                    var vi = 0
+                    while vi < len(ed.variants) {
+                        if ed.variants[vi].name == vname {
+                            return Some(e)
+                        }
+                        vi = ct_step_inc(vi)
+                    }
+                }
+                None => {}
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_record(self, name Text) Option[IndexedDecl] {
+        let leaf = match name.rfind(".") {
+            Some(dot) => name[ct_step_inc(dot)..name.len()]
+            None => name
+        }
+        var i = len(self.record_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let r = self.record_decls[i]
+            if r.name == name || r.name == leaf {
+                return Some(r)
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_const(self, name Text) Option[IndexedDecl] {
+        var i = len(self.const_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let c = self.const_decls[i]
+            if c.name == name || (c.pkg_name ++ "." ++ c.name) == name {
+                return Some(c)
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_derive_impl(self, trait_name Text) Option[IndexedDecl] {
+        var i = len(self.derive_impls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.derive_impls[i].trait_name == trait_name {
+                return Some(self.derive_impls[i].decl)
+            }
+        }
+        None
+    }
+
+    /// Resolves local `my_macro!` or cross-package qualified `pkg.my_macro!`, enforcing visibility (`E0105`).
+    pub pure fn lookup_macro(
+        self,
+        caller_pkg Text,
+        imports List[ImportBinding],
+        raw_path Text,
+        sp syntax.Span
+    ) Result[IndexedDecl, ComptimeError] {
+        match raw_path.rfind(".") {
+            None => {
+                // Local macro in caller package or selectively/glob imported
+                var i = len(self.macro_decls)
+                while i > 0 {
+                    i = ct_step_dec(i)
+                    let m = self.macro_decls[i]
+                    if m.name == raw_path && m.pkg_name == caller_pkg {
+                        return Ok(m)
+                    }
+                }
+                // Check selective/glob imports
+                var imp_i = 0
+                while imp_i < len(imports) {
+                    let imp = imports[imp_i]
+                    var allowed = imp.is_glob
+                    if !allowed {
+                        var si = 0
+                        while si < len(imp.selective_names) {
+                            if imp.selective_names[si] == raw_path {
+                                allowed = true
+                                break
+                            }
+                            si = ct_step_inc(si)
+                        }
+                    }
+                    if allowed {
+                        let res = self.exports.resolve_from_caller(caller_pkg, imp.pkg_path, raw_path, sp)
+                        match res {
+                            Ok(exp) => {
+                                if exp.decl_kind.tag() == syntax.DeclKind.DkMacro.tag() {
+                                    return Ok(IndexedDecl {
+                                            pkg_name = exp.pkg_name
+                                            file_path = exp.origin_file
+                                            decl_id = exp.decl_id
+                                            owner_type = ""
+                                            name = exp.symbol_name
+                                    })
+                                }
+                            }
+                            Err(e) => { return Err(e) }
+                        }
+                    }
+                    imp_i = ct_step_inc(imp_i)
+                }
+                Err(ComptimeError.unresolved_macro("unresolved macro `" ++ raw_path ++ "!`", sp))
+            }
+            Some(dot) => {
+                let qpkg = raw_path[0..dot]
+                let mname = raw_path[ct_step_inc(dot)..raw_path.len()]
+                var target_pkg = ""
+                var imp_i = 0
+                while imp_i < len(imports) {
+                    let imp = imports[imp_i]
+                    if imp.alias_name == qpkg || imp.pkg_path == qpkg {
+                        target_pkg = imp.pkg_path
+                        break
+                    }
+                    imp_i = ct_step_inc(imp_i)
+                }
+                if target_pkg.is_empty() {
+                    return Err(ComptimeError.unresolved_macro(
+                            "unresolved package qualifier `" ++ qpkg ++ "` in macro call `" ++ raw_path ++ "!`",
+                            sp
+                    ))
+                }
+                let exp = self.exports.resolve_from_caller(caller_pkg, target_pkg, mname, sp)?
+                if exp.decl_kind.tag() != syntax.DeclKind.DkMacro.tag() {
+                    return Err(ComptimeError.unresolved_macro(
+                            "`" ++ raw_path ++ "` is not a macro",
+                            sp
+                    ))
+                }
+                Ok(IndexedDecl {
+                        pkg_name = exp.pkg_name
+                        file_path = exp.origin_file
+                        decl_id = exp.decl_id
+                        owner_type = ""
+                        name = exp.symbol_name
+                })
+            }
+        }
+    }
+}

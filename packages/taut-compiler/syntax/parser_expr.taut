@@ -83,7 +83,7 @@ impl Parser {
     pure fn can_start_range_end(self) Bool {
         let k = self.peek_kind()
         match k {
-            Newline | Semi | RBrace | RParen | RBracket | Comma | Colon | FatArrow | Eof => false
+            Newline | Semi | RBrace | RParen | RBracket | Comma | Colon | FatArrow | Eof | DocComment => false
             LBrace => !self.no_struct_lit
             KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
                 | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile
@@ -130,7 +130,8 @@ impl Parser {
                 | KwAssert | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit
                 | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
                 | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | Eq | Bang | PlusEq | Minus
-                | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Newline | Eof => false
+                | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Newline | Eof
+                | DocComment => false
         }
     }
 
@@ -806,6 +807,7 @@ impl Parser {
                 discard self.bump()
                 self.skip_newlines()
             }
+            let is_ct_arg = self.at(TokKind.KwComptime)
             match self.parse_expr() {
                 Ok(e) => {
                     args.push(e)
@@ -819,6 +821,9 @@ impl Parser {
             }
             self.skip_newlines()
             if !self.eat(TokKind.Comma) {
+                if is_ct_arg && !self.at(TokKind.RParen) && !self.at_eof() {
+                    continue
+                }
                 break
             }
             self.skip_newlines()
@@ -872,7 +877,25 @@ impl Parser {
                 self.skip_newlines()
                 continue
             }
-            let f_tok = match self.expect_word_segment() {
+            // Comptime field initializer splice inside record literal: `comptime for ... { name = val }`
+            if self.at(TokKind.KwComptime) {
+                let ct_sp = self.peek().span
+                discard self.bump()
+                match self.parse_comptime_after_kw(ct_sp) {
+                    Ok(ce) => {
+                        field_names.push("__comptime_splice")
+                        field_exprs.push(ce)
+                    }
+                    Err(e) => {
+                        self.no_struct_lit = prev_nsl
+                        return Err(e)
+                    }
+                }
+                discard self.eat(TokKind.Comma)
+                self.skip_newlines()
+                continue
+            }
+            let f_tok = match self.expect_name_or_unquote(true) {
                 Ok(t) => t
                 Err(e) => {
                     self.no_struct_lit = prev_nsl
@@ -969,7 +992,7 @@ impl Parser {
                     let sub_src = raw[expr_start..expr_end]
                     match Lexer.tokenize(sub_src) {
                         Ok(sub_toks) => {
-                            var sub_p = Parser.new(sub_toks, false)
+                            var sub_p = Parser.new_with_source(sub_src, sub_toks, false)
                             match sub_p.parse_expr() {
                                 Ok(_) => {
                                     let pnid = self.arena.alloc_node_id()

@@ -1,0 +1,381 @@
+// packages/taut-compiler/comptime/ast_clone.taut
+// Deep AST cloner across `syntax.AstArena` instances with fresh monotonic `NodeId` allocation.
+// Guarantees every cloned node receives a distinct valid `NodeId >= 1` (never `NodeId.dummy()`),
+// zero cross-arena ID collisions, and exact preservation of `doc`, spans, and attributes.
+
+import taut_compiler.syntax
+
+pub record AstCloner {
+    pub max_depth Int
+}
+
+impl AstCloner {
+    pub pure fn new() AstCloner {
+        AstCloner { max_depth = 128 }
+    }
+
+    pub pure fn clone_attr(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        a syntax.AttrNode,
+        depth Int
+    ) syntax.AttrNode {
+        var new_args List[syntax.ExprId] = []
+        var i = 0
+        while i < len(a.args) {
+            new_args.push(AstCloner.clone_expr(src, dst, a.args[i], ct_step_inc(depth)))
+            i = ct_step_inc(i)
+        }
+        syntax.AttrNode {
+            id = dst.alloc_node_id()
+            path = a.path
+            args = new_args
+            arg_names = a.arg_names
+            span = a.span
+        }
+    }
+
+    pub pure fn clone_attrs(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        attrs List[syntax.AttrNode],
+        depth Int
+    ) List[syntax.AttrNode] {
+        var out List[syntax.AttrNode] = []
+        var i = 0
+        while i < len(attrs) {
+            out.push(AstCloner.clone_attr(src, dst, attrs[i], depth))
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn clone_type(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        tid syntax.TypeId,
+        depth Int
+    ) syntax.TypeId {
+        if !tid.is_some() || depth > 96 {
+            return syntax.TypeId.none()
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(src.types) {
+            return syntax.TypeId.none()
+        }
+        let t = src.types[idx]
+        var new_args List[syntax.TypeId] = []
+        var i = 0
+        while i < len(t.args) {
+            new_args.push(AstCloner.clone_type(src, dst, t.args[i], ct_step_inc(depth)))
+            i = ct_step_inc(i)
+        }
+        let new_ret = AstCloner.clone_type(src, dst, t.ret_ty, ct_step_inc(depth))
+        let new_len = AstCloner.clone_expr(src, dst, t.arr_len, ct_step_inc(depth))
+        var nt = syntax.TypeNode.make(dst.alloc_node_id(), t.kind, t.name, t.span)
+        nt.args = new_args
+        nt.param_inout = t.param_inout
+        nt.ret_ty = new_ret
+        nt.arr_len = new_len
+        nt.effects = t.effects
+        dst.alloc_type(nt)
+    }
+
+    pub pure fn clone_pat(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        pid syntax.PatId,
+        depth Int
+    ) syntax.PatId {
+        if !pid.is_some() || depth > 96 {
+            return syntax.PatId.none()
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(src.pats) {
+            return syntax.PatId.none()
+        }
+        let p = src.pats[idx]
+        var subs List[syntax.PatId] = []
+        var i = 0
+        while i < len(p.sub_pats) {
+            subs.push(AstCloner.clone_pat(src, dst, p.sub_pats[i], ct_step_inc(depth)))
+            i = ct_step_inc(i)
+        }
+        let lo = AstCloner.clone_expr(src, dst, p.bound_lo, ct_step_inc(depth))
+        let hi = AstCloner.clone_expr(src, dst, p.bound_hi, ct_step_inc(depth))
+        var np = syntax.PatNode.make(dst.alloc_node_id(), p.kind, p.name, p.span)
+        np.sub_pats = subs
+        np.bound_lo = lo
+        np.bound_hi = hi
+        np.incl = p.incl
+        dst.alloc_pat(np)
+    }
+
+    pub pure fn clone_expr(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        eid syntax.ExprId,
+        depth Int
+    ) syntax.ExprId {
+        if !eid.is_some() || depth > 96 {
+            return syntax.ExprId.none()
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(src.exprs) {
+            return syntax.ExprId.none()
+        }
+        let e = src.exprs[idx]
+        let nlhs = AstCloner.clone_expr(src, dst, e.lhs, ct_step_inc(depth))
+        let nrhs = AstCloner.clone_expr(src, dst, e.rhs, ct_step_inc(depth))
+        let ncond = AstCloner.clone_expr(src, dst, e.cond, ct_step_inc(depth))
+        let nty = AstCloner.clone_type(src, dst, e.ty, ct_step_inc(depth))
+        let npat = AstCloner.clone_pat(src, dst, e.pat, ct_step_inc(depth))
+        var nargs List[syntax.ExprId] = []
+        var ai = 0
+        while ai < len(e.args) {
+            nargs.push(AstCloner.clone_expr(src, dst, e.args[ai], ct_step_inc(depth)))
+            ai = ct_step_inc(ai)
+        }
+        var nstmts List[syntax.StmtId] = []
+        var si = 0
+        while si < len(e.stmts) {
+            nstmts.push(AstCloner.clone_stmt(src, dst, e.stmts[si], ct_step_inc(depth)))
+            si = ct_step_inc(si)
+        }
+        var narms List[syntax.MatchArmNode] = []
+        var mi = 0
+        while mi < len(e.arms) {
+            let a = e.arms[mi]
+            narms.push(syntax.MatchArmNode {
+                    pat = AstCloner.clone_pat(src, dst, a.pat, ct_step_inc(depth))
+                    guard = AstCloner.clone_expr(src, dst, a.guard, ct_step_inc(depth))
+                    body = AstCloner.clone_expr(src, dst, a.body, ct_step_inc(depth))
+                    span = a.span
+            })
+            mi = ct_step_inc(mi)
+        }
+        var ne = syntax.ExprNode.make(dst.alloc_node_id(), e.kind, e.text, e.span)
+        ne.raw_body = e.raw_body
+        ne.bin_op = e.bin_op
+        ne.un_op = e.un_op
+        ne.lhs = nlhs
+        ne.rhs = nrhs
+        ne.cond = ncond
+        ne.ty = nty
+        ne.pat = npat
+        ne.args = nargs
+        ne.arg_names = e.arg_names
+        ne.stmts = nstmts
+        ne.arms = narms
+        ne.flag = e.flag
+        dst.alloc_expr(ne)
+    }
+
+    pub pure fn clone_stmt(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        sid syntax.StmtId,
+        depth Int
+    ) syntax.StmtId {
+        if !sid.is_some() || depth > 96 {
+            return syntax.StmtId.none()
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(src.stmts) {
+            return syntax.StmtId.none()
+        }
+        let s = src.stmts[idx]
+        let nty = AstCloner.clone_type(src, dst, s.ty, ct_step_inc(depth))
+        let npat = AstCloner.clone_pat(src, dst, s.pat, ct_step_inc(depth))
+        let nlhs = AstCloner.clone_expr(src, dst, s.lhs, ct_step_inc(depth))
+        let nexpr = AstCloner.clone_expr(src, dst, s.expr, ct_step_inc(depth))
+        var nbody List[syntax.StmtId] = []
+        var bi = 0
+        while bi < len(s.body) {
+            nbody.push(AstCloner.clone_stmt(src, dst, s.body[bi], ct_step_inc(depth)))
+            bi = ct_step_inc(bi)
+        }
+        var nelse List[syntax.StmtId] = []
+        var ei = 0
+        while ei < len(s.else_body) {
+            nelse.push(AstCloner.clone_stmt(src, dst, s.else_body[ei], ct_step_inc(depth)))
+            ei = ct_step_inc(ei)
+        }
+        let ndid = AstCloner.clone_decl(src, dst, s.decl_id, ct_step_inc(depth))
+        var ns = syntax.StmtNode.make(dst.alloc_node_id(), s.kind, s.name, s.span)
+        ns.assign_op = s.assign_op
+        ns.ty = nty
+        ns.pat = npat
+        ns.lhs = nlhs
+        ns.expr = nexpr
+        ns.body = nbody
+        ns.else_body = nelse
+        ns.decl_id = ndid
+        ns.label = s.label
+        dst.alloc_stmt(ns)
+    }
+
+    pub pure fn clone_param(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        p syntax.ParamNode,
+        depth Int
+    ) syntax.ParamNode {
+        syntax.ParamNode {
+            name = p.name
+            ty = AstCloner.clone_type(src, dst, p.ty, ct_step_inc(depth))
+            is_inout = p.is_inout
+            is_var = p.is_var
+            has_def = p.has_def
+            def_expr = AstCloner.clone_expr(src, dst, p.def_expr, ct_step_inc(depth))
+            doc = p.doc
+            comptime_expr = AstCloner.clone_expr(src, dst, p.comptime_expr, ct_step_inc(depth))
+            span = p.span
+        }
+    }
+
+    pub pure fn clone_field(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        f syntax.FieldNode,
+        depth Int
+    ) syntax.FieldNode {
+        syntax.FieldNode {
+            attrs = AstCloner.clone_attrs(src, dst, f.attrs, ct_step_inc(depth))
+            vis = f.vis
+            is_ghost = f.is_ghost
+            name = f.name
+            ty = AstCloner.clone_type(src, dst, f.ty, ct_step_inc(depth))
+            bit_w = f.bit_w
+            has_pred = f.has_pred
+            pred = AstCloner.clone_expr(src, dst, f.pred, ct_step_inc(depth))
+            def_expr = AstCloner.clone_expr(src, dst, f.def_expr, ct_step_inc(depth))
+            doc = f.doc
+            comptime_expr = AstCloner.clone_expr(src, dst, f.comptime_expr, ct_step_inc(depth))
+            span = f.span
+        }
+    }
+
+    pub pure fn clone_variant(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        v syntax.VariantNode,
+        depth Int
+    ) syntax.VariantNode {
+        var npay List[syntax.TypeId] = []
+        var pi = 0
+        while pi < len(v.payload) {
+            npay.push(AstCloner.clone_type(src, dst, v.payload[pi], ct_step_inc(depth)))
+            pi = ct_step_inc(pi)
+        }
+        var nfs List[syntax.FieldNode] = []
+        var fi = 0
+        while fi < len(v.fields) {
+            nfs.push(AstCloner.clone_field(src, dst, v.fields[fi], ct_step_inc(depth)))
+            fi = ct_step_inc(fi)
+        }
+        syntax.VariantNode {
+            attrs = AstCloner.clone_attrs(src, dst, v.attrs, ct_step_inc(depth))
+            name = v.name
+            discr = AstCloner.clone_expr(src, dst, v.discr, ct_step_inc(depth))
+            payload = npay
+            fields = nfs
+            doc = v.doc
+            comptime_expr = AstCloner.clone_expr(src, dst, v.comptime_expr, ct_step_inc(depth))
+            span = v.span
+        }
+    }
+
+    pub pure fn clone_decl(
+        src syntax.AstArena,
+        inout dst syntax.AstArena,
+        did syntax.DeclId,
+        depth Int
+    ) syntax.DeclId {
+        if !did.is_some() || depth > 96 {
+            return syntax.DeclId.none()
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(src.decls) {
+            return syntax.DeclId.none()
+        }
+        let d = src.decls[idx]
+        let nattrs = AstCloner.clone_attrs(src, dst, d.attrs, ct_step_inc(depth))
+        var nparams List[syntax.ParamNode] = []
+        var pi = 0
+        while pi < len(d.params) {
+            nparams.push(AstCloner.clone_param(src, dst, d.params[pi], ct_step_inc(depth)))
+            pi = ct_step_inc(pi)
+        }
+        let nret = AstCloner.clone_type(src, dst, d.ret_ty, ct_step_inc(depth))
+        var nfields List[syntax.FieldNode] = []
+        var fi = 0
+        while fi < len(d.fields) {
+            nfields.push(AstCloner.clone_field(src, dst, d.fields[fi], ct_step_inc(depth)))
+            fi = ct_step_inc(fi)
+        }
+        var nvars List[syntax.VariantNode] = []
+        var vi = 0
+        while vi < len(d.variants) {
+            nvars.push(AstCloner.clone_variant(src, dst, d.variants[vi], ct_step_inc(depth)))
+            vi = ct_step_inc(vi)
+        }
+        var nmeths List[syntax.DeclId] = []
+        var mi = 0
+        while mi < len(d.methods) {
+            nmeths.push(AstCloner.clone_decl(src, dst, d.methods[mi], ct_step_inc(depth)))
+            mi = ct_step_inc(mi)
+        }
+        var nbody List[syntax.StmtId] = []
+        var bi = 0
+        while bi < len(d.body) {
+            nbody.push(AstCloner.clone_stmt(src, dst, d.body[bi], ct_step_inc(depth)))
+            bi = ct_step_inc(bi)
+        }
+        let nexpr = AstCloner.clone_expr(src, dst, d.expr, ct_step_inc(depth))
+        var nclauses List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            nclauses.push(AstCloner.clone_expr(src, dst, d.clauses[ci], ct_step_inc(depth)))
+            ci = ct_step_inc(ci)
+        }
+        var nd = syntax.DeclNode.make(dst.alloc_node_id(), d.kind, d.vis, nattrs, d.name, d.span)
+        nd.doc = d.doc
+        nd.target_name = d.target_name
+        nd.is_pure = d.is_pure
+        nd.is_async = d.is_async
+        nd.is_unsafe = d.is_unsafe
+        nd.is_ghost = d.is_ghost
+        nd.is_proof = d.is_proof
+        nd.is_comptime = d.is_comptime
+        nd.is_distinct = d.is_distinct
+        nd.type_params = d.type_params
+        nd.effect_params = d.effect_params
+        nd.effects = d.effects
+        nd.supertraits = d.supertraits
+        nd.params = nparams
+        nd.ret_ty = nret
+        nd.fields = nfields
+        nd.variants = nvars
+        nd.methods = nmeths
+        nd.body = nbody
+        nd.expr = nexpr
+        nd.clauses = nclauses
+        nd.clause_kinds = d.clause_kinds
+        dst.alloc_decl(nd)
+    }
+
+    pub pure fn import_program_decls(
+        src syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout dst syntax.AstArena
+    ) List[syntax.DeclId] {
+        var out List[syntax.DeclId] = []
+        var i = 0
+        while i < len(prog.decls) {
+            out.push(AstCloner.clone_decl(src, dst, prog.decls[i], 0))
+            i = ct_step_inc(i)
+        }
+        out
+    }
+}

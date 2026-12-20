@@ -79,7 +79,7 @@ pub pure fn tok_to_binop(k TokKind) BinOpKind {
             | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit | Label | LParen
             | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot | DotDotEq
             | DotDotDot | Tilde | Question | QuestionQuestion | Eq | Bang | PlusEq | MinusEq | StarEq | SlashEq
-            | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Newline | Eof => BinOpKind.BinNone
+            | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq | FatArrow | Newline | Eof | DocComment => BinOpKind.BinNone
     }
 }
 
@@ -104,6 +104,7 @@ impl ParseOutput {
 }
 
 pub record Parser {
+    pub src               Text
     pub tokens            List[Token]
     pub tok_len           Int
     pub pos               TokIdx
@@ -119,6 +120,23 @@ pub record Parser {
 impl Parser {
     pub pure fn new(tokens List[Token], recover Bool) Parser {
         Parser {
+            src = ""
+            tokens = tokens
+            tok_len = len(tokens)
+            pos = TokIdx.from(0)
+            arena = AstArena.new()
+            no_struct_lit = false
+            paren_depth = 0
+            recursion_depth = 0
+            quote_items_depth = 0
+            recover = recover
+            errors = []
+        }
+    }
+
+    pub pure fn new_with_source(src Text, tokens List[Token], recover Bool) Parser {
+        Parser {
+            src = src
             tokens = tokens
             tok_len = len(tokens)
             pos = TokIdx.from(0)
@@ -136,7 +154,7 @@ impl Parser {
         match Lexer.tokenize(src) {
             Err(e) => Err(e)
             Ok(toks) => {
-                var p = Parser.new(toks, false)
+                var p = Parser.new_with_source(src, toks, false)
                 match p.parse_program() {
                     Ok(prog) => Ok(ParseOutput {
                             arena = p.arena
@@ -165,7 +183,7 @@ impl Parser {
                 }
             }
             Ok(toks) => {
-                var p = Parser.new(toks, true)
+                var p = Parser.new_with_source(src, toks, true)
                 match p.parse_program() {
                     Ok(prog) => ParseOutput {
                         arena = p.arena
@@ -187,6 +205,15 @@ impl Parser {
                     }
                 }
             }
+        }
+    }
+
+    pub pure fn slice_source(self, start Int, end Int) Text {
+        let n = self.src.len()
+        if start >= 0 && start <= end && end <= n {
+            self.src[start..end]
+        } else {
+            ""
         }
     }
 
@@ -231,7 +258,8 @@ impl Parser {
 
     pub pure fn peek_non_nl_idx(self, start_idx Int) Int {
         var i = if start_idx < 0 { 0 } else { start_idx }
-        while i < len(self.tokens) && self.tokens[i].is_kind(TokKind.Newline) {
+        while i < len(self.tokens)
+            && (self.tokens[i].is_kind(TokKind.Newline) || self.tokens[i].is_kind(TokKind.DocComment)) {
             i = step_inc(i)
         }
         i
@@ -268,12 +296,108 @@ impl Parser {
 
     pub pure fn skip_newlines(inout self) {
         var i = self.pos.raw()
-        while i < len(self.tokens) && self.tokens[i].is_kind(TokKind.Newline)
+        while i < len(self.tokens)
+            && (self.tokens[i].is_kind(TokKind.Newline) || self.tokens[i].is_kind(TokKind.DocComment))
             invariant i >= 0
         {
             i = step_inc(i)
         }
         self.pos = TokIdx.from(i)
+    }
+
+    /// Consumes leading newlines and captures the contiguous block of `///` doc comments
+    /// immediately preceding the next declaration, parameter, field, or variant.
+    /// Any blank line (`>= 2` consecutive newlines) resets the doc buffer so detached
+    /// comments never attach to a later item.
+    pub pure fn take_leading_doc(inout self) Text {
+        var lines List[Text] = []
+        var nl_run = 0
+        var i = self.pos.raw()
+        while i < len(self.tokens)
+            invariant i >= 0
+        {
+            let tk = self.tokens[i]
+            if tk.is_kind(TokKind.Newline) {
+                nl_run = step_inc(nl_run)
+                if nl_run >= 2 {
+                    lines = []
+                }
+                i = step_inc(i)
+            } else if tk.is_kind(TokKind.DocComment) {
+                lines.push(tk.text)
+                nl_run = 0
+                i = step_inc(i)
+            } else {
+                break
+            }
+        }
+        self.pos = TokIdx.from(i)
+        if len(lines) == 0 {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        var li = 0
+        while li < len(lines) {
+            if li > 0 {
+                b.push("\n")
+            }
+            b.push(lines[li])
+            li = step_inc(li)
+        }
+        b.finish()
+    }
+
+    pub pure fn merge_docs(a Text, b Text) Text {
+        if a.is_empty() {
+            b
+        } else if b.is_empty() {
+            a
+        } else {
+            a ++ "\n" ++ b
+        }
+    }
+
+    /// Parses either an identifier/keyword segment or `unquote_ident(<expr>)` in declaration,
+    /// field, variant, or parameter name position.
+    pub pure fn expect_name_or_unquote(inout self, allow_kw Bool) Result[Token, SyntaxError] {
+        if self.at_ident("unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
+            let start_tok = self.bump()
+            let lp = self.bump()
+            self.paren_depth = step_inc(self.paren_depth)
+            self.skip_newlines()
+            let expr_start = self.peek().span.start.raw()
+            let inner_res = self.parse_expr()
+            match inner_res {
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+                Ok(inner_id) => {
+                    self.skip_newlines()
+                    let close_res = self.expect(TokKind.RParen, "`)`")
+                    self.paren_depth = step_dec(self.paren_depth)
+                    match close_res {
+                        Err(e) => { return Err(e) }
+                        Ok(rp) => {
+                            let raw = if !self.src.is_empty() && expr_start >= lp.span.end.raw()
+                                && expr_start <= rp.span.start.raw() {
+                                self.slice_source(expr_start, rp.span.start.raw()).trim()
+                            } else {
+                                let sb = text.TextBuilder.new()
+                                SyntaxFmt.fmt_expr(self.arena, inner_id, sb, 0)
+                                sb.finish()
+                            }
+                            return Ok(Token.new(TokKind.Ident, "__unquote_ident__(" ++ raw ++ ")", start_tok.span.merge(rp.span)))
+                        }
+                    }
+                }
+            }
+        }
+        if allow_kw {
+            self.expect_word_segment()
+        } else {
+            self.expect_ident()
+        }
     }
 
     pub pure fn bump(inout self) Token {
@@ -336,7 +460,7 @@ impl Parser {
     /// Consumes at least one `;` or `\n` separator (or succeeds before `}` / EOF).
     pub pure fn eat_sep(inout self) Bool {
         var ate = false
-        while self.at(TokKind.Newline) || self.at(TokKind.Semi) {
+        while self.at(TokKind.Newline) || self.at(TokKind.Semi) || self.at(TokKind.DocComment) {
             discard self.bump()
             ate = true
         }
@@ -381,7 +505,7 @@ impl Parser {
                     | Question | QuestionQuestion | Eq | EqEq | Bang | BangEq | Lt | LtEq | Gt | GtEq | Plus | PlusPlus
                     | PlusEq | Minus | MinusEq | Star | StarEq | Slash | SlashEq | Percent | Amp | AmpAmp | AmpEq
                     | Pipe | PipePipe | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow | Newline
-                    | Eof => false
+                    | Eof | DocComment => false
             }
             if is_boundary {
                 break
@@ -417,21 +541,27 @@ impl Parser {
         }
         let path = b.finish()
         var args List[ExprId] = []
+        var arg_names List[Text] = []
         if self.eat(TokKind.LParen) {
             self.paren_depth = step_inc(self.paren_depth)
             self.skip_newlines()
             while !self.at(TokKind.RParen) && !self.at_eof() {
                 // Support both positional `expr` and named `key = expr` attribute args (including keywords as keys)
+                var aname = ""
                 let cur = self.peek()
                 let next_tok = self.peek_ahead_non_nl(1)
                 if (cur.is_kind(TokKind.Ident) || cur.kind.tag() <= 34) && next_tok.is_kind(TokKind.Eq) {
+                    aname = cur.text
                     discard self.bump()
                     self.skip_newlines()
                     discard self.bump()
                     self.skip_newlines()
                 }
                 match self.parse_expr() {
-                    Ok(eid) => { args.push(eid) }
+                    Ok(eid) => {
+                        args.push(eid)
+                        arg_names.push(aname)
+                    }
                     Err(e) => {
                         self.paren_depth = step_dec(self.paren_depth)
                         return Err(e)
@@ -458,19 +588,19 @@ impl Parser {
                 id = nid
                 path = path
                 args = args
+                arg_names = arg_names
                 span = at_tok.span.merge(end_sp)
         })
     }
 
     pub pure fn parse_attrs(inout self) Result[List[AttrNode], SyntaxError] {
         var out List[AttrNode] = []
-        self.skip_newlines()
         while self.at(TokKind.At) {
             match self.parse_attr() {
                 Ok(a) => { out.push(a) }
                 Err(e) => { return Err(e) }
             }
-            self.skip_newlines()
+            while self.eat(TokKind.Newline) {}
         }
         match self.check_retired_attrs(out) {
             Ok(_) => {}

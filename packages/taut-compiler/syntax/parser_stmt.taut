@@ -18,7 +18,7 @@ impl Parser {
         var stmts List[StmtId] = []
         self.skip_newlines()
         while !self.at(TokKind.RBrace) && !self.at_eof() {
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
@@ -38,7 +38,7 @@ impl Parser {
                     }
                 }
             }
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
         self.exit_recursion()
@@ -58,7 +58,7 @@ impl Parser {
                 | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
                 | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
                 | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
-                | Shl | Shr | FatArrow | Newline | Eof => false
+                | Shl | Shr | FatArrow | Newline | Eof | DocComment => false
         }
     }
 
@@ -80,14 +80,14 @@ impl Parser {
                 | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
                 | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
                 | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
-                | Shl | Shr | FatArrow | Newline | Eof => AssignOpKind.AssignEq
+                | Shl | Shr | FatArrow | Newline | Eof | DocComment => AssignOpKind.AssignEq
         }
     }
 
     pure fn can_start_expr_after_kw(self) Bool {
         let k = self.peek_kind()
         match k {
-            Newline | Semi | RBrace | RParen | RBracket | Comma | Eof => false
+            Newline | Semi | RBrace | RParen | RBracket | Comma | Eof | DocComment => false
             LBrace => !self.no_struct_lit
             KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
                 | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile

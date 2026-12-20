@@ -1,0 +1,1333 @@
+// packages/taut-compiler/comptime/expand_fmt.taut
+// Pure-Taut `expand` API (`expand_program_to_source`, `expand_modules_to_sources`) (P1 #5):
+//   - Expands comptime blocks, hygienic macros, `@derive_impl`, `comptime for`/`if`/`match`,
+//     and dynamic call-arg / field / variant splices into closed post-expansion AST
+//   - Formats complete, valid, re-parseable `.taut` source preserving `///` doc comments
+//   - Annotates synthesized items with `// @expanded-from <kind> <label> (<file>:<line>:<col>)`
+//     provenance comments keyed by `NodeId` (ready for `tautc-pure expand <file>` CLI wiring)
+
+import std.text
+import taut_compiler.syntax
+
+pub record ExpandFormatOptions {
+    pub include_origin_comments Bool
+    pub show_erased_comptime    Bool
+    pub indent_width            Int
+}
+
+impl ExpandFormatOptions {
+    pub pure fn default() ExpandFormatOptions {
+        ExpandFormatOptions {
+            include_origin_comments = true
+            show_erased_comptime = false
+            indent_width = 4
+        }
+    }
+
+    pub pure fn clean() ExpandFormatOptions {
+        ExpandFormatOptions {
+            include_origin_comments = false
+            show_erased_comptime = false
+            indent_width = 4
+        }
+    }
+}
+
+pub record ExpandedModuleSource {
+    pub pkg_name  Text
+    pub file_path Text
+    pub source    Text
+}
+
+pub record ExpandFmt {
+    pub opts ExpandFormatOptions
+}
+
+impl ExpandFmt {
+    pub pure fn new(opts ExpandFormatOptions) ExpandFmt {
+        ExpandFmt { opts = opts }
+    }
+
+    pure fn push_indent(b text.TextBuilder, level Int) {
+        var i = 0
+        while i < level {
+            b.push("    ")
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn push_escaped_str(b text.TextBuilder, s Text) {
+        b.push_byte(b'"')
+        let n = s.len()
+        var i = 0
+        while i < n {
+            let ch = s.byte_at(i)
+            if ch == b'"' {
+                b.push("\\\"")
+            } else if ch == b'\\' {
+                b.push("\\\\")
+            } else if ch == 10 {
+                b.push("\\n")
+            } else if ch == 13 {
+                b.push("\\r")
+            } else if ch == 9 {
+                b.push("\\t")
+            } else if ch >= 32 && ch <= 126 {
+                b.push_byte(ch)
+            } else {
+                let hex = "0123456789abcdef"
+                b.push("\\x")
+                b.push_byte(hex.byte_at((ch / 16) & 15))
+                b.push_byte(hex.byte_at(ch & 15))
+            }
+            i = ct_step_inc(i)
+        }
+        b.push_byte(b'"')
+    }
+
+    pure fn push_doc(doc Text, b text.TextBuilder, indent Int) {
+        if doc.is_empty() {
+            return
+        }
+        let n = doc.len()
+        var start = 0
+        var i = 0
+        while i <= n {
+            if i == n || doc.byte_at(i) == 10 {
+                ExpandFmt.push_indent(b, indent)
+                if i > start {
+                    b.push("/// ")
+                    b.push(doc[start..i])
+                } else {
+                    b.push("///")
+                }
+                b.push("\n")
+                start = ct_step_inc(i)
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn vis_str(vis syntax.VisKind) Text {
+        match vis {
+            VisPub => "pub "
+            VisPubPkg => "pub(pkg) "
+            VisPrivate => ""
+        }
+    }
+
+    pure fn assign_op_str(op syntax.AssignOpKind) Text {
+        match op {
+            AssignEq => "="
+            AssignAdd => "+="
+            AssignSub => "-="
+            AssignMul => "*="
+            AssignDiv => "/="
+            AssignBitAnd => "&="
+            AssignBitOr => "|="
+            AssignBitXor => "^="
+            AssignShl => "<<="
+            AssignShr => ">>="
+        }
+    }
+
+    pure fn find_origin(origins List[ExpansionOrigin], nid syntax.NodeId) Option[ExpansionOrigin] {
+        if !nid.is_valid() {
+            return None
+        }
+        var i = len(origins)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if origins[i].node_id.raw() == nid.raw() {
+                return Some(origins[i])
+            }
+        }
+        None
+    }
+
+    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
+        var i = 0
+        while i < len(attrs) {
+            let a = attrs[i]
+            ExpandFmt.push_indent(b, indent)
+            b.push("@")
+            b.push(a.path)
+            if len(a.args) > 0 {
+                b.push("(")
+                var ai = 0
+                while ai < len(a.args) {
+                    if ai > 0 {
+                        b.push(", ")
+                    }
+                    let kn = if ai < len(a.arg_names) { a.arg_names[ai] } else { "" }
+                    if !kn.is_empty() {
+                        b.push(kn)
+                        b.push(" = ")
+                    }
+                    ExpandFmt.fmt_expr(arena, a.args[ai], b, indent, 0)
+                    ai = ct_step_inc(ai)
+                }
+                b.push(")")
+            }
+            b.push("\n")
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+        if !tid.is_some() || depth > 48 {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(arena.types) {
+            return
+        }
+        let t = arena.types[idx]
+        match t.kind {
+            TyNamed => {
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyDyn => {
+                b.push("dyn ")
+                b.push(t.name)
+                if len(t.args) > 0 {
+                    b.push("[")
+                    var i = 0
+                    while i < len(t.args) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push("]")
+                }
+            }
+            TyTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            TyArray => {
+                b.push("[")
+                if len(t.args) > 0 {
+                    ExpandFmt.fmt_type(arena, t.args[0], b, ct_step_inc(depth))
+                }
+                b.push("; ")
+                ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
+                b.push("]")
+            }
+            TyFn => {
+                b.push("fn(")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    if i < len(t.param_inout) && t.param_inout[i] {
+                        b.push("inout ")
+                    }
+                    ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+                if t.ret_ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, t.ret_ty, b, ct_step_inc(depth))
+                }
+                if len(t.effects) > 0 {
+                    b.push(" / ")
+                    var ei = 0
+                    while ei < len(t.effects) {
+                        if ei > 0 {
+                            b.push(" + ")
+                        }
+                        b.push(t.effects[ei])
+                        ei = ct_step_inc(ei)
+                    }
+                }
+            }
+            TyInferred => {
+                b.push("_")
+            }
+        }
+    }
+
+    pure fn fmt_pat(arena syntax.AstArena, pid syntax.PatId, b text.TextBuilder, depth Int) {
+        if !pid.is_some() || depth > 48 {
+            b.push("_")
+            return
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(arena.pats) {
+            b.push("_")
+            return
+        }
+        let p = arena.pats[idx]
+        match p.kind {
+            PatWild => { b.push("_") }
+            PatIdent | PatBool => { b.push(p.name) }
+            PatStr => { ExpandFmt.push_escaped_str(b, p.name) }
+            PatInt => {
+                if p.bound_lo.is_some() {
+                    ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+                } else {
+                    b.push(p.name)
+                }
+            }
+            PatRange => {
+                ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+                b.push(if p.incl { "..=" } else { ".." })
+                ExpandFmt.fmt_expr(arena, p.bound_hi, b, 0, ct_step_inc(depth))
+            }
+            PatTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            PatVariant => {
+                b.push(p.name)
+                if len(p.sub_pats) > 0 {
+                    b.push("(")
+                    var i = 0
+                    while i < len(p.sub_pats) {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                        i = ct_step_inc(i)
+                    }
+                    b.push(")")
+                }
+            }
+            PatRecord => {
+                b.push(p.name)
+                b.push(" { ")
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                if p.incl {
+                    if len(p.sub_pats) > 0 {
+                        b.push(", ")
+                    }
+                    b.push("..")
+                }
+                b.push(" }")
+            }
+            PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if i > 0 {
+                        b.push(" | ")
+                    }
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatBind => {
+                b.push(p.name)
+                b.push(" @ ")
+                if len(p.sub_pats) > 0 {
+                    ExpandFmt.fmt_pat(arena, p.sub_pats[0], b, ct_step_inc(depth))
+                }
+            }
+            PatUnquote => {
+                ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
+            }
+        }
+    }
+
+    pure fn fmt_expr(arena syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, indent Int, depth Int) {
+        if !eid.is_some() || depth > 64 {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let e = arena.exprs[idx]
+        match e.kind {
+            ExInt | ExFloat | ExBool | ExIdent => {
+                b.push(e.text)
+            }
+            ExStr => { ExpandFmt.push_escaped_str(b, e.text) }
+            ExCStr => {
+                b.push("c")
+                ExpandFmt.push_escaped_str(b, e.text)
+            }
+            ExByteStr => {
+                b.push("b")
+                ExpandFmt.push_escaped_str(b, e.text)
+            }
+            ExFStr => {
+                b.push("f\"")
+                b.push(e.text)
+                b.push("\"")
+            }
+            ExBinary => {
+                b.push("(")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(" ")
+                b.push(e.text)
+                b.push(" ")
+                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                b.push(")")
+            }
+            ExUnary => {
+                if e.un_op.tag() == syntax.UnOpKind.UnAwait.tag() {
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    b.push(".await")
+                } else {
+                    b.push(e.text)
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                }
+            }
+            ExImplies => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(" => ")
+                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+            }
+            ExCoalesce => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(" ?? ")
+                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+            }
+            ExRange => {
+                if e.lhs.is_some() {
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                }
+                b.push(if e.flag { "..=" } else { ".." })
+                if e.rhs.is_some() {
+                    ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                }
+            }
+            ExCast => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(e.text)
+                b.push("(")
+                ExpandFmt.fmt_type(arena, e.ty, b, ct_step_inc(depth))
+                b.push(")")
+            }
+            ExCall => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    let kn = if i < len(e.arg_names) { e.arg_names[i] } else { "" }
+                    if !kn.is_empty() {
+                        b.push(kn)
+                        b.push(" = ")
+                    }
+                    ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            ExMethodCall => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(if e.flag { "??." } else { "." })
+                b.push(e.text)
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    let kn = if i < len(e.arg_names) { e.arg_names[i] } else { "" }
+                    if !kn.is_empty() {
+                        b.push(kn)
+                        b.push(" = ")
+                    }
+                    ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            ExField | ExTupleIdx => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(if e.flag { "??." } else { "." })
+                b.push(e.text)
+            }
+            ExIndex => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(if e.flag { "??[" } else { "[" })
+                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                b.push("]")
+            }
+            ExSlice => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push("[..")
+                if e.flag {
+                    b.push("=")
+                }
+                if e.rhs.is_some() {
+                    ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                }
+                b.push("]")
+            }
+            ExTry => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push("?")
+            }
+            ExAwait => {
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(".await")
+            }
+            ExTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push(")")
+            }
+            ExList => {
+                b.push("[")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push("]")
+            }
+            ExArrayRepeat => {
+                b.push("[")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push("; ")
+                ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                b.push("]")
+            }
+            ExRecordLit => {
+                if e.lhs.is_some() {
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    if !e.text.is_empty() {
+                        b.push(".")
+                    }
+                }
+                b.push(e.text)
+                b.push(" { ")
+                var i = 0
+                while i < len(e.args) && i < len(e.arg_names) {
+                    if i > 0 {
+                        b.push(", ")
+                    }
+                    b.push(e.arg_names[i])
+                    b.push(" = ")
+                    ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                if e.rhs.is_some() {
+                    if len(e.args) > 0 {
+                        b.push(", ")
+                    }
+                    b.push("..")
+                    ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                }
+                b.push(" }")
+            }
+            ExIf => {
+                b.push("if ")
+                if e.pat.is_some() {
+                    b.push("let ")
+                    ExpandFmt.fmt_pat(arena, e.pat, b, ct_step_inc(depth))
+                    b.push(" = ")
+                }
+                ExpandFmt.fmt_expr(arena, e.cond, b, indent, ct_step_inc(depth))
+                b.push(" {\n")
+                ExpandFmt.fmt_stmts(arena, e.stmts, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}")
+                if e.rhs.is_some() {
+                    b.push(" else ")
+                    let ridx = e.rhs.raw() - 1
+                    if ridx >= 0 && ridx < len(arena.exprs)
+                        && arena.exprs[ridx].kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                    } else {
+                        ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
+                    }
+                }
+            }
+            ExMatch => {
+                b.push("match ")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(" {\n")
+                var mi = 0
+                while mi < len(e.arms) {
+                    let arm = e.arms[mi]
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    ExpandFmt.fmt_pat(arena, arm.pat, b, ct_step_inc(depth))
+                    if arm.guard.is_some() {
+                        b.push(" if ")
+                        ExpandFmt.fmt_expr(arena, arm.guard, b, ct_step_inc(indent), ct_step_inc(depth))
+                    }
+                    b.push(" => ")
+                    ExpandFmt.fmt_expr(arena, arm.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                    b.push("\n")
+                    mi = ct_step_inc(mi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}")
+            }
+            ExBlock => {
+                // Single-stmt `return` expr block (e.g. `opt ?? return -1`)
+                if e.text == "return" && len(e.stmts) == 1 {
+                    let sidx = e.stmts[0].raw() - 1
+                    if sidx >= 0 && sidx < len(arena.stmts) {
+                        b.push("return")
+                        if arena.stmts[sidx].expr.is_some() {
+                            b.push(" ")
+                            ExpandFmt.fmt_expr(arena, arena.stmts[sidx].expr, b, indent, ct_step_inc(depth))
+                        }
+                        return
+                    }
+                }
+                b.push("{\n")
+                ExpandFmt.fmt_stmts(arena, e.stmts, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}")
+            }
+            ExUnsafe => {
+                b.push("unsafe {\n")
+                ExpandFmt.fmt_stmts(arena, e.stmts, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}")
+            }
+            ExWrapping => {
+                b.push("wrapping {\n")
+                ExpandFmt.fmt_stmts(arena, e.stmts, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}")
+            }
+            ExOld => {
+                b.push("old(")
+                if len(e.args) > 0 {
+                    ExpandFmt.fmt_expr(arena, e.args[0], b, indent, ct_step_inc(depth))
+                }
+                b.push(")")
+            }
+            ExPackBits => {
+                b.push("pack_bits[")
+                ExpandFmt.fmt_type(arena, e.ty, b, ct_step_inc(depth))
+                b.push("](")
+                var pi = 0
+                while pi + 1 < len(e.args) {
+                    if pi > 0 {
+                        b.push(", ")
+                    }
+                    ExpandFmt.fmt_expr(arena, e.args[pi], b, indent, ct_step_inc(depth))
+                    b.push(": ")
+                    ExpandFmt.fmt_expr(arena, e.args[pi + 1], b, indent, ct_step_inc(depth))
+                    pi = ct_step_inc(ct_step_inc(pi))
+                }
+                b.push(")")
+            }
+            ExBreak => {
+                b.push("break")
+                if !e.text.is_empty() {
+                    b.push(" '")
+                    b.push(e.text)
+                }
+                if e.lhs.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                }
+            }
+            ExContinue => {
+                b.push("continue")
+                if !e.text.is_empty() {
+                    b.push(" '")
+                    b.push(e.text)
+                }
+            }
+            ExLambda => {
+                b.push("|| ")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+            }
+            ExForall | ExExists => {
+                b.push(e.text)
+                b.push(" ")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+            }
+            ExMacroCall | ExComptime | ExQuote | ExUnquote => {
+                b.push(e.text)
+            }
+        }
+    }
+
+    pure fn fmt_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        b text.TextBuilder,
+        indent Int,
+        depth Int
+    ) {
+        var i = 0
+        while i < len(stmts) {
+            ExpandFmt.fmt_stmt(arena, stmts[i], b, indent, depth)
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn fmt_stmt(arena syntax.AstArena, sid syntax.StmtId, b text.TextBuilder, indent Int, depth Int) {
+        if !sid.is_some() || depth > 64 {
+            return
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(arena.stmts) {
+            return
+        }
+        let s = arena.stmts[idx]
+        ExpandFmt.push_indent(b, indent)
+        match s.kind {
+            StLet | StVar => {
+                b.push(if s.kind.tag() == syntax.StmtKind.StVar.tag() { "var " } else { "let " })
+                if s.pat.is_some() {
+                    ExpandFmt.fmt_pat(arena, s.pat, b, ct_step_inc(depth))
+                } else {
+                    b.push(s.name)
+                }
+                if s.ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, s.ty, b, ct_step_inc(depth))
+                }
+                b.push(" = ")
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                if len(s.else_body) > 0 {
+                    b.push(" else {\n")
+                    ExpandFmt.fmt_stmts(arena, s.else_body, b, ct_step_inc(indent), ct_step_inc(depth))
+                    ExpandFmt.push_indent(b, indent)
+                    b.push("}")
+                }
+                b.push("\n")
+            }
+            StAssign => {
+                ExpandFmt.fmt_expr(arena, s.lhs, b, indent, ct_step_inc(depth))
+                b.push(" ")
+                b.push(ExpandFmt.assign_op_str(s.assign_op))
+                b.push(" ")
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                b.push("\n")
+            }
+            StExpr => {
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                b.push("\n")
+            }
+            StReturn => {
+                b.push("return")
+                if s.expr.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                }
+                b.push("\n")
+            }
+            StBreak => {
+                b.push("break")
+                if !s.label.is_empty() {
+                    b.push(" '")
+                    b.push(s.label)
+                }
+                if s.expr.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                }
+                b.push("\n")
+            }
+            StContinue => {
+                b.push("continue")
+                if !s.label.is_empty() {
+                    b.push(" '")
+                    b.push(s.label)
+                }
+                b.push("\n")
+            }
+            StWhile => {
+                if !s.label.is_empty() {
+                    b.push("'")
+                    b.push(s.label)
+                    b.push(": ")
+                }
+                b.push("while ")
+                if s.pat.is_some() {
+                    b.push("let ")
+                    ExpandFmt.fmt_pat(arena, s.pat, b, ct_step_inc(depth))
+                    b.push(" = ")
+                }
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                b.push(" {\n")
+                ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            StFor => {
+                if !s.label.is_empty() {
+                    b.push("'")
+                    b.push(s.label)
+                    b.push(": ")
+                }
+                b.push("for ")
+                if s.pat.is_some() {
+                    ExpandFmt.fmt_pat(arena, s.pat, b, ct_step_inc(depth))
+                } else {
+                    b.push(s.name)
+                }
+                b.push(" in ")
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                b.push(" {\n")
+                ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            StAssert => {
+                if s.name == "assert_block" {
+                    b.push("assert {\n")
+                    ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                    ExpandFmt.push_indent(b, indent)
+                    b.push("}\n")
+                } else {
+                    b.push("assert ")
+                    ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                    b.push("\n")
+                }
+            }
+            StDefer => {
+                b.push("defer ")
+                if len(s.body) > 0 {
+                    b.push("{\n")
+                    ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                    ExpandFmt.push_indent(b, indent)
+                    b.push("}\n")
+                } else {
+                    ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                    b.push("\n")
+                }
+            }
+            StDiscard => {
+                b.push("discard ")
+                ExpandFmt.fmt_expr(arena, s.expr, b, indent, ct_step_inc(depth))
+                b.push("\n")
+            }
+            StGhost => {
+                b.push("ghost {\n")
+                ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            StProof => {
+                b.push("proof { ")
+                b.push(s.name)
+                b.push(" }\n")
+            }
+            StPhase => {
+                b.push("phase ")
+                b.push(s.name)
+                b.push(" {\n")
+                ExpandFmt.fmt_stmts(arena, s.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            StDecl => {
+                if s.decl_id.is_some() {
+                    let empty_o List[ExpansionOrigin] = []
+                    ExpandFmt.fmt_decl(
+                        arena,
+                        s.decl_id,
+                        empty_o,
+                        ExpandFormatOptions.clean(),
+                        b,
+                        indent,
+                        ct_step_inc(depth)
+                    )
+                }
+            }
+        }
+    }
+
+    pub pure fn fmt_decl(
+        arena syntax.AstArena,
+        did syntax.DeclId,
+        origins List[ExpansionOrigin],
+        opts ExpandFormatOptions,
+        b text.TextBuilder,
+        indent Int,
+        depth Int
+    ) {
+        if !did.is_some() || depth > 24 {
+            return
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(arena.decls) {
+            return
+        }
+        let d = arena.decls[idx]
+        if opts.include_origin_comments {
+            match ExpandFmt.find_origin(origins, d.id) {
+                Some(orig) => {
+                    ExpandFmt.push_indent(b, indent)
+                    b.push("// @expanded-from ")
+                    b.push(orig.kind)
+                    b.push(" ")
+                    b.push(orig.label)
+                    b.push(" (")
+                    b.push(orig.source_file)
+                    b.push(":")
+                    b.push_int(orig.line)
+                    b.push(":")
+                    b.push_int(orig.col)
+                    b.push(")\n")
+                }
+                None => {}
+            }
+        }
+        ExpandFmt.push_doc(d.doc, b, indent)
+        ExpandFmt.fmt_attrs(arena, d.attrs, b, indent)
+        ExpandFmt.push_indent(b, indent)
+        b.push(ExpandFmt.vis_str(d.vis))
+        match d.kind {
+            DkImport => {
+                b.push("import ")
+                b.push(d.name)
+                if !d.target_name.is_empty() {
+                    b.push(" as ")
+                    b.push(d.target_name)
+                }
+                b.push("\n")
+            }
+            DkFn => {
+                if d.is_ghost { b.push("ghost ") }
+                if d.is_proof { b.push("proof ") }
+                if d.is_comptime { b.push("comptime ") }
+                if d.is_unsafe { b.push("unsafe ") }
+                if d.is_async { b.push("async ") }
+                if d.is_pure { b.push("pure ") }
+                b.push("fn ")
+                b.push(d.name)
+                if len(d.type_params) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(d.type_params) {
+                        if ti > 0 { b.push(", ") }
+                        b.push(d.type_params[ti])
+                        ti = ct_step_inc(ti)
+                    }
+                    b.push("]")
+                }
+                b.push("(")
+                var has_param_doc = false
+                var pd_i = 0
+                while pd_i < len(d.params) {
+                    if !d.params[pd_i].doc.is_empty() {
+                        has_param_doc = true
+                        break
+                    }
+                    pd_i = ct_step_inc(pd_i)
+                }
+                if has_param_doc {
+                    b.push("\n")
+                    var pi = 0
+                    while pi < len(d.params) {
+                        let pm = d.params[pi]
+                        ExpandFmt.push_doc(pm.doc, b, ct_step_inc(indent))
+                        ExpandFmt.push_indent(b, ct_step_inc(indent))
+                        if pm.is_inout { b.push("inout ") }
+                        b.push(pm.name)
+                        if pm.ty.is_some() {
+                            b.push(" ")
+                            ExpandFmt.fmt_type(arena, pm.ty, b, 0)
+                        }
+                        if pm.has_def && pm.def_expr.is_some() {
+                            b.push(" = ")
+                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, ct_step_inc(indent), 0)
+                        }
+                        b.push(",\n")
+                        pi = ct_step_inc(pi)
+                    }
+                    ExpandFmt.push_indent(b, indent)
+                } else {
+                    var pi = 0
+                    while pi < len(d.params) {
+                        if pi > 0 { b.push(", ") }
+                        let pm = d.params[pi]
+                        if pm.is_inout { b.push("inout ") }
+                        b.push(pm.name)
+                        if pm.ty.is_some() {
+                            b.push(" ")
+                            ExpandFmt.fmt_type(arena, pm.ty, b, 0)
+                        }
+                        if pm.has_def && pm.def_expr.is_some() {
+                            b.push(" = ")
+                            ExpandFmt.fmt_expr(arena, pm.def_expr, b, indent, 0)
+                        }
+                        pi = ct_step_inc(pi)
+                    }
+                }
+                b.push(")")
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                if len(d.effects) > 0 {
+                    b.push(" / ")
+                    var ei = 0
+                    while ei < len(d.effects) {
+                        if ei > 0 { b.push(" + ") }
+                        b.push(d.effects[ei])
+                        ei = ct_step_inc(ei)
+                    }
+                }
+                var ci = 0
+                while ci < len(d.clauses) {
+                    let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "where" }
+                    b.push("\n")
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push(ck)
+                    b.push(" ")
+                    ExpandFmt.fmt_expr(arena, d.clauses[ci], b, ct_step_inc(indent), 0)
+                    ci = ct_step_inc(ci)
+                }
+                b.push(" {\n")
+                ExpandFmt.fmt_stmts(arena, d.body, b, ct_step_inc(indent), ct_step_inc(depth))
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkRecord => {
+                if d.is_comptime { b.push("comptime ") }
+                if d.is_ghost { b.push("ghost ") }
+                b.push("record ")
+                b.push(d.name)
+                if len(d.type_params) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(d.type_params) {
+                        if ti > 0 { b.push(", ") }
+                        b.push(d.type_params[ti])
+                        ti = ct_step_inc(ti)
+                    }
+                    b.push("]")
+                }
+                b.push(" {\n")
+                var fi = 0
+                while fi < len(d.fields) {
+                    let f = d.fields[fi]
+                    ExpandFmt.push_doc(f.doc, b, ct_step_inc(indent))
+                    ExpandFmt.fmt_attrs(arena, f.attrs, b, ct_step_inc(indent))
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push(ExpandFmt.vis_str(f.vis))
+                    if f.is_ghost { b.push("ghost ") }
+                    b.push(f.name)
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, f.ty, b, 0)
+                    if f.bit_w > 0 {
+                        b.push(" : ")
+                        b.push_int(f.bit_w)
+                    }
+                    if f.has_pred && f.pred.is_some() {
+                        b.push(" where ")
+                        ExpandFmt.fmt_expr(arena, f.pred, b, ct_step_inc(indent), 0)
+                    }
+                    if f.def_expr.is_some() {
+                        b.push(" = ")
+                        ExpandFmt.fmt_expr(arena, f.def_expr, b, ct_step_inc(indent), 0)
+                    }
+                    b.push("\n")
+                    fi = ct_step_inc(fi)
+                }
+                var wi = 0
+                while wi < len(d.clauses) {
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push("where ")
+                    ExpandFmt.fmt_expr(arena, d.clauses[wi], b, ct_step_inc(indent), 0)
+                    b.push("\n")
+                    wi = ct_step_inc(wi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkEnum => {
+                b.push("enum ")
+                b.push(d.name)
+                if len(d.type_params) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(d.type_params) {
+                        if ti > 0 { b.push(", ") }
+                        b.push(d.type_params[ti])
+                        ti = ct_step_inc(ti)
+                    }
+                    b.push("]")
+                }
+                b.push(" {\n")
+                var vi = 0
+                while vi < len(d.variants) {
+                    let v = d.variants[vi]
+                    ExpandFmt.push_doc(v.doc, b, ct_step_inc(indent))
+                    ExpandFmt.fmt_attrs(arena, v.attrs, b, ct_step_inc(indent))
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push(v.name)
+                    if len(v.payload) > 0 {
+                        b.push("(")
+                        var pi = 0
+                        while pi < len(v.payload) {
+                            if pi > 0 { b.push(", ") }
+                            ExpandFmt.fmt_type(arena, v.payload[pi], b, 0)
+                            pi = ct_step_inc(pi)
+                        }
+                        b.push(")")
+                    } else if len(v.fields) > 0 {
+                        b.push(" { ")
+                        var fi = 0
+                        while fi < len(v.fields) {
+                            if fi > 0 { b.push(", ") }
+                            b.push(ExpandFmt.vis_str(v.fields[fi].vis))
+                            b.push(v.fields[fi].name)
+                            b.push(" ")
+                            ExpandFmt.fmt_type(arena, v.fields[fi].ty, b, 0)
+                            fi = ct_step_inc(fi)
+                        }
+                        b.push(" }")
+                    }
+                    if v.discr.is_some() {
+                        b.push(" = ")
+                        ExpandFmt.fmt_expr(arena, v.discr, b, ct_step_inc(indent), 0)
+                    }
+                    b.push("\n")
+                    vi = ct_step_inc(vi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkUnion => {
+                b.push("union ")
+                b.push(d.name)
+                b.push(" {\n")
+                var fi = 0
+                while fi < len(d.fields) {
+                    ExpandFmt.push_indent(b, ct_step_inc(indent))
+                    b.push(d.fields[fi].name)
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, d.fields[fi].ty, b, 0)
+                    b.push("\n")
+                    fi = ct_step_inc(fi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkTrait => {
+                b.push("trait ")
+                b.push(d.name)
+                b.push(" {\n")
+                var mi = 0
+                while mi < len(d.methods) {
+                    ExpandFmt.fmt_decl(arena, d.methods[mi], origins, opts, b, ct_step_inc(indent), ct_step_inc(depth))
+                    mi = ct_step_inc(mi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkImpl => {
+                b.push("impl ")
+                if !d.target_name.is_empty() {
+                    b.push(d.target_name)
+                    b.push(" for ")
+                }
+                b.push(d.name)
+                if len(d.methods) == 0 {
+                    b.push(" {}\n")
+                } else {
+                    b.push(" {\n")
+                    var mi = 0
+                    while mi < len(d.methods) {
+                        ExpandFmt.fmt_decl(
+                            arena,
+                            d.methods[mi],
+                            origins,
+                            opts,
+                            b,
+                            ct_step_inc(indent),
+                            ct_step_inc(depth)
+                        )
+                        mi = ct_step_inc(mi)
+                    }
+                    ExpandFmt.push_indent(b, indent)
+                    b.push("}\n")
+                }
+            }
+            DkTypeAlias => {
+                b.push(if d.is_distinct { "type " } else { "alias " })
+                b.push(d.name)
+                b.push(" = ")
+                ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                if len(d.clauses) > 0 {
+                    b.push(" where ")
+                    ExpandFmt.fmt_expr(arena, d.clauses[0], b, indent, 0)
+                }
+                b.push("\n")
+            }
+            DkConst => {
+                if d.is_comptime { b.push("comptime ") }
+                b.push("const ")
+                b.push(d.name)
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                b.push(" = ")
+                ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                b.push("\n")
+            }
+            DkStaticVar => {
+                b.push("var ")
+                b.push(d.name)
+                if d.ret_ty.is_some() {
+                    b.push(" ")
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                }
+                b.push(" = ")
+                ExpandFmt.fmt_expr(arena, d.expr, b, indent, 0)
+                b.push("\n")
+            }
+            DkAttr => {
+                b.push("attr ")
+                b.push(d.name)
+                b.push("(")
+                var pi = 0
+                while pi < len(d.params) {
+                    if pi > 0 { b.push(", ") }
+                    b.push(d.params[pi].name)
+                    if d.params[pi].ty.is_some() {
+                        b.push(" ")
+                        ExpandFmt.fmt_type(arena, d.params[pi].ty, b, 0)
+                    }
+                    pi = ct_step_inc(pi)
+                }
+                b.push(")\n")
+            }
+            DkExtern => {
+                b.push("extern ")
+                ExpandFmt.push_escaped_str(b, d.name)
+                b.push(" {\n")
+                var mi = 0
+                while mi < len(d.methods) {
+                    ExpandFmt.fmt_decl(arena, d.methods[mi], origins, opts, b, ct_step_inc(indent), ct_step_inc(depth))
+                    mi = ct_step_inc(mi)
+                }
+                ExpandFmt.push_indent(b, indent)
+                b.push("}\n")
+            }
+            DkMacro | DkComptime | DkMacroCall => {
+                b.push("// [unexpanded ")
+                b.push(d.kind.name())
+                b.push(" ")
+                b.push(d.name)
+                b.push("]\n")
+            }
+        }
+    }
+
+    pub pure fn format_module(res ExpansionResult, mod_idx Int, opts ExpandFormatOptions) Text {
+        if mod_idx < 0 || mod_idx >= len(res.modules) {
+            return ""
+        }
+        let m = res.modules[mod_idx]
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(m.decls) {
+            if i > 0 {
+                b.push("\n")
+            }
+            ExpandFmt.fmt_decl(res.arena, m.decls[i], res.origins, opts, b, 0, 0)
+            i = ct_step_inc(i)
+        }
+        if opts.show_erased_comptime && len(m.erased_comptime_decls) > 0 {
+            b.push("\n")
+            var ei = 0
+            while ei < len(m.erased_comptime_decls) {
+                let edid = m.erased_comptime_decls[ei]
+                let eidx = edid.raw() - 1
+                if eidx >= 0 && eidx < len(res.arena.decls) {
+                    let ed = res.arena.decls[eidx]
+                    b.push("// [erased comptime: ")
+                    b.push(ed.kind.name())
+                    b.push(" ")
+                    b.push(ed.name)
+                    b.push("]\n")
+                }
+                ei = ct_step_inc(ei)
+            }
+        }
+        b.finish()
+    }
+}
+
+/// Pure-Taut `expand` API entrypoint (P1 #5): expands a `.taut` program and pretty-prints
+/// valid, re-parseable `.taut` source annotated with `// @expanded-from ...` origin comments.
+pub pure fn expand_program_to_source(src Text) Result[Text, ComptimeError] {
+    expand_program_to_source_with_opts(src, ExpandFormatOptions.default())
+}
+
+pub pure fn expand_program_to_source_with_opts(
+    src Text,
+    opts ExpandFormatOptions
+) Result[Text, ComptimeError] {
+    let res = ComptimeExpander.expand_source(src)?
+    Ok(ExpandFmt.format_module(res, 0, opts))
+}
+
+pub pure fn expand_modules_to_sources(
+    sources List[ModuleSource],
+    opts ExpandFormatOptions
+) Result[List[ExpandedModuleSource], ComptimeError] {
+    let res = ComptimeExpander.expand_modules(sources)?
+    var out List[ExpandedModuleSource] = []
+    var i = 0
+    while i < len(res.modules) {
+        out.push(ExpandedModuleSource {
+                pkg_name = res.modules[i].pkg_name
+                file_path = res.modules[i].file_path
+                source = ExpandFmt.format_module(res, i, opts)
+        })
+        i = ct_step_inc(i)
+    }
+    Ok(out)
+}

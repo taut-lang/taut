@@ -1,0 +1,863 @@
+// packages/taut-compiler/comptime/meta.taut
+// Strongly typed compile-time reflection records (P2 #7), `///` doc metadata (P1 #4),
+// multi-module import/attribute/export tables (P0 #2), provenance origins (P1 #5),
+// strict fail-closed unquote_ident/unquote_path validators, and verified pure kernels.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const MAX_COMPTIME_INT Int = 9223372036854775807
+pub const MAX_EVAL_STEPS Int = 200000
+pub const MAX_CALL_DEPTH Int = 64
+pub const MAX_MACRO_DEPTH Int = 32
+
+/// Checked saturating non-negative increment for loop counters under unified checked arithmetic.
+pub pure fn ct_step_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_COMPTIME_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Checked non-negative decrement bounded below by 0.
+pub pure fn ct_step_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+/// Verified kernel: fresh hygiene scope allocator strictly increases and never yields `0`.
+pub pure fn hygiene_id_next(cur Int) Int
+    requires cur >= 0 && cur < MAX_COMPTIME_INT
+    ensures result == cur + 1 && result >= 1
+{
+    cur + 1
+}
+
+/// Verified kernel: 16-lane byte SIMD comparison bitmask stays within `[0, 65535]`.
+pub pure fn mask16_in_range(mask Int) Bool
+    ensures result == (mask >= 0 && mask <= 65535)
+{
+    mask >= 0 && mask <= 65535
+}
+
+/// Verified kernel: deterministic scalar trailing-zero count in `[0, 64]`.
+pub pure fn ctz64_bounded(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    if x == 0 {
+        return 64
+    }
+    var n = 0
+    var cur = x
+    while n < 64 && (cur & 1) == 0
+        invariant n >= 0 && n <= 64
+    {
+        cur = cur >> 1
+        n += 1
+    }
+    n
+}
+
+// ============================================================================
+// Nominal Zero-Cost IDs (D-54)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type ModuleId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type HygieneId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type BufId = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type CtValId = Int where self >= 0
+
+impl ModuleId {
+    pub pure fn none() ModuleId {
+        ModuleId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl HygieneId {
+    pub pure fn none() HygieneId {
+        HygieneId.from(0)
+    }
+
+    pub pure fn is_valid(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl BufId {
+    pub pure fn none() BufId {
+        BufId.from(0)
+    }
+
+    pub pure fn is_valid(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+impl CtValId {
+    pub pure fn none() CtValId {
+        CtValId.from(0)
+    }
+
+    pub pure fn is_some(self) Bool {
+        self.raw() >= 1
+    }
+}
+
+// ============================================================================
+// Fail-Closed Comptime Diagnostics
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ComptimeErrKind {
+    ErrEval = 0
+    ErrCompileError = 1
+    ErrInvalidIdent = 2
+    ErrInvalidPath = 3
+    ErrUnresolvedMacro = 4
+    ErrPrivateSymbol = 5
+    ErrComptimeTypeAtRuntime = 6
+    ErrInvalidUnquoteArgs = 7
+    ErrBudgetExceeded = 8
+    ErrParse = 9
+    ErrClosureViolation = 10
+}
+
+pub record ComptimeError {
+    pub code    Text
+    pub kind    ComptimeErrKind
+    pub message Text
+    pub span    syntax.Span
+}
+
+impl ComptimeError {
+    pub pure fn make(code Text, kind ComptimeErrKind, message Text, span syntax.Span) ComptimeError {
+        ComptimeError {
+            code = code
+            kind = kind
+            message = message
+            span = span
+        }
+    }
+
+    pub pure fn eval_err(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0900", ComptimeErrKind.ErrEval, message, span)
+    }
+
+    pub pure fn compile_err(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0901", ComptimeErrKind.ErrCompileError, message, span)
+    }
+
+    pub pure fn invalid_ident(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0902", ComptimeErrKind.ErrInvalidIdent, message, span)
+    }
+
+    pub pure fn invalid_path(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0903", ComptimeErrKind.ErrInvalidPath, message, span)
+    }
+
+    pub pure fn unresolved_macro(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0904", ComptimeErrKind.ErrUnresolvedMacro, message, span)
+    }
+
+    pub pure fn private_sym(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0105", ComptimeErrKind.ErrPrivateSymbol, message, span)
+    }
+
+    pub pure fn comptime_only_runtime(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0905", ComptimeErrKind.ErrComptimeTypeAtRuntime, message, span)
+    }
+
+    pub pure fn invalid_unquote_args(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0906", ComptimeErrKind.ErrInvalidUnquoteArgs, message, span)
+    }
+
+    pub pure fn budget_exceeded(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0907", ComptimeErrKind.ErrBudgetExceeded, message, span)
+    }
+
+    pub pure fn parse_err(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0908", ComptimeErrKind.ErrParse, message, span)
+    }
+
+    pub pure fn closure_err(message Text, span syntax.Span) ComptimeError {
+        ComptimeError.make("E0909", ComptimeErrKind.ErrClosureViolation, message, span)
+    }
+
+    pub pure fn format(self, file Text) Text {
+        let b = text.TextBuilder.new()
+        if !file.is_empty() {
+            b.push(file)
+            b.push(":")
+        }
+        b.push_int(self.span.line)
+        b.push(":")
+        b.push_int(self.span.col)
+        b.push(": error[")
+        b.push(self.code)
+        b.push("]: ")
+        b.push(self.message)
+        b.finish()
+    }
+}
+
+// ============================================================================
+// Strict Fail-Closed Anti-Injection Validators (`unquote_ident` / `unquote_path`)
+// ============================================================================
+
+pure fn is_ascii_ident_start(b Int) Bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+}
+
+pure fn is_ascii_ident_cont(b Int) Bool {
+    is_ascii_ident_start(b) || (b >= b'0' && b <= b'9')
+}
+
+/// Validates that `name` is strictly a single non-keyword Taut identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+/// Rejects empty strings, whitespace, dots, punctuation, AST injection payloads, and all 35 hard keywords.
+pub pure fn validate_ident_strict(name Text, sp syntax.Span) Result[Text, ComptimeError] {
+    let n = name.len()
+    if n == 0 {
+        return Err(ComptimeError.invalid_ident("`unquote_ident(...)` cannot produce an empty identifier", sp))
+    }
+    if !is_ascii_ident_start(name.byte_at(0)) {
+        return Err(ComptimeError.invalid_ident("invalid identifier `" ++ name ++ "` produced by `unquote_ident(...)`", sp))
+    }
+    var i = 1
+    while i < n {
+        if !is_ascii_ident_cont(name.byte_at(i)) {
+            return Err(ComptimeError.invalid_ident("invalid character in identifier `" ++ name ++ "` produced by `unquote_ident(...)`", sp))
+        }
+        i = ct_step_inc(i)
+    }
+    if syntax.keyword_kind(name).tag() != syntax.TokKind.Ident.tag() {
+        return Err(ComptimeError.invalid_ident("hard keyword `" ++ name ++ "` cannot be used in `unquote_ident(...)`", sp))
+    }
+    Ok(name)
+}
+
+/// Validates a qualified dotted path (`pkg.Sub.MyArgs`) produced by `unquote_path(...)`
+/// in expression or type position. Every dot-separated segment MUST pass `validate_ident_strict`.
+pub pure fn validate_path_strict(path Text, sp syntax.Span) Result[List[Text], ComptimeError] {
+    let n = path.len()
+    if n == 0 {
+        return Err(ComptimeError.invalid_path("`unquote_path(...)` cannot produce an empty path", sp))
+    }
+    var segs List[Text] = []
+    var start = 0
+    var i = 0
+    while i <= n {
+        if i == n || path.byte_at(i) == b'.' {
+            if i == start {
+                return Err(ComptimeError.invalid_path("invalid path `" ++ path ++ "` in `unquote_path(...)`: empty segment", sp))
+            }
+            let seg = path[start..i]
+            match validate_ident_strict(seg, sp) {
+                Err(_) => {
+                    return Err(ComptimeError.invalid_path("invalid path segment `" ++ seg ++ "` in `unquote_path(\"" ++ path ++ "\")`", sp))
+                }
+                Ok(valid) => { segs.push(valid) }
+            }
+            start = ct_step_inc(i)
+        }
+        i = ct_step_inc(i)
+    }
+    if len(segs) == 0 {
+        return Err(ComptimeError.invalid_path("`unquote_path(...)` produced zero path segments", sp))
+    }
+    Ok(segs)
+}
+
+/// Validates a type-position `unquote_path(...)` string (either a strict qualified path
+/// `pkg.MyType` OR a clean parameterized type path `Option[pkg.MyType]` with zero trailing tokens
+/// and zero injection tokens).
+pub pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.ParseOutput, ComptimeError] {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return Err(ComptimeError.invalid_path("`unquote_path(...)` in type position cannot be empty", sp))
+    }
+    // Reject obvious injection characters early
+    var ci = 0
+    while ci < trimmed.len() {
+        let ch = trimmed.byte_at(ci)
+        if ch.match(b';' | b'{' | b'}' | b'\n' | b'\r') {
+            return Err(ComptimeError.invalid_path("forbidden token in `unquote_path(\"" ++ raw ++ "\")`", sp))
+        }
+        ci = ct_step_inc(ci)
+    }
+    // Plain qualified path (no brackets/parens) MUST satisfy strict segment validation
+    if !trimmed.contains("[") && !trimmed.contains("(") {
+        match validate_path_strict(trimmed, sp) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+    }
+    let wrapped = "alias __UnquoteTypeCheck = " ++ trimmed ++ "\n"
+    match syntax.Parser.parse_source(wrapped) {
+        Err(se) => Err(ComptimeError.invalid_path("invalid type path `" ++ raw ++ "` in `unquote_path(...)`: " ++ se.message, sp))
+        Ok(out) => {
+            if len(out.program.decls) != 1 {
+                return Err(ComptimeError.invalid_path("trailing tokens in `unquote_path(\"" ++ raw ++ "\")`", sp))
+            }
+            let d = out.arena.decls[out.program.decls[0].raw() - 1]
+            if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() || !d.ret_ty.is_some() {
+                return Err(ComptimeError.invalid_path("expected type expression in `unquote_path(\"" ++ raw ++ "\")`", sp))
+            }
+            Ok(out)
+        }
+    }
+}
+
+// ============================================================================
+// Strongly Typed Reflection Records (P2 #7 + P1 #4 `.doc`)
+// ============================================================================
+
+pub record SpanInfo {
+    pub file_id Int
+    pub line    Int
+    pub col     Int
+    pub start   Int
+    pub end     Int
+}
+
+impl SpanInfo {
+    pub pure fn from_span(file_id Int, sp syntax.Span) SpanInfo {
+        SpanInfo {
+            file_id = file_id
+            line = sp.line
+            col = sp.col
+            start = sp.start.raw()
+            end = sp.end.raw()
+        }
+    }
+
+    pub pure fn zero() SpanInfo {
+        SpanInfo { file_id = 0, line = 1, col = 1, start = 0, end = 0 }
+    }
+}
+
+pub record AttrInfo {
+    pub name            Text
+    pub display_name    Text
+    pub arg             Text
+    pub args            List[Text]
+    pub positional_args List[Text]
+    pub named_keys      List[Text]
+    pub named_vals      List[Text]
+    pub span            SpanInfo
+}
+
+impl AttrInfo {
+    pub pure fn empty(name Text) AttrInfo {
+        AttrInfo {
+            name = name
+            display_name = name
+            arg = ""
+            args = []
+            positional_args = []
+            named_keys = []
+            named_vals = []
+            span = SpanInfo.zero()
+        }
+    }
+
+    pub pure fn named_arg(self, key Text) Text {
+        var i = 0
+        while i < len(self.named_keys) && i < len(self.named_vals) {
+            if self.named_keys[i] == key {
+                return self.named_vals[i]
+            }
+            i = ct_step_inc(i)
+        }
+        ""
+    }
+}
+
+pub record ParamInfo {
+    pub name        Text
+    pub ty          Text
+    pub base_ty     Text
+    pub index       Int
+    pub is_inout    Bool
+    pub has_default Bool
+    pub default_src Text
+    pub doc         Text
+    pub span        SpanInfo
+}
+
+impl ParamInfo {
+    pub pure fn is_self_param(self) Bool {
+        self.name == "self"
+    }
+}
+
+pub record FieldInfo {
+    pub name           Text
+    pub ty             Text
+    pub base_ty        Text
+    pub index          Int
+    pub vis            syntax.VisKind
+    pub is_ghost       Bool
+    pub bit_width      Int
+    pub attrs          List[AttrInfo]
+    pub has_refinement Bool
+    pub refinement     Text
+    pub has_default    Bool
+    pub default_src    Text
+    pub byte_offset    Int
+    pub byte_size      Int
+    pub align          Int
+    pub doc            Text
+    pub span           SpanInfo
+}
+
+impl FieldInfo {
+    pub pure fn has_attr(self, attr_name Text) Bool {
+        attr_list_has(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_arg(self, attr_name Text) Text {
+        attr_list_arg(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_named_arg(self, attr_name Text, key Text) Text {
+        attr_list_named_arg(self.attrs, attr_name, key)
+    }
+}
+
+pub record VariantInfo {
+    pub name                      Text
+    pub index                     Int
+    pub discriminant              Int
+    pub has_explicit_discriminant Bool
+    pub payload_types             List[Text]
+    pub fields                    List[FieldInfo]
+    pub has_named_fields          Bool
+    pub attrs                     List[AttrInfo]
+    pub doc                       Text
+    pub span                      SpanInfo
+}
+
+impl VariantInfo {
+    pub pure fn is_unit(self) Bool {
+        len(self.payload_types) == 0 && len(self.fields) == 0
+    }
+
+    pub pure fn has_attr(self, attr_name Text) Bool {
+        attr_list_has(self.attrs, attr_name)
+    }
+}
+
+pub record TypeInfo {
+    pub name          Text
+    pub kind          Text
+    pub is_distinct   Bool
+    pub is_comptime   Bool
+    pub is_unit_enum  Bool
+    pub repr_ty       Text
+    pub type_params   List[Text]
+    pub fields        List[FieldInfo]
+    pub variants      List[VariantInfo]
+    pub attrs         List[AttrInfo]
+    pub where_clauses List[Text]
+    pub size          Int
+    pub align         Int
+    pub doc           Text
+    pub span          SpanInfo
+}
+
+impl TypeInfo {
+    pub pure fn has_attr(self, attr_name Text) Bool {
+        attr_list_has(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_arg(self, attr_name Text) Text {
+        attr_list_arg(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_named_arg(self, attr_name Text, key Text) Text {
+        attr_list_named_arg(self.attrs, attr_name, key)
+    }
+
+    pub pure fn field_by_name(self, fname Text) Option[FieldInfo] {
+        var i = 0
+        while i < len(self.fields) {
+            if self.fields[i].name == fname {
+                return Some(self.fields[i])
+            }
+            i = ct_step_inc(i)
+        }
+        None
+    }
+
+    pub pure fn offset_of(self, fname Text) Option[Int] {
+        match self.field_by_name(fname) {
+            Some(f) => Some(f.byte_offset)
+            None => None
+        }
+    }
+}
+
+pub record FnInfo {
+    pub name             Text
+    pub full_name        Text
+    pub owner_type       Text
+    pub pkg_name         Text
+    pub attrs            List[AttrInfo]
+    pub params           List[ParamInfo]
+    pub ret_ty           Text
+    pub is_pub           Bool
+    pub is_pure          Bool
+    pub is_async         Bool
+    pub is_unsafe        Bool
+    pub is_ghost         Bool
+    pub is_comptime      Bool
+    pub requires_clauses List[Text]
+    pub ensures_clauses  List[Text]
+    pub doc              Text
+    pub span             SpanInfo
+}
+
+impl FnInfo {
+    pub pure fn has_attr(self, attr_name Text) Bool {
+        attr_list_has(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_arg(self, attr_name Text) Text {
+        attr_list_arg(self.attrs, attr_name)
+    }
+
+    pub pure fn attr_named_arg(self, attr_name Text, key Text) Text {
+        attr_list_named_arg(self.attrs, attr_name, key)
+    }
+
+    pub pure fn non_self_params(self) List[ParamInfo] {
+        var out List[ParamInfo] = []
+        var i = 0
+        while i < len(self.params) {
+            if !self.params[i].is_self_param() {
+                out.push(self.params[i])
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+}
+
+pub record AliasInfo {
+    pub exists     Bool
+    pub name       Text
+    pub base_ty    Text
+    pub refinement Text
+}
+
+impl AttrInfo {
+    pub pure fn matches_name(self, target Text) Bool {
+        if self.name == target || self.display_name == target {
+            return true
+        }
+        // Match short name against canonical qualified name (e.g. `tool` matches `my_app.tool_attr.tool`)
+        if self.name.ends_with("." ++ target) {
+            return true
+        }
+        if target.ends_with("." ++ self.name) {
+            return true
+        }
+        false
+    }
+}
+
+pub pure fn attr_list_has(attrs List[AttrInfo], target Text) Bool {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].matches_name(target) {
+            return true
+        }
+        i = ct_step_inc(i)
+    }
+    false
+}
+
+pub pure fn attr_list_arg(attrs List[AttrInfo], target Text) Text {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].matches_name(target) {
+            return attrs[i].arg
+        }
+        i = ct_step_inc(i)
+    }
+    ""
+}
+
+pub pure fn attr_list_named_arg(attrs List[AttrInfo], target Text, key Text) Text {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].matches_name(target) {
+            return attrs[i].named_arg(key)
+        }
+        i = ct_step_inc(i)
+    }
+    ""
+}
+
+// ============================================================================
+// Multi-Module Import Scope, Attribute Scope, Export Table & Provenance (P0 #2, P1 #5)
+// ============================================================================
+
+pub record ImportBinding {
+    pub raw_path        Text
+    pub pkg_path        Text
+    pub alias_name      Text
+    pub selective_names List[Text]
+    pub is_glob         Bool
+}
+
+impl ImportBinding {
+    pub pure fn parse_from_decl(d syntax.DeclNode) ImportBinding {
+        let raw = d.name
+        var pkg = raw
+        var sel List[Text] = []
+        var is_glob = false
+        if raw.ends_with(".*") {
+            is_glob = true
+            pkg = raw[0..(raw.len() - 2)]
+        } else {
+            match raw.find(".{") {
+                Some(brace_idx) => {
+                    pkg = raw[0..brace_idx]
+                    let end_idx = if raw.ends_with("}") { raw.len() - 1 } else { raw.len() }
+                    let inner_start = ct_step_inc(ct_step_inc(brace_idx))
+                    if inner_start <= end_idx {
+                        let inner = raw[inner_start..end_idx]
+                        let parts = inner.split(",")
+                        var pi = 0
+                        while pi < len(parts) {
+                            let item = parts[pi].trim()
+                            if !item.is_empty() {
+                                sel.push(item)
+                            }
+                            pi = ct_step_inc(pi)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let alias_nm = if !d.target_name.is_empty() {
+            d.target_name
+        } else {
+            match pkg.rfind(".") {
+                Some(dot) => {
+                    let after = ct_step_inc(dot)
+                    if after <= pkg.len() { pkg[after..pkg.len()] } else { pkg }
+                }
+                None => pkg
+            }
+        }
+        ImportBinding {
+            raw_path = raw
+            pkg_path = pkg
+            alias_name = alias_nm
+            selective_names = sel
+            is_glob = is_glob
+        }
+    }
+}
+
+pub record AttrScopeEntry {
+    pub short_name     Text
+    pub canonical_name Text
+    pub pkg_name       Text
+}
+
+pub record ExportEntry {
+    pub pkg_name            Text
+    pub symbol_name         Text
+    pub decl_kind           syntax.DeclKind
+    pub decl_id             syntax.DeclId
+    pub vis                 syntax.VisKind
+    pub is_stage2_generated Bool
+    pub origin_file         Text
+}
+
+pub record ModuleExportTable {
+    pub entries List[ExportEntry]
+}
+
+impl ModuleExportTable {
+    pub pure fn new() ModuleExportTable {
+        ModuleExportTable { entries = [] }
+    }
+
+    pub pure fn register(
+        inout self,
+        pkg_name Text,
+        symbol_name Text,
+        decl_kind syntax.DeclKind,
+        decl_id syntax.DeclId,
+        vis syntax.VisKind,
+        is_stage2 Bool,
+        origin_file Text
+    ) {
+        if symbol_name.is_empty() {
+            return
+        }
+        var i = 0
+        while i < len(self.entries) {
+            if self.entries[i].pkg_name == pkg_name && self.entries[i].symbol_name == symbol_name
+                && self.entries[i].decl_kind.tag() == decl_kind.tag() {
+                let keep_stage2 = self.entries[i].is_stage2_generated || is_stage2
+                self.entries[i] = ExportEntry {
+                    pkg_name = pkg_name
+                    symbol_name = symbol_name
+                    decl_kind = decl_kind
+                    decl_id = decl_id
+                    vis = vis
+                    is_stage2_generated = keep_stage2
+                    origin_file = origin_file
+                }
+                return
+            }
+            i = ct_step_inc(i)
+        }
+        self.entries.push(ExportEntry {
+                pkg_name = pkg_name
+                symbol_name = symbol_name
+                decl_kind = decl_kind
+                decl_id = decl_id
+                vis = vis
+                is_stage2_generated = is_stage2
+                origin_file = origin_file
+        })
+    }
+
+    pub pure fn lookup(self, pkg_name Text, symbol_name Text) Option[ExportEntry] {
+        var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            if (e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name)) && e.symbol_name == symbol_name {
+                return Some(e)
+            }
+            i = ct_step_inc(i)
+        }
+        None
+    }
+
+    /// Resolves `target_pkg.symbol_name` from `caller_pkg`, enforcing visibility fail-closed (`E0105`).
+    pub pure fn resolve_from_caller(
+        self,
+        caller_pkg Text,
+        target_pkg Text,
+        symbol_name Text,
+        sp syntax.Span
+    ) Result[ExportEntry, ComptimeError] {
+        match self.lookup(target_pkg, symbol_name) {
+            None => Err(ComptimeError.unresolved_macro(
+                    "unresolved symbol `" ++ target_pkg ++ "." ++ symbol_name ++ "`",
+                    sp
+            ))
+            Some(entry) => {
+                if caller_pkg == entry.pkg_name {
+                    return Ok(entry)
+                }
+                match entry.vis {
+                    VisPub => Ok(entry)
+                    VisPubPkg => Ok(entry)
+                    VisPrivate => Err(ComptimeError.private_sym(
+                            "symbol `" ++ symbol_name ++ "` in package `" ++ entry.pkg_name ++ "` is private",
+                            sp
+                    ))
+                }
+            }
+        }
+    }
+
+    pub pure fn exports_for_pkg(self, pkg_name Text) List[ExportEntry] {
+        var out List[ExportEntry] = []
+        var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            if (e.pkg_name == pkg_name || e.pkg_name.ends_with("." ++ pkg_name))
+                && e.vis.tag() == syntax.VisKind.VisPub.tag() {
+                out.push(e)
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+}
+
+pub record ExpansionOrigin {
+    pub node_id     syntax.NodeId
+    pub kind        Text
+    pub label       Text
+    pub source_pkg  Text
+    pub source_file Text
+    pub line        Int
+    pub col         Int
+}
+
+impl ExpansionOrigin {
+    pub pure fn make(
+        nid syntax.NodeId,
+        kind Text,
+        label Text,
+        pkg Text,
+        file Text,
+        sp syntax.Span
+    ) ExpansionOrigin {
+        ExpansionOrigin {
+            node_id = nid
+            kind = kind
+            label = label
+            source_pkg = pkg
+            source_file = file
+            line = sp.line
+            col = sp.col
+        }
+    }
+}
+
+pub record DeferredComptimeItem {
+    pub module_idx        Int
+    pub decl_id           syntax.DeclId
+    pub origin_pkg        Text
+    pub origin_file       Text
+    pub origin_imports    List[ImportBinding]
+    pub origin_attr_scope List[AttrScopeEntry]
+    pub span              syntax.Span
+}
+
+pub record ModuleSource {
+    pub pkg_name  Text
+    pub file_path Text
+    pub src       Text
+}
+
+impl ModuleSource {
+    pub pure fn new(pkg_name Text, file_path Text, src Text) ModuleSource {
+        ModuleSource {
+            pkg_name = pkg_name
+            file_path = file_path
+            src = src
+        }
+    }
+}

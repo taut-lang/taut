@@ -773,6 +773,26 @@ impl Lexer {
                 continue
             }
             if ch == b'/' && self.peek_at(1) == b'/' {
+                // `///` doc comment (exclude `////...` divider comments)
+                if self.peek_at(2) == b'/' && self.peek_at(3) != b'/' {
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    if self.peek_byte() == 32 {
+                        discard self.bump_byte()
+                    }
+                    let body_start = self.pos
+                    var body_end = self.pos
+                    while !self.at_eof() && self.peek_byte() != 10 {
+                        let bch = self.bump_byte()
+                        if bch != 13 {
+                            body_end = self.pos
+                        }
+                    }
+                    let doc_line = self.slice_src(body_start, body_end)
+                    tokens.push(Token.new(TokKind.DocComment, doc_line, self.make_span(start, sline, scol)))
+                    continue
+                }
                 while !self.at_eof() && self.peek_byte() != 10 {
                     discard self.bump_byte()
                 }

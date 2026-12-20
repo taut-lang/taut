@@ -54,7 +54,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
+    pub pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
         if !tid.is_some() || depth > 32 {
             return
         }
@@ -138,7 +138,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
+    pub pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
         if !eid.is_some() || depth > 48 {
             return
         }
@@ -258,6 +258,29 @@ impl SyntaxFmt {
         }
     }
 
+    pure fn fmt_doc_lines(doc Text, b text.TextBuilder, indent Int) {
+        if doc.is_empty() {
+            return
+        }
+        let n = doc.len()
+        var start = 0
+        var i = 0
+        while i <= n {
+            if i == n || doc.byte_at(i) == 10 {
+                SyntaxFmt.push_indent(b, indent)
+                if i > start {
+                    b.push("/// ")
+                    b.push(doc[start..i])
+                } else {
+                    b.push("///")
+                }
+                b.push("\n")
+                start = step_inc(i)
+            }
+            i = step_inc(i)
+        }
+    }
+
     pure fn fmt_decl(arena AstArena, did DeclId, b text.TextBuilder, indent Int, depth Int) {
         if !did.is_some() || depth > 16 {
             return
@@ -267,6 +290,7 @@ impl SyntaxFmt {
             return
         }
         let d = arena.decls[idx]
+        SyntaxFmt.fmt_doc_lines(d.doc, b, indent)
         var ai = 0
         while ai < len(d.attrs) {
             SyntaxFmt.push_indent(b, indent)
@@ -338,6 +362,9 @@ impl SyntaxFmt {
                 b.push(" stmt(s) */ }\n")
             }
             DkRecord => {
+                if d.is_comptime {
+                    b.push("comptime ")
+                }
                 if d.is_ghost {
                     b.push("ghost ")
                 }
@@ -476,6 +503,8 @@ impl SyntaxFmt {
                     SyntaxFmt.push_json_str(b, d.vis.name())
                     b.push(",\"name\":")
                     SyntaxFmt.push_json_str(b, d.name)
+                    b.push(",\"doc\":")
+                    SyntaxFmt.push_json_str(b, d.doc)
                     b.push(",\"line\":")
                     b.push_int(d.span.line)
                     b.push(",\"col\":")

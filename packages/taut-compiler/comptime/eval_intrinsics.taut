@@ -1,0 +1,749 @@
+// packages/taut-compiler/comptime/eval_intrinsics.taut
+// Deterministic scalar fallbacks for `simd_*` and low-level pure `std/` intrinsics (P0 #3):
+//   - 16-lane byte SIMD mask intrinsics (`simd_bytes_cmpeq_mask16` / `cmplt` / `cmpgt`)
+//     matching native NEON/AVX2 bitmask semantics 100% identically on both `Text` and `Bytes`
+//   - Vector SIMD scalar fallbacks (`Float32x4`, `Float32x8`, `Float64x4`, `Int32x4`, `Int64x4`, `UInt8x16`)
+//   - Bitwise intrinsics (`ctz`, `clz`, `popcnt`, `bswap16/32/64`, `rotl64`, `rotr64`)
+//   - `TextBuilder` / `buf_*` / `Bytes` / `Text` / `List` pure runtime parity
+// Zero firewalled `StdIntrinsic` calls (`H10` compliant).
+
+import std.text
+import taut_compiler.syntax
+
+/// Exact scalar 16-lane byte comparison mask on `Text` (`mode`: 0=eq, 1=lt, 2=gt).
+/// Bit `k` (`0 <= k < 16`) is set iff `off + k < s.len()` and unsigned byte satisfies op.
+pub pure fn scalar_text_cmp_mask16(s Text, off Int, target Int, mode Int) Int
+    ensures mask16_in_range(result)
+{
+    let n = s.len()
+    let tgt = target & 255
+    if off < 0 || off >= n {
+        return 0
+    }
+    var mask = 0
+    var lane = 0
+    while lane < 16
+        invariant lane >= 0 && lane <= 16
+        invariant mask >= 0 && mask <= 65535
+    {
+        if off <= MAX_COMPTIME_INT - lane {
+            let idx = off + lane
+            if idx >= 0 && idx < n {
+                let bv = s.byte_at(idx) & 255
+                let hit = if mode == 0 {
+                    bv == tgt
+                } else if mode == 1 {
+                    bv < tgt
+                } else {
+                    bv > tgt
+                }
+                if hit {
+                    let bit = 1 << lane
+                    if bit >= 1 && bit <= 32768 {
+                        mask = (mask | bit) & 65535
+                    }
+                }
+            }
+        }
+        lane += 1
+    }
+    mask
+}
+
+/// Exact scalar 16-lane byte comparison mask on `Bytes` (`mode`: 0=eq, 1=lt, 2=gt).
+pub pure fn scalar_bytes_cmp_mask16(bs List[Int], off Int, target Int, mode Int) Int
+    ensures mask16_in_range(result)
+{
+    let n = len(bs)
+    let tgt = target & 255
+    if off < 0 || off >= n {
+        return 0
+    }
+    var mask = 0
+    var lane = 0
+    while lane < 16
+        invariant lane >= 0 && lane <= 16
+        invariant mask >= 0 && mask <= 65535
+    {
+        if off <= MAX_COMPTIME_INT - lane {
+            let idx = off + lane
+            if idx >= 0 && idx < n {
+                let bv = bs[idx] & 255
+                let hit = if mode == 0 {
+                    bv == tgt
+                } else if mode == 1 {
+                    bv < tgt
+                } else {
+                    bv > tgt
+                }
+                if hit {
+                    let bit = 1 << lane
+                    if bit >= 1 && bit <= 32768 {
+                        mask = (mask | bit) & 65535
+                    }
+                }
+            }
+        }
+        lane += 1
+    }
+    mask
+}
+
+/// Deterministic scalar popcount across all 64 bits.
+pub pure fn scalar_popcnt64(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    var count = 0
+    var cur = x
+    var i = 0
+    while i < 64
+        invariant i >= 0 && i <= 64
+        invariant count >= 0 && count <= i
+    {
+        if (cur & 1) != 0 {
+            count += 1
+        }
+        cur = wrapping { cur >> 1 }
+        i += 1
+    }
+    count
+}
+
+/// Deterministic scalar leading-zero count across 64 bits.
+pub pure fn scalar_clz64(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    if x == 0 {
+        return 64
+    }
+    var count = 0
+    var bit = 63
+    while bit >= 0
+        invariant bit >= -1 && bit <= 63
+        invariant count >= 0 && count <= 64
+    {
+        let mask = wrapping { 1 << bit }
+        if (x & mask) != 0 {
+            return count
+        }
+        count = if count < 64 { count + 1 } else { 64 }
+        bit -= 1
+    }
+    count
+}
+
+pub pure fn scalar_bswap16(x Int) Int {
+    let b0 = x & 255
+    let b1 = (x >> 8) & 255
+    (b0 << 8) | b1
+}
+
+pub pure fn scalar_bswap32(x Int) Int {
+    let b0 = x & 255
+    let b1 = (x >> 8) & 255
+    let b2 = (x >> 16) & 255
+    let b3 = (x >> 24) & 255
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+pub pure fn scalar_bswap64(x Int) Int {
+    wrapping {
+        let b0 = x & 255
+        let b1 = (x >> 8) & 255
+        let b2 = (x >> 16) & 255
+        let b3 = (x >> 24) & 255
+        let b4 = (x >> 32) & 255
+        let b5 = (x >> 40) & 255
+        let b6 = (x >> 48) & 255
+        let b7 = (x >> 56) & 255
+        (b0 << 56) | (b1 << 48) | (b2 << 40) | (b3 << 32) | (b4 << 24) | (b5 << 16) | (b6 << 8) | b7
+    }
+}
+
+pub pure fn scalar_rotl64(x Int, n Int) Int {
+    let s = n & 63
+    if s == 0 {
+        return x
+    }
+    let ux = x.wrapping_as(UInt64)
+    let sh = s.wrapping_as(UInt64)
+    let rsh = (64 - s).wrapping_as(UInt64)
+    let res = wrapping { (ux << sh) | (ux >> rsh) }
+    res.wrapping_as(Int)
+}
+
+pub pure fn scalar_rotr64(x Int, n Int) Int {
+    let s = n & 63
+    if s == 0 {
+        return x
+    }
+    let ux = x.wrapping_as(UInt64)
+    let sh = s.wrapping_as(UInt64)
+    let lsh = (64 - s).wrapping_as(UInt64)
+    let res = wrapping { (ux >> sh) | (ux << lsh) }
+    res.wrapping_as(Int)
+}
+
+/// Parses an integer literal (decimal, `0x`, `0b`, `0o`, `_`, optional integer type suffix).
+pub pure fn parse_int_lit_text(raw Text) Int {
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 {
+        return 0
+    }
+    var neg = false
+    var i = 0
+    if s.byte_at(0) == b'-' {
+        neg = true
+        i = 1
+    } else if s.byte_at(0) == b'+' {
+        i = 1
+    }
+    var base = 10
+    if i + 1 < n && s.byte_at(i) == b'0' {
+        let p = s.byte_at(i + 1)
+        if p == b'x' || p == b'X' {
+            base = 16
+            i += 2
+        } else if p == b'b' || p == b'B' {
+            base = 2
+            i += 2
+        } else if p == b'o' || p == b'O' {
+            base = 8
+            i += 2
+        }
+    }
+    var acc = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'_' {
+            i = ct_step_inc(i)
+            continue
+        }
+        var digit = -1
+        if ch >= b'0' && ch <= b'9' {
+            digit = ch - b'0'
+        } else if base == 16 && ch >= b'a' && ch <= b'f' {
+            digit = 10 + (ch - b'a')
+        } else if base == 16 && ch >= b'A' && ch <= b'F' {
+            digit = 10 + (ch - b'A')
+        } else {
+            // Stop at numeric type suffix (`u8`, `i32`, `u64`, `usize`, etc.)
+            break
+        }
+        if digit < 0 || digit >= base {
+            break
+        }
+        acc = wrapping { acc * base + digit }
+        i = ct_step_inc(i)
+    }
+    if neg {
+        wrapping { 0 - acc }
+    } else {
+        acc
+    }
+}
+
+/// Parses a float literal (stripping optional `f32`/`f64` suffix and underscores).
+pub pure fn parse_float_lit_text(raw Text) Float {
+    let s = raw.trim()
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch == b'_' {
+            i = ct_step_inc(i)
+            continue
+        }
+        if ch == b'f' || ch == b'F' {
+            break
+        }
+        if ch >= 0 && ch <= 255 {
+            tb.push_byte(ch)
+        }
+        i = ct_step_inc(i)
+    }
+    let clean = tb.finish()
+    Float.parse_lossy(clean)
+}
+
+pub pure fn json_escape_scalar(s Text) Text {
+    let tb = text.TextBuilder.new()
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'"' {
+            tb.push("\\\"")
+        } else if ch == b'\\' {
+            tb.push("\\\\")
+        } else if ch == 10 {
+            tb.push("\\n")
+        } else if ch == 13 {
+            tb.push("\\r")
+        } else if ch == 9 {
+            tb.push("\\t")
+        } else if ch >= 0 && ch < 32 {
+            let hex = "0123456789abcdef"
+            let hi = (ch / 16) & 15
+            let lo = ch & 15
+            tb.push("\\u00")
+            tb.push_byte(hex.byte_at(hi))
+            tb.push_byte(hex.byte_at(lo))
+        } else if ch >= 0 && ch <= 255 {
+            tb.push_byte(ch)
+        }
+        i = ct_step_inc(i)
+    }
+    tb.finish()
+}
+
+pub pure fn text_to_byte_list(s Text) List[Int] {
+    var out List[Int] = []
+    var i = 0
+    while i < s.len() {
+        out.push(s.byte_at(i) & 255)
+        i = ct_step_inc(i)
+    }
+    out
+}
+
+pub pure fn byte_list_to_text(bs List[Int], start Int, end Int) Text {
+    let n = len(bs)
+    let lo = if start < 0 { 0 } else if start > n { n } else { start }
+    let hi = if end < lo { lo } else if end > n { n } else { end }
+    let tb = text.TextBuilder.new()
+    var i = lo
+    while i < hi {
+        let bv = bs[i] & 255
+        if bv >= 0 && bv <= 255 {
+            tb.push_byte(bv)
+        }
+        i = ct_step_inc(i)
+    }
+    tb.finish()
+}
+
+/// Scalar lane-wise float SIMD binary op (`op`: 0=add, 1=sub, 2=mul, 3=div, 4=min, 5=max).
+pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int) List[Float] {
+    var out List[Float] = []
+    var i = 0
+    while i < len(a) && i < len(b) {
+        let x = a[i]
+        let y = b[i]
+        let r = if op == 0 {
+            x + y
+        } else if op == 1 {
+            x - y
+        } else if op == 2 {
+            x * y
+        } else if op == 3 {
+            if y == 0.0 { 0.0 } else { x / y }
+        } else if op == 4 {
+            if x < y { x } else { y }
+        } else {
+            if x > y { x } else { y }
+        }
+        out.push(r)
+        i = ct_step_inc(i)
+    }
+    out
+}
+
+pure fn scalar_int_binop_lanes(a List[Int], b List[Int], op Int) List[Int] {
+    var out List[Int] = []
+    var i = 0
+    while i < len(a) && i < len(b) {
+        let x = a[i]
+        let y = b[i]
+        let r = if op == 0 {
+            wrapping { x + y }
+        } else if op == 1 {
+            wrapping { x - y }
+        } else {
+            wrapping { x * y }
+        }
+        out.push(r)
+        i = ct_step_inc(i)
+    }
+    out
+}
+
+/// Evaluates pure scalar & SIMD intrinsics in the Pure-Taut comptime evaluator (`P0 #3`).
+/// Returns `Ok(Some(val))` when handled, `Ok(None)` if not a low-level intrinsic, or `Err(e)` on error.
+impl CtHeap {
+    pub pure fn eval_scalar_intrinsic(
+        inout self,
+        fname Text,
+        args List[CtValId],
+        sp syntax.Span
+    ) Result[Option[CtValId], ComptimeError] {
+        let argc = len(args)
+
+        // 1. 16-lane byte SIMD comparison masks (used by `std.encoding.json.stringify` & `std.text`!)
+        if fname.match("simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16" | "simd_bytes_cmpgt_mask16")
+            && argc == 3 {
+            let mode = if fname == "simd_bytes_cmpeq_mask16" {
+                0
+            } else if fname == "simd_bytes_cmplt_mask16" {
+                1
+            } else {
+                2
+            }
+            let src_node = self.get(args[0])
+            let off = self.get(args[1]).int_val
+            let tgt = self.get(args[2]).int_val
+            if src_node.kind.tag() == CtValKind.CvText.tag() {
+                return Ok(Some(self.alloc_int(scalar_text_cmp_mask16(src_node.text_val, off, tgt, mode))))
+            }
+            if src_node.kind.tag() == CtValKind.CvBytes.tag() {
+                return Ok(Some(self.alloc_int(scalar_bytes_cmp_mask16(src_node.bytes_val, off, tgt, mode))))
+            }
+            return Err(ComptimeError.eval_err(fname ++ " expects Text or Bytes as 1st argument", sp))
+        }
+
+        // 2. Float32x4 / Float32x8 / Float64x4 / Int32x4 / Int64x4 / UInt8x16 scalar SIMD fallbacks
+        if (fname == "simd_f32x4_new" || fname == "simd_f64x4_new") && argc == 4 {
+            let k = if fname == "simd_f32x4_new" { CtValKind.CvSimdF32x4 } else { CtValKind.CvSimdF64x4 }
+            let lanes = [
+                self.get(args[0]).float_val,
+                self.get(args[1]).float_val,
+                self.get(args[2]).float_val,
+                self.get(args[3]).float_val
+            ]
+            return Ok(Some(self.alloc_simd_float(k, lanes)))
+        }
+        if fname.match("simd_f32x4_splat" | "simd_f64x4_splat" | "simd_f32x8_splat") && argc == 1 {
+            let v = self.get(args[0]).float_val
+            if fname == "simd_f32x8_splat" {
+                return Ok(Some(self.alloc_simd_float(CtValKind.CvSimdF32x8, [v, v, v, v, v, v, v, v])))
+            }
+            let k = if fname == "simd_f32x4_splat" { CtValKind.CvSimdF32x4 } else { CtValKind.CvSimdF64x4 }
+            return Ok(Some(self.alloc_simd_float(k, [v, v, v, v])))
+        }
+        if fname.match("simd_f32x4_binop" | "simd_f32x8_binop" | "simd_f64x4_binop") && argc == 3 {
+            let a = self.get(args[0])
+            let b = self.get(args[1])
+            let op = self.get(args[2]).int_val
+            return Ok(Some(self.alloc_simd_float(a.kind, scalar_float_binop_lanes(a.float_lanes, b.float_lanes, op))))
+        }
+        if fname.match("simd_f32x4_reduce_sum" | "simd_f32x8_reduce_sum" | "simd_f64x4_reduce_sum") && argc == 1 {
+            let a = self.get(args[0])
+            var sum = 0.0
+            var i = 0
+            while i < len(a.float_lanes) {
+                sum = sum + a.float_lanes[i]
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_float(sum)))
+        }
+        if fname.match("simd_f32x4_dot" | "simd_f32x8_dot" | "simd_f64x4_dot") && argc == 2 {
+            let a = self.get(args[0])
+            let b = self.get(args[1])
+            var sum = 0.0
+            var i = 0
+            while i < len(a.float_lanes) && i < len(b.float_lanes) {
+                sum = sum + a.float_lanes[i] * b.float_lanes[i]
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_float(sum)))
+        }
+        if fname.match("simd_f32x4_lane" | "simd_f32x8_lane" | "simd_f64x4_lane") && argc == 2 {
+            let a = self.get(args[0])
+            let idx = self.get(args[1]).int_val
+            let v = if idx >= 0 && idx < len(a.float_lanes) { a.float_lanes[idx] } else { 0.0 }
+            return Ok(Some(self.alloc_float(v)))
+        }
+        if (fname == "simd_i32x4_new" || fname == "simd_i64x4_new") && argc == 4 {
+            let k = if fname == "simd_i32x4_new" { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
+            let lanes = [
+                self.get(args[0]).int_val,
+                self.get(args[1]).int_val,
+                self.get(args[2]).int_val,
+                self.get(args[3]).int_val
+            ]
+            return Ok(Some(self.alloc_simd_int(k, lanes)))
+        }
+        if (fname == "simd_i32x4_splat" || fname == "simd_i64x4_splat") && argc == 1 {
+            let v = self.get(args[0]).int_val
+            let k = if fname == "simd_i32x4_splat" { CtValKind.CvSimdI32x4 } else { CtValKind.CvSimdI64x4 }
+            return Ok(Some(self.alloc_simd_int(k, [v, v, v, v])))
+        }
+        if (fname == "simd_i32x4_binop" || fname == "simd_i64x4_binop") && argc == 3 {
+            let a = self.get(args[0])
+            let b = self.get(args[1])
+            let op = self.get(args[2]).int_val
+            return Ok(Some(self.alloc_simd_int(a.kind, scalar_int_binop_lanes(a.int_lanes, b.int_lanes, op))))
+        }
+        if (fname == "simd_i32x4_reduce_sum" || fname == "simd_i64x4_reduce_sum") && argc == 1 {
+            let a = self.get(args[0])
+            var sum = 0
+            var i = 0
+            while i < len(a.int_lanes) {
+                sum = wrapping { sum + a.int_lanes[i] }
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_int(sum)))
+        }
+        if (fname == "simd_i32x4_lane" || fname == "simd_i64x4_lane") && argc == 2 {
+            let a = self.get(args[0])
+            let idx = self.get(args[1]).int_val
+            let v = if idx >= 0 && idx < len(a.int_lanes) { a.int_lanes[idx] } else { 0 }
+            return Ok(Some(self.alloc_int(v)))
+        }
+
+        // 3. Bitwise intrinsics (`ctz`, `clz`, `popcnt`, `bswap*`, `rotl64`, `rotr64`)
+        if fname == "ctz" && argc == 1 {
+            return Ok(Some(self.alloc_int(ctz64_bounded(self.get(args[0]).int_val))))
+        }
+        if fname == "clz" && argc == 1 {
+            return Ok(Some(self.alloc_int(scalar_clz64(self.get(args[0]).int_val))))
+        }
+        if fname == "popcnt" && argc == 1 {
+            return Ok(Some(self.alloc_int(scalar_popcnt64(self.get(args[0]).int_val))))
+        }
+        if fname == "bswap16" && argc == 1 {
+            return Ok(Some(self.alloc_int(scalar_bswap16(self.get(args[0]).int_val))))
+        }
+        if fname == "bswap32" && argc == 1 {
+            return Ok(Some(self.alloc_int(scalar_bswap32(self.get(args[0]).int_val))))
+        }
+        if fname == "bswap64" && argc == 1 {
+            return Ok(Some(self.alloc_int(scalar_bswap64(self.get(args[0]).int_val))))
+        }
+        if fname == "rotl64" && argc == 2 {
+            return Ok(Some(self.alloc_int(scalar_rotl64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
+        }
+        if fname == "rotr64" && argc == 2 {
+            return Ok(Some(self.alloc_int(scalar_rotr64(self.get(args[0]).int_val, self.get(args[1]).int_val))))
+        }
+
+        // 4. `buf_*` & `TextBuilder` low-level pure stdlib buffer intrinsics
+        if fname == "buf_new" && argc == 0 {
+            let h = self.ct_buf_alloc()
+            return Ok(Some(self.alloc_int(h.raw())))
+        }
+        if fname == "builder_new" && argc == 0 {
+            return Ok(Some(self.make_text_builder_val()))
+        }
+        if fname == "buf_push_str" && argc == 2 {
+            let hv = self.get(args[0]).int_val
+            let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+            let s = self.get(args[1]).text_val
+            let pushed = self.ct_buf_push_text(h, s)
+            return Ok(Some(self.alloc_int(pushed)))
+        }
+        if fname == "buf_push_slice" && argc == 4 {
+            let hv = self.get(args[0]).int_val
+            let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+            let s = self.get(args[1]).text_val
+            let n = s.len()
+            let lo = self.get(args[2]).int_val
+            let hi = self.get(args[3]).int_val
+            let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+            let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+            let pushed = self.ct_buf_push_text(h, s[c_lo..c_hi])
+            return Ok(Some(self.alloc_int(pushed)))
+        }
+        if fname == "buf_push_byte" && argc == 2 {
+            let hv = self.get(args[0]).int_val
+            let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+            let bv = self.get(args[1]).int_val
+            let pushed = self.ct_buf_push_byte(h, bv)
+            return Ok(Some(self.alloc_int(pushed)))
+        }
+        if fname == "buf_push_int" && argc == 2 {
+            let hv = self.get(args[0]).int_val
+            let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+            let iv = self.get(args[1]).int_val
+            let pushed = self.ct_buf_push_text(h, text.from_int(iv))
+            return Ok(Some(self.alloc_int(pushed)))
+        }
+        if fname == "buf_finish" && argc == 1 {
+            let hv = self.get(args[0]).int_val
+            let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+            let finished = self.ct_buf_finish(h)
+            return Ok(Some(self.alloc_text(finished)))
+        }
+
+        // 5. `bytes_*` pure stdlib intrinsics
+        if fname == "bytes_new" && argc == 1 {
+            return Ok(Some(self.alloc_bytes([])))
+        }
+        if fname == "bytes_filled" && argc == 2 {
+            let n = self.get(args[0]).int_val
+            let fill = self.get(args[1]).int_val & 255
+            var bs List[Int] = []
+            var i = 0
+            while i < n && i < 65536 {
+                bs.push(fill)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
+        if fname == "bytes_len" && argc == 1 {
+            return Ok(Some(self.alloc_int(len(self.get(args[0]).bytes_val))))
+        }
+        if fname == "bytes_get" && argc == 2 {
+            let bs = self.get(args[0]).bytes_val
+            let idx = self.get(args[1]).int_val
+            let v = if idx >= 0 && idx < len(bs) { bs[idx] } else { 0 }
+            return Ok(Some(self.alloc_int(v)))
+        }
+        if fname == "bytes_set" && argc == 3 {
+            var bs = self.get(args[0]).bytes_val
+            let idx = self.get(args[1]).int_val
+            let bv = self.get(args[2]).int_val & 255
+            if idx >= 0 && idx < len(bs) {
+                bs[idx] = bv
+            }
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
+        if fname == "bytes_push" && argc == 2 {
+            var bs = self.get(args[0]).bytes_val
+            bs.push(self.get(args[1]).int_val & 255)
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
+        if fname == "bytes_push_text" && argc == 2 {
+            var bs = self.get(args[0]).bytes_val
+            let s = self.get(args[1]).text_val
+            var i = 0
+            while i < s.len() {
+                bs.push(s.byte_at(i) & 255)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_bytes(bs)))
+        }
+        if fname == "bytes_to_text" && argc == 1 {
+            let bs = self.get(args[0]).bytes_val
+            return Ok(Some(self.alloc_text(byte_list_to_text(bs, 0, len(bs)))))
+        }
+        if fname == "bytes_slice_to_text" && argc == 3 {
+            let bs = self.get(args[0]).bytes_val
+            let lo = self.get(args[1]).int_val
+            let hi = self.get(args[2]).int_val
+            return Ok(Some(self.alloc_text(byte_list_to_text(bs, lo, hi))))
+        }
+        if fname == "text_to_bytes" && argc == 1 {
+            return Ok(Some(self.alloc_bytes(text_to_byte_list(self.get(args[0]).text_val))))
+        }
+
+        // 6. Core pure text / list / conversion builtins
+        if fname == "byte_at" && argc == 2 {
+            let s = self.get(args[0]).text_val
+            let idx = self.get(args[1]).int_val
+            let v = if idx >= 0 && idx < s.len() { s.byte_at(idx) } else { -1 }
+            return Ok(Some(self.alloc_int(v)))
+        }
+        if fname == "str_slice" && argc == 3 {
+            let s = self.get(args[0]).text_val
+            let n = s.len()
+            let lo = self.get(args[1]).int_val
+            let hi = self.get(args[2]).int_val
+            let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+            let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+            return Ok(Some(self.alloc_text(s[c_lo..c_hi])))
+        }
+        if fname == "str_concat" && argc == 2 {
+            return Ok(Some(self.alloc_text(self.get(args[0]).text_val ++ self.get(args[1]).text_val)))
+        }
+        if fname == "contains" && argc == 2 {
+            return Ok(Some(self.alloc_bool(self.get(args[0]).text_val.contains(self.get(args[1]).text_val))))
+        }
+        if fname == "replace" && argc == 3 {
+            let s = self.get(args[0]).text_val
+            let from_s = self.get(args[1]).text_val
+            let to_s = self.get(args[2]).text_val
+            return Ok(Some(self.alloc_text(s.replace_all(from_s, to_s))))
+        }
+        if fname == "index_of" && argc == 2 {
+            let hay = self.get(args[0]).text_val
+            let needle = self.get(args[1]).text_val
+            let pos = hay.find(needle) ?? -1
+            return Ok(Some(self.alloc_int(pos)))
+        }
+        if fname == "join" && argc == 2 {
+            let xs = self.get(args[0]).items
+            let sep = self.get(args[1]).text_val
+            let tb = text.TextBuilder.new()
+            var i = 0
+            while i < len(xs) {
+                if i > 0 {
+                    tb.push(sep)
+                }
+                tb.push(self.get(xs[i]).text_val)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_text(tb.finish())))
+        }
+        if fname == "str_repeat" && argc == 2 {
+            let s = self.get(args[0]).text_val
+            let n = self.get(args[1]).int_val
+            let tb = text.TextBuilder.new()
+            var i = 0
+            while i < n && i < 4096 {
+                tb.push(s)
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.alloc_text(tb.finish())))
+        }
+        if fname == "json_escape" && argc == 1 {
+            return Ok(Some(self.alloc_text(json_escape_scalar(self.get(args[0]).text_val))))
+        }
+        if fname == "parse_int" && argc == 1 {
+            return Ok(Some(self.alloc_int(parse_int_lit_text(self.get(args[0]).text_val))))
+        }
+        if fname == "parse_int_or" && argc == 2 {
+            let s = self.get(args[0]).text_val.trim()
+            if s.is_empty() {
+                return Ok(Some(self.alloc_int(self.get(args[1]).int_val)))
+            }
+            let c0 = s.byte_at(0)
+            if !((c0 >= b'0' && c0 <= b'9') || c0 == b'-' || c0 == b'+') {
+                return Ok(Some(self.alloc_int(self.get(args[1]).int_val)))
+            }
+            return Ok(Some(self.alloc_int(parse_int_lit_text(s))))
+        }
+        if fname == "len" && argc == 1 {
+            let n = self.get(args[0])
+            match n.kind {
+                CvText => { return Ok(Some(self.alloc_int(n.text_val.len()))) }
+                CvList | CvTuple => { return Ok(Some(self.alloc_int(len(n.items)))) }
+                CvBytes => { return Ok(Some(self.alloc_int(len(n.bytes_val)))) }
+                CvUnit | CvInt | CvFloat | CvBool | CvRecord | CvEnum | CvType | CvQuoteExpr | CvQuoteItems
+                    | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants | CvSimdF32x4 | CvSimdF32x8
+                    | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
+                    return Err(ComptimeError.eval_err("len() expects Text, List, Tuple, or Bytes", sp))
+                }
+            }
+        }
+        if fname == "push" && argc == 2 {
+            let n = self.get(args[0])
+            if n.kind.tag() != CtValKind.CvList.tag() {
+                return Err(ComptimeError.eval_err("push() expects List as 1st argument", sp))
+            }
+            var xs = n.items
+            xs.push(args[1])
+            return Ok(Some(self.alloc_list(xs)))
+        }
+        if fname == "Some" && argc == 1 {
+            return Ok(Some(self.alloc_enum("Option", "Some", [args[0]])))
+        }
+        if fname == "Ok" && argc == 1 {
+            return Ok(Some(self.alloc_enum("Result", "Ok", [args[0]])))
+        }
+        if fname == "Err" && argc == 1 {
+            return Ok(Some(self.alloc_enum("Result", "Err", [args[0]])))
+        }
+        if fname == "hex_nibble" && argc == 1 {
+            let v = self.get(args[0]).int_val & 15
+            let hex = "0123456789abcdef"
+            return Ok(Some(self.alloc_text(hex[v..(v + 1)])))
+        }
+        if fname == "clamp_non_neg" && argc == 1 {
+            let v = self.get(args[0]).int_val
+            return Ok(Some(self.alloc_int(if v < 0 { 0 } else { v })))
+        }
+        Ok(None)
+    }
+}

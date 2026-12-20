@@ -334,7 +334,8 @@ impl Parser {
             if (tok.text == "forall" || tok.text == "exists") && self.is_quantifier_start() {
                 return self.parse_quantifier_expr()
             }
-            if (tok.text == "unquote" || tok.text == "unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
+            if tok.text.match("unquote" | "unquote_ident" | "unquote_args" | "unquote_path")
+                && self.peek_offset(1).is_kind(TokKind.LParen) {
                 discard self.bump()
                 let args = match self.parse_call_args() {
                     Ok(a) => a
@@ -343,7 +344,12 @@ impl Parser {
                 let nid = self.arena.alloc_node_id()
                 var node = ExprNode.make(nid, ExprKind.ExUnquote, tok.text, sp)
                 node.args = args
-                return Ok(self.arena.alloc_expr(node))
+                let uq_id = self.arena.alloc_expr(node)
+                // Allow record literal construction on dynamic path: `unquote_path("pkg.Args") { ... }`
+                if tok.text == "unquote_path" && !self.no_struct_lit && self.at(TokKind.LBrace) {
+                    return self.parse_record_lit("__unquote_path", uq_id, sp)
+                }
+                return Ok(uq_id)
             }
             discard self.bump()
             // Versioned record literal `Rec@v1 { ... }`
@@ -442,6 +448,10 @@ impl Parser {
             self.skip_newlines()
             discard self.bump()
             self.skip_newlines()
+            if self.at(TokKind.KwComptime) && self.peek_ahead_non_nl(1).is_kind(TokKind.KwIf) {
+                discard self.bump()
+                self.skip_newlines()
+            }
             if self.at(TokKind.KwIf) {
                 match self.parse_if_expr() {
                     Ok(e) => { else_expr = e }
@@ -508,6 +518,23 @@ impl Parser {
                     }
                     Err(e) => { return Err(e) }
                 }
+                self.skip_newlines()
+                continue
+            }
+            // Macro arm producer inside `match`: `my_arms!(...)` or `pkg.my_arms!(...)`
+            if self.at_macro_call_start() {
+                match self.parse_expr() {
+                    Ok(me) => {
+                        arms.push(MatchArmNode {
+                                pat = PatId.none()
+                                guard = ExprId.none()
+                                body = me
+                                span = arm_sp
+                        })
+                    }
+                    Err(e) => { return Err(e) }
+                }
+                discard self.eat(TokKind.Comma)
                 self.skip_newlines()
                 continue
             }
@@ -620,6 +647,13 @@ impl Parser {
             node.stmts = [fs]
             return Ok(self.arena.alloc_expr(node))
         }
+        if self.at(TokKind.KwMatch) {
+            let inner = self.parse_match_expr()?
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExComptime, "comptime_match", start_sp)
+            node.lhs = inner
+            return Ok(self.arena.alloc_expr(node))
+        }
         let inner = match self.parse_postfix() {
             Ok(e) => e
             Err(e) => { return Err(e) }
@@ -696,8 +730,7 @@ impl Parser {
         if n1.is_kind(TokKind.LBrace) {
             return !self.no_struct_lit
         }
-        if n1.is_kind(TokKind.Ident)
-            && (n1.text == "expr" || n1.text == "items" || n1.text == "match_arms" || n1.text == "arms") {
+        if n1.is_kind(TokKind.Ident) && n1.text.match("expr" | "items" | "match_arms" | "arms" | "args" | "fields") {
             return self.peek_ahead_non_nl(2).is_kind(TokKind.LBrace)
         }
         false
@@ -710,10 +743,9 @@ impl Parser {
             mode = self.bump().text
         }
         self.skip_newlines()
-        match self.expect(TokKind.LBrace, "`{`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let open_tok = self.expect(TokKind.LBrace, "`{`")?
+        let body_start = open_tok.span.end.raw()
+        var body_end = body_start
         // Balanced quote body capture (handles nested quotes, match_arms, items, and unquote splices)
         let b = text.TextBuilder.new()
         var depth = 1
@@ -726,11 +758,31 @@ impl Parser {
                 b.push("{ ")
             } else if t.is_kind(TokKind.RBrace) {
                 depth = step_dec(depth)
-                if depth > 0 {
+                if depth == 0 {
+                    body_end = t.span.start.raw()
+                } else {
                     b.push("} ")
                 }
             } else if t.is_kind(TokKind.Newline) {
                 b.push("\n")
+            } else if t.is_kind(TokKind.DocComment) {
+                b.push("/// ")
+                b.push(t.text)
+            } else if t.is_kind(TokKind.StrLit) {
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.CStrLit) {
+                b.push("c")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.ByteStrLit) {
+                b.push("b")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.FStrLit) {
+                b.push("f")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
             } else {
                 b.push(t.text)
                 b.push(" ")
@@ -740,9 +792,17 @@ impl Parser {
             discard b.finish()
             return Err(SyntaxError.new("E0023", "unterminated `quote` block; expected `}`", kw.span))
         }
-        discard b.finish()
+        let fallback_body = b.finish()
+        let raw_body = if !self.src.is_empty() && body_start >= 0 && body_start <= body_end
+            && body_end <= self.src.len() {
+            self.slice_source(body_start, body_end)
+        } else {
+            fallback_body
+        }
         let nid = self.arena.alloc_node_id()
-        Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExQuote, mode, kw.span.merge(end_sp))))
+        var node = ExprNode.make(nid, ExprKind.ExQuote, mode, kw.span.merge(end_sp))
+        node.raw_body = raw_body
+        Ok(self.arena.alloc_expr(node))
     }
 
     pure fn is_quantifier_start(self) Bool {
