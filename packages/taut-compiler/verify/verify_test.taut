@@ -1859,4 +1859,29 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_ish.ok && r_ish.clauses_proved == 0, "Codex-425 R6b: let-if shadowing inout x must fail closed in ensures")
+
+    // Codex R7: `LinExpr` symbols (`old(x)`) MUST evaluate against entry-state `active_entry_env`, never post-mutation `x`
+    let r_or = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int ensures old(x) == result { let y = if x == 7 { 7 } else { x = 0; 0 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_or.ok && r_or.clauses_proved == 0, "Codex-425 R7a: old(x) == result must not read post-mutation x = 0")
+
+    let r_oe = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int ensures old(x) == 7 { let y = if x == 7 { 1 } else { x = 7; 1 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_oe.ok && r_oe.clauses_proved == 0, "Codex-425 R7b: old(x) == 7 must not read post-mutation x = 7")
+
+    let r_og = PureVerifier.check_source(
+        "pub fn probe(inout x Int) ensures old(x) >= 0 { x = 0 }\n",
+        false
+    )
+    testing.assert_true(!r_og.ok && r_og.clauses_proved == 0, "Codex-425 R7c: old(x) >= 0 must fail when entry x is unbounded")
+
+    let r_og_ok = PureVerifier.check_source(
+        "pub fn probe(inout x Int) requires x >= 7 ensures old(x) >= 7 { x = 0 }\n",
+        false
+    )
+    testing.assert_true(r_og_ok.ok && r_og_ok.clauses_proved == 1, "Codex-425 R7d: old(x) >= 7 with requires x >= 7 must pass even after x = 0")
 }

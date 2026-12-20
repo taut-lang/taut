@@ -565,7 +565,13 @@ impl L0Verifier {
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
-                                match check_rel_diff_pair(lin_env, dp, op_tag) {
+                                let rel_env = if allow_result
+                                    && (lin_env.is_mutated(dp.lhs) || lin_env.is_mutated(dp.rhs)) {
+                                    self.active_entry_env
+                                } else {
+                                    lin_env
+                                }
+                                match check_rel_diff_pair(rel_env, dp, op_tag) {
                                     Some(res) => { return res }
                                     None => {}
                                 }
@@ -574,6 +580,26 @@ impl L0Verifier {
                         }
                         var env_with_res = lin_env.clone_env()
                         if allow_result {
+                            // Free symbols in `LinExpr` (from `old(v)`, unmutated `v`, or `sym_lin`) denote
+                            // ENTRY-STATE values (`v_0`), NEVER post-mutation values! Restore every mutated
+                            // variable in `env_with_res` to `self.active_entry_env` so `old(x)` never reads post-state.
+                            var mi = 0
+                            while mi < len(lin_env.mutated_vars) {
+                                let mv = lin_env.mutated_vars[mi]
+                                env_with_res.set(mv, self.active_entry_env.get(mv))
+                                mi = v_inc(mi)
+                            }
+                            var bi = 0
+                            while bi < len(env_with_res.bindings) {
+                                let bn = env_with_res.bindings[bi].name
+                                if lin_env.is_mutated(bn) || lin_env.is_mutated(key_root_ident(bn)) {
+                                    env_with_res.bindings[bi] = EnvBinding {
+                                        name = bn
+                                        iv = self.active_entry_env.get(bn)
+                                    }
+                                }
+                                bi = v_inc(bi)
+                            }
                             env_with_res.set("result", ret_iv)
                         }
                         let d_iv = diff.eval_interval(env_with_res)
