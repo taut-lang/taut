@@ -1,0 +1,565 @@
+// packages/taut-rt/zero_c/subword_atomic_and_mmio.taut
+// Pure-Taut Zero-C11 Lock-Free Sub-Word Atomics (8/16/32-bit over Aligned 64-Bit CAS),
+// Preemption Flag & Volatile/MMIO Memory Primitives.
+//
+// Replaces:
+//   - `crates/taut-rt-src/c/taut_sync.c` (24 active C11 lines: `taut_sched_set_preempt_flag_abi`,
+//     `taut_os_atomic_sub_load_abi`, `taut_os_atomic_sub_store_abi`, `taut_os_atomic_sub_cas_abi`,
+//     plus `taut_preempt_flag`)
+//   - `crates/taut-rt-src/c/taut_simd_rt.c` (24 active C11 lines: `taut_volatile_read`,
+//     `taut_volatile_write`)
+//
+// Mechanized Lean 4 proofs in `packages/taut-rt/proofs/ZeroCSubwordAtomic.lean` (0 `sorry`):
+//   - `thm_subword_no_boundary_cross` & `thm_subword_within_enclosing_word64`
+//   - `thm_subword_mask_preserve_outside` & `thm_subword_adjacent_bit_preserved`
+//   - `thm_subword_read_after_write` & `thm_subword_cas_idempotent`
+//   - `thm_sext8_bitvec_exact`, `thm_sext16_bitvec_exact`, `thm_sext32_bitvec_exact`
+//
+// Enclosing 64-Bit Word Container Safety Contract:
+//   Stage-0 only exposes native 64-bit word atomics (`atomic_{load,cas_val}_raw`). Accordingly,
+//   `SubwordAtomic` and `taut_zc_os_atomic_sub_{load,store,cas}_abi` require the caller's
+//   enclosing 8-byte aligned word `[addr & ~7, (addr & ~7) + 8)` to be valid, mapped, and owned
+//   (guaranteed for all Taut 8-byte-word-padded heap objects and `AtomicWord64` containers).
+//   Standalone unpadded 1/2/4-byte C allocations (e.g., `calloc(1, 1|2|4)` under ASAN) require
+//   native sub-word KIR `OpAtomic{Load,Store,Cas}{8,16,32}` lowering in Wave T3 (`crates/` frozen).
+
+import std.ffi
+import std.verify
+
+@static_global var g_zc_preempt_flag Int = 0
+
+// =========================================================================
+// 1. `@ffi.repr` Width & Volatile Access Enums (`D-60`)
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum SubwordWidth {
+    W1 = 1
+    W2 = 2
+    W4 = 4
+}
+
+impl SubwordWidth {
+    @verify.checkfree
+    pub pure fn bytes(self) Int
+        ensures result == 1 || result == 2 || result == 4
+    {
+        match self {
+            SubwordWidth.W1 => 1
+            SubwordWidth.W2 => 2
+            SubwordWidth.W4 => 4
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn from_raw_width(w Int) SubwordWidth {
+        if w == 1 {
+            SubwordWidth.W1
+        } else if w == 2 {
+            SubwordWidth.W2
+        } else {
+            SubwordWidth.W4
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn lane_mask(self) UInt64 {
+        match self {
+            SubwordWidth.W1 => 0xFFu64
+            SubwordWidth.W2 => 0xFFFFu64
+            SubwordWidth.W4 => 0xFFFFFFFFu64
+        }
+    }
+}
+
+@ffi.repr(Int8)
+@derive(FromRepr, Name)
+pub enum VolatileAccessKind {
+    U8 = 1
+    I8 = -1
+    U16 = 2
+    I16 = -2
+    U32 = 4
+    I32 = -4
+    I64 = 8
+}
+
+impl VolatileAccessKind {
+    @verify.checkfree
+    pub pure fn from_width_signed(w Int) VolatileAccessKind {
+        match w {
+            1 => VolatileAccessKind.U8
+            -1 => VolatileAccessKind.I8
+            2 => VolatileAccessKind.U16
+            -2 => VolatileAccessKind.I16
+            4 => VolatileAccessKind.U32
+            -4 => VolatileAccessKind.I32
+            _ => VolatileAccessKind.I64
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn byte_width(self) Int
+        ensures result == 1 || result == 2 || result == 4 || result == 8
+    {
+        match self {
+            VolatileAccessKind.U8 | VolatileAccessKind.I8 => 1
+            VolatileAccessKind.U16 | VolatileAccessKind.I16 => 2
+            VolatileAccessKind.U32 | VolatileAccessKind.I32 => 4
+            VolatileAccessKind.I64 => 8
+        }
+    }
+}
+
+// =========================================================================
+// 2. Formally Verified Sub-Word Alignment, Masking & Sign-Extension Kernels
+// =========================================================================
+
+impl VirtAddr {
+    @verify.checkfree
+    pub pure fn is_subword_aligned(self, width SubwordWidth) Bool {
+        let raw = self.raw().wrapping_as(UInt64)
+        let align_mask = (width.bytes() - 1).wrapping_as(UInt64)
+        raw != 0u64 && (raw & align_mask) == 0u64
+    }
+
+    @verify.checkfree
+    pub pure fn aligned_word_base_64(self) VirtAddr {
+        let mask = 7usize
+        VirtAddr.from(self.raw() & (~mask))
+    }
+
+    @verify.checkfree
+    pub pure fn word_byte_offset_64(self) Int
+        ensures 0 <= result && result <= 7
+    {
+        let lo = (self.raw().wrapping_as(UInt64) & 7u64).wrapping_as(Int)
+        if lo < 0 { 0 } else if lo > 7 { 7 } else { lo }
+    }
+}
+
+/// Proves no 64-bit word boundary crossing for any aligned 1/2/4-byte sub-word access.
+@verify.checkfree
+pub pure fn subword_bit_shift(byte_off Int, width Int) Int
+    requires width == 1 || width == 2 || width == 4
+    requires 0 <= byte_off && byte_off <= 7
+    requires byte_off % width == 0
+    ensures 0 <= result && result <= 56
+    ensures result == byte_off * 8
+    ensures result + width * 8 <= 64
+{
+    byte_off * 8
+}
+
+@verify.checkfree
+pub pure fn subword_shifted_mask(byte_off Int, width SubwordWidth) UInt64
+    requires 0 <= byte_off && byte_off <= 7
+    requires byte_off % width.bytes() == 0
+{
+    let sh = subword_bit_shift(byte_off, width.bytes()).wrapping_as(UInt64)
+    width.lane_mask() << sh
+}
+
+@verify.checkfree
+pub pure fn subword_extract_u64(word UInt64, byte_off Int, width SubwordWidth) UInt64
+    requires 0 <= byte_off && byte_off <= 7
+    requires byte_off % width.bytes() == 0
+{
+    let sh = subword_bit_shift(byte_off, width.bytes()).wrapping_as(UInt64)
+    (word >> sh) & width.lane_mask()
+}
+
+/// Pure bitmask lane update proved in Lean 4 (`thm_subword_mask_preserve_outside`,
+/// `thm_subword_adjacent_bit_preserved`, `thm_subword_read_after_write`).
+@verify.checkfree
+pub pure fn subword_insert_u64(word UInt64, byte_off Int, width SubwordWidth, val UInt64) UInt64
+    requires 0 <= byte_off && byte_off <= 7
+    requires byte_off % width.bytes() == 0
+{
+    let sh = subword_bit_shift(byte_off, width.bytes()).wrapping_as(UInt64)
+    let lane = width.lane_mask()
+    let smask = lane << sh
+    (word & (~smask)) | ((val & lane) << sh)
+}
+
+/// Exact two's-complement sign extension for 8/16/32-bit unsigned lane values.
+/// Equivalence to `BitVec.signExtend 64` proved in `ZeroCSubwordAtomic.lean`.
+@verify.checkfree
+pub pure fn subword_sign_extend_i64(raw UInt64, width SubwordWidth) Int
+    ensures -2147483648 <= result && result <= 2147483647
+{
+    match width {
+        SubwordWidth.W1 => {
+            let v = (raw & 0xFFu64).wrapping_as(Int)
+            if v < 0 || v >= 256 {
+                0
+            } else if v < 128 {
+                v
+            } else {
+                v - 256
+            }
+        }
+        SubwordWidth.W2 => {
+            let v = (raw & 0xFFFFu64).wrapping_as(Int)
+            if v < 0 || v >= 65536 {
+                0
+            } else if v < 32768 {
+                v
+            } else {
+                v - 65536
+            }
+        }
+        SubwordWidth.W4 => {
+            let v = (raw & 0xFFFFFFFFu64).wrapping_as(Int)
+            if v < 0 || v >= 4294967296 {
+                0
+            } else if v < 2147483648 {
+                v
+            } else {
+                v - 4294967296
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. Zero-Alloc Internal Subword & MMIO Core
+// =========================================================================
+
+fn subword_load_raw(addr VirtAddr, width SubwordWidth) UInt64 {
+    if !addr.is_subword_aligned(width) {
+        return 0u64
+    }
+    let base = addr.aligned_word_base_64()
+    let off = addr.word_byte_offset_64()
+    let w = width.bytes()
+    if off % w != 0 {
+        return 0u64
+    }
+    let word = unsafe { atomic_load_raw(base.as_mut_i64(), 4) }.wrapping_as(UInt64)
+    subword_extract_u64(word, off, width)
+}
+
+fn subword_store_raw(addr VirtAddr, width SubwordWidth, val UInt64) {
+    if !addr.is_subword_aligned(width) {
+        return
+    }
+    let base = addr.aligned_word_base_64()
+    let off = addr.word_byte_offset_64()
+    let w = width.bytes()
+    if off % w != 0 {
+        return
+    }
+    let ptr = base.as_mut_i64()
+    var cur = unsafe { atomic_load_raw(ptr, 4) }
+    while true {
+        let next = subword_insert_u64(cur.wrapping_as(UInt64), off, width, val).wrapping_as(Int)
+        let prev = unsafe { atomic_cas_val_raw(ptr, cur, next, 4, 4) }
+        if prev == cur {
+            return
+        }
+        cur = prev
+    }
+}
+
+fn subword_cas_raw(addr VirtAddr, width SubwordWidth, expected UInt64, desired UInt64) UInt64 {
+    if !addr.is_subword_aligned(width) {
+        return 0u64
+    }
+    let base = addr.aligned_word_base_64()
+    let off = addr.word_byte_offset_64()
+    let w = width.bytes()
+    if off % w != 0 {
+        return 0u64
+    }
+    let lane = width.lane_mask()
+    let exp_masked = expected & lane
+    let ptr = base.as_mut_i64()
+    var cur = unsafe { atomic_load_raw(ptr, 4) }
+    while true {
+        let cur_u = cur.wrapping_as(UInt64)
+        let old_lane = subword_extract_u64(cur_u, off, width)
+        if old_lane != exp_masked {
+            return old_lane
+        }
+        let next = subword_insert_u64(cur_u, off, width, desired).wrapping_as(Int)
+        let prev = unsafe { atomic_cas_val_raw(ptr, cur, next, 4, 4) }
+        if prev == cur {
+            return old_lane
+        }
+        cur = prev
+    }
+    0u64
+}
+
+fn mmio_read_raw(addr VirtAddr, kind VolatileAccessKind) Int {
+    if addr.is_null() {
+        return 0
+    }
+    let bw = kind.byte_width()
+    let align_mask = (bw - 1).wrapping_as(USize)
+    if (addr.raw() & align_mask) != 0usize {
+        return 0
+    }
+    unsafe { discard atomic_fence(4) }
+    let res = match kind {
+        VolatileAccessKind.U8 => {
+            unsafe { addr.raw().as(Ptr[UInt8]).read_volatile().as(Int) }
+        }
+        VolatileAccessKind.I8 => {
+            let raw = unsafe { addr.raw().as(Ptr[UInt8]).read_volatile().as(UInt64) }
+            subword_sign_extend_i64(raw, SubwordWidth.W1)
+        }
+        VolatileAccessKind.U16 => {
+            unsafe { addr.raw().as(Ptr[UInt16]).read_volatile().as(Int) }
+        }
+        VolatileAccessKind.I16 => {
+            let raw = unsafe { addr.raw().as(Ptr[UInt16]).read_volatile().as(UInt64) }
+            subword_sign_extend_i64(raw, SubwordWidth.W2)
+        }
+        VolatileAccessKind.U32 => {
+            unsafe { addr.raw().as(Ptr[UInt32]).read_volatile().as(Int) }
+        }
+        VolatileAccessKind.I32 => {
+            let raw = unsafe { addr.raw().as(Ptr[UInt32]).read_volatile().as(UInt64) }
+            subword_sign_extend_i64(raw, SubwordWidth.W4)
+        }
+        VolatileAccessKind.I64 => {
+            unsafe { addr.raw().as(Ptr[Int]).read_volatile() }
+        }
+    }
+    unsafe { discard atomic_fence(4) }
+    res
+}
+
+fn mmio_write_raw(addr VirtAddr, val Int, width Int) Bool {
+    if addr.is_null() {
+        return false
+    }
+    let bw = if width.match(1 | 2 | 4) { width } else { 8 }
+    let align_mask = (bw - 1).wrapping_as(USize)
+    if (addr.raw() & align_mask) != 0usize {
+        return false
+    }
+    unsafe { discard atomic_fence(4) }
+    if bw == 1 {
+        unsafe { addr.raw().as(MutPtr[UInt8]).write_volatile(val.wrapping_as(UInt8)) }
+    } else if bw == 2 {
+        unsafe { addr.raw().as(MutPtr[UInt16]).write_volatile(val.wrapping_as(UInt16)) }
+    } else if bw == 4 {
+        unsafe { addr.raw().as(MutPtr[UInt32]).write_volatile(val.wrapping_as(UInt32)) }
+    } else {
+        unsafe { addr.raw().as(MutPtr[Int]).write_volatile(val) }
+    }
+    unsafe { discard atomic_fence(4) }
+    true
+}
+
+// =========================================================================
+// 4. Canonical OOP `AtomicWord64`, `SubwordAtomic`, `PreemptFlag` & `MmioAccess`
+// =========================================================================
+
+/// Type-safe 8-byte-aligned atomic container guaranteeing the enclosing 64-bit word invariant
+/// (`ZeroCSubwordAtomic.lean#thm_subword_within_enclosing_word64`, 100% ASAN-clean for all
+/// 8/16/32-bit sub-word lanes inside `[0, 8)`).
+@ffi.repr(C)
+@ffi.align(8)
+pub record AtomicWord64 {
+    word UInt64
+}
+
+impl AtomicWord64 {
+    @verify.checkfree
+    pub pure fn new(initial UInt64 = 0u64) AtomicWord64 {
+        AtomicWord64 { word = initial }
+    }
+
+    pub fn raw(inout self) UInt64 {
+        let p = unsafe { MutPtr.of(self).as(MutPtr[Int]) }
+        unsafe { atomic_load_raw(p, 4) }.wrapping_as(UInt64)
+    }
+
+    @verify.checkfree
+    pub pure fn is_valid_lane(byte_offset Int, width SubwordWidth) Bool {
+        let w = width.bytes()
+        0 <= byte_offset && byte_offset <= 8 - w && (byte_offset % w) == 0
+    }
+
+    pub fn load_lane(inout self, byte_offset Int, width SubwordWidth) Option[UInt64] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_load_raw(base.add_offset(byte_offset), width))
+    }
+
+    pub fn load_lane_signed(inout self, byte_offset Int, width SubwordWidth) Option[Int] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_sign_extend_i64(subword_load_raw(base.add_offset(byte_offset), width), width))
+    }
+
+    pub fn store_lane(inout self, byte_offset Int, width SubwordWidth, val UInt64) Bool {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return false
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        subword_store_raw(base.add_offset(byte_offset), width, val)
+        true
+    }
+
+    pub fn cas_lane(
+        inout self,
+        byte_offset Int,
+        width SubwordWidth,
+        expected UInt64,
+        desired UInt64,
+    ) Option[UInt64] {
+        if !AtomicWord64.is_valid_lane(byte_offset, width) {
+            return None
+        }
+        let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(self).as(MutPtr[CVoid]) })
+        Some(subword_cas_raw(base.add_offset(byte_offset), width, expected, desired))
+    }
+}
+
+/// Lock-free 8/16/32-bit atomic operations built strictly on aligned 64-bit word CAS.
+/// SAFETY CONTRACT: Caller must ensure the enclosing 8-byte aligned word `[addr & ~7, (addr & ~7) + 8)`
+/// is valid, mapped, and owned (e.g., an `AtomicWord64` container or 8-byte-padded Taut heap object).
+/// Prefer `AtomicWord64` for safe Taut code; unpadded 1/2/4-byte allocations require Wave T3 KIR atomics.
+pub record SubwordAtomic {
+    addr VirtAddr
+    width SubwordWidth
+}
+
+impl SubwordAtomic {
+    pub pure fn at(addr VirtAddr, width SubwordWidth) Option[SubwordAtomic] {
+        if addr.is_subword_aligned(width) {
+            Some(SubwordAtomic { addr = addr, width = width })
+        } else {
+            None
+        }
+    }
+
+    pub fn load(self) UInt64 {
+        subword_load_raw(self.addr, self.width)
+    }
+
+    pub fn load_signed(self) Int {
+        subword_sign_extend_i64(subword_load_raw(self.addr, self.width), self.width)
+    }
+
+    pub fn store(self, val UInt64) {
+        subword_store_raw(self.addr, self.width, val)
+    }
+
+    /// Lock-free sub-word CAS returning the previous lane value (exact `taut_os_atomic_sub_cas_abi` contract).
+    pub fn cas(self, expected UInt64, desired UInt64) UInt64 {
+        subword_cas_raw(self.addr, self.width, expected, desired)
+    }
+}
+
+/// Global M:N scheduler preemption flag (`taut_preempt_flag` + `taut_sched_set_preempt_flag_abi`).
+pub record PreemptFlag {
+    ready Bool
+}
+
+impl PreemptFlag {
+    pub pure fn global() PreemptFlag {
+        PreemptFlag { ready = true }
+    }
+
+    pub fn set(self, active Bool) {
+        discard self.ready
+        let p = unsafe { static_addr(g_zc_preempt_flag) }
+        let v = if active { 1 } else { 0 }
+        unsafe { discard atomic_store_raw(p, v, 0) }
+    }
+
+    pub fn is_set(self) Bool {
+        discard self.ready
+        let p = unsafe { static_addr(g_zc_preempt_flag) }
+        unsafe { atomic_load_raw(p, 0) != 0 }
+    }
+}
+
+/// Pure-Taut volatile / MMIO memory accessor with alignment validation and compiler/hardware fence.
+pub record MmioAccess {
+    addr VirtAddr
+}
+
+impl MmioAccess {
+    pub pure fn at(addr VirtAddr) Option[MmioAccess] {
+        if addr.is_null() {
+            None
+        } else {
+            Some(MmioAccess { addr = addr })
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn is_aligned_for(self, byte_width Int) Bool
+        requires byte_width == 1 || byte_width == 2 || byte_width == 4 || byte_width == 8
+    {
+        let mask = (byte_width - 1).wrapping_as(USize)
+        (self.addr.raw() & mask) == 0usize
+    }
+
+    pub fn read(self, kind VolatileAccessKind) Int {
+        mmio_read_raw(self.addr, kind)
+    }
+
+    pub fn write(self, val Int, width Int) Bool {
+        mmio_write_raw(self.addr, val, width)
+    }
+}
+
+// =========================================================================
+// 5. Zero-Alloc C-ABI Exports (`taut_sync.c` 24L + `taut_simd_rt.c` 24L)
+// =========================================================================
+
+@ffi.export("taut_zc_sched_set_preempt_flag_abi")
+pub fn zc_sched_set_preempt_flag_abi(val Int) {
+    let p = unsafe { static_addr(g_zc_preempt_flag) }
+    unsafe { discard atomic_store_raw(p, if val != 0 { 1 } else { 0 }, 0) }
+}
+
+@ffi.export("taut_zc_sched_get_preempt_flag_abi")
+pub fn zc_sched_get_preempt_flag_abi() Int {
+    let p = unsafe { static_addr(g_zc_preempt_flag) }
+    if unsafe { atomic_load_raw(p, 0) } != 0 { 1 } else { 0 }
+}
+
+@ffi.export("taut_zc_os_atomic_sub_load_abi")
+pub fn zc_os_atomic_sub_load_abi(addr VirtAddr, width Int) Int {
+    subword_load_raw(addr, SubwordWidth.from_raw_width(width)).wrapping_as(Int)
+}
+
+@ffi.export("taut_zc_os_atomic_sub_store_abi")
+pub fn zc_os_atomic_sub_store_abi(addr VirtAddr, width Int, val Int) {
+    subword_store_raw(addr, SubwordWidth.from_raw_width(width), val.wrapping_as(UInt64))
+}
+
+@ffi.export("taut_zc_os_atomic_sub_cas_abi")
+pub fn zc_os_atomic_sub_cas_abi(addr VirtAddr, width Int, expected Int, desired Int) Int {
+    subword_cas_raw(
+        addr,
+        SubwordWidth.from_raw_width(width),
+        expected.wrapping_as(UInt64),
+        desired.wrapping_as(UInt64)
+    ).wrapping_as(Int)
+}
+
+@ffi.export("taut_zc_volatile_read")
+pub fn zc_volatile_read(addr VirtAddr, width_signed Int) Int {
+    mmio_read_raw(addr, VolatileAccessKind.from_width_signed(width_signed))
+}
+
+@ffi.export("taut_zc_volatile_write")
+pub fn zc_volatile_write(addr VirtAddr, val Int, width Int) Int {
+    discard mmio_write_raw(addr, val, width)
+    0
+}

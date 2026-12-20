@@ -1,0 +1,466 @@
+// packages/taut-rt/zero_c/cov_core.taut
+// Pure-Taut Zero-C11 Dynamic Test Coverage Counter Runtime.
+//
+// Replaces `crates/taut-rt-src/c/taut_cov.c` (91 active C11 lines) with 100% Pure Taut:
+//   - Lock-free 2-level chunked 64-bit atomic hit counters (4096 chunks x 1024 sites = 4,194,304 sites)
+//   - Hot path: acquire-load chunk directory + acquire-load chunk pointer + relaxed atomic_fetch_add
+//   - Cold path: atomic spinlock allocates zeroed 8 KiB chunk & registers one-shot `atexit` flusher
+//   - Zero stdio / zero `fprintf` / zero UCRT: formats `<site_id> <count>\n` in a stack buffer and
+//     writes directly through OS `AppendFile` (`open`/`write`/`close` on POSIX, `CreateFileA`/`WriteFile` on Win32)
+
+import std.ffi
+import std.verify
+
+pub const COV_CHUNK_SHIFT Int = 10
+pub const COV_CHUNK_SIZE Int = 1024
+pub const COV_MAX_CHUNKS Int = 4096
+pub const COV_MAX_SITES Int = 4194304
+
+@static_global var g_zc_cov_lock Int = 0
+@static_global var g_zc_cov_atexit_reg Int = 0
+@static_global var g_zc_cov_dir Int = 0
+@static_global var g_zc_cov_max_chunk Int = -1
+
+// =========================================================================
+// 1. Formally Verified Pure Coverage Indexing Kernels (`@verify.checkfree`)
+// =========================================================================
+
+@verify.checkfree
+pub pure fn cov_site_in_range(site_id Int) Bool
+    ensures result == (0 <= site_id && site_id < COV_MAX_SITES)
+{
+    site_id >= 0 && site_id < COV_MAX_SITES
+}
+
+@verify.checkfree
+pub pure fn cov_chunk_index(site_id CovSiteId) Int
+    ensures 0 <= result && result < COV_MAX_CHUNKS
+    ensures result == site_id.raw() / COV_CHUNK_SIZE
+{
+    site_id.raw() / COV_CHUNK_SIZE
+}
+
+@verify.checkfree
+pub pure fn cov_chunk_offset(site_id CovSiteId) Int
+    ensures 0 <= result && result < COV_CHUNK_SIZE
+    ensures result == site_id.raw() % COV_CHUNK_SIZE
+{
+    site_id.raw() % COV_CHUNK_SIZE
+}
+
+@verify.checkfree
+pub pure fn cov_reconstruct_site(chunk_idx Int, offset Int) Int
+    requires 0 <= chunk_idx && chunk_idx < COV_MAX_CHUNKS
+    requires 0 <= offset && offset < COV_CHUNK_SIZE
+    ensures 0 <= result && result < COV_MAX_SITES
+    ensures result == chunk_idx * COV_CHUNK_SIZE + offset
+{
+    chunk_idx * COV_CHUNK_SIZE + offset
+}
+
+@verify.checkfree
+pub pure fn cov_max_site_from_chunk(max_chunk Int) Int
+    requires -1 <= max_chunk && max_chunk < COV_MAX_CHUNKS
+    ensures 0 <= result && result <= COV_MAX_SITES
+    ensures (max_chunk < 0) => (result == 0)
+    ensures (max_chunk >= 0) => (result == (max_chunk + 1) * COV_CHUNK_SIZE)
+{
+    if max_chunk < 0 {
+        0
+    } else {
+        (max_chunk + 1) * COV_CHUNK_SIZE
+    }
+}
+
+// =========================================================================
+// 2. Atomic Spinlock, Directory Allocation & Stack ASCII Line Formatter
+// =========================================================================
+
+fn cov_spin_lock() {
+    let lp = unsafe { static_addr(g_zc_cov_lock) }
+    while unsafe { atomic_xchg_raw(lp, 1, 1) } != 0 {}
+}
+
+fn cov_spin_unlock() {
+    let lp = unsafe { static_addr(g_zc_cov_lock) }
+    unsafe { discard atomic_store_raw(lp, 0, 2) }
+}
+
+fn cov_claim_atexit_once() Bool {
+    let ap = unsafe { static_addr(g_zc_cov_atexit_reg) }
+    unsafe { atomic_xchg_raw(ap, 1, 3) == 0 }
+}
+
+fn cov_load_dir() VirtAddr {
+    let dp = unsafe { static_addr(g_zc_cov_dir) }
+    let raw = unsafe { atomic_load_raw(dp, 1) }
+    VirtAddr.from(raw.wrapping_as(USize))
+}
+
+fn cov_ensure_dir_locked() VirtAddr {
+    let cur = cov_load_dir()
+    if !cur.is_null() {
+        return cur
+    }
+    let fresh = pal_heap_calloc(COV_MAX_CHUNKS.wrapping_as(USize), 8usize)
+    let addr = VirtAddr.from_mut_cvoid(fresh)
+    if !addr.is_null() {
+        let dp = unsafe { static_addr(g_zc_cov_dir) }
+        unsafe { discard atomic_store_raw(dp, addr.raw().wrapping_as(Int), 2) }
+    }
+    addr
+}
+
+/// Stack-only 24-byte scratch buffer (`0` heap/RC overhead in zero-C11 coverage formatting).
+@ffi.repr(C)
+record CovRevScratch24 {
+    w0 UInt64
+    w1 UInt64
+    w2 UInt64
+}
+
+/// Stack-only 48-byte line buffer (`0` heap/RC overhead in zero-C11 coverage flush).
+@ffi.repr(C)
+record CovLineScratch48 {
+    w0 UInt64
+    w1 UInt64
+    w2 UInt64
+    w3 UInt64
+    w4 UInt64
+    w5 UInt64
+}
+
+/// Formats `<site_id> <count>\n` into `out[0..48]` without heap allocation or `fprintf`.
+/// Returns number of bytes written (`4 <= result <= 44`).
+@verify.checkfree
+fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
+    requires 0 <= site_id && site_id < COV_MAX_SITES
+    ensures 4 <= result && result <= 44
+{
+    var rev_buf = CovRevScratch24 { w0 = 0u64, w1 = 0u64, w2 = 0u64 }
+    let rev = unsafe { MutPtr.of(rev_buf).as(MutPtr[UInt8]) }
+    var pos = 0
+
+    // 1. Decimal `site_id` (0 <= site_id < 4_194_304 -> 1..=7 digits)
+    var s = site_id
+    unsafe { rev.add(0).write((48 + (s % 10)).wrapping_as(UInt8)) }
+    s = s / 10
+    var s_digits = 1
+    while s > 0 && s_digits < 12
+        invariant 1 <= s_digits && s_digits <= 12
+        invariant 0 <= s
+    {
+        let d = s % 10
+        unsafe { rev.add(s_digits).write((48 + d).wrapping_as(UInt8)) }
+        s = s / 10
+        s_digits += 1
+    }
+    var si = s_digits - 1
+    while si >= 0
+        invariant -1 <= si && si < s_digits
+        invariant 1 <= s_digits && s_digits <= 12
+        invariant pos + si == s_digits - 1
+        invariant 0 <= pos && pos <= s_digits
+    {
+        unsafe { out.add(pos).write(rev.add(si).as(Ptr[UInt8]).read()) }
+        pos += 1
+        si -= 1
+    }
+
+    // 2. Single ASCII space ' '
+    unsafe { out.add(pos).write(32u8) }
+    pos += 1
+
+    // 3. Decimal `count` (UInt64 -> 1..=20 digits)
+    var c = count
+    unsafe { rev.add(0).write(48u8.wrapping_add((c % 10u64).wrapping_as(UInt8))) }
+    c = c / 10u64
+    var c_digits = 1
+    while c > 0u64 && c_digits < 20
+        invariant 1 <= c_digits && c_digits <= 20
+    {
+        let d = (c % 10u64).wrapping_as(UInt8)
+        unsafe { rev.add(c_digits).write(48u8.wrapping_add(d)) }
+        c = c / 10u64
+        c_digits += 1
+    }
+    let base_pos = pos
+    var ci = c_digits - 1
+    while ci >= 0
+        invariant -1 <= ci && ci < c_digits
+        invariant 1 <= c_digits && c_digits <= 20
+        invariant 2 <= base_pos && base_pos <= 13
+        invariant pos == base_pos + (c_digits - 1 - ci)
+        invariant base_pos <= pos && pos <= base_pos + c_digits
+    {
+        unsafe { out.add(pos).write(rev.add(ci).as(Ptr[UInt8]).read()) }
+        pos += 1
+        ci -= 1
+    }
+
+    // 4. Trailing newline '\n'
+    unsafe { out.add(pos).write(10u8) }
+    pos += 1
+    pos
+}
+
+fn zc_cov_flush_atexit() {
+    discard cov_flush_env_raw()
+}
+
+// =========================================================================
+// 3. Zero-Alloc Internal Core (Shared by OOP `CovTable` & C-ABI Exports)
+// =========================================================================
+
+fn cov_hit_raw(site_id Int) {
+    if !cov_site_in_range(site_id) {
+        return
+    }
+    let chunk_idx = site_id / COV_CHUNK_SIZE
+    let slot_off = site_id % COV_CHUNK_SIZE
+
+    var dir = cov_load_dir()
+    var chunk = null_virt_addr()
+    if !dir.is_null() {
+        let slot_p = dir.add_offset(chunk_idx * 8).as_mut_i64()
+        chunk = VirtAddr.from(unsafe { atomic_load_raw(slot_p, 1) }.wrapping_as(USize))
+    }
+
+    if chunk.is_null() {
+        if cov_claim_atexit_once() {
+            let cb = unsafe { c_fn_ptr(zc_cov_flush_atexit) }
+            discard pal_register_atexit(cb)
+        }
+        cov_spin_lock()
+        dir = cov_ensure_dir_locked()
+        if !dir.is_null() {
+            let slot_p = dir.add_offset(chunk_idx * 8).as_mut_i64()
+            chunk = VirtAddr.from(unsafe { atomic_load_raw(slot_p, 1) }.wrapping_as(USize))
+            if chunk.is_null() {
+                let fresh = pal_heap_calloc(COV_CHUNK_SIZE.wrapping_as(USize), 8usize)
+                chunk = VirtAddr.from_mut_cvoid(fresh)
+                if !chunk.is_null() {
+                    unsafe { discard atomic_store_raw(slot_p, chunk.raw().wrapping_as(Int), 2) }
+                    let mc_p = unsafe { static_addr(g_zc_cov_max_chunk) }
+                    let cur_max = unsafe { atomic_load_raw(mc_p, 0) }
+                    if chunk_idx > cur_max {
+                        unsafe { discard atomic_store_raw(mc_p, chunk_idx, 2) }
+                    }
+                }
+            }
+        }
+        cov_spin_unlock()
+        if chunk.is_null() {
+            return
+        }
+    }
+
+    let counter_p = chunk.add_offset(slot_off * 8).as_mut_i64()
+    unsafe { discard atomic_fetch_add_raw(counter_p, 1, 0) }
+}
+
+fn cov_get_raw(site_id Int) UInt64 {
+    if !cov_site_in_range(site_id) {
+        return 0u64
+    }
+    let dir = cov_load_dir()
+    if dir.is_null() {
+        return 0u64
+    }
+    let chunk_idx = site_id / COV_CHUNK_SIZE
+    let slot_off = site_id % COV_CHUNK_SIZE
+    let slot_p = dir.add_offset(chunk_idx * 8).as_mut_i64()
+    let chunk = VirtAddr.from(unsafe { atomic_load_raw(slot_p, 1) }.wrapping_as(USize))
+    if chunk.is_null() {
+        return 0u64
+    }
+    let counter_p = chunk.add_offset(slot_off * 8).as_mut_i64()
+    unsafe { atomic_load_raw(counter_p, 1) }.wrapping_as(UInt64)
+}
+
+fn cov_reset_raw() {
+    cov_spin_lock()
+    let dir = cov_load_dir()
+    let mc_p = unsafe { static_addr(g_zc_cov_max_chunk) }
+    let max_c = unsafe { atomic_load_raw(mc_p, 1) }
+    if !dir.is_null() && max_c >= 0 {
+        var c = 0
+        while c <= max_c && c < COV_MAX_CHUNKS
+            invariant 0 <= c && c <= COV_MAX_CHUNKS
+        {
+            let slot_p = dir.add_offset(c * 8).as_mut_i64()
+            let chunk = VirtAddr.from(unsafe { atomic_load_raw(slot_p, 1) }.wrapping_as(USize))
+            if !chunk.is_null() {
+                var i = 0
+                while i < COV_CHUNK_SIZE
+                    invariant 0 <= i && i <= COV_CHUNK_SIZE
+                {
+                    let counter_p = chunk.add_offset(i * 8).as_mut_i64()
+                    unsafe { discard atomic_store_raw(counter_p, 0, 2) }
+                    i += 1
+                }
+            }
+            c += 1
+        }
+    }
+    cov_spin_unlock()
+}
+
+fn cov_max_site_raw() Int {
+    cov_spin_lock()
+    let mc_p = unsafe { static_addr(g_zc_cov_max_chunk) }
+    let raw_max = unsafe { atomic_load_raw(mc_p, 1) }
+    cov_spin_unlock()
+    if raw_max < -1 || raw_max >= COV_MAX_CHUNKS {
+        return 0
+    }
+    cov_max_site_from_chunk(raw_max)
+}
+
+fn cov_flush_path_raw(path CStr) Bool {
+    if (path.as(USize)) == 0usize {
+        return false
+    }
+    if unsafe { path.as(Ptr[UInt8]).read() } == 0u8 {
+        return false
+    }
+    let dir = cov_load_dir()
+    if dir.is_null() {
+        return true
+    }
+    var fd Int32 = -1i32
+    var wh WinHandle = WinHandle.from(null_cvoid())
+    if !pal_append_open_raw(path, unsafe { MutPtr.of(fd) }, unsafe { MutPtr.of(wh) }) {
+        return false
+    }
+    cov_spin_lock()
+    let mc_p = unsafe { static_addr(g_zc_cov_max_chunk) }
+    let max_c = unsafe { atomic_load_raw(mc_p, 1) }
+    cov_spin_unlock()
+
+    var line_buf = CovLineScratch48 {
+        w0 = 0u64,
+        w1 = 0u64,
+        w2 = 0u64,
+        w3 = 0u64,
+        w4 = 0u64,
+        w5 = 0u64,
+    }
+    var ok = true
+    if max_c >= 0 {
+        var c = 0
+        while c <= max_c && c < COV_MAX_CHUNKS
+            invariant 0 <= c && c <= COV_MAX_CHUNKS
+        {
+            let slot_p = dir.add_offset(c * 8).as_mut_i64()
+            let chunk = VirtAddr.from(unsafe { atomic_load_raw(slot_p, 1) }.wrapping_as(USize))
+            if !chunk.is_null() {
+                var i = 0
+                while i < COV_CHUNK_SIZE
+                    invariant 0 <= i && i <= COV_CHUNK_SIZE
+                {
+                    let counter_p = chunk.add_offset(i * 8).as_mut_i64()
+                    let cnt = unsafe { atomic_load_raw(counter_p, 1) }.wrapping_as(UInt64)
+                    if cnt > 0u64 {
+                        let site_id = cov_reconstruct_site(c, i)
+                        let line_ptr = unsafe { MutPtr.of(line_buf).as(MutPtr[UInt8]) }
+                        let n = cov_format_line(line_ptr, site_id, cnt)
+                        if !pal_append_write_raw(fd, wh, line_ptr.as(Ptr[UInt8]), n.wrapping_as(USize)) {
+                            ok = false
+                        }
+                    }
+                    i += 1
+                }
+            }
+            c += 1
+        }
+    }
+    pal_append_close_raw(fd, wh)
+    ok
+}
+
+fn cov_flush_env_raw() Bool {
+    let out_path = pal_getenv_raw(c"TAUT_COV_OUT")
+    if (out_path.as(USize)) == 0usize {
+        return false
+    }
+    cov_flush_path_raw(out_path)
+}
+
+// =========================================================================
+// 4. Canonical OOP `CovTable` API (`D-02`, `S020`, `S046`)
+// =========================================================================
+
+pub record CovTable {
+    initialized Bool
+}
+
+impl CovTable {
+    pub fn global() CovTable {
+        CovTable { initialized = true }
+    }
+
+    pub fn hit(self, site_id Int) {
+        discard self.initialized
+        cov_hit_raw(site_id)
+    }
+
+    pub fn get(self, site_id Int) UInt64 {
+        discard self.initialized
+        cov_get_raw(site_id)
+    }
+
+    pub fn reset(self) {
+        discard self.initialized
+        cov_reset_raw()
+    }
+
+    pub fn max_site(self) Int {
+        discard self.initialized
+        cov_max_site_raw()
+    }
+
+    pub fn flush_to_path(self, path CStr) Bool {
+        discard self.initialized
+        cov_flush_path_raw(path)
+    }
+
+    pub fn flush_from_env(self) Bool {
+        discard self.initialized
+        cov_flush_env_raw()
+    }
+}
+
+// =========================================================================
+// 5. Zero-Alloc C-ABI Exports (1:1 parity with `crates/taut-rt-src/c/taut_cov.c`)
+// =========================================================================
+
+@ffi.export("taut_zc_cov_hit")
+pub fn zc_cov_hit(site_id Int) {
+    cov_hit_raw(site_id)
+}
+
+@ffi.export("taut_zc_cov_reset")
+pub fn zc_cov_reset() {
+    cov_reset_raw()
+}
+
+@ffi.export("taut_zc_cov_max_site")
+pub fn zc_cov_max_site() Int {
+    cov_max_site_raw()
+}
+
+@ffi.export("taut_zc_cov_get")
+pub fn zc_cov_get(site_id Int) UInt64 {
+    cov_get_raw(site_id)
+}
+
+@ffi.export("taut_zc_cov_flush_path")
+pub fn zc_cov_flush_path(path CStr) Int {
+    if cov_flush_path_raw(path) { 1 } else { 0 }
+}
+
+@ffi.export("taut_zc_cov_flush_env")
+pub fn zc_cov_flush_env() Int {
+    if cov_flush_env_raw() { 1 } else { 0 }
+}
