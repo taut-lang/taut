@@ -354,12 +354,12 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
         "extra unbacked top-level unspec_pub_fns must fail closed"
     )
 
-    // 6. Unified `compute_functional_spec_endpoint` == `summarize_endpoints` & tampered-record / fabricated-summary guards!
+    // 6. Unified `compute_functional_spec_endpoint` == `summarize_endpoints` & tampered-record guards!
     let f_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
     var skip_lean = mk_test_layer_rec("lean4_replay", ProofEndpoint.Hir, 0, 0, 0, [], CoverageVerdict.Uncovered)
     skip_lean.skipped_count = SkippedCount.from(1)
     let sum_skip = ReceiptCoverageAuditor.summarize_endpoints([f_rec, skip_lean], false, [])
-    testing.assert_true(sum_skip.functional_spec_endpoint.is_none(), "skipped 0-expected lean replay clears endpoint")
+    testing.assert_true(sum_skip.functional_spec_endpoint().is_none(), "skipped 0-expected lean replay clears endpoint")
     testing.assert_true(
         LayerCoverageRecord.compute_functional_spec_endpoint([f_rec, skip_lean], false, 0).is_none(),
         "compute_functional_spec_endpoint agrees with summarize_endpoints"
@@ -369,17 +369,6 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
         !ReceiptCoverageAuditor.summarize_endpoints([over_ver], false, []).is_functional_spec_covered(),
         "tampered layer record must never yield covered summary"
     )
-    let fabricated = EndpointCoverageSummary {
-        safety_lowering_endpoint = None,
-        safety_lowering_verdict = CoverageVerdict.NoObligations,
-        functional_spec_endpoint = None,
-        functional_spec_verdict = CoverageVerdict.Covered,
-        unspec_pub_fns = [],
-        has_safety_lowering = false,
-        has_functional_spec = true,
-        functional_covered = true,
-    }
-    testing.assert_true(!fabricated.is_functional_spec_covered(), "fabricated summary without endpoint must not report covered")
 }
 
 @test
@@ -489,12 +478,15 @@ fn test_receipt_canonical_seals_metadata_surrogates_and_lean_export_parity() {
 
     let ok_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
     let dup_sum = ReceiptCoverageAuditor.summarize_endpoints([ok_rec, ok_rec], false, [])
-    testing.assert_true(dup_sum.functional_spec_endpoint.is_none() && dup_sum.safety_lowering_endpoint.is_none(), "duplicate layer cleared in summary")
+    testing.assert_true(
+        dup_sum.functional_spec_endpoint().is_none() && dup_sum.safety_lowering_endpoint().is_none(),
+        "duplicate layer cleared in summary"
+    )
 
     let partial_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 2, 1, [], CoverageVerdict.Covered)
     let part_sum = ReceiptCoverageAuditor.summarize_endpoints([partial_rec], false, [])
-    testing.assert_true(part_sum.safety_lowering_endpoint.is_none(), "1/2/1 has no safety endpoint")
-    testing.assert_true(part_sum.safety_lowering_verdict == CoverageVerdict.Uncovered, "1/2/1 safety verdict is UNCOVERED")
+    testing.assert_true(part_sum.safety_lowering_endpoint().is_none(), "1/2/1 has no safety endpoint")
+    testing.assert_true(part_sum.safety_lowering_verdict() == CoverageVerdict.Uncovered, "1/2/1 safety verdict is UNCOVERED")
 
     let partial_null_doc = ReceiptSealVerifier.seal_verification_receipt(
         mk_full_receipt_base([front.set("generated_obligations", json.JInt(2))])
@@ -504,5 +496,102 @@ fn test_receipt_canonical_seals_metadata_surrogates_and_lean_export_parity() {
     testing.assert_true(
         aud.audit_json_strict(partial_null_doc.stringify()).status() == AuditStatus.Tampered,
         "partial-null COVERED without safety endpoint rejected"
+    )
+
+    // 6. `paranoid_mismatch_plus`: extra `passed: false` MUST NOT mask `ok: true` verified != total!
+    let pa_mis = json.JsonValue.object()
+    .set("ok", json.JBool(true))
+    .set("kernel_total", json.JInt(2))
+    .set("kernel_verified", json.JInt(1))
+    .set("dep_total", json.JInt(0))
+    .set("dep_verified", json.JInt(0))
+    .set("dep_theorems", json.JInt(0))
+    .set("passed", json.JBool(false))
+    let pa_mis_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("verdict", json.JStr("PROVED_WITH_ASSUMPTIONS"))
+        .set("paranoid_audit", pa_mis)
+    )
+    testing.assert_true(
+        aud.audit_json(pa_mis_doc.stringify()).status() == AuditStatus.Tampered,
+        "paranoid_mismatch_plus must fail even with passed=false"
+    )
+
+    // 7. `lean4_functions[*].state` closed enum validation (`verified` passes, `nonsense` rejected)
+    let lf_ok = json.JsonValue.object()
+    .set("fn_name", json.JStr("ident"))
+    .set("binding_kind", json.JStr("local_contract"))
+    .set("state", json.JStr("verified"))
+    let lf_ok_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("lean4_functions", json.JArr([lf_ok]))
+    )
+    testing.assert_true(aud.audit_json_strict(lf_ok_doc.stringify()).status() == AuditStatus.Verified, "valid lean4_functions state passes")
+    let lf_bad_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("lean4_functions", json.JArr([lf_ok.set("state", json.JStr("nonsense"))]))
+    )
+    testing.assert_true(aud.audit_json_strict(lf_bad_doc.stringify()).status() == AuditStatus.Rejected, "nonsense lean4_functions state rejected")
+
+    // 8. `optimality` canonicalization & D0 clamping (`opt_valid` & `opt_swap` pass; `opt_bounds` & `opt_empty` fail!)
+    let opt_obl = json.JsonValue.object()
+    .set("symbol", json.JStr("ident"))
+    .set("file", json.JStr("ident.taut"))
+    .set(
+        "calibration",
+        json.JsonValue.object()
+        .set("spec_id", json.JStr("bf8162e99504c2f138d61c79ba98d21d3958123f7c4cea0c6e5d7eff258bc1b9"))
+        .set("spec_gate", json.JStr("unique_result"))
+        .set("search_space", json.JStr("frontend_ir:heap_alloc_v1"))
+        .set("cost_model", json.JStr("cost-v1:heap_alloc_count"))
+        .set("target_arch", json.JStr("aarch64-macos"))
+    )
+    .set("primary_metric", json.JStr("heap_alloc_count"))
+    .set("baseline_c0", json.JInt(0))
+    .set("candidate_u", json.JInt(0))
+    .set("lower_bound_l", json.JInt(0))
+    .set(
+        "state",
+        json.JsonValue.object()
+        .set("state", json.JStr("optimal_within"))
+        .set("epsilon_abs", json.JInt(0))
+        .set("epsilon_bps", json.JInt(0))
+    )
+    .set("baseline_cost", json.JsonValue.object().set("heap_alloc_count", json.JInt(0)))
+    .set("equiv_proof_engine", json.JStr("none"))
+    .set("lower_bound_proof_engine", json.JStr("l0_kernel"))
+    .set("lean_state", json.JStr("not_generated"))
+    let opt_sc = json.JsonValue.object()
+    .set("optimal_within", json.JInt(1))
+    .set("proven_improvement", json.JInt(0))
+    .set("bounded_gap", json.JInt(0))
+    .set("locally_irreducible", json.JInt(0))
+    .set("unknown", json.JInt(0))
+    let opt_sec = json.JsonValue.object()
+    .set("schema_version", json.JInt(1))
+    .set("read_only_audit", json.JBool(true))
+    .set("state_counts", opt_sc)
+    .set("obligations", json.JArr([opt_obl]))
+    let opt_doc = ReceiptSealVerifier.seal_verification_receipt(mk_full_receipt_base([front]).set("optimality", opt_sec))
+    testing.assert_true(aud.audit_json_strict(opt_doc.stringify()).status() == AuditStatus.Verified, "valid optimality section passes")
+    let opt_swapped = json.JsonValue.object()
+    .set("read_only_audit", json.JBool(true))
+    .set("schema_version", json.JInt(1))
+    .set("obligations", json.JArr([opt_obl]))
+    .set("state_counts", opt_sc)
+    let opt_swap_doc = opt_doc.set("optimality", opt_swapped)
+    testing.assert_true(aud.audit_json_strict(opt_swap_doc.stringify()).status() == AuditStatus.Verified, "swapped optimality keys preserve canonical SHA-256")
+    let opt_bounds_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("optimality", opt_sec.set("obligations", json.JArr([opt_obl.set("lower_bound_l", json.JInt(1))])))
+    )
+    testing.assert_true(aud.audit_json_strict(opt_bounds_doc.stringify()).status() == AuditStatus.Tampered, "lower_bound_l > candidate_u fails closed")
+    let opt_empty_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set("optimality", json.JsonValue.object())
+    )
+    testing.assert_true(aud.audit_json_strict(opt_empty_doc.stringify()).status() == AuditStatus.Rejected, "empty optimality {} rejected")
+
+    // 9. Public `ReceiptSealVerifier.compute_section_sha256` agrees with canonical `layer_coverage_sha256`
+    let lc_digest = full_sealed.get_str("layer_coverage_sha256") ?? ""
+    testing.assert_true(
+        ReceiptSealVerifier.compute_section_sha256(json.JArr([front])) == lc_digest,
+        "compute_section_sha256 matches canonical layer_coverage_sha256"
     )
 }

@@ -1155,11 +1155,11 @@ fn test_classify_coverage_verdict_and_endpoint_summary_invariants() {
     let kir_tv = mk_test_layer_rec("kova_mir_kir_tv", ProofEndpoint.Kir, 1, 1, 1, [], CoverageVerdict.Covered)
     let sum_low = ReceiptCoverageAuditor.summarize_endpoints([zero_hir, kir_tv], false, ["safety_only_pub"])
     testing.assert_true(sum_low.is_safety_lowering_covered(), "lowering KIR TV makes safety_lowering Covered")
-    testing.assert_true(sum_low.safety_lowering_endpoint.match(Some(ProofEndpoint.Kir)), "safety_lowering reaches Kir")
-    testing.assert_true(sum_low.functional_spec_verdict == CoverageVerdict.NoObligations, "0 ensures -> NoObligations")
+    testing.assert_true(sum_low.safety_lowering_endpoint().match(Some(ProofEndpoint.Kir)), "safety_lowering reaches Kir")
+    testing.assert_true(sum_low.functional_spec_verdict() == CoverageVerdict.NoObligations, "0 ensures -> NoObligations")
     testing.assert_true(!sum_low.is_functional_spec_covered(), "functional_spec must NOT be Covered")
-    testing.assert_true(sum_low.functional_spec_endpoint.match(None), "functional_spec_endpoint must be None")
-    testing.assert_eq_int(sum_low.unspec_pub_fns.len(), 1, "unspec_pub_fns populated")
+    testing.assert_true(sum_low.functional_spec_endpoint().match(None), "functional_spec_endpoint must be None")
+    testing.assert_eq_int(sum_low.unspec_pub_fns().len(), 1, "unspec_pub_fns populated")
     testing.assert_true(
         LayerCoverageRecord.compute_functional_spec_verdict(
             [zero_hir, kir_tv],
@@ -1181,8 +1181,8 @@ fn test_classify_coverage_verdict_and_endpoint_summary_invariants() {
         CoverageVerdict.Covered
     )
     let sum_partial = ReceiptCoverageAuditor.summarize_endpoints([partial_hir, kir_tv], false, ["unspec_helper_pub"])
-    testing.assert_true(sum_partial.functional_spec_verdict == CoverageVerdict.Uncovered, "unspec>0 -> Uncovered")
-    testing.assert_true(sum_partial.functional_spec_endpoint.match(None), "functional_spec_endpoint must be None")
+    testing.assert_true(sum_partial.functional_spec_verdict() == CoverageVerdict.Uncovered, "unspec>0 -> Uncovered")
+    testing.assert_true(sum_partial.functional_spec_endpoint().match(None), "functional_spec_endpoint must be None")
     testing.assert_true(
         LayerCoverageRecord.compute_functional_spec_endpoint([partial_hir, kir_tv], false, 1).match(None),
         "compute_functional_spec_endpoint returns None when top_unspec_count > 0"

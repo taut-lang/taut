@@ -547,7 +547,10 @@ impl ReceiptCanonicalizer {
             }
             let fn_name = canon_req_str(e, "fn_name")?
             let bkind = canon_req_str(e, "binding_kind")?
-            let st = canon_req_str(e, "state")?
+            let st_raw = canon_req_str(e, "state")?
+            let st = LeanReceiptStateKind.parse(st_raw) ?? return Err(
+                KernelErr.new(InvalidFormat, "invalid `lean4_functions[].state` `" ++ st_raw ++ "`")
+            )
             let lf = canon_opt_str(e, "lean_file")?
             let thm = canon_opt_str(e, "theorem")?
             let used = canon_opt_str_list(e, "axioms_used")?
@@ -559,7 +562,7 @@ impl ReceiptCanonicalizer {
             serde_push_key(b, "binding_kind", false)
             serde_push_str(b, bkind)
             serde_push_key(b, "state", false)
-            serde_push_str(b, st)
+            serde_push_str(b, st.label())
             match lf { Some(s) => { serde_push_key(b, "lean_file", false) serde_push_str(b, s) } None => {} }
             match thm { Some(s) => { serde_push_key(b, "theorem", false) serde_push_str(b, s) } None => {} }
             if used.len() > 0 { serde_push_key(b, "axioms_used", false) serde_push_str_list(b, used) }
@@ -665,6 +668,370 @@ impl ReceiptCanonicalizer {
             i = step_inc(i)
         }
         b.push_byte(93)
+        Ok(true)
+    }
+
+    @deny(wildcard_match)
+    pure fn opt_opt_u64(obj json.JsonValue, key Text) Result[Option[Int], KernelErr] {
+        match obj.get(key) {
+            None => Ok(None)
+            Some(v) => {
+                match v {
+                    json.JNull => Ok(None)
+                    json.JInt(n) => {
+                        let c = ObligationCount.try_from(n) ?? return Err(
+                            KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`")
+                        )
+                        Ok(Some(c.raw()))
+                    }
+                    json.JBool(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) | json.JObj(_) => {
+                        Err(KernelErr.new(InvalidFormat, "expected non-negative integer or null in `" ++ key ++ "`"))
+                    }
+                }
+            }
+        }
+    }
+
+    pure fn push_cost_vector(
+        inout b text.TextBuilder,
+        cv json.JsonValue,
+        primary_metric Text,
+        expected_val Int,
+        ctx Text
+    ) Result[Bool, KernelErr] {
+        if !json_is_object(cv) {
+            return Err(KernelErr.new(InvalidFormat, "`" ++ ctx ++ "` must be an object"))
+        }
+        let keys = [
+            "instructions",
+            "nop_pad_insns",
+            "reg_moves",
+            "stack_loads",
+            "stack_stores",
+            "frame_bytes",
+            "heap_alloc_count",
+            "heap_alloc_bytes",
+            "rc_cow_ops",
+            "atomic_fence_ops",
+            "max_live_state_bytes",
+            "text_bytes",
+            "work_ops",
+            "critical_path_span",
+            "scheduling_regret_bps",
+        ]
+        b.push_byte(123)
+        var first = true
+        var i = 0
+        while i < keys.len() {
+            let k = keys[i]
+            match ReceiptCanonicalizer.opt_opt_u64(cv, k)? {
+                Some(c) => {
+                    if k == primary_metric && c != expected_val {
+                        return Err(KernelErr.new(DigestMismatch, ctx ++ "." ++ k ++ " disagrees with primary cost"))
+                    }
+                    serde_push_key(b, k, first)
+                    b.push_int(c)
+                    first = false
+                }
+                None => {}
+            }
+            i = step_inc(i)
+        }
+        b.push_byte(125)
+        Ok(true)
+    }
+
+    /// Canonicalizes and validates `OptimalityAuditSection` in exact Rust field order,
+    /// enforcing D0 two-sided clamping (`L <= U <= C0`), closed enums, and exact `state_counts`.
+    @deny(wildcard_match)
+    pub pure fn push_optimality_section(inout b text.TextBuilder, opt json.JsonValue) Result[Bool, KernelErr] {
+        if !json_is_object(opt) {
+            return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object"))
+        }
+        let sv = get_req_obligation_count(opt, "schema_version")?
+        if sv.raw() != 1 {
+            return Err(KernelErr.new(DigestMismatch, "unsupported `optimality.schema_version`"))
+        }
+        let ro = canon_req_bool(opt, "read_only_audit")?
+        let sc = opt.get("state_counts") ?? return Err(KernelErr.new(InvalidFormat, "`optimality` missing `state_counts`"))
+        if !json_is_object(sc) {
+            return Err(KernelErr.new(InvalidFormat, "`optimality.state_counts` must be an object"))
+        }
+        let sc_ow = get_req_obligation_count(sc, "optimal_within")?
+        let sc_pi = get_req_obligation_count(sc, "proven_improvement")?
+        let sc_bg = get_req_obligation_count(sc, "bounded_gap")?
+        let sc_li = get_req_obligation_count(sc, "locally_irreducible")?
+        let sc_un = get_req_obligation_count(sc, "unknown")?
+        let obls_val = opt.get("obligations") ?? return Err(KernelErr.new(InvalidFormat, "`optimality` missing `obligations`"))
+        let obls = json_as_array_strict(obls_val) ?? return Err(KernelErr.new(InvalidFormat, "`optimality.obligations` must be an array"))
+
+        b.push_byte(123)
+        serde_push_key(b, "schema_version", true)
+        b.push_int(sv.raw())
+        serde_push_key(b, "read_only_audit", false)
+        serde_push_bool(b, ro)
+        serde_push_key(b, "state_counts", false)
+        b.push_byte(123)
+        serde_push_key(b, "optimal_within", true)
+        b.push_int(sc_ow.raw())
+        serde_push_key(b, "proven_improvement", false)
+        b.push_int(sc_pi.raw())
+        serde_push_key(b, "bounded_gap", false)
+        b.push_int(sc_bg.raw())
+        serde_push_key(b, "locally_irreducible", false)
+        b.push_int(sc_li.raw())
+        serde_push_key(b, "unknown", false)
+        b.push_int(sc_un.raw())
+        b.push_byte(125)
+
+        var c_ow = 0
+        var c_pi = 0
+        var c_bg = 0
+        var c_li = 0
+        var c_un = 0
+        serde_push_key(b, "obligations", false)
+        b.push_byte(91)
+        var i = 0
+        while i < obls.len() {
+            if i > 0 { b.push_byte(44) }
+            let o = obls[i]
+            if !json_is_object(o) {
+                return Err(KernelErr.new(InvalidFormat, "`optimality.obligations` entry must be an object"))
+            }
+            let sym = canon_req_str(o, "symbol")?
+            if is_blank_text(sym) {
+                return Err(KernelErr.new(DigestMismatch, "optimality obligation has empty `symbol`"))
+            }
+            let file = canon_req_str(o, "file")?
+            let cal = o.get("calibration") ?? return Err(KernelErr.new(InvalidFormat, "optimality obligation missing `calibration`"))
+            if !json_is_object(cal) { return Err(KernelErr.new(InvalidFormat, "`calibration` must be an object")) }
+            let spec_id = canon_req_str(cal, "spec_id")?
+            let spec_gate = canon_req_str(cal, "spec_gate")?
+            let search_sp = canon_req_str(cal, "search_space")?
+            let cost_mod = canon_req_str(cal, "cost_model")?
+            let t_arch = canon_req_str(cal, "target_arch")?
+            if is_blank_text(spec_id) || is_blank_text(search_sp) || is_blank_text(cost_mod) || is_blank_text(t_arch) {
+                return Err(KernelErr.new(DigestMismatch, "incomplete `calibration` tuple"))
+            }
+            if !spec_gate.match("unique_result" | "behavioral_contract" | "semantic_equiv_body" | "insufficient") {
+                return Err(KernelErr.new(DigestMismatch, "invalid `calibration.spec_gate` `" ++ spec_gate ++ "`"))
+            }
+            let pm = canon_req_str(o, "primary_metric")?
+            if is_blank_text(pm) { return Err(KernelErr.new(DigestMismatch, "empty `primary_metric`")) }
+            let c0 = get_req_obligation_count(o, "baseline_c0")?
+            let u = get_req_obligation_count(o, "candidate_u")?
+            let lb_val = o.get("lower_bound_l") ?? return Err(KernelErr.new(InvalidFormat, "optimality obligation missing `lower_bound_l`"))
+            let lb_opt Option[Int] = match lb_val {
+                json.JNull => None
+                json.JInt(n) => {
+                    let lb_c = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative `lower_bound_l`"))
+                    Some(lb_c.raw())
+                }
+                json.JBool(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) | json.JObj(_) => {
+                    return Err(KernelErr.new(InvalidFormat, "`lower_bound_l` must be integer or null"))
+                }
+            }
+            let st_obj = o.get("state") ?? return Err(KernelErr.new(InvalidFormat, "optimality obligation missing `state`"))
+            if !json_is_object(st_obj) {
+                return Err(KernelErr.new(InvalidFormat, "`optimality.obligations[].state` must be an object"))
+            }
+            let st_tag = canon_req_str(st_obj, "state")?
+            let bc = o.get("baseline_cost") ?? return Err(KernelErr.new(InvalidFormat, "optimality obligation missing `baseline_cost`"))
+            let eq_eng = canon_req_str(o, "equiv_proof_engine")?
+            let lb_eng = canon_req_str(o, "lower_bound_proof_engine")?
+            if !eq_eng.match("lean4_kernel" | "taut_lean_cert" | "z3_qf_bv" | "l0_kernel" | "none") {
+                return Err(KernelErr.new(DigestMismatch, "invalid `equiv_proof_engine`"))
+            }
+            if !lb_eng.match("lean4_kernel" | "taut_lean_cert" | "z3_qf_bv" | "l0_kernel" | "none") {
+                return Err(KernelErr.new(DigestMismatch, "invalid `lower_bound_proof_engine`"))
+            }
+            let lt_opt = canon_opt_str(o, "lean_theorem")?
+            let ls_raw = canon_req_str(o, "lean_state")?
+            let ls = LeanReceiptStateKind.parse(ls_raw) ?? return Err(
+                KernelErr.new(InvalidFormat, "invalid optimality `lean_state` `" ++ ls_raw ++ "`")
+            )
+            let unreach_opt = ReceiptCanonicalizer.opt_opt_u64(o, "unreachable_branches")?
+
+            // Enforce D0 two-sided clamping (`L <= U <= C0`) & anti-theatre rules
+            if u.raw() > c0.raw() {
+                return Err(KernelErr.new(DigestMismatch, "optimality clamping violation: candidate_u > baseline_c0"))
+            }
+            if spec_gate == "insufficient" && st_tag != "unknown" {
+                return Err(KernelErr.new(DigestMismatch, "spec_gate=insufficient requires state=unknown"))
+            }
+            match lb_opt {
+                Some(lb) => {
+                    if lb > u.raw() {
+                        return Err(KernelErr.new(DigestMismatch, "optimality clamping violation: lower_bound_l > candidate_u"))
+                    }
+                }
+                None => {}
+            }
+
+            b.push_byte(123)
+            serde_push_key(b, "symbol", true)
+            serde_push_str(b, sym)
+            serde_push_key(b, "file", false)
+            serde_push_str(b, file)
+            serde_push_key(b, "calibration", false)
+            b.push_byte(123)
+            serde_push_key(b, "spec_id", true)
+            serde_push_str(b, spec_id)
+            serde_push_key(b, "spec_gate", false)
+            serde_push_str(b, spec_gate)
+            serde_push_key(b, "search_space", false)
+            serde_push_str(b, search_sp)
+            serde_push_key(b, "cost_model", false)
+            serde_push_str(b, cost_mod)
+            serde_push_key(b, "target_arch", false)
+            serde_push_str(b, t_arch)
+            b.push_byte(125)
+            serde_push_key(b, "primary_metric", false)
+            serde_push_str(b, pm)
+            serde_push_key(b, "baseline_c0", false)
+            b.push_int(c0.raw())
+            serde_push_key(b, "candidate_u", false)
+            b.push_int(u.raw())
+            serde_push_key(b, "lower_bound_l", false)
+            match lb_opt {
+                Some(lb) => { b.push_int(lb) }
+                None => { b.push("null") }
+            }
+            serde_push_key(b, "state", false)
+            if st_tag == "unknown" {
+                let reason = canon_req_str(st_obj, "reason")?
+                if is_blank_text(reason) {
+                    return Err(KernelErr.new(DigestMismatch, "optimality `unknown` state requires non-empty `reason`"))
+                }
+                b.push_byte(123)
+                serde_push_key(b, "state", true)
+                serde_push_str(b, "unknown")
+                serde_push_key(b, "reason", false)
+                serde_push_str(b, reason)
+                b.push_byte(125)
+                c_un = step_inc(c_un)
+            } else {
+                let lb = lb_opt ?? return Err(KernelErr.new(DigestMismatch, "non-unknown optimality state requires `lower_bound_l`"))
+                if lb_eng == "none" {
+                    return Err(KernelErr.new(DigestMismatch, "non-unknown optimality state requires `lower_bound_proof_engine != none`"))
+                }
+                if u.raw() < c0.raw() && eq_eng == "none" {
+                    return Err(KernelErr.new(DigestMismatch, "candidate_u < baseline_c0 requires `equiv_proof_engine != none`"))
+                }
+                let gap = wrapping { u.raw() - lb }
+                if st_tag == "optimal_within" {
+                    let eps_abs = get_req_obligation_count(st_obj, "epsilon_abs")?
+                    let eps_bps = get_req_obligation_count(st_obj, "epsilon_bps")?
+                    if gap > eps_abs.raw() {
+                        return Err(KernelErr.new(DigestMismatch, "OptimalWithin epsilon_abs violated"))
+                    }
+                    b.push_byte(123)
+                    serde_push_key(b, "state", true)
+                    serde_push_str(b, "optimal_within")
+                    serde_push_key(b, "epsilon_abs", false)
+                    b.push_int(eps_abs.raw())
+                    serde_push_key(b, "epsilon_bps", false)
+                    b.push_int(eps_bps.raw())
+                    b.push_byte(125)
+                    c_ow = step_inc(c_ow)
+                } else if st_tag == "proven_improvement" {
+                    let psav = get_req_obligation_count(st_obj, "proven_savings")?
+                    let rgap = get_req_obligation_count(st_obj, "remaining_gap_upper_bound")?
+                    if u.raw() >= c0.raw() || psav.raw() != (c0.raw() - u.raw()) || rgap.raw() != gap
+                        || eq_eng == "none" {
+                        return Err(KernelErr.new(DigestMismatch, "ProvenImprovement invariant violated"))
+                    }
+                    b.push_byte(123)
+                    serde_push_key(b, "state", true)
+                    serde_push_str(b, "proven_improvement")
+                    serde_push_key(b, "proven_savings", false)
+                    b.push_int(psav.raw())
+                    serde_push_key(b, "remaining_gap_upper_bound", false)
+                    b.push_int(rgap.raw())
+                    b.push_byte(125)
+                    c_pi = step_inc(c_pi)
+                } else if st_tag == "bounded_gap" {
+                    let gub = get_req_obligation_count(st_obj, "gap_upper_bound")?
+                    if u.raw() != c0.raw() || gub.raw() != gap {
+                        return Err(KernelErr.new(DigestMismatch, "BoundedGap invariant violated"))
+                    }
+                    b.push_byte(123)
+                    serde_push_key(b, "state", true)
+                    serde_push_str(b, "bounded_gap")
+                    serde_push_key(b, "gap_upper_bound", false)
+                    b.push_int(gub.raw())
+                    b.push_byte(125)
+                    c_bg = step_inc(c_bg)
+                } else if st_tag == "locally_irreducible" {
+                    let nb = canon_req_str(st_obj, "neighborhood")?
+                    let gub = get_req_obligation_count(st_obj, "gap_upper_bound")?
+                    if is_blank_text(nb) || gub.raw() != gap {
+                        return Err(KernelErr.new(DigestMismatch, "LocallyIrreducible invariant violated"))
+                    }
+                    b.push_byte(123)
+                    serde_push_key(b, "state", true)
+                    serde_push_str(b, "locally_irreducible")
+                    serde_push_key(b, "neighborhood", false)
+                    serde_push_str(b, nb)
+                    serde_push_key(b, "gap_upper_bound", false)
+                    b.push_int(gub.raw())
+                    b.push_byte(125)
+                    c_li = step_inc(c_li)
+                } else {
+                    return Err(KernelErr.new(InvalidFormat, "invalid optimality state `" ++ st_tag ++ "`"))
+                }
+            }
+            serde_push_key(b, "baseline_cost", false)
+            discard ReceiptCanonicalizer.push_cost_vector(b, bc, pm, c0.raw(), "baseline_cost")?
+            match o.get("candidate_cost") {
+                None => {}
+                Some(cc) => {
+                    match cc {
+                        json.JNull => {}
+                        json.JObj(_) => {
+                            serde_push_key(b, "candidate_cost", false)
+                            discard ReceiptCanonicalizer.push_cost_vector(b, cc, pm, u.raw(), "candidate_cost")?
+                        }
+                        json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                            return Err(KernelErr.new(InvalidFormat, "`candidate_cost` must be object or null"))
+                        }
+                    }
+                }
+            }
+            serde_push_key(b, "equiv_proof_engine", false)
+            serde_push_str(b, eq_eng)
+            serde_push_key(b, "lower_bound_proof_engine", false)
+            serde_push_str(b, lb_eng)
+            match lt_opt {
+                Some(lt) => {
+                    serde_push_key(b, "lean_theorem", false)
+                    serde_push_str(b, lt)
+                }
+                None => {}
+            }
+            serde_push_key(b, "lean_state", false)
+            serde_push_str(b, ls.label())
+            match unreach_opt {
+                Some(ub) => {
+                    serde_push_key(b, "unreachable_branches", false)
+                    b.push_int(ub)
+                }
+                None => {}
+            }
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        b.push_byte(125)
+
+        if sc_ow.raw() != c_ow
+            || sc_pi.raw() != c_pi
+            || sc_bg.raw() != c_bg
+            || sc_li.raw() != c_li
+            || sc_un.raw() != c_un
+        {
+            return Err(KernelErr.new(DigestMismatch, "`optimality.state_counts` does not match `obligations` tally"))
+        }
         Ok(true)
     }
 
@@ -806,7 +1173,7 @@ impl ReceiptCanonicalizer {
                     json.JNull => {}
                     json.JObj(_) => {
                         serde_push_key(b, "optimality", false)
-                        serde_push_json_val(b, ov)
+                        discard ReceiptCanonicalizer.push_optimality_section(b, ov)?
                     }
                     json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
                         return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object or null"))
@@ -925,6 +1292,21 @@ impl ReceiptCanonicalizer {
                 b.push(aj)
             }
             None => {}
+        }
+        match root.get("optimality") {
+            None => {}
+            Some(ov) => {
+                match ov {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        serde_push_key(b, "optimality", false)
+                        discard ReceiptCanonicalizer.push_optimality_section(b, ov)?
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object or null"))
+                    }
+                }
+            }
         }
         match root.get("layer_coverage_sha256") {
             Some(lsv) => {

@@ -390,9 +390,22 @@ impl ReceiptSealVerifier {
         ReceiptSealVerifier { strict = true }
     }
 
-    /// Computes canonical SHA-256 of any JSON section (falls back to `serde_json`-escaped
-    /// stringify only for generic non-section values).
+    /// Computes canonical `serde_json` SHA-256 of any receipt section array
+    /// (`layer_coverage`, `spec_surface`, `assumptions`), falling back to `serde_json`-escaped
+    /// stringify for arbitrary JSON values.
     pub pure fn compute_section_sha256(val json.JsonValue) Text {
+        match ReceiptCanonicalizer.canon_layer_coverage(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
+        match ReceiptCanonicalizer.canon_spec_surface(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
+        match ReceiptCanonicalizer.canon_assumptions(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
         crypto.crypto_sha256_hex(serde_rewrite_fallback_str(val.stringify()))
     }
 
@@ -577,7 +590,12 @@ impl ReceiptSealVerifier {
         // Verify canonical outer `receipt_sha256`
         let canon_outer = match ReceiptCanonicalizer.canon_outer_receipt(root) {
             Ok(c) => c
-            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Err(e) => {
+                if e.code == DigestMismatch {
+                    return CheckResult.tampered(e.detail)
+                }
+                return CheckResult.rejected(e.code, e.detail)
+            }
         }
         let expected_outer = crypto.crypto_sha256_hex(canon_outer)
         if !crypto.ct_eq(sha, expected_outer) {

@@ -146,6 +146,101 @@ impl ProofEndpoint {
     }
 }
 
+/// Non-generic closed optional endpoint enum (`@ffi.repr(UInt8)`) so `EndpointCoverageSummary`
+/// record `where` invariants are 100% statically SMT-verified by Z3 (binding endpoint presence
+/// directly to verdicts and coverage flags so inconsistent summaries cannot typecheck).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum OptionalEndpoint {
+    None        = 0
+    Hir         = 1
+    Mir         = 2
+    Kir         = 3
+    Object      = 4
+    LinkedImage = 5
+    Process     = 6
+}
+
+impl OptionalEndpoint {
+    @deny(wildcard_match)
+    pub pure fn from_option(opt Option[ProofEndpoint]) OptionalEndpoint {
+        match opt {
+            None => OptionalEndpoint.None
+            Some(ep) => {
+                match ep {
+                    ProofEndpoint.Hir => OptionalEndpoint.Hir
+                    ProofEndpoint.Mir => OptionalEndpoint.Mir
+                    ProofEndpoint.Kir => OptionalEndpoint.Kir
+                    ProofEndpoint.Object => OptionalEndpoint.Object
+                    ProofEndpoint.LinkedImage => OptionalEndpoint.LinkedImage
+                    ProofEndpoint.Process => OptionalEndpoint.Process
+                }
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn to_option(self) Option[ProofEndpoint] {
+        match self {
+            OptionalEndpoint.None => None
+            OptionalEndpoint.Hir => Some(ProofEndpoint.Hir)
+            OptionalEndpoint.Mir => Some(ProofEndpoint.Mir)
+            OptionalEndpoint.Kir => Some(ProofEndpoint.Kir)
+            OptionalEndpoint.Object => Some(ProofEndpoint.Object)
+            OptionalEndpoint.LinkedImage => Some(ProofEndpoint.LinkedImage)
+            OptionalEndpoint.Process => Some(ProofEndpoint.Process)
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_some(self) Bool {
+        match self {
+            OptionalEndpoint.None => false
+            OptionalEndpoint.Hir
+                | OptionalEndpoint.Mir
+                | OptionalEndpoint.Kir
+                | OptionalEndpoint.Object
+                | OptionalEndpoint.LinkedImage
+                | OptionalEndpoint.Process => true
+        }
+    }
+}
+
+/// Closed 5-state Lean 4 receipt status enum matching Rust `taut_prove::LeanReceiptState`.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum LeanReceiptStateKind {
+    NotGenerated        = 0
+    Unsupported         = 1
+    Pending             = 2
+    Verified            = 3
+    ExternalAssumptions = 4
+}
+
+impl LeanReceiptStateKind {
+    pub pure fn parse(s Text) Option[LeanReceiptStateKind] {
+        match s {
+            "not_generated" => Some(LeanReceiptStateKind.NotGenerated)
+            "unsupported" => Some(LeanReceiptStateKind.Unsupported)
+            "pending" => Some(LeanReceiptStateKind.Pending)
+            "verified" => Some(LeanReceiptStateKind.Verified)
+            "external_assumptions" => Some(LeanReceiptStateKind.ExternalAssumptions)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            LeanReceiptStateKind.NotGenerated => "not_generated"
+            LeanReceiptStateKind.Unsupported => "unsupported"
+            LeanReceiptStateKind.Pending => "pending"
+            LeanReceiptStateKind.Verified => "verified"
+            LeanReceiptStateKind.ExternalAssumptions => "external_assumptions"
+        }
+    }
+}
+
 /// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
 @ffi.repr(UInt8)
 @derive(Eq)
@@ -580,4 +675,135 @@ pure fn text_list_has_blank_or_dup(xs List[Text]) Bool {
         i = step_inc(i)
     }
     false
+}
+
+// =========================================================================
+// 5. `EndpointCoverageSummary` (Statically Z3-Locked via `OptionalEndpoint`)
+// =========================================================================
+
+/// Separated safety/lowering vs functional-spec endpoint and verdict summary (`D-63`).
+/// All fields are package-private and statically locked by Z3 `where` invariants binding
+/// `OptionalEndpoint` presence directly to verdicts & coverage booleans so inconsistent
+/// summaries (`safety_lowering_endpoint=None` with `Covered`, or `functional_covered=true`
+/// without `functional_spec_endpoint` / with `unspec_pub_fns`) cannot typecheck (`E0414`/`E0415`).
+pub record EndpointCoverageSummary {
+    safety_lowering_ep        OptionalEndpoint
+    safety_lowering_verdict   CoverageVerdict
+    functional_spec_ep        OptionalEndpoint
+    functional_spec_verdict   CoverageVerdict
+    unspec_pub_fns            List[Text]
+    has_safety_lowering_flag  Bool
+    has_functional_spec_flag  Bool
+    functional_covered_flag   Bool
+    where match safety_lowering_ep {
+        OptionalEndpoint.None => !has_safety_lowering_flag
+        OptionalEndpoint.Hir
+            | OptionalEndpoint.Mir
+            | OptionalEndpoint.Kir
+            | OptionalEndpoint.Object
+            | OptionalEndpoint.LinkedImage
+            | OptionalEndpoint.Process => has_safety_lowering_flag
+    }
+    where match functional_spec_ep {
+        OptionalEndpoint.None => !has_functional_spec_flag
+        OptionalEndpoint.Hir
+            | OptionalEndpoint.Mir
+            | OptionalEndpoint.Kir
+            | OptionalEndpoint.Object
+            | OptionalEndpoint.LinkedImage
+            | OptionalEndpoint.Process => has_functional_spec_flag
+    }
+    where match safety_lowering_verdict {
+        CoverageVerdict.Covered => has_safety_lowering_flag
+        CoverageVerdict.NoObligations
+            | CoverageVerdict.Uncovered
+            | CoverageVerdict.BudgetExhausted
+            | CoverageVerdict.Failed => true
+    }
+    where !functional_covered_flag || (
+        has_functional_spec_flag
+        && unspec_pub_fns.len() == 0
+        && (match functional_spec_verdict {
+                CoverageVerdict.Covered => true
+                CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        })
+    )
+    where match functional_spec_verdict {
+        CoverageVerdict.Covered => functional_covered_flag
+        CoverageVerdict.NoObligations
+            | CoverageVerdict.Uncovered
+            | CoverageVerdict.BudgetExhausted
+            | CoverageVerdict.Failed => !functional_covered_flag
+    }
+}
+
+impl EndpointCoverageSummary {
+    pub pure fn safety_lowering_endpoint(self) Option[ProofEndpoint] {
+        self.safety_lowering_ep.to_option()
+    }
+
+    pub pure fn safety_lowering_verdict(self) CoverageVerdict {
+        self.safety_lowering_verdict
+    }
+
+    pub pure fn functional_spec_endpoint(self) Option[ProofEndpoint] {
+        self.functional_spec_ep.to_option()
+    }
+
+    pub pure fn functional_spec_verdict(self) CoverageVerdict {
+        self.functional_spec_verdict
+    }
+
+    pub pure fn unspec_pub_fns(self) List[Text] {
+        self.unspec_pub_fns
+    }
+
+    pub pure fn has_safety_lowering(self) Bool {
+        self.has_safety_lowering_flag
+    }
+
+    pub pure fn has_functional_spec(self) Bool {
+        self.has_functional_spec_flag
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_functional_spec_covered(self) Bool
+        ensures self.unspec_pub_fns.len() > 0 => !result
+        ensures !self.has_functional_spec_flag => !result
+        ensures !self.functional_covered_flag => !result
+    {
+        if self.unspec_pub_fns.len() > 0 || !self.has_functional_spec_flag || !self.functional_covered_flag {
+            return false
+        }
+        let has_ep = self.functional_spec_ep.is_some()
+        let v_ok = match self.functional_spec_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_safety_lowering_covered(self) Bool
+        ensures !self.has_safety_lowering_flag => !result
+    {
+        if !self.has_safety_lowering_flag {
+            return false
+        }
+        let has_ep = self.safety_lowering_ep.is_some()
+        let v_ok = match self.safety_lowering_verdict {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+        has_ep && v_ok
+    }
 }

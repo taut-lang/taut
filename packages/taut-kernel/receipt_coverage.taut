@@ -399,7 +399,7 @@ impl LayerCoverageRecord {
         entries List[LayerCoverageRecord],
         receipt_failed Bool
     ) Option[ProofEndpoint] {
-        ReceiptCoverageAuditor.summarize_endpoints(entries, receipt_failed, []).safety_lowering_endpoint
+        ReceiptCoverageAuditor.summarize_endpoints(entries, receipt_failed, []).safety_lowering_endpoint()
     }
 
     /// Unified single-source functional-spec endpoint (delegates to `summarize_endpoints`).
@@ -413,7 +413,7 @@ impl LayerCoverageRecord {
         if receipt_failed || top_unspec_count > 0 {
             return None
         }
-        ReceiptCoverageAuditor.summarize_endpoints(entries, false, []).functional_spec_endpoint
+        ReceiptCoverageAuditor.summarize_endpoints(entries, false, []).functional_spec_endpoint()
     }
 
     /// Formally verified functional-specification endpoint verdict across all layers,
@@ -449,86 +449,6 @@ impl LayerCoverageRecord {
     }
 }
 
-/// Separated safety/lowering vs functional-spec endpoint and verdict summary.
-/// Static `where` invariants guarantee `functional_covered` can NEVER hold when
-/// `unspec_pub_fns` is non-empty, `has_functional_spec` is false, or
-/// `functional_spec_verdict != Covered`; `is_functional_spec_covered()` additionally
-/// verifies `functional_spec_endpoint` is `Some(_)` fail-closed.
-pub record EndpointCoverageSummary {
-    pub safety_lowering_endpoint Option[ProofEndpoint]
-    pub safety_lowering_verdict  CoverageVerdict
-    pub functional_spec_endpoint Option[ProofEndpoint]
-    pub functional_spec_verdict  CoverageVerdict
-    pub unspec_pub_fns           List[Text]
-    pub has_safety_lowering      Bool
-    pub has_functional_spec      Bool
-    pub functional_covered       Bool
-    where match safety_lowering_verdict {
-        CoverageVerdict.Covered => has_safety_lowering
-        CoverageVerdict.NoObligations
-            | CoverageVerdict.Uncovered
-            | CoverageVerdict.BudgetExhausted
-            | CoverageVerdict.Failed => true
-    }
-    where !functional_covered || (
-        has_functional_spec
-        && unspec_pub_fns.len() == 0
-        && (match functional_spec_verdict {
-                CoverageVerdict.Covered => true
-                CoverageVerdict.NoObligations
-                | CoverageVerdict.Uncovered
-                | CoverageVerdict.BudgetExhausted
-                | CoverageVerdict.Failed => false
-        })
-    )
-}
-
-impl EndpointCoverageSummary {
-    @deny(wildcard_match)
-    pub pure fn is_functional_spec_covered(self) Bool
-        ensures self.unspec_pub_fns.len() > 0 => !result
-        ensures !self.has_functional_spec => !result
-        ensures !self.functional_covered => !result
-    {
-        if self.unspec_pub_fns.len() > 0 || !self.has_functional_spec || !self.functional_covered {
-            return false
-        }
-        let has_ep = match self.functional_spec_endpoint {
-            Some(_) => true
-            None => false
-        }
-        let v_ok = match self.functional_spec_verdict {
-            CoverageVerdict.Covered => true
-            CoverageVerdict.NoObligations
-                | CoverageVerdict.Uncovered
-                | CoverageVerdict.BudgetExhausted
-                | CoverageVerdict.Failed => false
-        }
-        has_ep && v_ok
-    }
-
-    @deny(wildcard_match)
-    pub pure fn is_safety_lowering_covered(self) Bool
-        ensures !self.has_safety_lowering => !result
-    {
-        if !self.has_safety_lowering {
-            return false
-        }
-        let has_ep = match self.safety_lowering_endpoint {
-            Some(_) => true
-            None => false
-        }
-        let v_ok = match self.safety_lowering_verdict {
-            CoverageVerdict.Covered => true
-            CoverageVerdict.NoObligations
-                | CoverageVerdict.Uncovered
-                | CoverageVerdict.BudgetExhausted
-                | CoverageVerdict.Failed => false
-        }
-        has_ep && v_ok
-    }
-}
-
 // =========================================================================
 // 6. `ReceiptCoverageAuditor` (`taut-receipt-v1` Fail-Closed Verification)
 // =========================================================================
@@ -554,25 +474,25 @@ impl ReceiptCoverageAuditor {
         receipt_failed Bool,
         top_unspec_fns List[Text]
     ) EndpointCoverageSummary
-        ensures receipt_failed => !result.has_safety_lowering
-        ensures receipt_failed => !result.has_functional_spec
-        ensures receipt_failed => !result.functional_covered
-        ensures top_unspec_fns.len() > 0 => !result.has_functional_spec
-        ensures top_unspec_fns.len() > 0 => !result.functional_covered
-        ensures result.functional_covered => result.has_functional_spec
+        ensures receipt_failed => !result.has_safety_lowering_flag
+        ensures receipt_failed => !result.has_functional_spec_flag
+        ensures receipt_failed => !result.functional_covered_flag
+        ensures top_unspec_fns.len() > 0 => !result.has_functional_spec_flag
+        ensures top_unspec_fns.len() > 0 => !result.functional_covered_flag
+        ensures result.functional_covered_flag => result.has_functional_spec_flag
     {
         var merged_unspec List[Text] = []
         append_unique_texts(merged_unspec, top_unspec_fns)
         if receipt_failed {
             return EndpointCoverageSummary {
-                safety_lowering_endpoint = None,
+                safety_lowering_ep = OptionalEndpoint.None,
                 safety_lowering_verdict = CoverageVerdict.Failed,
-                functional_spec_endpoint = None,
+                functional_spec_ep = OptionalEndpoint.None,
                 functional_spec_verdict = CoverageVerdict.Failed,
                 unspec_pub_fns = merged_unspec,
-                has_safety_lowering = false,
-                has_functional_spec = false,
-                functional_covered = false,
+                has_safety_lowering_flag = false,
+                has_functional_spec_flag = false,
+                functional_covered_flag = false,
             }
         }
 
@@ -700,20 +620,26 @@ impl ReceiptCoverageAuditor {
 
         if has_integrity_err {
             return EndpointCoverageSummary {
-                safety_lowering_endpoint = None,
+                safety_lowering_ep = OptionalEndpoint.None,
                 safety_lowering_verdict = CoverageVerdict.Uncovered,
-                functional_spec_endpoint = None,
+                functional_spec_ep = OptionalEndpoint.None,
                 functional_spec_verdict = CoverageVerdict.Uncovered,
                 unspec_pub_fns = merged_unspec,
-                has_safety_lowering = false,
-                has_functional_spec = false,
-                functional_covered = false,
+                has_safety_lowering_flag = false,
+                has_functional_spec_flag = false,
+                functional_covered_flag = false,
             }
         }
 
-        let has_sl = match best_sl {
-            Some(_) => true
-            None => false
+        let sl_ep_opt = OptionalEndpoint.from_option(best_sl)
+        let has_sl = match sl_ep_opt {
+            OptionalEndpoint.None => false
+            OptionalEndpoint.Hir
+                | OptionalEndpoint.Mir
+                | OptionalEndpoint.Kir
+                | OptionalEndpoint.Object
+                | OptionalEndpoint.LinkedImage
+                | OptionalEndpoint.Process => true
         }
         let sl_verdict = classify_aggregate_safety_verdict(
             false,
@@ -725,9 +651,15 @@ impl ReceiptCoverageAuditor {
         )
 
         let any_unspec = has_top_unspec || fs_has_any_unspec || merged_unspec.len() > 0
-        let has_fs_ep = match best_fs {
-            Some(_) => true
-            None => false
+        let fs_cand_ep = OptionalEndpoint.from_option(best_fs)
+        let has_fs_cand = match fs_cand_ep {
+            OptionalEndpoint.None => false
+            OptionalEndpoint.Hir
+                | OptionalEndpoint.Mir
+                | OptionalEndpoint.Kir
+                | OptionalEndpoint.Object
+                | OptionalEndpoint.LinkedImage
+                | OptionalEndpoint.Process => true
         }
         let fs_verdict = classify_aggregate_functional_verdict(
             false,
@@ -736,27 +668,72 @@ impl ReceiptCoverageAuditor {
             fs_has_uncovered,
             fs_has_any_expected,
             any_unspec,
-            has_fs_ep
+            has_fs_cand
         )
-        let fs_is_cov = fs_verdict.is_covered() && !any_unspec && has_fs_ep
-        let fs_ep = if fs_is_cov { best_fs } else { None }
         let fs_cov_exact = match fs_verdict {
-            CoverageVerdict.Covered => fs_is_cov && merged_unspec.len() == 0
+            CoverageVerdict.Covered => !any_unspec && has_fs_cand && merged_unspec.len() == 0
             CoverageVerdict.NoObligations
                 | CoverageVerdict.Uncovered
                 | CoverageVerdict.BudgetExhausted
                 | CoverageVerdict.Failed => false
         }
-
+        if fs_cov_exact {
+            return EndpointCoverageSummary {
+                safety_lowering_ep = sl_ep_opt,
+                safety_lowering_verdict = sl_verdict,
+                functional_spec_ep = fs_cand_ep,
+                functional_spec_verdict = CoverageVerdict.Covered,
+                unspec_pub_fns = merged_unspec,
+                has_safety_lowering_flag = has_sl,
+                has_functional_spec_flag = true,
+                functional_covered_flag = true,
+            }
+        }
+        if fs_has_failed {
+            return EndpointCoverageSummary {
+                safety_lowering_ep = sl_ep_opt,
+                safety_lowering_verdict = sl_verdict,
+                functional_spec_ep = OptionalEndpoint.None,
+                functional_spec_verdict = CoverageVerdict.Failed,
+                unspec_pub_fns = merged_unspec,
+                has_safety_lowering_flag = has_sl,
+                has_functional_spec_flag = false,
+                functional_covered_flag = false,
+            }
+        }
+        if fs_has_budget {
+            return EndpointCoverageSummary {
+                safety_lowering_ep = sl_ep_opt,
+                safety_lowering_verdict = sl_verdict,
+                functional_spec_ep = OptionalEndpoint.None,
+                functional_spec_verdict = CoverageVerdict.BudgetExhausted,
+                unspec_pub_fns = merged_unspec,
+                has_safety_lowering_flag = has_sl,
+                has_functional_spec_flag = false,
+                functional_covered_flag = false,
+            }
+        }
+        if !fs_has_uncovered && !fs_has_any_expected {
+            return EndpointCoverageSummary {
+                safety_lowering_ep = sl_ep_opt,
+                safety_lowering_verdict = sl_verdict,
+                functional_spec_ep = OptionalEndpoint.None,
+                functional_spec_verdict = CoverageVerdict.NoObligations,
+                unspec_pub_fns = merged_unspec,
+                has_safety_lowering_flag = has_sl,
+                has_functional_spec_flag = false,
+                functional_covered_flag = false,
+            }
+        }
         EndpointCoverageSummary {
-            safety_lowering_endpoint = best_sl,
+            safety_lowering_ep = sl_ep_opt,
             safety_lowering_verdict = sl_verdict,
-            functional_spec_endpoint = fs_ep,
-            functional_spec_verdict = fs_verdict,
+            functional_spec_ep = OptionalEndpoint.None,
+            functional_spec_verdict = CoverageVerdict.Uncovered,
             unspec_pub_fns = merged_unspec,
-            has_safety_lowering = has_sl,
-            has_functional_spec = fs_cov_exact,
-            functional_covered = fs_cov_exact,
+            has_safety_lowering_flag = has_sl,
+            has_functional_spec_flag = false,
+            functional_covered_flag = false,
         }
     }
 
@@ -960,17 +937,19 @@ impl ReceiptCoverageAuditor {
             }
             bk = step_inc(bk)
         }
-        // 6. Optional `paranoid_audit` (mandatory Rust `ParanoidAuditReceipt` fields when non-null)
+        // 6. Optional `paranoid_audit` (mandatory Rust `ParanoidAuditReceipt` fields when non-null;
+        //    `raw_ok` stays immutable so extra fields like `passed: false` can NEVER bypass `ok == true` checks!)
         match root.get("paranoid_audit") {
             None => {}
             Some(pa) => {
                 match pa {
                     json.JNull => {}
                     json.JObj(_) => {
-                        var pa_ok = match canon_req_bool(pa, "ok") {
+                        let raw_ok = match canon_req_bool(pa, "ok") {
                             Ok(flag) => flag
                             Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
                         }
+                        var eff_ok = raw_ok
                         let kt = match get_req_obligation_count(pa, "kernel_total") {
                             Ok(c) => c.raw()
                             Err(e) => { return Err(CheckResult.rejected(e.code, e.detail)) }
@@ -993,7 +972,7 @@ impl ReceiptCoverageAuditor {
                                     CheckResult.rejected(InvalidFormat, "`paranoid_audit.passed` must be bool")
                                 )
                                 if !p {
-                                    pa_ok = false
+                                    eff_ok = false
                                 }
                             }
                             None => {}
@@ -1004,18 +983,18 @@ impl ReceiptCoverageAuditor {
                                     CheckResult.rejected(InvalidFormat, "`paranoid_audit.status` must be string")
                                 )
                                 if st != "PASS" {
-                                    pa_ok = false
+                                    eff_ok = false
                                 }
                             }
                             None => {}
                         }
-                        if is_clean && !pa_ok {
+                        if is_clean && !eff_ok {
                             return Err(CheckResult.tampered("`PROVED_CLEAN` receipt cannot have failed `paranoid_audit`"))
                         }
-                        if pa_ok && (kv != kt || dv != dt) {
-                            return Err(CheckResult.tampered("`paranoid_audit` ok=true requires verified == total"))
+                        if raw_ok && (kv != kt || dv != dt) {
+                            return Err(CheckResult.tampered("`paranoid_audit` ok=true requires exact verified == total"))
                         }
-                        if pa_ok && dep_kernel_certs > 0 && dt == 0 {
+                        if raw_ok && dep_kernel_certs > 0 && dt == 0 {
                             return Err(CheckResult.tampered("`paranoid_audit` reports 0 dep certs while `dep_kernel_certs > 0`"))
                         }
                     }
@@ -1321,32 +1300,32 @@ impl ReceiptCoverageAuditor {
         let r_sl_ep = ReceiptCoverageAuditor.check_optional_endpoint_field(
             root,
             "safety_lowering_endpoint",
-            summary.safety_lowering_endpoint
+            summary.safety_lowering_endpoint()
         )
         if !r_sl_ep.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_ep) }
         let r_fs_ep = ReceiptCoverageAuditor.check_optional_endpoint_field(
             root,
             "functional_spec_endpoint",
-            summary.functional_spec_endpoint
+            summary.functional_spec_endpoint()
         )
         if !r_fs_ep.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_ep) }
         let r_sl_v = ReceiptCoverageAuditor.check_optional_verdict_field(
             root,
             "safety_lowering_verdict",
-            summary.safety_lowering_verdict
+            summary.safety_lowering_verdict()
         )
         if !r_sl_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_sl_v) }
         let r_fs_v = ReceiptCoverageAuditor.check_optional_verdict_field(
             root,
             "functional_spec_verdict",
-            summary.functional_spec_verdict
+            summary.functional_spec_verdict()
         )
         if !r_fs_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v) }
 
         if strict && (
             !summary.is_functional_spec_covered()
             || !summary.is_safety_lowering_covered()
-            || summary.unspec_pub_fns.len() > 0
+            || summary.unspec_pub_fns().len() > 0
         ) {
             return AuditReport.fail(
                 VERIFICATION_RECEIPT_FORMAT,
