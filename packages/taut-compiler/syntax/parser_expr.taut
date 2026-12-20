@@ -283,7 +283,22 @@ impl Parser {
                             Err(e) => { return Err(e) }
                         }
                         if self.at(TokKind.LBracket) {
-                            let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
+                            let gen_start = self.peek().span.start.raw()
+                            var gen_types List[TypeId] = []
+                            let generic_ok = self.try_consume_generic_args_for_postfix(
+                                is_upper_ident(field_tok.text),
+                                gen_types
+                            )
+                            var gen_raw = ""
+                            if generic_ok {
+                                let prev_idx = step_dec(self.pos.raw())
+                                if prev_idx >= 0 && prev_idx < len(self.tokens) {
+                                    let gen_end = self.tokens[prev_idx].span.end.raw()
+                                    if gen_start >= 0 && gen_end >= gen_start && gen_end <= self.src.len() {
+                                        gen_raw = self.src[gen_start..gen_end]
+                                    }
+                                }
+                            }
                             if generic_ok && self.at(TokKind.LParen) {
                                 let ca = self.parse_call_args_named()?
                                 let nid = self.arena.alloc_node_id()
@@ -296,6 +311,8 @@ impl Parser {
                                 node.lhs = expr_id
                                 node.args = ca.args
                                 node.arg_names = ca.arg_names
+                                node.type_args = gen_types
+                                node.raw_body = gen_raw
                                 node.flag = true
                                 expr_id = self.arena.alloc_expr(node)
                                 continue
@@ -529,7 +546,11 @@ impl Parser {
                 // Generic method call or generic associated type: `x.foo[T](args)` or `mod.Type[T].new()`
                 if self.at(TokKind.LBracket) {
                     let gen_start = self.peek().span.start.raw()
-                    let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
+                    var gen_types List[TypeId] = []
+                    let generic_ok = self.try_consume_generic_args_for_postfix(
+                        is_upper_ident(field_tok.text),
+                        gen_types
+                    )
                     var gen_raw = ""
                     if generic_ok {
                         let prev_idx = step_dec(self.pos.raw())
@@ -552,6 +573,7 @@ impl Parser {
                         node.lhs = expr_id
                         node.args = ca.args
                         node.arg_names = ca.arg_names
+                        node.type_args = gen_types
                         node.raw_body = gen_raw
                         expr_id = self.arena.alloc_expr(node)
                         continue
@@ -561,6 +583,13 @@ impl Parser {
                             Ok(e) => e
                             Err(e) => { return Err(e) }
                         }
+                        let ridx = rec_lit.raw() - 1
+                        if ridx >= 0 && ridx < len(self.arena.exprs) {
+                            var rn = self.arena.exprs[ridx]
+                            rn.type_args = gen_types
+                            rn.raw_body = gen_raw
+                            self.arena.exprs[ridx] = rn
+                        }
                         expr_id = rec_lit
                         continue
                     }
@@ -568,6 +597,7 @@ impl Parser {
                         let nid = self.arena.alloc_node_id()
                         var node = ExprNode.make(nid, ExprKind.ExField, field_tok.text, dot.span.merge(field_tok.span))
                         node.lhs = expr_id
+                        node.type_args = gen_types
                         node.raw_body = gen_raw
                         expr_id = self.arena.alloc_expr(node)
                         continue
@@ -606,15 +636,18 @@ impl Parser {
             if self.at(TokKind.LBracket) {
                 let recv_is_type = self.expr_is_upper_name(expr_id)
                 let gen_start = self.peek().span.start.raw()
-                if self.try_consume_generic_args_for_postfix(recv_is_type) {
+                var gen_types List[TypeId] = []
+                if self.try_consume_generic_args_for_postfix(recv_is_type, gen_types) {
                     let prev_idx = step_dec(self.pos.raw())
                     if prev_idx >= 0 && prev_idx < len(self.tokens) {
                         let gen_end = self.tokens[prev_idx].span.end.raw()
                         let eidx = expr_id.raw() - 1
-                        if eidx >= 0 && eidx < len(self.arena.exprs) && gen_start >= 0 && gen_end >= gen_start
-                            && gen_end <= self.src.len() {
+                        if eidx >= 0 && eidx < len(self.arena.exprs) {
                             var en = self.arena.exprs[eidx]
-                            en.raw_body = self.src[gen_start..gen_end]
+                            en.type_args = gen_types
+                            if gen_start >= 0 && gen_end >= gen_start && gen_end <= self.src.len() {
+                                en.raw_body = self.src[gen_start..gen_end]
+                            }
                             self.arena.exprs[eidx] = en
                         }
                     }
@@ -648,8 +681,13 @@ impl Parser {
         (n.kind.tag() == ExprKind.ExIdent.tag() || n.kind.tag() == ExprKind.ExField.tag()) && is_upper_ident(n.text)
     }
 
-    /// Backtracking disambiguation for `[TypeArgs]` before `(`, `.`, or `{` (for uppercase types).
-    pure fn try_consume_generic_args_for_postfix(inout self, recv_is_upper Bool) Bool {
+    /// Backtracking disambiguation for `[TypeArgs]` before `(`, `.`, or `{` (for uppercase types),
+    /// returning parsed `TypeId`s in `out_types` so downstream expansion & audits never scan raw text (R5-1).
+    pure fn try_consume_generic_args_for_postfix(
+        inout self,
+        recv_is_upper Bool,
+        inout out_types List[TypeId]
+    ) Bool {
         let saved_pos = self.pos
         let saved_paren = self.paren_depth
         if !self.eat(TokKind.LBracket) {
@@ -665,6 +703,7 @@ impl Parser {
         }
         let first_tok = self.peek()
         // Avoid misparsing `arr[i].len()` where `i` is a single lowercase local variable!
+        var parsed_types List[TypeId] = []
         var count = 0
         var saw_type_shape = first_tok.is_kind(TokKind.KwFn) || first_tok.is_kind(TokKind.KwDyn)
             || first_tok.is_kind(TokKind.LBracket) || first_tok.is_kind(TokKind.LParen)
@@ -681,9 +720,28 @@ impl Parser {
             if self.at(TokKind.IntLit) || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
                 discard self.eat(TokKind.Minus)
                 discard self.bump()
+                parsed_types.push(TypeId.none())
             } else {
                 match self.parse_type_expr() {
-                    Ok(_) => {}
+                    Ok(tid) => {
+                        parsed_types.push(tid)
+                        let tidx = tid.raw() - 1
+                        if tidx >= 0 && tidx < len(self.arena.types) {
+                            let tn = self.arena.types[tidx]
+                            if len(tn.args) > 0 || tn.kind.tag() != TypeKind.TyNamed.tag() {
+                                saw_type_shape = true
+                            } else {
+                                match tn.name.rfind(".") {
+                                    Some(dot) => {
+                                        if is_upper_ident(tn.name[step_inc(dot)..tn.name.len()]) {
+                                            saw_type_shape = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
                     Err(_) => {
                         ok = false
                         break
@@ -709,6 +767,7 @@ impl Parser {
         let valid_follow = after.is_kind(TokKind.LParen) || after.is_kind(TokKind.Dot)
             || (recv_is_upper && !self.no_struct_lit && after.is_kind(TokKind.LBrace))
         if valid_follow && (recv_is_upper || saw_type_shape) {
+            out_types = parsed_types
             return true
         }
         self.pos = saved_pos

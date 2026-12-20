@@ -401,7 +401,7 @@ impl ComptimeExpander {
                                                     match ctx.get_decl(gen_ref.decl_id) {
                                                         Some(gen_fn) => {
                                                             var ev = ComptimeEvaluator.new(ctx)
-                                                            let ti = ev.ctx.build_type_info(d.name)
+                                                            let ti = ev.ctx.build_type_info_checked(d.name, d.span)?
                                                             let ti_val = ev.heap.box_type_info(ti)
                                                             let outcome = ev.invoke_fn_with_writebacks(
                                                                 gen_fn,
@@ -1191,12 +1191,18 @@ impl ComptimeExpander {
             return ComptimeExpander.expand_in_expr(ev, m, inst, ct_step_inc(depth))
         }
         // Handle call-arg splices (`unquote_args`, `comptime for`/`if`/`match`) in ANY expression
-        // position including `const` initializers & default args (P1-8 Cases 73 & 74)!
+        // position including `const` initializers & default args (P1-8 Cases 73 & 74) + parsed `type_args` (R5-1)!
         if e.kind.tag() == syntax.ExprKind.ExCall.tag() || e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
             var env = CtEnv.new()
             var new_names List[Text] = []
             let spliced_args = ev.instantiate_call_args(e.args, e.arg_names, new_names, env, 0)?
             let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
+            var ntargs List[syntax.TypeId] = []
+            var tai = 0
+            while tai < len(e.type_args) {
+                ntargs.push(ComptimeExpander.expand_in_type(ev, m, e.type_args[tai], ct_step_inc(depth))?)
+                tai = ct_step_inc(tai)
+            }
             var nargs List[syntax.ExprId] = []
             var ai = 0
             while ai < len(spliced_args) {
@@ -1207,6 +1213,7 @@ impl ComptimeExpander {
             if idx >= 0 && idx < len(ev.ctx.arena.exprs) {
                 var ne = ev.ctx.arena.exprs[idx]
                 ne.lhs = nlhs
+                ne.type_args = ntargs
                 ne.args = nargs
                 ne.arg_names = new_names
                 ev.ctx.arena.exprs[idx] = ne
@@ -1272,6 +1279,12 @@ impl ComptimeExpander {
         while pti < len(e.param_types) {
             nptys.push(ComptimeExpander.expand_in_type(ev, m, e.param_types[pti], ct_step_inc(depth))?)
             pti = ct_step_inc(pti)
+        }
+        var ntargs List[syntax.TypeId] = []
+        var tai = 0
+        while tai < len(e.type_args) {
+            ntargs.push(ComptimeExpander.expand_in_type(ev, m, e.type_args[tai], ct_step_inc(depth))?)
+            tai = ct_step_inc(tai)
         }
         // Quantifiers (`forall`/`exists`): expand domains in outer scope, then push quantifier binders
         // into `runtime_locals` while expanding triggers & body (`R4 qshadow`, `lamMacro`/`arraytyp`)!
@@ -1370,6 +1383,7 @@ impl ComptimeExpander {
             var ne = ev.ctx.arena.exprs[idx]
             ne.ty = nty
             ne.param_types = nptys
+            ne.type_args = ntargs
             ne.lhs = nlhs
             ne.rhs = nrhs
             ne.cond = ncond

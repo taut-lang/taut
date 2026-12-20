@@ -345,6 +345,12 @@ pub pure fn int_lit_is_unsigned(raw Text) Bool {
         || s.ends_with("U64") || s.ends_with("USize")
 }
 
+/// Returns true iff an integer literal token carries a pointer-width suffix (`usize`/`isize`, R5-2).
+pub pure fn int_lit_is_ptr_width(raw Text) Bool {
+    let s = raw.trim()
+    s.ends_with("usize") || s.ends_with("USize") || s.ends_with("isize") || s.ends_with("ISize")
+}
+
 /// Returns the bit width of a suffixed integer literal (`8`/`16`/`32`/`64`).
 pub pure fn int_lit_bit_width(raw Text) Int {
     let s = raw.trim()

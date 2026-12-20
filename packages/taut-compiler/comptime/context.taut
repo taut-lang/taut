@@ -774,9 +774,13 @@ impl ComptimeContext {
         var out List[TypeInfo] = []
         var i = 0
         while i < len(self.record_decls) {
-            let ti = self.build_type_info(self.record_decls[i].name)
-            if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
-                out.push(ti)
+            match self.build_record_type_info_entry(self.record_decls[i], syntax.Span.zero()) {
+                Ok(Some(ti)) => {
+                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
+                        out.push(ti)
+                    }
+                }
+                Ok(None) | Err(_) => {}
             }
             i = ct_step_inc(i)
         }
@@ -789,9 +793,13 @@ impl ComptimeContext {
         var out List[TypeInfo] = []
         var i = 0
         while i < len(self.enum_decls) {
-            let ti = self.build_type_info(self.enum_decls[i].name)
-            if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
-                out.push(ti)
+            match self.build_enum_type_info_entry(self.enum_decls[i], syntax.Span.zero()) {
+                Ok(Some(ti)) => {
+                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
+                        out.push(ti)
+                    }
+                }
+                Ok(None) | Err(_) => {}
             }
             i = ct_step_inc(i)
         }

@@ -283,7 +283,9 @@ impl ComptimeEvaluator {
         if (fname == "type_info_of" || fname == "type_info") && argc == 1 {
             self.used_whole_program_reflection = true
             let tname = self.heap.get(vals[0]).text_val
-            return Ok(Some(self.heap.box_type_info(self.ctx.build_type_info(tname))))
+            discard self.ensure_type_splices_expanded(tname, sp)?
+            let ti = self.ctx.build_type_info_checked(tname, sp)?
+            return Ok(Some(self.heap.box_type_info(ti)))
         }
         if (fname == "fn_info_of" || fname == "fn_info") && argc == 1 {
             self.used_whole_program_reflection = true
@@ -695,6 +697,55 @@ impl ComptimeEvaluator {
             Ok(p) => p
             Err(err) => { return CtFlow.fail(err) }
         }
+        let recv_id = recv_place.val
+        let recv = self.heap.get(recv_id)
+
+        // `TypeInfo.offset_of(field)`: accept bare field ident (`T.type.offset_of(y)`, D-76) OR Text expr
+        // BEFORE evaluating arguments, reading pre-computed defining-file layout directly from `recv_id` (R5-5)!
+        if recv.kind.tag() == CtValKind.CvRecord.tag() && recv.type_name == "TypeInfo" && method == "offset_of"
+            && len(e.args) == 1 {
+            let tname = match self.heap.record_get_field(recv_id, "name") {
+                Some(v) => self.heap.get(v).text_val
+                None => ""
+            }
+            let fname = match self.ctx.get_expr(e.args[0]) {
+                Some(ae) => {
+                    if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        ae.text
+                    } else {
+                        let af = self.eval_expr(e.args[0], env)
+                        if !af.is_normal() {
+                            return af
+                        }
+                        self.heap.get(af.val).text_val
+                    }
+                }
+                None => ""
+            }
+            match self.heap.record_get_field(recv_id, "fields") {
+                Some(fv) => {
+                    let fs = self.heap.get(fv).items
+                    var fi = 0
+                    while fi < len(fs) {
+                        match self.heap.record_get_field(fs[fi], "name") {
+                            Some(fnv) => {
+                                if self.heap.get(fnv).text_val == fname {
+                                    match self.heap.record_get_field(fs[fi], "byte_offset") {
+                                        Some(offv) => { return CtFlow.ok(offv) }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        fi = ct_step_inc(fi)
+                    }
+                }
+                None => {}
+            }
+            return CtFlow.fail(ComptimeError.eval_err("unknown field `" ++ fname ++ "` on `" ++ tname ++ "`", e.span))
+        }
+
         var vals List[CtValId] = pre_vals
         var arg_places List[ResolvedPlace] = pre_places
         if !pre_eval_done {
@@ -709,8 +760,6 @@ impl ComptimeEvaluator {
                 ai = ct_step_inc(ai)
             }
         }
-        let recv_id = recv_place.val
-        let recv = self.heap.get(recv_id)
 
         // Built-in `Text` / `List` / `Bytes` / `TextBuilder` / `Option` / `Result` / `TypeInfo` methods
         match recv.kind {
@@ -927,21 +976,6 @@ impl ComptimeEvaluator {
                     if method == "finish" && len(vals) == 0 {
                         let finished = self.heap.ct_buf_finish(h)
                         return CtFlow.ok(self.heap.alloc_text(finished))
-                    }
-                }
-                // `TypeInfo.offset_of(field)`
-                if recv.type_name == "TypeInfo" && method == "offset_of" && len(e.args) == 1 {
-                    let tname = match self.heap.record_get_field(recv_id, "name") {
-                        Some(v) => self.heap.get(v).text_val
-                        None => ""
-                    }
-                    let fname = self.ctx.expr_to_str(e.args[0])
-                    let ti = self.ctx.build_type_info(tname)
-                    match ti.offset_of(fname) {
-                        Some(off) => { return CtFlow.ok(self.heap.alloc_int(off)) }
-                        None => {
-                            return CtFlow.fail(ComptimeError.eval_err("unknown field `" ++ fname ++ "` on `" ++ tname ++ "`", e.span))
-                        }
                     }
                 }
                 // Strongly typed reflection record OOP methods (P2 #7)

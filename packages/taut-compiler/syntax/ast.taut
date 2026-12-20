@@ -710,6 +710,7 @@ pub record ExprNode {
     pub args        List[ExprId]
     pub arg_names   List[Text]
     pub param_types List[TypeId]
+    pub type_args   List[TypeId]
     pub stmts       List[StmtId]
     pub arms      List[MatchArmNode]
     pub flag      Bool
@@ -864,6 +865,7 @@ impl ExprNode {
             args = []
             arg_names = []
             param_types = []
+            type_args = []
             stmts = []
             arms = []
             flag = false

@@ -90,59 +90,6 @@ impl ComptimeExpander {
     // Pass 5: Package-Scoped `comptime record` Runtime-Leak Checker (`E0905`)
     // ========================================================================
 
-    pure fn check_no_comptime_record_in_raw_type_text(
-        ctx ComptimeContext,
-        m ExpandedModule,
-        raw Text,
-        sp syntax.Span
-    ) Result[Bool, ComptimeError] {
-        // Tokenize qualified/bare type identifiers in `[T, a.U]` or lambda param specs `T; inout U`
-        let n = raw.len()
-        var i = 0
-        while i < n {
-            let ch = raw.byte_at(i)
-            let is_start = (ch >= b'A' && ch <= b'Z') || (ch >= b'a' && ch <= b'z') || ch == b'_'
-            if !is_start {
-                i = ct_step_inc(i)
-                continue
-            }
-            var j = ct_step_inc(i)
-            while j < n {
-                let c = raw.byte_at(j)
-                let ok = (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9')
-                    || c == b'_' || c == b'.'
-                if !ok {
-                    break
-                }
-                j = ct_step_inc(j)
-            }
-            let seg = raw[i..j]
-            if seg != "inout" && seg != "dyn" && seg != "fn" {
-                if ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, seg) {
-                    return Err(ComptimeError.comptime_only_runtime(
-                            "`comptime record` type `" ++ seg ++ "` cannot appear in runtime code",
-                            sp
-                    ))
-                }
-                // Also catch `T.value()` / `pkg.T.value()` inside `[Int; T.value()]` generic args!
-                match seg.rfind(".") {
-                    Some(dot) => {
-                        let pref = seg[0..dot]
-                        if !pref.is_empty() && ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, pref) {
-                            return Err(ComptimeError.comptime_only_runtime(
-                                    "`comptime record` type `" ++ pref ++ "` cannot appear in runtime code",
-                                    sp
-                            ))
-                        }
-                    }
-                    None => {}
-                }
-            }
-            i = j
-        }
-        Ok(true)
-    }
-
     pub pure fn check_no_comptime_record_in_type(
         ctx ComptimeContext,
         m ExpandedModule,
@@ -229,11 +176,12 @@ impl ComptimeExpander {
             ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.param_types[pti], ct_step_inc(depth))?
             pti = ct_step_inc(pti)
         }
-        // Check explicit generic type args (`g[T](1)`, `x.get[T](1)`, R2 `gen`) and lambda param types (`|x T|`, R2 `lamty`)!
-        if !e.raw_body.is_empty()
-            && (e.kind.tag() == syntax.ExprKind.ExIdent.tag() || e.kind.tag() == syntax.ExprKind.ExField.tag()
-            || e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || e.kind.tag() == syntax.ExprKind.ExLambda.tag()) {
-            ComptimeExpander.check_no_comptime_record_in_raw_type_text(ctx, m, e.raw_body, e.span)?
+        // Check parsed generic call/method/field/record-lit type args (`g[T](1)`, `size[[Int; T.value()]]()`, R5-1)
+        // using structured `TypeId`s — NEVER raw-text scanning (zero false `E0905` on `len("T.value")`)!
+        var tai = 0
+        while tai < len(e.type_args) {
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.type_args[tai], ct_step_inc(depth))?
+            tai = ct_step_inc(tai)
         }
         var inner_locals = locals
         if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
@@ -917,6 +865,11 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
     while pti < len(e.param_types) {
         check_type_closed(arena, e.param_types[pti], ct_step_inc(depth))?
         pti = ct_step_inc(pti)
+    }
+    var tai = 0
+    while tai < len(e.type_args) {
+        check_type_closed(arena, e.type_args[tai], ct_step_inc(depth))?
+        tai = ct_step_inc(tai)
     }
     check_expr_closed(arena, e.lhs, ct_step_inc(depth))?
     check_expr_closed(arena, e.rhs, ct_step_inc(depth))?

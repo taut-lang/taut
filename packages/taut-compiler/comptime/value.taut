@@ -40,6 +40,7 @@ pub record CtValNode {
     pub int_val       Int
     pub int_bits      Int
     pub is_unsigned   Bool
+    pub is_ptr_width  Bool
     pub float_val     Float
     pub is_f32        Bool
     pub bool_val      Bool
@@ -69,6 +70,7 @@ impl CtValNode {
             int_val = 0
             int_bits = 64
             is_unsigned = false
+            is_ptr_width = false
             float_val = 0.0
             is_f32 = false
             bool_val = false
@@ -147,6 +149,16 @@ impl CtHeap {
         n.int_val = v
         n.int_bits = if bits > 0 { bits } else { 64 }
         n.is_unsigned = is_uns
+        n.is_ptr_width = false
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_int_typed(inout self, v Int, bits Int, is_uns Bool, is_ptr Bool) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = if bits > 0 { bits } else { 64 }
+        n.is_unsigned = is_uns
+        n.is_ptr_width = is_ptr
         self.alloc_node(n)
     }
 
@@ -732,15 +744,25 @@ impl CtHeap {
         }
         let v_fn = self.box_text_list(fnames)
         let v_hnf = self.alloc_bool(v.has_named_fields)
+        var anames List[Text] = []
+        var a_ids List[CtValId] = []
+        var ai = 0
+        while ai < len(v.attrs) {
+            anames.push(v.attrs[ai].name)
+            a_ids.push(self.box_attr_info(v.attrs[ai]))
+            ai = ct_step_inc(ai)
+        }
+        let v_anames = self.box_text_list(anames)
+        let v_aents = self.alloc_list(a_ids)
         let v_doc = self.alloc_text(v.doc)
         let v_sp = self.box_span_info(v.span)
         self.alloc_record(
             "VariantInfo",
             [
                 "name", "index", "discriminant", "has_explicit_discriminant", "payload_count", "payload_types",
-                "field_names", "has_named_fields", "doc", "span"
+                "field_names", "has_named_fields", "attrs", "attr_entries", "doc", "span"
             ],
-            [v_name, v_idx, v_disc, v_hdisc, v_pc, v_pt, v_fn, v_hnf, v_doc, v_sp]
+            [v_name, v_idx, v_disc, v_hdisc, v_pc, v_pt, v_fn, v_hnf, v_anames, v_aents, v_doc, v_sp]
         )
     }
 

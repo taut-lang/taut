@@ -164,6 +164,12 @@ impl AstCloner {
             nptys.push(self.clone_type_m(src, dst, e.param_types[pti], ct_step_inc(depth)))
             pti = ct_step_inc(pti)
         }
+        var ntargs List[syntax.TypeId] = []
+        var tai = 0
+        while tai < len(e.type_args) {
+            ntargs.push(self.clone_type_m(src, dst, e.type_args[tai], ct_step_inc(depth)))
+            tai = ct_step_inc(tai)
+        }
         var nstmts List[syntax.StmtId] = []
         var si = 0
         while si < len(e.stmts) {
@@ -194,6 +200,7 @@ impl AstCloner {
         ne.args = nargs
         ne.arg_names = e.arg_names
         ne.param_types = nptys
+        ne.type_args = ntargs
         ne.stmts = nstmts
         ne.arms = narms
         ne.flag = e.flag
@@ -713,6 +720,11 @@ impl AstCloner {
         while pti < len(e.param_types) {
             AstCloner.check_type_depth(arena, e.param_types[pti], ct_step_inc(depth), max_depth)?
             pti = ct_step_inc(pti)
+        }
+        var tai = 0
+        while tai < len(e.type_args) {
+            AstCloner.check_type_depth(arena, e.type_args[tai], ct_step_inc(depth), max_depth)?
+            tai = ct_step_inc(tai)
         }
         if e.lhs.is_some() {
             AstCloner.check_expr_depth(arena, e.lhs, ct_step_inc(depth), max_depth)?

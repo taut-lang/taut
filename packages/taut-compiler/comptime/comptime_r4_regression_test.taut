@@ -248,3 +248,206 @@ fn test_codex_r4_5_6_7_8_quantifier_hygiene_deepgen_array_types_union_attrs_and_
     assert f_out.contains("const POS_F64 Bool = true")
     assert f_out.contains("const NAN_F64 Bool = true")
 }
+
+@test
+fn test_codex_r5_1_no_false_e0905_and_generic_call_type_args() {
+    // R5-1a: Zero false `E0905` on string literal `"T.value"` when `comptime record T` is in scope!
+    discard r4_assert_ok_contains(
+        "comptime record T {\n    n Int\n}\nfn f() Int {\n    len(\"T.value\")\n}",
+        "len(\"T.value\")"
+    )
+    discard r4_assert_ok_contains(
+        "comptime record T {\n    n Int\n}\nfn f() {\n    let g = |a [Int; len(\"T.value\")]| a[0]\n    discard g\n}",
+        "len(\"T.value\")"
+    )
+
+    // R5-1b: Generic call & method-call type arguments expand macros & fail closed on missing macros (`E0904`)!
+    r4_assert_err_code("fn f() Int {\n    size[[Int; missing!()]]()\n}", "E0904")
+    r4_assert_err_code("fn f(x Int) Int {\n    x.get[[Int; missing!()]](1)\n}", "E0904")
+    discard r4_assert_ok_contains(
+        "macro two() { 2 }\nfn f() Int {\n    size[[Int; two!()]]()\n}",
+        "size[[Int; 2]]()"
+    )
+    discard r4_assert_ok_contains(
+        "macro two() { 2 }\nfn f(x Int) Int {\n    x.get[[Int; two!()]](1)\n}",
+        "x.get[[Int; 2]](1)"
+    )
+
+    // R5-1c: Real `comptime record T` inside generic call & method type args STILL rejected with `E0905`!
+    r4_assert_err_code(
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nfn f() Int {\n    size[[Int; T.value()]]()\n}",
+        "E0905"
+    )
+    r4_assert_err_code("comptime record T {\n    n Int\n}\nfn f() Int {\n    g[T](1)\n}", "E0905")
+    r4_assert_err_code("comptime record T {\n    n Int\n}\nfn f(x Int) Int {\n    x.get[T](1)\n}", "E0905")
+    let m_qgen = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub comptime record T {\n    pub n Int\n}"),
+            ModuleSource.new("b", "b.taut", "import a\nfn f() Int {\n    g[a.T](1)\n}"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_qgen {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0905" }
+    }
+}
+
+@test
+fn test_codex_r5_2_usize_isize_neg_zero_non_finite_floats_and_casts() {
+    // Preserve `usize` / `isize` suffixes across comptime folding & arithmetic!
+    let u_out = r4_assert_ok_contains(
+        "const U USize = comptime { 7usize }\nconst U2 USize = comptime { 14usize / 2usize }\nconst I ISize = comptime { 7isize }\nconst I2 ISize = comptime { -7isize }",
+        "const U USize = 7usize"
+    )
+    assert u_out.contains("const U2 USize = 7usize")
+    assert u_out.contains("const I ISize = 7isize")
+    assert u_out.contains("const I2 ISize = -7isize")
+
+    // Preserve IEEE-754 `-0.0f32`, `-inf`, `+inf`, `NaN` as valid re-parseable expressions!
+    let nz_out = r4_assert_ok_contains(
+        "const NZ Float32 = comptime { -0.0f32 }\nconst OK Bool = comptime { 1.0f32 / NZ < 0.0f32 }",
+        "const NZ Float32 = -0.0f32"
+    )
+    assert nz_out.contains("const OK Bool = true")
+
+    let inf_out = r4_assert_ok_contains(
+        "const NINF Float32 = comptime { 1.0f32 / -0.0f32 }\nconst OK2 Bool = comptime { NINF < 0.0f32 }\nconst PINF Float = comptime { 1.0 / 0.0 }\nconst OK3 Bool = comptime { PINF > 0.0 }\nconst NANF Float = comptime { 0.0 / 0.0 }\nconst OK4 Bool = comptime { NANF != NANF }",
+        "const NINF Float32 = (-1.0f32 / 0.0f32)"
+    )
+    assert inf_out.contains("const OK2 Bool = true")
+    assert inf_out.contains("const PINF Float = (1.0 / 0.0)")
+    assert inf_out.contains("const OK3 Bool = true")
+    assert inf_out.contains("const NANF Float = (0.0 / 0.0)")
+    assert inf_out.contains("const OK4 Bool = true")
+
+    // Non-finite float -> integer casts MUST return `None` for `.as?` and fail closed `E0900` for `.as!`/`.as`!
+    let c_out = r4_assert_ok_contains(
+        "const C1 Bool = comptime { (0.0 / 0.0).as?(Int).is_some() }\nconst C2 Bool = comptime { (1.0 / 0.0).as?(Int).is_some() }\nconst C3 Bool = comptime { (-1.0 / 0.0).as?(UInt8).is_some() }\nconst C4 Bool = comptime { (1.0f32 / 0.0f32).as?(Int32).is_some() }",
+        "const C1 Bool = false"
+    )
+    assert c_out.contains("const C2 Bool = false")
+    assert c_out.contains("const C3 Bool = false")
+    assert c_out.contains("const C4 Bool = false")
+    r4_assert_err_code("const BAD1 Int = comptime { (1.0 / 0.0).as!(Int) }", "E0900")
+    r4_assert_err_code("const BAD2 Int = comptime { (0.0 / 0.0).as(Int) }", "E0900")
+}
+
+@test
+fn test_codex_r5_3_and_4_generated_fn_contract_shadowing_and_contract_ghost_hygiene() {
+    // R5-3: Generated function params shadow outer `const` (and quoter locals) inside `requires`/`ensures` contracts!
+    r4_assert_err_code(
+        "const x Int = 99\ncomptime {\n    quote items {\n        pub fn f(x Int) Int\n            requires comptime { x } > 0\n        {\n            x\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "const x Int = 99\ncomptime {\n    let x = 42\n    quote items {\n        pub fn f(x Int) Int\n            requires comptime { x } > 0\n        {\n            x\n        }\n    }\n}",
+        "E0900"
+    )
+    // Meanwhile `unquote(x)` / `unquote(C)` still evaluates in the enclosing quoting scope!
+    discard r4_assert_ok_contains(
+        "const C Int = 10\nfn f() Int {\n    comptime {\n        quote expr {\n            let C = 1\n            unquote(C)\n        }\n    }\n}",
+        "10"
+    )
+    discard r4_assert_ok_contains(
+        "const x Int = 99\ncomptime {\n    quote items {\n        pub fn f(x Int) Int\n            requires unquote(x) > 0\n        {\n            x\n        }\n    }\n}",
+        "requires (99 > 0)"
+    )
+
+    // R5-4: Macro `quote items` hygienizes quantifier binders in contracts AND `ghost { ... }` blocks!
+    let hi_out = r4_assert_ok_contains(
+        "macro gen_checked(x) {\n    quote items {\n        pub fn g(i Int, j Int) Int\n            requires forall i Int => unquote(x) == i\n        {\n            ghost {\n                assert forall j Int => unquote(x) == j\n            }\n            i + j\n        }\n    }\n}\ngen_checked!(i)",
+        "requires forall __hyg_1_i Int => (i == __hyg_1_i)"
+    )
+    assert hi_out.contains("assert forall __hyg_1_j Int => (i == __hyg_1_j)")
+    assert !hi_out.contains("(i == i)")
+
+    // Expression macro with `ghost { assert forall i Int => unquote(x) == i }` also hygienizes `i`!
+    let hg_out = r4_assert_ok_contains(
+        "macro check_ghost(x) {\n    quote expr {\n        ghost {\n            assert forall i Int => unquote(x) == i\n        }\n        1\n    }\n}\nfn f(i Int) Int {\n    check_ghost!(i)\n}",
+        "assert forall __hyg_1_i Int => (i == __hyg_1_i)"
+    )
+    assert !hg_out.contains("(i == i)")
+}
+
+@test
+fn test_codex_r5_5_fail_closed_type_info_cycles_defining_layout_and_variant_attrs() {
+    // R5-5a: `type_info("C0")` fails closed `E0900` on cyclic & >64-hop aliases!
+    r4_assert_err_code("alias C0 = C1\nalias C1 = C0\nconst SZ Int = comptime { type_info(\"C0\").size }", "E0900")
+    let ab = text.TextBuilder.new()
+    var ai = 0
+    while ai < 65 {
+        ab.push("alias A")
+        ab.push_int(ai)
+        ab.push(" = A")
+        ab.push_int(ai + 1)
+        ab.push("\n")
+        ai += 1
+    }
+    ab.push("alias A65 = UInt8\nconst SZ Int = comptime { type_info(\"A0\").size }\n")
+    r4_assert_err_code(ab.finish(), "E0900")
+
+    // R5-5b: Foreign alias pointing to missing record in `a` MUST NOT fall back to caller `b`'s colliding `GhostRec`!
+    let m_nofallback = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub alias AliasToMissing = GhostRec"),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a\nrecord GhostRec {\n    x Int\n}\nconst SZ Int = comptime { type_info(\"a.AliasToMissing\").size }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_nofallback {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
+
+    // R5-5c: `a.R.type.offset_of(y)` uses `a.R`'s defining-file layout even when `b` defines colliding `record R`!
+    let m_off = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub record R {\n    pub x UInt8\n    pub y UInt16\n}"),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a\nrecord R {\n    x Int\n    y Int\n}\nconst OFF Int = comptime { a.R.type.offset_of(y) }\nconst SZ Int = comptime { a.R.type.size }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_off {
+        Ok(mods) => {
+            assert mods[1].source.contains("const OFF Int = 2")
+            assert mods[1].source.contains("const SZ Int = 4")
+        }
+        Err(err) => { testing.assert_true(false, err.format("r5_offset")) }
+    }
+
+    // R5-5d: Enum variant attributes canonicalized via defining file scope & exposed on `VariantInfo`!
+    let m_vattrs = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub attr tag(name Text)"),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a as z\npub enum E {\n    @z.tag(\"v0\")\n    A\n    B\n}"
+            ),
+            ModuleSource.new(
+                "c",
+                "c.taut",
+                "import b\nconst VN Text = comptime { b.E.type.variants[0] }\nconst VA Text = comptime { b.E.type.variant_infos[0].attrs[0] }\nconst VARG Text = comptime { b.E.type.variant_infos[0].attr_arg(\"a.tag\") }\nconst VHAS Bool = comptime { b.E.type.variant_infos[0].has_attr(\"a.tag\") }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_vattrs {
+        Ok(mods) => {
+            assert mods[2].source.contains("const VN Text = \"A\"")
+            assert mods[2].source.contains("const VA Text = \"a.tag\"")
+            assert mods[2].source.contains("const VARG Text = \"v0\"")
+            assert mods[2].source.contains("const VHAS Bool = true")
+        }
+        Err(err) => { testing.assert_true(false, err.format("r5_vattrs")) }
+    }
+}

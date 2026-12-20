@@ -346,6 +346,7 @@ impl ComptimeEvaluator {
         let a = self.heap.get(lv)
         let b = self.heap.get(rv)
         let is_uns = a.is_unsigned || b.is_unsigned
+        let is_ptr = a.is_ptr_width || b.is_ptr_width
         let res_bits = if a.int_bits > 0 && a.int_bits < 64 {
             a.int_bits
         } else if b.int_bits > 0 && b.int_bits < 64 {
@@ -371,7 +372,7 @@ impl ComptimeEvaluator {
                 if self.in_wrapping {
                     let raw_sum = wrapping { a.int_val + b.int_val }
                     let sum = if is_uns { wrap_unsigned_bits(raw_sum, res_bits) } else { wrap_signed_bits(raw_sum, res_bits) }
-                    return CtFlow.ok(self.heap.alloc_int_bits(sum, res_bits, is_uns))
+                    return CtFlow.ok(self.heap.alloc_int_typed(sum, res_bits, is_uns, is_ptr))
                 }
                 if is_uns {
                     let ua = a.int_val.wrapping_as(UInt64)
@@ -382,14 +383,14 @@ impl ComptimeEvaluator {
                     }
                     let sv = usum.wrapping_as(Int)
                     match check_narrow_int_range(sv, res_bits, true, sp) {
-                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, true, is_ptr)) }
                         Err(e) => { return CtFlow.fail(e) }
                     }
                 }
                 match checked_i64_add(a.int_val, b.int_val, sp) {
                     Ok(v) => {
                         match check_narrow_int_range(v, res_bits, false, sp) {
-                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, false, is_ptr))
                             Err(e) => CtFlow.fail(e)
                         }
                     }
@@ -411,7 +412,7 @@ impl ComptimeEvaluator {
                 if self.in_wrapping {
                     let raw_diff = wrapping { a.int_val - b.int_val }
                     let diff = if is_uns { wrap_unsigned_bits(raw_diff, res_bits) } else { wrap_signed_bits(raw_diff, res_bits) }
-                    return CtFlow.ok(self.heap.alloc_int_bits(diff, res_bits, is_uns))
+                    return CtFlow.ok(self.heap.alloc_int_typed(diff, res_bits, is_uns, is_ptr))
                 }
                 if is_uns {
                     let ua = a.int_val.wrapping_as(UInt64)
@@ -422,14 +423,14 @@ impl ComptimeEvaluator {
                     let udiff = wrapping { ua - ub }
                     let dv = udiff.wrapping_as(Int)
                     match check_narrow_int_range(dv, res_bits, true, sp) {
-                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, true, is_ptr)) }
                         Err(e) => { return CtFlow.fail(e) }
                     }
                 }
                 match checked_i64_sub(a.int_val, b.int_val, sp) {
                     Ok(v) => {
                         match check_narrow_int_range(v, res_bits, false, sp) {
-                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, false, is_ptr))
                             Err(e) => CtFlow.fail(e)
                         }
                     }
@@ -451,13 +452,13 @@ impl ComptimeEvaluator {
                 if self.in_wrapping {
                     let raw_prod = wrapping { a.int_val * b.int_val }
                     let prod = if is_uns { wrap_unsigned_bits(raw_prod, res_bits) } else { wrap_signed_bits(raw_prod, res_bits) }
-                    return CtFlow.ok(self.heap.alloc_int_bits(prod, res_bits, is_uns))
+                    return CtFlow.ok(self.heap.alloc_int_typed(prod, res_bits, is_uns, is_ptr))
                 }
                 if is_uns {
                     match checked_u64_mul(a.int_val, b.int_val, sp) {
                         Ok(v) => {
                             match check_narrow_int_range(v, res_bits, true, sp) {
-                                Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                                Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, true, is_ptr)) }
                                 Err(e) => { return CtFlow.fail(e) }
                             }
                         }
@@ -467,7 +468,7 @@ impl ComptimeEvaluator {
                 match checked_i64_mul(a.int_val, b.int_val, sp) {
                     Ok(v) => {
                         match check_narrow_int_range(v, res_bits, false, sp) {
-                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_typed(ok_v, res_bits, false, is_ptr))
                             Err(e) => CtFlow.fail(e)
                         }
                     }
@@ -496,7 +497,7 @@ impl ComptimeEvaluator {
                     if ub == 0u64 {
                         return CtFlow.fail(ComptimeError.eval_err("comptime unsigned division by zero", sp))
                     }
-                    return CtFlow.ok(self.heap.alloc_int_bits((ua / ub).wrapping_as(Int), res_bits, true))
+                    return CtFlow.ok(self.heap.alloc_int_typed((ua / ub).wrapping_as(Int), res_bits, true, is_ptr))
                 }
                 let smin = if res_bits == 8 {
                     -128
@@ -511,11 +512,11 @@ impl ComptimeEvaluator {
                     if !self.in_wrapping {
                         return CtFlow.fail(ComptimeError.eval_err("comptime integer division overflow", sp))
                     }
-                    return CtFlow.ok(self.heap.alloc_int_bits(smin, res_bits, false))
+                    return CtFlow.ok(self.heap.alloc_int_typed(smin, res_bits, false, is_ptr))
                 }
                 let q = wrapping { a.int_val / b.int_val }
                 let qres = if res_bits < 64 { wrap_signed_bits(q, res_bits) } else { q }
-                CtFlow.ok(self.heap.alloc_int_bits(qres, res_bits, false))
+                CtFlow.ok(self.heap.alloc_int_typed(qres, res_bits, false, is_ptr))
             }
             BinRem => {
                 if !a_is_num || !b_is_num {
@@ -530,7 +531,7 @@ impl ComptimeEvaluator {
                     if ub == 0u64 {
                         return CtFlow.fail(ComptimeError.eval_err("comptime unsigned modulo by zero", sp))
                     }
-                    return CtFlow.ok(self.heap.alloc_int_bits((ua % ub).wrapping_as(Int), res_bits, true))
+                    return CtFlow.ok(self.heap.alloc_int_typed((ua % ub).wrapping_as(Int), res_bits, true, is_ptr))
                 }
                 let smin = if res_bits == 8 {
                     -128
@@ -545,11 +546,11 @@ impl ComptimeEvaluator {
                     if !self.in_wrapping {
                         return CtFlow.fail(ComptimeError.eval_err("comptime integer modulo overflow", sp))
                     }
-                    return CtFlow.ok(self.heap.alloc_int_bits(0, res_bits, false))
+                    return CtFlow.ok(self.heap.alloc_int_typed(0, res_bits, false, is_ptr))
                 }
                 let r = wrapping { a.int_val % b.int_val }
                 let rres = if res_bits < 64 { wrap_signed_bits(r, res_bits) } else { r }
-                CtFlow.ok(self.heap.alloc_int_bits(rres, res_bits, false))
+                CtFlow.ok(self.heap.alloc_int_typed(rres, res_bits, false, is_ptr))
             }
             BinConcat => {
                 let sa = if a.kind.tag() == CtValKind.CvText.tag() { a.text_val } else { self.heap.to_display(lv, 0) }
@@ -559,17 +560,17 @@ impl ComptimeEvaluator {
             BinBitAnd => {
                 let raw = a.int_val & b.int_val
                 let res = if is_uns { wrap_unsigned_bits(raw, res_bits) } else { wrap_signed_bits(raw, res_bits) }
-                CtFlow.ok(self.heap.alloc_int_bits(res, res_bits, is_uns))
+                CtFlow.ok(self.heap.alloc_int_typed(res, res_bits, is_uns, is_ptr))
             }
             BinBitOr => {
                 let raw = a.int_val | b.int_val
                 let res = if is_uns { wrap_unsigned_bits(raw, res_bits) } else { wrap_signed_bits(raw, res_bits) }
-                CtFlow.ok(self.heap.alloc_int_bits(res, res_bits, is_uns))
+                CtFlow.ok(self.heap.alloc_int_typed(res, res_bits, is_uns, is_ptr))
             }
             BinBitXor => {
                 let raw = a.int_val ^ b.int_val
                 let res = if is_uns { wrap_unsigned_bits(raw, res_bits) } else { wrap_signed_bits(raw, res_bits) }
-                CtFlow.ok(self.heap.alloc_int_bits(res, res_bits, is_uns))
+                CtFlow.ok(self.heap.alloc_int_typed(res, res_bits, is_uns, is_ptr))
             }
             BinShl => {
                 let lhs_bits = if a.int_bits > 0 { a.int_bits } else { 64 }
@@ -581,7 +582,7 @@ impl ComptimeEvaluator {
                 }
                 let raw = wrapping { a.int_val << b.int_val }
                 let res = if a.is_unsigned { wrap_unsigned_bits(raw, lhs_bits) } else { wrap_signed_bits(raw, lhs_bits) }
-                CtFlow.ok(self.heap.alloc_int_bits(res, lhs_bits, a.is_unsigned))
+                CtFlow.ok(self.heap.alloc_int_typed(res, lhs_bits, a.is_unsigned, a.is_ptr_width))
             }
             BinShr => {
                 let lhs_bits = if a.int_bits > 0 { a.int_bits } else { 64 }
@@ -595,10 +596,17 @@ impl ComptimeEvaluator {
                     let masked = if lhs_bits < 64 { wrap_unsigned_bits(a.int_val, lhs_bits) } else { a.int_val }
                     let ua = masked.wrapping_as(UInt64)
                     let ush = b.int_val.wrapping_as(UInt64)
-                    return CtFlow.ok(self.heap.alloc_int_bits((wrapping { ua >> ush }).wrapping_as(Int), lhs_bits, true))
+                    return CtFlow.ok(
+                        self.heap.alloc_int_typed(
+                            (wrapping { ua >> ush }).wrapping_as(Int),
+                            lhs_bits,
+                            true,
+                            a.is_ptr_width
+                        )
+                    )
                 }
                 let sext = if lhs_bits < 64 { wrap_signed_bits(a.int_val, lhs_bits) } else { a.int_val }
-                CtFlow.ok(self.heap.alloc_int_bits(wrapping { sext >> b.int_val }, lhs_bits, false))
+                CtFlow.ok(self.heap.alloc_int_typed(wrapping { sext >> b.int_val }, lhs_bits, false, a.is_ptr_width))
             }
             BinEq => CtFlow.ok(self.heap.alloc_bool(self.heap.deep_eq(lv, rv, 0)))
             BinNe => CtFlow.ok(self.heap.alloc_bool(!self.heap.deep_eq(lv, rv, 0)))
@@ -679,11 +687,10 @@ impl ComptimeEvaluator {
             let out_v = if tname == "Float32" { self.heap.alloc_f32(raw_f) } else { self.heap.alloc_float(raw_f) }
             return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
-        let iv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val.as!(Int) } else { sn.int_val }
-        let src_is_uns = sn.is_unsigned
-        // Determine target integer signedness, bit width, and exact inclusive bounds
+        // Determine target integer signedness, bit width, and exact inclusive bounds BEFORE converting float!
         var target_known = true
         var target_uns = false
+        var target_ptr = false
         var bits = 64
         var lo = MIN_COMPTIME_INT
         var hi = MAX_COMPTIME_INT
@@ -701,6 +708,7 @@ impl ComptimeEvaluator {
             hi = 2147483647
         } else if tname.match("Int" | "Int64" | "ISize") {
             bits = 64
+            target_ptr = tname == "ISize"
             lo = MIN_COMPTIME_INT
             hi = MAX_COMPTIME_INT
         } else if tname == "UInt8" || tname == "Byte" {
@@ -720,6 +728,7 @@ impl ComptimeEvaluator {
             hi = 4294967295
         } else if tname == "UInt64" || tname == "USize" {
             target_uns = true
+            target_ptr = tname == "USize"
             bits = 64
             lo = 0
             hi = MAX_COMPTIME_INT
@@ -733,9 +742,42 @@ impl ComptimeEvaluator {
             }
             return self.finish_cast_with_refinements(sf.val, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
+        // Reject non-finite (`NaN`, `+inf`, `-inf`) and out-of-range float -> integer casts fail-closed (R5-2)!
+        if sn.kind.tag() == CtValKind.CvFloat.tag() {
+            let fv = sn.float_val
+            let is_non_finite = (fv != fv) || fv == (1.0 / 0.0) || fv == (-1.0 / 0.0)
+            if is_non_finite {
+                if is_checked_opt {
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                return CtFlow.fail(ComptimeError.eval_err("cannot cast non-finite float to `" ++ orig_tname ++ "` at comptime", e.span))
+            }
+            let f_oob = if target_uns && bits == 64 {
+                fv < 0.0 || fv >= 18446744073709551616.0
+            } else if !target_uns && bits == 64 {
+                fv < -9223372036854775808.0 || fv >= 9223372036854775808.0
+            } else {
+                fv < lo.as(Float) || fv > hi.as(Float)
+            }
+            if f_oob {
+                if is_checked_opt {
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                return CtFlow.fail(ComptimeError.eval_err("comptime float cast value out of range for `" ++ orig_tname ++ "`", e.span))
+            }
+            let fiv = if target_uns && bits == 64 && fv >= 9223372036854775808.0 {
+                fv.as!(UInt64).wrapping_as(Int)
+            } else {
+                fv.as!(Int)
+            }
+            let out_fv = self.heap.alloc_int_typed(fiv, bits, target_uns, target_ptr)
+            return self.finish_cast_with_refinements(out_fv, refine_clauses, orig_tname, is_checked_opt, e.span)
+        }
+        let iv = sn.int_val
+        let src_is_uns = sn.is_unsigned
         if is_wrap {
             let wrapped = if target_uns { wrap_unsigned_bits(iv, bits) } else { wrap_signed_bits(iv, bits) }
-            let out_v = self.heap.alloc_int_bits(wrapped, bits, target_uns)
+            let out_v = self.heap.alloc_int_typed(wrapped, bits, target_uns, target_ptr)
             return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
         // Exact range check
@@ -754,7 +796,7 @@ impl ComptimeEvaluator {
             }
             return CtFlow.fail(ComptimeError.eval_err("comptime cast value out of range for `" ++ orig_tname ++ "`", e.span))
         }
-        let out_v = self.heap.alloc_int_bits(iv, bits, target_uns)
+        let out_v = self.heap.alloc_int_typed(iv, bits, target_uns, target_ptr)
         self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
     }
 

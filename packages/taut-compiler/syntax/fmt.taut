@@ -148,8 +148,21 @@ impl SyntaxFmt {
         }
         let e = arena.exprs[idx]
         match e.kind {
-            ExInt | ExFloat | ExBool | ExIdent => {
+            ExInt | ExFloat | ExBool => {
                 b.push(e.text)
+            }
+            ExIdent => {
+                b.push(e.text)
+                if len(e.type_args) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(e.type_args) {
+                        if ti > 0 { b.push(", ") }
+                        SyntaxFmt.fmt_type(arena, e.type_args[ti], b, step_inc(depth))
+                        ti = step_inc(ti)
+                    }
+                    b.push("]")
+                }
             }
             ExStr => {
                 SyntaxFmt.push_json_str(b, e.text)
@@ -211,6 +224,10 @@ impl SyntaxFmt {
                     if i > 0 {
                         b.push(", ")
                     }
+                    if i < len(e.arg_names) && !e.arg_names[i].is_empty() {
+                        b.push(e.arg_names[i])
+                        b.push(" = ")
+                    }
                     SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
                     i = step_inc(i)
                 }
@@ -220,11 +237,27 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
+                if len(e.type_args) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(e.type_args) {
+                        if ti > 0 { b.push(", ") }
+                        SyntaxFmt.fmt_type(arena, e.type_args[ti], b, step_inc(depth))
+                        ti = step_inc(ti)
+                    }
+                    b.push("]")
+                } else if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                }
                 b.push("(")
                 var i = 0
                 while i < len(e.args) {
                     if i > 0 {
                         b.push(", ")
+                    }
+                    if i < len(e.arg_names) && !e.arg_names[i].is_empty() {
+                        b.push(e.arg_names[i])
+                        b.push(" = ")
                     }
                     SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
                     i = step_inc(i)
@@ -235,11 +268,33 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
+                if len(e.type_args) > 0 {
+                    b.push("[")
+                    var ti = 0
+                    while ti < len(e.type_args) {
+                        if ti > 0 { b.push(", ") }
+                        SyntaxFmt.fmt_type(arena, e.type_args[ti], b, step_inc(depth))
+                        ti = step_inc(ti)
+                    }
+                    b.push("]")
+                }
             }
             ExIndex => {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(if e.flag { "??[" } else { "[" })
                 SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
+                b.push("]")
+            }
+            ExSlice => {
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                b.push("[")
+                if e.cond.is_some() {
+                    SyntaxFmt.fmt_expr(arena, e.cond, b, step_inc(depth))
+                }
+                b.push(if e.flag { "..=" } else { ".." })
+                if e.rhs.is_some() {
+                    SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
+                }
                 b.push("]")
             }
             ExTry => {
@@ -250,8 +305,85 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 b.push(".await")
             }
-            ExSlice | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit
-                | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote
+            ExList => {
+                b.push("[")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+                    i = step_inc(i)
+                }
+                b.push("]")
+            }
+            ExTuple => {
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+                    i = step_inc(i)
+                }
+                if len(e.args) == 1 {
+                    b.push(",")
+                }
+                b.push(")")
+            }
+            ExArrayRepeat => {
+                b.push("[")
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                b.push("; ")
+                SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
+                b.push("]")
+            }
+            ExRecordLit => {
+                if e.lhs.is_some() {
+                    SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                    if !e.text.is_empty() {
+                        b.push(".")
+                    }
+                }
+                b.push(e.text)
+                b.push(" { ")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    if i < len(e.arg_names) && !e.arg_names[i].is_empty() {
+                        b.push(e.arg_names[i])
+                        b.push(" = ")
+                    }
+                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+                    i = step_inc(i)
+                }
+                if e.rhs.is_some() {
+                    if len(e.args) > 0 { b.push(", ") }
+                    b.push("..")
+                    SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
+                }
+                b.push(" }")
+            }
+            ExMacroCall => {
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                b.push("!(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+                    i = step_inc(i)
+                }
+                b.push(")")
+            }
+            ExOld | ExUnquote => {
+                b.push(e.text)
+                b.push("(")
+                var i = 0
+                while i < len(e.args) {
+                    if i > 0 { b.push(", ") }
+                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+                    i = step_inc(i)
+                }
+                b.push(")")
+            }
+            ExIf | ExMatch | ExBlock | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExPackBits | ExQuote
                 | ExForall | ExExists | ExBreak | ExContinue => {
                 b.push(e.kind.name())
             }

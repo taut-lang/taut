@@ -26,6 +26,7 @@ pub record ComptimeEvaluator {
     pub active_macro_hyg_id           HygieneId
     pub active_macro_avoid            List[Text]
     pub runtime_locals                List[Text]
+    pub quote_entry_rt                List[Text]
     pub in_quote                      Bool
 }
 
@@ -42,6 +43,7 @@ impl ComptimeEvaluator {
             active_macro_hyg_id = HygieneId.none()
             active_macro_avoid = []
             runtime_locals = []
+            quote_entry_rt = []
             in_quote = false
         }
     }
@@ -616,7 +618,8 @@ impl ComptimeEvaluator {
                 let iv = parse_int_lit_text(e.text)
                 let bits = int_lit_bit_width(e.text)
                 let is_uns = int_lit_is_unsigned(e.text)
-                CtFlow.ok(self.heap.alloc_int_bits(iv, bits, is_uns))
+                let is_ptr = int_lit_is_ptr_width(e.text)
+                CtFlow.ok(self.heap.alloc_int_typed(iv, bits, is_uns, is_ptr))
             }
             ExFloat => {
                 let fv = parse_float_lit_text(e.text)
@@ -741,7 +744,7 @@ impl ComptimeEvaluator {
                                     return CtFlow.fail(ComptimeError.eval_err("cannot negate non-zero unsigned integer at comptime", e.span))
                                 }
                                 let w = wrap_unsigned_bits(wrapping { 0 - sn.int_val }, bits)
-                                return CtFlow.ok(self.heap.alloc_int_bits(w, bits, true))
+                                return CtFlow.ok(self.heap.alloc_int_typed(w, bits, true, sn.is_ptr_width))
                             }
                             let smin = if bits == 8 {
                                 -128
@@ -756,11 +759,11 @@ impl ComptimeEvaluator {
                                 if !self.in_wrapping {
                                     return CtFlow.fail(ComptimeError.eval_err("comptime integer negation overflow", e.span))
                                 }
-                                return CtFlow.ok(self.heap.alloc_int_bits(smin, bits, false))
+                                return CtFlow.ok(self.heap.alloc_int_typed(smin, bits, false, sn.is_ptr_width))
                             }
                             let neg = wrapping { 0 - sn.int_val }
                             let res = if bits < 64 { wrap_signed_bits(neg, bits) } else { neg }
-                            CtFlow.ok(self.heap.alloc_int_bits(res, bits, false))
+                            CtFlow.ok(self.heap.alloc_int_typed(res, bits, false, sn.is_ptr_width))
                         }
                     }
                     UnNot => CtFlow.ok(self.heap.alloc_bool(!sn.bool_val))
@@ -768,7 +771,7 @@ impl ComptimeEvaluator {
                         let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
                         let raw = ~sn.int_val
                         let res = if sn.is_unsigned { wrap_unsigned_bits(raw, bits) } else { wrap_signed_bits(raw, bits) }
-                        CtFlow.ok(self.heap.alloc_int_bits(res, bits, sn.is_unsigned))
+                        CtFlow.ok(self.heap.alloc_int_typed(res, bits, sn.is_unsigned, sn.is_ptr_width))
                     }
                     UnAwait => CtFlow.ok(sf.val)
                 }
@@ -1218,8 +1221,12 @@ impl ComptimeEvaluator {
                         Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 32, true)) }
                         Err(err) => { res = CtFlow.fail(err) }
                     }
-                } else if bty == "UInt64" || bty == "USize" {
-                    res = CtFlow.ok(self.heap.alloc_int_bits(rn.int_val, 64, true))
+                } else if bty == "UInt64" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, false))
+                } else if bty == "USize" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, true))
+                } else if bty == "ISize" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, false, true))
                 } else if bty == "Int8" {
                     match check_narrow_int_range(rn.int_val, 8, false, sp) {
                         Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, false)) }

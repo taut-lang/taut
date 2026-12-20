@@ -828,4 +828,28 @@ fn check(x Int) Int {
             assert fmted.contains("/// field doc")
         }
     }
+
+    // Codex R5-6: `SyntaxFmt` formats complex attribute args (`ExList`, `ExTuple`, `ExRecordLit`) verbatim (NOT `ExList`!)
+    let r5_src = """
+union Tagged {
+    @tag([1, 2])
+    @tag(Cfg { x = 1, y = (3, 4) })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r5_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag([1, 2])")
+            assert fmted.contains("@tag(Cfg { x = 1, y = (3, 4) })")
+            assert !fmted.contains("ExList")
+            assert !fmted.contains("ExRecordLit")
+            assert !fmted.contains("ExTuple")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
 }

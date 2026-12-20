@@ -215,6 +215,42 @@ impl Hygienizer {
         }
     }
 
+    /// Hygienizes a macro-generated declaration's contracts (`requires`/`ensures`/`where`), body,
+    /// initializer expr, and nested methods BEFORE caller `unquote(...)` substitution (R5-4).
+    pub pure fn hygienize_decl(inout self, inout arena syntax.AstArena, did syntax.DeclId, depth Int) {
+        if !did.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(arena.decls) {
+            return
+        }
+        let d = arena.decls[idx]
+        var pi = 0
+        while pi < len(d.params) {
+            self.hygienize_expr(arena, d.params[pi].def_expr, ct_step_inc(depth))
+            pi = ct_step_inc(pi)
+        }
+        var fi = 0
+        while fi < len(d.fields) {
+            self.hygienize_expr(arena, d.fields[fi].pred, ct_step_inc(depth))
+            self.hygienize_expr(arena, d.fields[fi].def_expr, ct_step_inc(depth))
+            fi = ct_step_inc(fi)
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            self.hygienize_expr(arena, d.clauses[ci], ct_step_inc(depth))
+            ci = ct_step_inc(ci)
+        }
+        self.hygienize_stmts(arena, d.body, ct_step_inc(depth))
+        self.hygienize_expr(arena, d.expr, ct_step_inc(depth))
+        var mi = 0
+        while mi < len(d.methods) {
+            self.hygienize_decl(arena, d.methods[mi], ct_step_inc(depth))
+            mi = ct_step_inc(mi)
+        }
+    }
+
     pub pure fn hygienize_stmts(inout self, inout arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) {
         let saved_len = len(self.renames)
         var i = 0
@@ -268,7 +304,12 @@ impl Hygienizer {
             }
             StWhile => {
                 self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
+                let saved_len = len(self.renames)
+                if s.pat.is_some() {
+                    self.hygienize_pat(arena, s.pat, ct_step_inc(depth))
+                }
                 self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+                self.restore_renames(saved_len)
             }
             StFor => {
                 self.hygienize_expr(arena, s.expr, ct_step_inc(depth))
@@ -291,7 +332,15 @@ impl Hygienizer {
                 self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
                 self.restore_renames(saved_len)
             }
-            StContinue | StGhost | StProof | StPhase | StDecl => {}
+            StGhost | StPhase => {
+                self.hygienize_stmts(arena, s.body, ct_step_inc(depth))
+            }
+            StDecl => {
+                if s.decl_id.is_some() {
+                    self.hygienize_decl(arena, s.decl_id, ct_step_inc(depth))
+                }
+            }
+            StContinue | StProof => {}
         }
     }
 
@@ -396,7 +445,12 @@ impl Hygienizer {
             }
             ExIf => {
                 self.hygienize_expr(arena, e.cond, ct_step_inc(depth))
+                let saved_len = len(self.renames)
+                if e.pat.is_some() {
+                    self.hygienize_pat(arena, e.pat, ct_step_inc(depth))
+                }
                 self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                self.restore_renames(saved_len)
                 self.hygienize_expr(arena, e.rhs, ct_step_inc(depth))
             }
             ExMatch => {
