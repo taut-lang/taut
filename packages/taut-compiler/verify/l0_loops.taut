@@ -376,22 +376,73 @@ impl L0Verifier {
         if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() {
             return
         }
-        let arr_opt = expr_arr_key(arena, en.lhs)
-        let arr_key = match arr_opt {
-            Some(k) => k
-            None => { return }
+        let is_mut = en.text.match(
+            "push"
+            | "push_u32_le"
+            | "push_u32_be"
+            | "push_text"
+            | "extend"
+            | "append_range"
+            | "append"
+            | "clear"
+            | "pop"
+            | "insert"
+            | "remove"
+            | "swap_remove"
+            | "truncate"
+            | "resize"
+            | "drain"
+            | "retain"
+            | "split_off"
+        )
+        if !is_mut {
+            return
+        }
+        // Resolve constant-index receiver (e.g. `ys[i].clear()` where `i == 0` -> `ys[0]`)
+        // or conservatively invalidate strictly-nested lengths on dynamic index `ys[k].push(...)`.
+        var arr_key = expr_arr_key(arena, en.lhs) ?? ""
+        var extra_key = ""
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    match expr_arr_key(arena, rn.lhs) {
+                        Some(base) => match eval_const_int_in_env(arena, rn.rhs, env, 0) {
+                            Some(c) => {
+                                let ckey = base ++ "[" ++ text.from_int(c) ++ "]"
+                                if arr_key.is_empty() || arr_key == ckey {
+                                    arr_key = ckey
+                                } else {
+                                    extra_key = arr_key
+                                    arr_key = ckey
+                                }
+                            }
+                            None => {
+                                env.reset_strict_nested_len_under(base)
+                                env.clear_strict_nested_len_bounds(base)
+                                return
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+        if arr_key.is_empty() {
+            return
         }
         let cur = env.get_len(arr_key)
+        var next_iv = cur
         if en.text == "push" {
             env.invalidate_arr_eq_len(arr_key)
             let nlo = if cur.lo < VERIFY_I64_MAX { wrapping { cur.lo + 1 } } else { VERIFY_I64_MAX }
             let nhi = if cur.hi < VERIFY_I64_MAX { wrapping { cur.hi + 1 } } else { VERIFY_I64_MAX }
-            env.set_len(arr_key, Interval.range(nlo, nhi))
+            next_iv = Interval.range(nlo, nhi)
         } else if en.text == "push_u32_le" || en.text == "push_u32_be" {
             env.invalidate_arr_eq_len(arr_key)
             let nlo = if cur.lo <= VERIFY_I64_MAX - 4 { wrapping { cur.lo + 4 } } else { VERIFY_I64_MAX }
             let nhi = if cur.hi <= VERIFY_I64_MAX - 4 { wrapping { cur.hi + 4 } } else { VERIFY_I64_MAX }
-            env.set_len(arr_key, Interval.range(nlo, nhi))
+            next_iv = Interval.range(nlo, nhi)
         } else if en.text == "push_text" && len(en.args) == 1 {
             env.invalidate_arr_eq_len(arr_key)
             var add_n = 0
@@ -406,20 +457,35 @@ impl L0Verifier {
             if add_n > 0 && cur.lo <= VERIFY_I64_MAX - add_n {
                 let nlo = wrapping { cur.lo + add_n }
                 let nhi = if cur.hi <= VERIFY_I64_MAX - add_n { wrapping { cur.hi + add_n } } else { VERIFY_I64_MAX }
-                env.set_len(arr_key, Interval.range(nlo, nhi))
+                next_iv = Interval.range(nlo, nhi)
             } else {
-                env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+                next_iv = Interval.range(cur.lo, VERIFY_I64_MAX)
             }
-        } else if en.text.match("extend" | "append_range" | "append") {
+        } else if en.text.match("extend" | "append_range" | "append" | "insert") {
             env.invalidate_arr_eq_len(arr_key)
-            env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+            if en.text == "insert" {
+                env.reset_strict_nested_len_under(arr_key)
+            }
+            next_iv = Interval.range(cur.lo, VERIFY_I64_MAX)
         } else if en.text == "clear" {
             env.invalidate_arr_len_bounds(arr_key)
-            env.set_len(arr_key, Interval.point(0))
+            env.reset_strict_nested_len_under(arr_key)
+            next_iv = Interval.point(0)
         } else if en.text == "pop" {
             env.invalidate_arr_len_bounds(arr_key)
+            env.reset_strict_nested_len_under(arr_key)
             let nlo = if cur.lo > 0 { wrapping { cur.lo - 1 } } else { 0 }
-            env.set_len(arr_key, Interval.range(nlo, cur.hi))
+            let nhi = if cur.hi > 0 { wrapping { cur.hi - 1 } } else { 0 }
+            next_iv = Interval.range(nlo, nhi)
+        } else {
+            env.invalidate_arr_len_bounds(arr_key)
+            env.reset_strict_nested_len_under(arr_key)
+            next_iv = Interval.non_neg()
+        }
+        env.set_len(arr_key, next_iv)
+        if !extra_key.is_empty() {
+            env.invalidate_arr_len_bounds(extra_key)
+            env.set_len(extra_key, next_iv)
         }
     }
 

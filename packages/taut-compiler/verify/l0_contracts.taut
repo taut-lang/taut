@@ -429,10 +429,15 @@ impl L0Verifier {
             false
         }
         if eq_struct {
+            let ret_ty_non_refl = allow_result
+                && self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
+                && !self.expr_is_known_finite(arena, ret_eid)
             let non_refl_chk = if lhs_is_res && rhs_is_res {
-                self.expr_may_be_non_reflexive(arena, ret_eid, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, ret_eid, 0)
             } else if lhs_is_res {
-                self.expr_may_be_non_reflexive(arena, en.rhs, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, 0)
+            } else if rhs_is_res {
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.lhs, 0)
             } else {
                 self.expr_may_be_non_reflexive(arena, en.lhs, 0)
             }
@@ -457,25 +462,15 @@ impl L0Verifier {
             }
         }
 
-        // Compute actual return container length from `ret_eid` BEFORE parameter restoration
-        // so `len(result)` / `result.len()` in `ensures` strictly refers to the return value.
-        let ret_len_iv = if allow_result && ret_eid.is_some() {
-            match extract_ident_or_raw(arena, ret_eid) {
-                Some(rnm) => env.get_len(rnm)
-                None => match arena_get_expr(arena, ret_eid) {
-                    Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExList.tag() {
-                        Interval.point(len(rn.args))
-                    } else if rn.kind.tag() == syntax.ExprKind.ExStr.tag()
-                        || rn.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
-                        Interval.point(rn.text.len())
-                    } else {
-                        Interval.non_neg()
-                    }
-                    None => Interval.non_neg()
-                }
+        // Snapshot return container lengths (preferring pre-defer `$result` snapshot on `env` when present)
+        // so `len(result)` / `result.len()` / `len(result[0])` in `ensures` strictly reflects the pre-defer return value.
+        var ret_snap_env = L0Env.new()
+        if allow_result {
+            if env.has_len_key("$result") {
+                L0Verifier.copy_prefixed_lengths(env, "$result", "$result", ret_snap_env)
+            } else {
+                L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, ret_snap_env)
             }
-        } else {
-            Interval.non_neg()
         }
 
         // Build read-only evaluation env that restores entry parameter domains (and drops
@@ -508,7 +503,7 @@ impl L0Verifier {
             }
             ens_eval_env.set("result", ret_iv)
             ens_eval_env.reset_len_under("result")
-            ens_eval_env.set_len("result", ret_len_iv)
+            L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
             ens_eval_env.clear_ne_consts("result")
             ens_eval_env.clear_sym_lin("result")
         }
@@ -756,7 +751,7 @@ impl L0Verifier {
             }
             eval_env.set("result", ret_iv)
             eval_env.reset_len_under("result")
-            eval_env.set_len("result", ret_len_iv)
+            L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", eval_env)
         }
         let liv = self.eval_expr_silent(arena, en.lhs, eval_env, types)
         let riv = self.eval_expr_silent(arena, en.rhs, eval_env, types)
@@ -950,6 +945,89 @@ impl L0Verifier {
         }
     }
 
+    /// Copies length entry `src_prefix` and all nested `src_prefix[...]` / `src_prefix.*` entries
+    /// from `src` into `dst` under `dst_prefix`.
+    pub pure fn copy_prefixed_lengths(src L0Env, src_prefix Text, dst_prefix Text, inout dst L0Env) {
+        dst.set_len(dst_prefix, src.get_len(src_prefix))
+        let br_pref = src_prefix ++ "["
+        let dot_pref = src_prefix ++ "."
+        let plen = src_prefix.len()
+        var li = 0
+        while li < len(src.len_map) {
+            let b = src.len_map[li]
+            if (b.name.starts_with(br_pref) || b.name.starts_with(dot_pref)) && b.name.len() > plen {
+                let suffix = b.name[plen..b.name.len()]
+                dst.set_len(dst_prefix ++ suffix, b.iv)
+            }
+            li = v_inc(li)
+        }
+    }
+
+    /// Snapshots return container length (and nested element/field lengths like `ys[0]` -> `$result[0]`)
+    /// from the pre-defer `src_env` into `dst_env` under the reserved non-identifier root `"$result"`.
+    pub pure fn snapshot_ret_lengths(
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        src_env L0Env,
+        inout dst_env L0Env
+    ) {
+        dst_env.reset_len_under("$result")
+        if !ret_eid.is_some() {
+            dst_env.set_len("$result", Interval.non_neg())
+            return
+        }
+        match expr_arr_key(arena, ret_eid) {
+            Some(rkey) => {
+                var eff_key = rkey
+                match arena_get_expr(arena, ret_eid) {
+                    Some(rn) => {
+                        if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                            match expr_arr_key(arena, rn.lhs) {
+                                Some(base) => match eval_const_int_in_env(arena, rn.rhs, src_env, 0) {
+                                    Some(c) => { eff_key = base ++ "[" ++ text.from_int(c) ++ "]" }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                L0Verifier.copy_prefixed_lengths(src_env, eff_key, "$result", dst_env)
+                return
+            }
+            None => {}
+        }
+        match arena_get_expr(arena, ret_eid) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExList.tag() {
+                    dst_env.set_len("$result", Interval.point(len(rn.args)))
+                    var ei = 0
+                    while ei < len(rn.args) {
+                        match arena_get_expr(arena, rn.args[ei]) {
+                            Some(sub) => {
+                                if sub.kind.tag() == syntax.ExprKind.ExList.tag() {
+                                    dst_env.set_len(
+                                        "$result[" ++ text.from_int(ei) ++ "]",
+                                        Interval.point(len(sub.args))
+                                    )
+                                }
+                            }
+                            None => {}
+                        }
+                        ei = v_inc(ei)
+                    }
+                } else if rn.kind.tag() == syntax.ExprKind.ExStr.tag()
+                    || rn.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
+                    dst_env.set_len("$result", Interval.point(rn.text.len()))
+                } else {
+                    dst_env.set_len("$result", Interval.non_neg())
+                }
+            }
+            None => { dst_env.set_len("$result", Interval.non_neg()) }
+        }
+    }
+
     pure fn verify_pred_with_defers(
         inout self,
         arena syntax.AstArena,
@@ -964,6 +1042,7 @@ impl L0Verifier {
         }
         var post_env = env.clone_env()
         self.apply_env_defers(arena, post_env, types, false)
+        L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, post_env)
         self.verify_pred_expr(arena, ecid, true, post_env, ret_eid, ret_iv, true, types, 0)
     }
 

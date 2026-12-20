@@ -658,6 +658,71 @@ impl L0Env {
         }
     }
 
+    pub pure fn has_len_key(self, name Text) Bool {
+        var i = 0
+        while i < len(self.len_map) {
+            if self.len_map[i].name == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Resets strictly nested lengths under `base` (`base[...]` / `base.*`) while keeping `len(base)` intact.
+    pub pure fn reset_strict_nested_len_under(inout self, base Text) {
+        let br = base ++ "["
+        let dot = base ++ "."
+        var i = 0
+        while i < len(self.len_map) {
+            let nm = self.len_map[i].name
+            if nm.starts_with(br) || nm.starts_with(dot) {
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.non_neg() }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Removes `lt_len`/`le_len`/`eq_len` bounds strictly nested under `base` (`base[...]` / `base.*`)
+    /// while leaving `base`'s own length relations intact.
+    pub pure fn clear_strict_nested_len_bounds(inout self, base Text) {
+        let br = base ++ "["
+        let dot = base ++ "."
+        var n_lt List[SymLenBound] = []
+        var i = 0
+        while i < len(self.lt_len) {
+            let iv = self.lt_len[i].idx_var
+            let av = self.lt_len[i].arr_var
+            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
+                n_lt.push(self.lt_len[i])
+            }
+            i = v_inc(i)
+        }
+        self.lt_len = n_lt
+        var n_le List[SymLenBound] = []
+        var j = 0
+        while j < len(self.le_len) {
+            let iv = self.le_len[j].idx_var
+            let av = self.le_len[j].arr_var
+            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
+                n_le.push(self.le_len[j])
+            }
+            j = v_inc(j)
+        }
+        self.le_len = n_le
+        var n_eq List[SymLenBound] = []
+        var k = 0
+        while k < len(self.eq_len) {
+            let iv = self.eq_len[k].idx_var
+            let av = self.eq_len[k].arr_var
+            if !iv.starts_with(br) && !iv.starts_with(dot) && !av.starts_with(br) && !av.starts_with(dot) {
+                n_eq.push(self.eq_len[k])
+            }
+            k = v_inc(k)
+        }
+        self.eq_len = n_eq
+    }
+
     pure fn merge_sym_bounds(self, other L0Env, strict_lt Bool) List[SymLenBound] {
         var out List[SymLenBound] = []
         let src_a = if strict_lt { self.lt_len } else { self.le_len }

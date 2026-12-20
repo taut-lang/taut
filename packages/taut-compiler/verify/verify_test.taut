@@ -1966,4 +1966,51 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_nested_xs.ok && r_nested_xs.clauses_proved == 0, "Codex-425 R10g: lt_val_xs_nested_bad must be rejected")
+
+    // Codex R11a/b: `ys.pop()` inside `let` / `assign` must update `len(ys)`
+    let r_pop_let_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5, 6]; let last = ys.pop(); ys }\n",
+        false
+    )
+    testing.assert_true(!r_pop_let_bad.ok && r_pop_let_bad.clauses_proved == 0, "Codex-425 R11a: pop_let_bad must be rejected")
+
+    let r_pop_assign_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5, 6]; var last Option[Int] = None; last = ys.pop(); ys }\n",
+        false
+    )
+    testing.assert_true(!r_pop_assign_bad.ok && r_pop_assign_bad.clauses_proved == 0, "Codex-425 R11b: pop_assign_bad must be rejected")
+
+    // Codex R11c: indexed write `ys[0] = [4, 5]` must invalidate stale element length `ys[0]`
+    let r_idx_write_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [[7, 8, 9]]; ys[0] = [4, 5]; ys[0] }\n",
+        false
+    )
+    testing.assert_true(!r_idx_write_bad.ok && r_idx_write_bad.clauses_proved == 0, "Codex-425 R11c: idx_write_bad must be rejected")
+
+    // Codex R11d/e: return value length must be snapshotted BEFORE `defer` blocks run
+    let r_defer_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5]; defer { ys.push(6) }; ys }\n",
+        false
+    )
+    testing.assert_true(!r_defer_bad.ok && r_defer_bad.clauses_proved == 0, "Codex-425 R11d: defer_bad must be rejected")
+
+    let r_defer_set_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5]; defer { ys = [4, 5, 6] }; ys }\n",
+        false
+    )
+    testing.assert_true(!r_defer_set_bad.ok && r_defer_set_bad.clauses_proved == 0, "Codex-425 R11e: defer_set_bad must be rejected")
+
+    // Codex R11f: nested return length `len(result[0]) == 2` preserved via pre-defer snapshot
+    let r_nested_res_ok = PureVerifier.check_source(
+        "pub fn probe() List[List[Int]] ensures len(result[0]) == 2 { let result = [[1, 2]]; result }\n",
+        false
+    )
+    testing.assert_true(r_nested_res_ok.ok && r_nested_res_ok.clauses_proved == 1, "Codex-425 R11f: nested_result_ident_ok must pass")
+
+    // Codex R11g: `Float` return type must never prove `ensures result == result` via reflexivity (NaN != NaN)
+    let r_float_local = PureVerifier.check_source(
+        "pub fn probe(x Float) Float ensures result == result { let y = x; y }\n",
+        false
+    )
+    testing.assert_true(!r_float_local.ok && r_float_local.clauses_proved == 0, "Codex-425 R11g: float_local must be rejected")
 }
