@@ -301,18 +301,20 @@ impl Parser {
         false
     }
 
-    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`.
-    pub pure fn parse_type_params(inout self) Result[List[Text], SyntaxError] {
+    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`,
+    /// preserving both `type_params` and `[effect E]` effect variables.
+    pub pure fn parse_type_params_with_effects(inout self) Result[ParsedTypeParams, SyntaxError] {
         var out List[Text] = []
+        var eff_out List[Text] = []
         if !self.eat(TokKind.LBracket) {
-            return Ok(out)
+            return Ok(ParsedTypeParams { type_params = out, effect_params = eff_out })
         }
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         while !self.at(TokKind.RBracket) && !self.at_eof() {
             // Optional prefix: `...`, `effect`, `const`, `comptime`
             discard self.eat(TokKind.DotDotDot)
-            discard self.eat_ident("effect")
+            let is_effect = self.eat_ident("effect")
             discard self.eat(TokKind.KwConst)
             discard self.eat(TokKind.KwComptime)
             let name_tok = match self.expect_ident() {
@@ -323,6 +325,9 @@ impl Parser {
                 }
             }
             out.push(name_tok.text)
+            if is_effect {
+                eff_out.push(name_tok.text)
+            }
             // Optional `: Bound` or space-separated `Bound1 + Bound2`
             discard self.eat(TokKind.Colon)
             if self.can_start_type() {
@@ -374,7 +379,15 @@ impl Parser {
             }
         }
         self.paren_depth = step_dec(self.paren_depth)
-        Ok(out)
+        Ok(ParsedTypeParams { type_params = out, effect_params = eff_out })
+    }
+
+    /// Parses generic type parameter declarations `[T Bound1 + Bound2, ...Shape Int, effect E, D = Float32]`.
+    pub pure fn parse_type_params(inout self) Result[List[Text], SyntaxError] {
+        match self.parse_type_params_with_effects() {
+            Ok(p) => Ok(p.type_params)
+            Err(e) => Err(e)
+        }
     }
 
     /// Parses function parameter list `( [inout] self, name Type [= def], ...rest Type )`.

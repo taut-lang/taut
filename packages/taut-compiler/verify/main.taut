@@ -86,6 +86,16 @@ impl PureVerifier {
                     si = v_inc(si)
                 }
 
+                // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
+                var eff_analyzer = EffectAnalyzer.new()
+                eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+                hir.effects = eff_analyzer.summaries
+                var ei = 0
+                while ei < len(eff_analyzer.diagnostics) {
+                    diags.push(eff_analyzer.diagnostics[ei])
+                    ei = v_inc(ei)
+                }
+
                 let all_clauses_ok = l0.all_clauses_proved()
                 VerifyReport {
                     ok = len(diags) == 0 && all_clauses_ok

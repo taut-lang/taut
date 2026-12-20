@@ -979,6 +979,25 @@ impl FrameAnalyzer {
 
     /// Walks index sub-expressions inside an lvalue place (e.g. `i` in `s.items[i] = v`) without
     /// marking the lvalue's own target field as read.
+    /// Fail-closed fallback for an entire function (used when recursion depth cap is hit
+    /// or analysis cannot safely bound effects): widens all `inout` params to `All` and globals.
+    pure fn fail_closed_fn(inout self, fn_idx Int) {
+        if fn_idx < 0 || fn_idx >= len(self.summaries) {
+            return
+        }
+        self.summaries[fn_idx].reads_global = true
+        self.summaries[fn_idx].writes_global = true
+        var pi = 0
+        while pi < len(self.summaries[fn_idx].params) {
+            discard self.summaries[fn_idx].params[pi].reads.set_all()
+            if self.summaries[fn_idx].params[pi].is_inout {
+                discard self.summaries[fn_idx].params[pi].writes.set_all()
+                discard self.summaries[fn_idx].params[pi].len_writes.set_all()
+            }
+            pi = v_inc(pi)
+        }
+    }
+
     pure fn walk_lvalue_indices(
         inout self,
         arena syntax.AstArena,
@@ -988,7 +1007,11 @@ impl FrameAnalyzer {
         shadowed List[Text],
         depth Int
     ) {
-        if depth > FRAME_MAX_DEPTH || !eid.is_some() {
+        if depth > FRAME_MAX_DEPTH {
+            self.fail_closed_fn(fn_idx)
+            return
+        }
+        if !eid.is_some() {
             return
         }
         let en = match arena_get_expr(arena, eid) {
@@ -1014,6 +1037,7 @@ impl FrameAnalyzer {
         depth Int
     ) {
         if depth > FRAME_MAX_DEPTH {
+            self.fail_closed_fn(fn_idx)
             return
         }
         var cur_shadow = frame_clone_texts(shadowed)
@@ -1138,15 +1162,43 @@ impl FrameAnalyzer {
         callee_key Text,
         arg_offset Int,
         args List[syntax.ExprId],
+        arg_names List[Text],
         pnames List[Text],
         shadowed List[Text],
         depth Int
     ) {
         self.fn_edges.push(FrameFnCallEdge { caller_idx = fn_idx, callee_key = callee_key })
+        let callee_idx_opt = self.find_fn_idx(callee_key)
         var i = 0
         while i < len(args) {
             let aid = args[i]
-            let c_pidx = arg_offset + i
+            let aname = if i < len(arg_names) { arg_names[i] } else { "" }
+            var c_pidx = arg_offset + i
+            var resolved = true
+            if !aname.is_empty() {
+                resolved = false
+                match callee_idx_opt {
+                    Some(cidx) => {
+                        if cidx >= 0 && cidx < len(self.fns) {
+                            var pi = if arg_offset < 0 { 0 } else { arg_offset }
+                            while pi < len(self.fns[cidx].param_names) {
+                                if self.fns[cidx].param_names[pi] == aname {
+                                    c_pidx = pi
+                                    resolved = true
+                                    break
+                                }
+                                pi = v_inc(pi)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if !resolved {
+                // Unknown or unmapped named argument -> fail closed on this call!
+                self.fail_closed_unknown_call(arena, fn_idx, args, pnames, shadowed, depth)
+                return
+            }
             match FrameAnalyzer.extract_param_path(arena, aid, pnames, shadowed, 0) {
                 Some(hit) => {
                     self.walk_lvalue_indices(arena, fn_idx, aid, pnames, shadowed, v_inc(depth))
@@ -1175,7 +1227,11 @@ impl FrameAnalyzer {
         shadowed List[Text],
         depth Int
     ) {
-        if depth > FRAME_MAX_DEPTH || !eid.is_some() {
+        if depth > FRAME_MAX_DEPTH {
+            self.fail_closed_fn(fn_idx)
+            return
+        }
+        if !eid.is_some() {
             return
         }
         let en = match arena_get_expr(arena, eid) {
@@ -1255,6 +1311,7 @@ impl FrameAnalyzer {
                                     cal.text,
                                     0,
                                     en.args,
+                                    en.arg_names,
                                     pnames,
                                     shadowed,
                                     v_inc(depth)
@@ -1301,6 +1358,7 @@ impl FrameAnalyzer {
                                     mkey,
                                     1,
                                     en.args,
+                                    en.arg_names,
                                     pnames,
                                     shadowed,
                                     v_inc(depth)
@@ -1353,6 +1411,7 @@ impl FrameAnalyzer {
                                     skey,
                                     0,
                                     en.args,
+                                    en.arg_names,
                                     pnames,
                                     shadowed,
                                     v_inc(depth)
@@ -1618,38 +1677,46 @@ impl FrameAnalyzer {
         prog syntax.ProgramNode,
         frames List[FnFrameSummary]
     ) Text {
-        let recs = collect_lean_record_defs(arena, prog)
+        let raw_recs = collect_lean_record_defs(arena, prog)
+        let recs = topo_sort_lean_recs(raw_recs)
         let fn_ptys = collect_lean_fn_param_tys(arena, prog)
         let b = text.TextBuilder.new()
         b.push_line("-- Auto-generated by Pure-Taut `FrameAnalyzer.emit_lean_frame_theorems` (D-82 Slice 4)")
         b.push_line("-- Complete constructive proofs, zero custom axioms, official Lean 4.36.0 compatible.")
         b.push_line("")
 
-        // 1. Emit Lean 4 structures for all non-ghost records in source order
+        // 1. Emit Lean 4 structures in topological dependency order (dependencies before dependents)
+        var used_recs List[Text] = []
         var ri = 0
         while ri < len(recs) {
             let r = recs[ri]
-            b.push("structure ")
-            b.push(lean_sanitize_ident(r.name))
-            b.push_line(" where")
-            var fi = 0
-            while fi < len(r.field_names) && fi < len(r.field_tys) {
-                b.push("  ")
-                b.push(lean_sanitize_ident(r.field_names[fi]))
-                b.push(" : ")
-                b.push_line(lean_map_type_name(r.field_tys[fi], recs))
-                fi = v_inc(fi)
+            let sname = lean_sanitize_ident(r.name)
+            if !frame_text_list_contains(used_recs, sname) {
+                used_recs.push(sname)
+                b.push("structure ")
+                b.push(sname)
+                b.push_line(" where")
+                var fi = 0
+                while fi < len(r.field_names) && fi < len(r.field_tys) {
+                    b.push("  ")
+                    b.push(lean_sanitize_ident(r.field_names[fi]))
+                    b.push(" : ")
+                    b.push_line(lean_map_type_name(r.field_tys[fi], recs))
+                    fi = v_inc(fi)
+                }
+                b.push_line("deriving Repr, DecidableEq")
+                b.push_line("")
             }
-            b.push_line("deriving Repr, DecidableEq")
-            b.push_line("")
             ri = v_inc(ri)
         }
 
         // 2. Emit canonical frame digests & unmodified-field preservation theorems per function
+        //    with deterministic collision disambiguation (`Pair.reset` vs `Pair_reset` -> unique Lean ids).
+        var used_lean_fns List[Text] = []
         var si = 0
         while si < len(frames) {
             let f = frames[si]
-            let lean_fn = lean_sanitize_ident(f.fn_name)
+            let lean_fn = lean_alloc_unique_ident(used_lean_fns, lean_sanitize_ident(f.fn_name))
             b.push("-- frame_digest: ")
             b.push(f.fn_name)
             b.push(" = 0x")
@@ -1853,6 +1920,78 @@ pure fn lean_sanitize_ident(raw Text) Text {
         i = v_inc(i)
     }
     b.finish()
+}
+
+/// Allocates a unique Lean 4 identifier, appending `_1`, `_2`, ... on sanitized-name collisions
+/// (e.g. `Pair.reset` vs `Pair_reset`).
+pure fn lean_alloc_unique_ident(inout used List[Text], base Text) Text {
+    if !frame_text_list_contains(used, base) {
+        used.push(base)
+        return base
+    }
+    var n = 1
+    while n < 1000 {
+        let cand = base ++ "_" ++ text.from_int(n)
+        if !frame_text_list_contains(used, cand) {
+            used.push(cand)
+            return cand
+        }
+        n = v_inc(n)
+    }
+    base
+}
+
+/// Topologically sorts record definitions so every nested field record type is emitted BEFORE
+/// any enclosing record that references it (preventing Lean 4 forward-reference errors).
+pure fn topo_sort_lean_recs(recs List[FrameRecDef]) List[FrameRecDef] {
+    let n = len(recs)
+    var emitted = List.filled(if n > 0 { n } else { 1 }, false)
+    var out List[FrameRecDef] = []
+    var round = 0
+    while len(out) < n && round <= n {
+        var progressed = false
+        var i = 0
+        while i < n && i < len(emitted) {
+            if !emitted[i] {
+                let r = recs[i]
+                var deps_ready = true
+                var fi = 0
+                while fi < len(r.field_tys) {
+                    let fty = r.field_tys[fi]
+                    if fty != r.name {
+                        var j = 0
+                        while j < n && j < len(emitted) {
+                            if recs[j].name == fty && !emitted[j] {
+                                deps_ready = false
+                            }
+                            j = v_inc(j)
+                        }
+                    }
+                    fi = v_inc(fi)
+                }
+                if deps_ready {
+                    emitted[i] = true
+                    out.push(r)
+                    progressed = true
+                }
+            }
+            i = v_inc(i)
+        }
+        if !progressed {
+            // Break any hypothetical mutual recursion deterministically in source order
+            var k = 0
+            while k < n && k < len(emitted) {
+                if !emitted[k] {
+                    emitted[k] = true
+                    out.push(recs[k])
+                    break
+                }
+                k = v_inc(k)
+            }
+        }
+        round = v_inc(round)
+    }
+    out
 }
 
 pure fn lean_map_type_name(tname Text, recs List[FrameRecDef]) Text {

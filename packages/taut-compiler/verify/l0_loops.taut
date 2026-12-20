@@ -214,6 +214,7 @@ impl L0Verifier {
                                 match eval_const_int_in_env(arena, ce.expr, env, 0) {
                                     Some(v) => {
                                         env.set(ce.name, Interval.point(v))
+                                        env.add_const_name(ce.name)
                                         env.set_sym_lin(ce.name, LinExpr.constant(v))
                                         changed = true
                                     }
@@ -243,6 +244,9 @@ impl L0Verifier {
             Some(in_e) => {
                 if in_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let src_v = in_e.text
+                    if src_v != name {
+                        env.set_len(name, env.get_len(src_v))
+                    }
                     var li = 0
                     while li < len(env.lt_len) {
                         if env.lt_len[li].idx_var == src_v {
@@ -259,6 +263,8 @@ impl L0Verifier {
                         }
                         lj = v_inc(lj)
                     }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                    env.set_len(name, Interval.point(in_e.text.len()))
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && len(in_e.args) == 1 {
                     match arena_get_expr(arena, in_e.lhs) {
                         Some(cn) => {
@@ -370,22 +376,77 @@ impl L0Verifier {
         if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() {
             return
         }
-        let arr_opt = expr_arr_key(arena, en.lhs)
-        let arr_key = match arr_opt {
-            Some(k) => k
-            None => { return }
+        let is_mut = en.text.match(
+            "push"
+            | "push_u32_le"
+            | "push_u32_be"
+            | "push_text"
+            | "extend"
+            | "append_range"
+            | "append"
+            | "clear"
+            | "pop"
+            | "insert"
+            | "remove"
+            | "swap_remove"
+            | "truncate"
+            | "resize"
+            | "drain"
+            | "retain"
+            | "split_off"
+            | "set"
+        )
+        if !is_mut {
+            return
+        }
+        // If receiver contains any non-constant index (e.g. `self.blk_param_tys[bid].push(...)`),
+        // invalidate all strictly-nested lengths under the prefix right before that index (never touching sibling fields).
+        if expr_has_nonconst_index(arena, en.lhs, env, 0) {
+            match expr_first_nonconst_index_base(arena, en.lhs, env, 0) {
+                Some(base) => {
+                    env.reset_strict_nested_len_under(base)
+                    env.clear_strict_nested_len_bounds(base)
+                }
+                None => {}
+            }
+            return
+        }
+        let arr_key = expr_arr_key_in_env(arena, en.lhs, env) ?? ""
+        if arr_key.is_empty() {
+            return
+        }
+        if en.text == "set" {
+            // Element overwrite via `.set(idx, val)` keeps `len(arr_key)` intact but invalidates nested lengths.
+            let set_idx_c = if len(en.args) == 2 {
+                eval_const_int_in_env(arena, en.args[0], env, 0)
+            } else {
+                None
+            }
+            env.reset_strict_nested_len_under(arr_key)
+            env.clear_strict_nested_len_bounds(arr_key)
+            if len(en.args) == 2 {
+                match set_idx_c {
+                    Some(c) => {
+                        let elem_key = arr_key ++ "[" ++ text.from_int(c) ++ "]"
+                        self.seed_binding_lengths(arena, elem_key, en.args[1], env)
+                    }
+                    None => {}
+                }
+            }
+            return
         }
         let cur = env.get_len(arr_key)
+        var next_iv = cur
         if en.text == "push" {
             env.invalidate_arr_eq_len(arr_key)
             let nlo = if cur.lo < VERIFY_I64_MAX { wrapping { cur.lo + 1 } } else { VERIFY_I64_MAX }
             let nhi = if cur.hi < VERIFY_I64_MAX { wrapping { cur.hi + 1 } } else { VERIFY_I64_MAX }
-            env.set_len(arr_key, Interval.range(nlo, nhi))
+            next_iv = Interval.range(nlo, nhi)
         } else if en.text == "push_u32_le" || en.text == "push_u32_be" {
             env.invalidate_arr_eq_len(arr_key)
             let nlo = if cur.lo <= VERIFY_I64_MAX - 4 { wrapping { cur.lo + 4 } } else { VERIFY_I64_MAX }
             let nhi = if cur.hi <= VERIFY_I64_MAX - 4 { wrapping { cur.hi + 4 } } else { VERIFY_I64_MAX }
-            env.set_len(arr_key, Interval.range(nlo, nhi))
+            next_iv = Interval.range(nlo, nhi)
         } else if en.text == "push_text" && len(en.args) == 1 {
             env.invalidate_arr_eq_len(arr_key)
             var add_n = 0
@@ -400,21 +461,32 @@ impl L0Verifier {
             if add_n > 0 && cur.lo <= VERIFY_I64_MAX - add_n {
                 let nlo = wrapping { cur.lo + add_n }
                 let nhi = if cur.hi <= VERIFY_I64_MAX - add_n { wrapping { cur.hi + add_n } } else { VERIFY_I64_MAX }
-                env.set_len(arr_key, Interval.range(nlo, nhi))
+                next_iv = Interval.range(nlo, nhi)
             } else {
-                env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+                next_iv = Interval.range(cur.lo, VERIFY_I64_MAX)
             }
-        } else if en.text.match("extend" | "append_range" | "append") {
+        } else if en.text.match("extend" | "append_range" | "append" | "insert") {
             env.invalidate_arr_eq_len(arr_key)
-            env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+            if en.text == "insert" {
+                env.reset_strict_nested_len_under(arr_key)
+            }
+            next_iv = Interval.range(cur.lo, VERIFY_I64_MAX)
         } else if en.text == "clear" {
             env.invalidate_arr_len_bounds(arr_key)
-            env.set_len(arr_key, Interval.point(0))
+            env.reset_strict_nested_len_under(arr_key)
+            next_iv = Interval.point(0)
         } else if en.text == "pop" {
             env.invalidate_arr_len_bounds(arr_key)
+            env.reset_strict_nested_len_under(arr_key)
             let nlo = if cur.lo > 0 { wrapping { cur.lo - 1 } } else { 0 }
-            env.set_len(arr_key, Interval.range(nlo, cur.hi))
+            let nhi = if cur.hi > 0 { wrapping { cur.hi - 1 } } else { 0 }
+            next_iv = Interval.range(nlo, nhi)
+        } else {
+            env.invalidate_arr_len_bounds(arr_key)
+            env.reset_strict_nested_len_under(arr_key)
+            next_iv = Interval.non_neg()
         }
+        env.set_len(arr_key, next_iv)
     }
 
     /// Evaluates a `for` loop with sound dry widening + final verified body pass.
@@ -548,11 +620,13 @@ impl L0Verifier {
             var body_env = loop_env.clone_env()
             if !idx_name.is_empty() {
                 body_env.reset_local_binding(idx_name)
+                self.mark_shadowed_if_inout(body_env, idx_name)
                 body_env.set(idx_name, idx_iv)
                 if !idx_lt_arr.is_empty() { body_env.add_lt_len(idx_name, idx_lt_arr) }
             }
             if !elem_name.is_empty() {
                 body_env.reset_local_binding(elem_name)
+                self.mark_shadowed_if_inout(body_env, elem_name)
                 body_env.set(elem_name, Interval.top())
             }
             discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
@@ -579,11 +653,13 @@ impl L0Verifier {
         var verify_env = loop_env.clone_env()
         if !idx_name.is_empty() {
             verify_env.reset_local_binding(idx_name)
+            self.mark_shadowed_if_inout(verify_env, idx_name)
             verify_env.set(idx_name, idx_iv)
             if !idx_lt_arr.is_empty() { verify_env.add_lt_len(idx_name, idx_lt_arr) }
         }
         if !elem_name.is_empty() {
             verify_env.reset_local_binding(elem_name)
+            self.mark_shadowed_if_inout(verify_env, elem_name)
             verify_env.set(elem_name, Interval.top())
         }
         discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
@@ -649,6 +725,7 @@ impl L0Verifier {
             }
         }
         let base_env = env.clone_env()
+        var rem_env = base_env.clone_env()
         var joined = Interval.bottom()
         var joined_env = base_env.clone_env()
         var has_reachable = false
@@ -656,7 +733,7 @@ impl L0Verifier {
         while ai < len(en.arms) {
             let arm = en.arms[ai]
             if !arm.pat.is_some() {
-                var arm_env = base_env.clone_env()
+                var arm_env = rem_env.clone_env()
                 let c_iv = self.eval_comptime_match_arm(arena, arm.body, arm_env, types, v_inc(depth))
                 joined = joined.join(c_iv)
                 if !arm_env.is_unreachable() {
@@ -668,11 +745,12 @@ impl L0Verifier {
                     }
                 }
             } else {
-                var arm_env = base_env.clone_env()
+                var arm_env = rem_env.clone_env()
                 let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
                 var pi = 0
                 while pi < len(pat_binds) {
                     arm_env.reset_local_binding(pat_binds[pi])
+                    self.mark_shadowed_if_inout(arm_env, pat_binds[pi])
                     pi = v_inc(pi)
                 }
                 // Seed Option/Result `Some(v)` / `Ok(v)` payload binding type & initial interval
@@ -694,6 +772,13 @@ impl L0Verifier {
                 }
                 if arm.guard.is_some() {
                     discard self.eval_expr(arena, arm.guard, arm_env, types, v_inc(depth))
+                    var guard_fail_env = arm_env.clone_env()
+                    refine_env_from_cond(arena, arm.guard, false, guard_fail_env, 0)
+                    if !guard_fail_env.is_unreachable() {
+                        var rem_after_guard = rem_env.clone_env()
+                        rem_after_guard.commit_block_scope(guard_fail_env, pat_binds, [])
+                        rem_env = rem_env.join(rem_after_guard)
+                    }
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
@@ -702,7 +787,7 @@ impl L0Verifier {
                 }
                 let arm_div = expr_diverges_all_paths(arena, arm.body, 0) || arm_env.is_unreachable()
                 if !arm_div {
-                    var arm_out = base_env.clone_env()
+                    var arm_out = rem_env.clone_env()
                     arm_out.commit_block_scope(arm_env, pat_binds, [])
                     if !has_reachable {
                         joined_env = arm_out
@@ -825,6 +910,7 @@ impl L0Verifier {
                                 var eval_e = base_env.clone_env()
                                 let tiv = self.eval_expr(arena, el.args[ti], eval_e, types, v_inc(depth))
                                 row_env.reset_local_binding(bind_names[ti])
+                                self.mark_shadowed_if_inout(row_env, bind_names[ti])
                                 row_env.set(bind_names[ti], tiv)
                             }
                             ti = v_inc(ti)
@@ -833,6 +919,7 @@ impl L0Verifier {
                         var eval_e = base_env.clone_env()
                         let eiv = self.eval_expr(arena, le.args[ri], eval_e, types, v_inc(depth))
                         row_env.reset_local_binding(bind_names[0])
+                        self.mark_shadowed_if_inout(row_env, bind_names[0])
                         row_env.set(bind_names[0], eiv)
                     }
                 }

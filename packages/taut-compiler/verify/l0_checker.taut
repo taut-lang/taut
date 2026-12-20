@@ -4,7 +4,6 @@
 // E0413 (non-zero divisor), and E0414 (zero-Z3 concrete counterexample probe), certifying
 // linear inequalities via `taut_kernel.FarkasChecker` and machine bounds via `BvBoundsChecker`.
 
-import taut_kernel as tk
 import std.text
 import taut_compiler.syntax
 
@@ -17,6 +16,8 @@ pub record L0Verifier {
     pub source              Text
     pub const_inits         List[ConstInitEntry]
     pub frame_summaries     List[FnFrameSummary]
+    pub fn_may_trap         List[FnTrapInfo]
+    pub active_may_trap     Bool
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
@@ -36,6 +37,8 @@ pub record L0Verifier {
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
     pub active_params       List[Text]
+    pub active_all_params   List[Text]
+    pub active_inout_params List[Text]
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
     pub active_entry_env    L0Env
@@ -63,6 +66,8 @@ impl L0Verifier {
             source = source
             const_inits = []
             frame_summaries = []
+            fn_may_trap = []
+            active_may_trap = false
             diagnostics = []
             proofs = []
             clause_outcomes = []
@@ -82,6 +87,8 @@ impl L0Verifier {
             active_ensures = []
             active_requires = []
             active_params = []
+            active_all_params = []
+            active_inout_params = []
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
             active_entry_env = L0Env.new()
@@ -103,6 +110,139 @@ impl L0Verifier {
         self.frame_summaries = frames
     }
 
+    /// Applies path-scoped `env.defers` in TRUE LIFO stack order onto `env` before checking
+    /// `ensures` or exiting a function (`return` or fallthrough): pops ONE entry from the top of
+    /// `env.defers` at a time so nested `defer { ... }` blocks run immediately BEFORE older outer
+    /// defers (bounded at 64 total steps, failing closed with `E0411` if exceeded).
+    pub pure fn apply_env_defers(
+        inout self,
+        arena syntax.AstArena,
+        inout env L0Env,
+        types TypeTable,
+        check_diags Bool
+    ) {
+        self.apply_env_defers_depth(arena, env, types, check_diags, 0)
+    }
+
+    pure fn apply_env_defers_depth(
+        inout self,
+        arena syntax.AstArena,
+        inout env L0Env,
+        types TypeTable,
+        check_diags Bool,
+        start_steps Int
+    ) {
+        if len(env.defers) == 0 {
+            return
+        }
+        let prev_sup = self.suppress_diags
+        self.suppress_diags = !check_diags
+        var steps = start_steps
+        while len(env.defers) > 0 && steps < 64 {
+            let n_def = len(env.defers)
+            let de = env.defers[n_def - 1]
+            let last_idx = n_def - 1
+            var rest List[DeferEntry] = []
+            var ri = 0
+            while ri < last_idx && ri < len(env.defers) {
+                rest.push(env.defers[ri])
+                ri = v_inc(ri)
+            }
+            env.defers = rest
+            match arena_get_stmt(arena, de.stmt) {
+                Some(dst) => {
+                    if !de.conditional {
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, env, types, 0)
+                        }
+                    } else {
+                        var d_env = env.clone_env()
+                        d_env.defers = []
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, d_env, types, 0)
+                        }
+                        // Drain nested defers pushed by this conditional defer in LIFO order
+                        // BEFORE joining with `env` and BEFORE running older outer defers!
+                        if len(d_env.defers) > 0 {
+                            self.apply_env_defers_depth(arena, d_env, types, check_diags, v_inc(steps))
+                        }
+                        let outer_defers = env.defers
+                        d_env.defers = outer_defers
+                        env = env.join(d_env)
+                        env.defers = outer_defers
+                    }
+                }
+                None => {}
+            }
+            steps = v_inc(steps)
+        }
+        if len(env.defers) > 0 {
+            env.defers = []
+            if check_diags {
+                let afn = self.active_fn_name
+                self.add_diag(
+                    DiagCode.E0411,
+                    "nested `defer` depth cap exceeded in `" ++ afn ++ "` (fail-closed)",
+                    "reduce nested `defer` depth",
+                    syntax.Span.new(0, 0, 1, 1)
+                )
+            }
+        }
+        self.suppress_diags = prev_sup
+    }
+
+    /// Applies `fsum`'s parameter frames to call arguments `args` with optional named-argument
+    /// mapping `arg_names` (`arg_offset = 1` for instance methods with `self`, `0` otherwise).
+    /// Fails closed (invalidating all argument roots) if any named argument does not match a callee param.
+    pure fn apply_call_frame_args(
+        self,
+        arena syntax.AstArena,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        arg_offset Int,
+        fsum FnFrameSummary,
+        inout env L0Env
+    ) {
+        var i = 0
+        while i < len(args) {
+            let aname = if i < len(arg_names) { arg_names[i] } else { "" }
+            var pidx = arg_offset + i
+            var resolved = true
+            if !aname.is_empty() {
+                resolved = false
+                var pi = if arg_offset < 0 { 0 } else { arg_offset }
+                while pi < len(fsum.params) {
+                    if fsum.params[pi].param_name == aname {
+                        pidx = pi
+                        resolved = true
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+            }
+            if !resolved {
+                // Unmapped named argument -> fail closed by invalidating every argument root!
+                var fi = 0
+                while fi < len(args) {
+                    let root = scope_expr_root_ident(arena, args[fi], 0)
+                    if !root.is_empty() {
+                        env.invalidate_whole_var(root)
+                    }
+                    fi = v_inc(fi)
+                }
+                return
+            }
+            if pidx >= 0 && pidx < len(fsum.params) {
+                self.apply_param_frame_to_arg(arena, args[i], fsum.params[pidx], env)
+            }
+            i = v_inc(i)
+        }
+    }
+
     pure fn apply_param_frame_to_arg(
         self,
         arena syntax.AstArena,
@@ -113,8 +253,24 @@ impl L0Verifier {
         if !pf.is_inout || !pf.has_writes() {
             return
         }
+        let arg_is_index = match arena_get_expr(arena, arg_eid) {
+            Some(an) => an.kind.tag() == syntax.ExprKind.ExIndex.tag()
+            None => false
+        }
+        if arg_is_index && expr_has_nonconst_index(arena, arg_eid, env, 0) {
+            if pf.len_writes.is_all || !pf.len_writes.is_empty() {
+                match expr_first_nonconst_index_base(arena, arg_eid, env, 0) {
+                    Some(base) => {
+                        env.reset_strict_nested_len_under(base)
+                        env.clear_strict_nested_len_bounds(base)
+                    }
+                    None => {}
+                }
+            }
+            return
+        }
         if pf.writes.is_all {
-            match expr_arr_key(arena, arg_eid) {
+            match expr_arr_key_in_env(arena, arg_eid, env) {
                 Some(key) => {
                     if !pf.len_writes.is_all && pf.len_writes.is_empty() {
                         env.invalidate_elements_preserve_len(key)
@@ -133,7 +289,7 @@ impl L0Verifier {
             }
             return
         }
-        match expr_arr_key(arena, arg_eid) {
+        match expr_arr_key_in_env(arena, arg_eid, env) {
             Some(base_key) => {
                 var wi = 0
                 while wi < len(pf.writes.paths) {
@@ -241,20 +397,35 @@ impl L0Verifier {
         self.active_var_tys = []
         self.active_var_elems = []
         var int_params List[Text] = []
+        var all_params List[Text] = []
+        var inout_params List[Text] = []
         // 1. Seed parameter intervals from refined/scalar types & D-80 generic typeclass axioms
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            all_params.push(p.name)
+            if p.is_inout {
+                inout_params.push(p.name)
+            }
             let raw_ty_name = self.ast_type_head_name(arena, p.ty)
-            let pty_id = self.resolve_param_ty(arena, p.ty, types)
-            let pty = types.get(pty_id)
+            var pty_id = self.resolve_param_ty(arena, p.ty, types)
             if p.name == "self" && !self.active_self_ty.is_empty() {
                 let st_name = self.active_self_ty
                 self.set_active_var_ty("self", st_name)
-            } else if !pty.name.is_empty() && pty.name != "Any" {
-                self.set_active_var_ty(p.name, pty.name)
-            } else if !raw_ty_name.is_empty() {
-                self.set_active_var_ty(p.name, raw_ty_name)
+                if !p.ty.is_some() {
+                    match types.find_distinct(st_name) {
+                        Some(di) => { pty_id = di.ty_id }
+                        None => {}
+                    }
+                }
+            }
+            let pty = types.get(pty_id)
+            if p.name != "self" || self.active_self_ty.is_empty() {
+                if !pty.name.is_empty() && pty.name != "Any" {
+                    self.set_active_var_ty(p.name, pty.name)
+                } else if !raw_ty_name.is_empty() {
+                    self.set_active_var_ty(p.name, raw_ty_name)
+                }
             }
             let p_elem = self.ast_type_first_arg_name(arena, p.ty)
             if !p_elem.is_empty() {
@@ -274,6 +445,7 @@ impl L0Verifier {
                 piv = piv.intersect(Interval.range(1, VERIFY_I64_MAX))
             } else if raw_ty_name == "Finite" || raw_ty_name == "UnitInterval" {
                 self.active_finite_vars.push(p.name)
+                env.add_finite(p.name)
             } else if pty.kind.tag() == TyKind.TyFloat.tag() || pty.kind.tag() == TyKind.TyFloat32.tag() {
                 self.active_non_refl.push(p.name)
             } else if list_has_text(d.type_params, raw_ty_name) {
@@ -308,7 +480,7 @@ impl L0Verifier {
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
                 refine_env_from_cond(arena, cid, true, env, 0)
-                self.collect_finite_from_requires(arena, cid, 0)
+                self.collect_finite_from_requires(arena, cid, env, 0)
             }
             ci = v_inc(ci)
         }
@@ -326,12 +498,15 @@ impl L0Verifier {
             }
         }
         self.active_fn_name = d.name
+        self.active_may_trap = false
         self.active_in_test = attrs_has(d.attrs, "test")
         self.in_ghost = d.is_ghost
         self.active_body = d.body
         self.active_ensures = ens_clauses
         self.active_requires = req_clauses
         self.active_params = int_params
+        self.active_all_params = all_params
+        self.active_inout_params = inout_params
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
         self.active_entry_env = env.clone_env()
@@ -344,23 +519,26 @@ impl L0Verifier {
         var tail_is_branching = false
         let blen = len(d.body)
         if blen > 0 {
-            match arena_get_stmt(arena, d.body[v_dec(blen)]) {
-                Some(last_st) => {
-                    if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                        tail_eid = last_st.expr
-                        match arena_get_expr(arena, tail_eid) {
-                            Some(te) => {
-                                if (te.kind.tag() == syntax.ExprKind.ExIf.tag() && te.rhs.is_some())
-                                    || te.kind.tag() == syntax.ExprKind.ExBlock.tag()
-                                    || te.kind.tag() == syntax.ExprKind.ExMatch.tag() {
-                                    tail_is_branching = true
+            let last_bi = v_dec(blen)
+            if last_bi < len(d.body) {
+                match arena_get_stmt(arena, d.body[last_bi]) {
+                    Some(last_st) => {
+                        if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            tail_eid = last_st.expr
+                            match arena_get_expr(arena, tail_eid) {
+                                Some(te) => {
+                                    if (te.kind.tag() == syntax.ExprKind.ExIf.tag() && te.rhs.is_some())
+                                        || te.kind.tag() == syntax.ExprKind.ExBlock.tag()
+                                        || te.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+                                        tail_is_branching = true
+                                    }
                                 }
+                                None => {}
                             }
-                            None => {}
                         }
                     }
+                    None => {}
                 }
-                None => {}
             }
         }
         var pre_tail_env = env.clone_env()
@@ -370,22 +548,30 @@ impl L0Verifier {
             if last_idx > 0 {
                 var prefix List[syntax.StmtId] = []
                 var bi = 0
-                while bi < last_idx {
+                while bi < last_idx && bi < len(d.body) {
                     prefix.push(d.body[bi])
                     bi = v_inc(bi)
                 }
                 discard self.eval_stmt_list(arena, prefix, env, types, 0)
             }
             pre_tail_env = env.clone_env()
-            let last_only = [d.body[last_idx]]
-            res_iv = self.eval_stmt_list(arena, last_only, env, types, 0)
+            if last_idx < len(d.body) {
+                let last_only = [d.body[last_idx]]
+                res_iv = self.eval_stmt_list(arena, last_only, env, types, 0)
+            }
         } else {
             res_iv = self.eval_stmt_list(arena, d.body, env, types, 0)
             pre_tail_env = env.clone_env()
         }
 
-        // 5. Verify fallthrough return value against return refinement & EVERY `ensures` clause fail-closed
-        if !stmt_list_returns_all_paths(arena, d.body, 0) {
+        // 5. Verify fallthrough exit: ALWAYS run path-scoped `defer` blocks with full diagnostics
+        //    (catching `defer { assert false }` and traps even when `ensures` is empty), then check
+        //    return refinement & EVERY `ensures` clause fail-closed.
+        if !stmt_list_returns_all_paths(arena, d.body, 0) && !env.is_unreachable() {
+            var exit_env = env.clone_env()
+            self.apply_env_defers(arena, exit_env, types, true)
+            L0Verifier.snapshot_ret_lengths(arena, tail_eid, env, exit_env)
+            self.snapshot_ret_finite(arena, tail_eid, env, exit_env)
             if !ret_bounds.is_top() {
                 self.check_return_refinement(
                     arena,
@@ -394,12 +580,12 @@ impl L0Verifier {
                     ret_bounds,
                     res_iv,
                     tail_eid,
-                    env,
+                    exit_env,
                     d.span
                 )
             }
 
-            let ens_env = if tail_is_branching { pre_tail_env } else { env }
+            let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
             var ei = 0
             while ei < len(ens_clauses) {
                 let ecid = ens_clauses[ei]
@@ -419,14 +605,25 @@ impl L0Verifier {
             }
         }
 
+        // Record L0 trap summary for this function (`is_nounwind` / `D-82` Slice 3b)
+        let qualified_fn = if self.active_self_ty.is_empty() {
+            d.name
+        } else {
+            self.active_self_ty ++ "." ++ d.name
+        }
+        self.fn_may_trap.push(FnTrapInfo { fn_name = qualified_fn, may_trap = self.active_may_trap })
+
         // Clear active function context
         self.active_fn_name = ""
+        self.active_may_trap = false
         self.active_in_test = false
         self.in_ghost = false
         self.active_body = []
         self.active_ensures = []
         self.active_requires = []
         self.active_params = []
+        self.active_all_params = []
+        self.active_inout_params = []
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""
         self.active_entry_env = L0Env.new()
@@ -464,7 +661,13 @@ impl L0Verifier {
         ""
     }
 
-    pure fn collect_finite_from_requires(inout self, arena syntax.AstArena, eid syntax.ExprId, depth Int) {
+    pure fn collect_finite_from_requires(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env L0Env,
+        depth Int
+    ) {
         if depth > 8 || !eid.is_some() {
             return
         }
@@ -472,15 +675,18 @@ impl L0Verifier {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-                    self.collect_finite_from_requires(arena, en.lhs, v_inc(depth))
-                    self.collect_finite_from_requires(arena, en.rhs, v_inc(depth))
+                    self.collect_finite_from_requires(arena, en.lhs, env, v_inc(depth))
+                    self.collect_finite_from_requires(arena, en.rhs, env, v_inc(depth))
                 } else if en.kind.tag() == syntax.ExprKind.ExCall.tag()
                     && len(en.args) == 1 {
                     match arena_get_expr(arena, en.lhs) {
                         Some(cal) => {
                             if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "is_finite" {
                                 match extract_ident_or_raw(arena, en.args[0]) {
-                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    Some(vn) => {
+                                        self.active_finite_vars.push(vn)
+                                        env.add_finite(vn)
+                                    }
                                     None => {}
                                 }
                             }
@@ -490,7 +696,10 @@ impl L0Verifier {
                 } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                     && en.text == "is_finite" && len(en.args) == 0 {
                     match extract_ident_or_raw(arena, en.lhs) {
-                        Some(vn) => { self.active_finite_vars.push(vn) }
+                        Some(vn) => {
+                            self.active_finite_vars.push(vn)
+                            env.add_finite(vn)
+                        }
                         None => {}
                     }
                 } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
@@ -500,7 +709,10 @@ impl L0Verifier {
                             if inner.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                                 && inner.text == "is_nan" && len(inner.args) == 0 {
                                 match extract_ident_or_raw(arena, inner.lhs) {
-                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    Some(vn) => {
+                                        self.active_finite_vars.push(vn)
+                                        env.add_finite(vn)
+                                    }
                                     None => {}
                                 }
                             } else if inner.kind.tag() == syntax.ExprKind.ExCall.tag()
@@ -510,7 +722,10 @@ impl L0Verifier {
                                         if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                             && (cal.text == "float_is_nan" || cal.text == "is_nan") {
                                             match extract_ident_or_raw(arena, inner.args[0]) {
-                                                Some(vn) => { self.active_finite_vars.push(vn) }
+                                                Some(vn) => {
+                                                    self.active_finite_vars.push(vn)
+                                                    env.add_finite(vn)
+                                                }
                                                 None => {}
                                             }
                                         }
@@ -662,12 +877,15 @@ impl L0Verifier {
                             } else {
                                 None
                             }
+                            let self_rebind = match arena_get_expr(arena, st.expr) {
+                                Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text == st.name
+                                None => false
+                            }
                             if self.is_active_param(st.name) {
                                 env.mark_mutated(st.name)
                             } else {
                                 if env.is_mutated(st.name) || env.has_binding(st.name) {
                                     env.mark_mutated(st.name)
-                                    env.clear_var_len_bounds(st.name)
                                 } else {
                                     env.clear_sym_lin(st.name)
                                 }
@@ -676,6 +894,17 @@ impl L0Verifier {
                                     None => {}
                                 }
                             }
+                            let rhs_finite = self.expr_is_known_finite(arena, st.expr, env, 0)
+                            if !self_rebind {
+                                env.clear_var_len_bounds(st.name)
+                                env.reset_len_under(st.name)
+                            }
+                            if rhs_finite {
+                                env.add_finite(st.name)
+                            } else {
+                                env.remove_finite(st.name)
+                            }
+                            self.mark_shadowed_if_inout(env, st.name)
                             env.set(st.name, iv)
                             self.seed_binding_lengths(arena, st.name, st.expr, env)
                             // Check explicit refined type annotation on let/var
@@ -718,6 +947,23 @@ impl L0Verifier {
                                     st.span
                                 )
                             }
+                        } else if st.pat.is_some() {
+                            let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
+                            var pbi = 0
+                            while pbi < len(pat_binds) {
+                                let bn = pat_binds[pbi]
+                                if self.is_active_param(bn) {
+                                    env.mark_mutated(bn)
+                                    env.clear_var_len_bounds(bn)
+                                    env.reset_len_under(bn)
+                                    env.remove_finite(bn)
+                                } else {
+                                    env.reset_local_binding(bn)
+                                }
+                                self.mark_shadowed_if_inout(env, bn)
+                                env.set(bn, Interval.top())
+                                pbi = v_inc(pbi)
+                            }
                         }
                         if len(st.else_body) > 0 {
                             var else_env = env.clone_env()
@@ -736,7 +982,42 @@ impl L0Verifier {
                             Some(ln) => {
                                 if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
                                     discard self.eval_expr(arena, st.lhs, env, types, v_inc(depth))
+                                    if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                        && !self.in_wrapping && !self.in_ghost {
+                                        self.active_may_trap = true
+                                    }
+                                    if expr_has_nonconst_index(arena, ln.lhs, env, 0) {
+                                        match expr_first_nonconst_index_base(arena, ln.lhs, env, 0) {
+                                            Some(base) => {
+                                                env.reset_strict_nested_len_under(base)
+                                                env.clear_strict_nested_len_bounds(base)
+                                            }
+                                            None => {}
+                                        }
+                                    } else {
+                                        match expr_arr_key_in_env(arena, ln.lhs, env) {
+                                            Some(base) => {
+                                                let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
+                                                // Element overwrite never changes `len(base)`, but invalidates
+                                                // nested element lengths (`base[...]` / `base.*`) and their bounds.
+                                                env.reset_strict_nested_len_under(base)
+                                                env.clear_strict_nested_len_bounds(base)
+                                                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                    match idx_c_opt {
+                                                        Some(c) => {
+                                                            let elem_key = base ++ "[" ++ text.from_int(c) ++ "]"
+                                                            self.seed_binding_lengths(arena, elem_key, st.expr, env)
+                                                        }
+                                                        None => {}
+                                                    }
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
                                 } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                    let assign_rhs_finite = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                                        && self.expr_is_known_finite(arena, st.expr, env, 0)
                                     var next_sym_lin Option[LinExpr] = None
                                     if !self.in_wrapping {
                                         if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
@@ -761,6 +1042,11 @@ impl L0Verifier {
                                     }
                                     env.mark_mutated(ln.text)
                                     env.invalidate_dotted_under(ln.text)
+                                    if assign_rhs_finite {
+                                        env.add_finite(ln.text)
+                                    } else {
+                                        env.remove_finite(ln.text)
+                                    }
                                     if !self.is_active_param(ln.text) {
                                         match next_sym_lin {
                                             Some(nl) => { env.set_sym_lin(ln.text, nl) }
@@ -795,27 +1081,37 @@ impl L0Verifier {
                                             None => {}
                                         }
                                         if !kept_dec {
-                                            env.clear_var_len_bounds(ln.text)
+                                            let assign_self_rebind = match arena_get_expr(arena, st.expr) {
+                                                Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                    && ie.text == ln.text
+                                                None => false
+                                            }
+                                            if !assign_self_rebind {
+                                                env.clear_var_len_bounds(ln.text)
+                                                env.reset_len_under(ln.text)
+                                            }
                                         }
                                         env.set(ln.text, rhs_iv)
                                         self.seed_binding_lengths(arena, ln.text, st.expr, env)
                                     } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                         let cur_iv = env.get(ln.text)
                                         let r = cur_iv.add(rhs_iv)
-                                        if self.strict_overflow && !self.in_wrapping && !r.overflow_ok {
-                                            self.add_diag(
-                                                DiagCode.E0412,
-                                                "potential 64-bit signed overflow in `+=`",
-                                                "bound operands or use `wrapping { ... }`",
-                                                st.span
-                                            )
+                                        if !self.in_wrapping && !r.overflow_ok {
+                                            if !self.in_ghost {
+                                                self.active_may_trap = true
+                                            }
+                                            if self.strict_overflow {
+                                                self.add_diag(
+                                                    DiagCode.E0412,
+                                                    "potential 64-bit signed overflow in `+=`",
+                                                    "bound operands or use `wrapping { ... }`",
+                                                    st.span
+                                                )
+                                            }
                                         }
                                         let next_iv = if !self.in_wrapping && !r.overflow_ok && !cur_iv.empty
                                             && !rhs_iv.empty && cur_iv.lo >= 0 && rhs_iv.lo >= 0 {
-                                            let sat_lo = match tk.I64Math.checked_add(cur_iv.lo, rhs_iv.lo) {
-                                                Some(v) => v
-                                                None => cur_iv.lo
-                                            }
+                                            let sat_lo = v_checked_add(cur_iv.lo, rhs_iv.lo) ?? cur_iv.lo
                                             Interval.range(sat_lo, VERIFY_I64_MAX)
                                         } else {
                                             r.iv
@@ -830,13 +1126,18 @@ impl L0Verifier {
                                         }
                                     } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
                                         let r = env.get(ln.text).sub(rhs_iv)
-                                        if self.strict_overflow && !self.in_wrapping && !r.overflow_ok {
-                                            self.add_diag(
-                                                DiagCode.E0412,
-                                                "potential 64-bit signed overflow in `-=`",
-                                                "bound operands or use `wrapping { ... }`",
-                                                st.span
-                                            )
+                                        if !self.in_wrapping && !r.overflow_ok {
+                                            if !self.in_ghost {
+                                                self.active_may_trap = true
+                                            }
+                                            if self.strict_overflow {
+                                                self.add_diag(
+                                                    DiagCode.E0412,
+                                                    "potential 64-bit signed overflow in `-=`",
+                                                    "bound operands or use `wrapping { ... }`",
+                                                    st.span
+                                                )
+                                            }
                                         }
                                         env.set(ln.text, r.iv)
                                         if !rhs_iv.empty && rhs_iv.lo >= 1 {
@@ -845,12 +1146,20 @@ impl L0Verifier {
                                             env.clear_var_len_bounds(ln.text)
                                         }
                                     } else {
+                                        if !self.in_wrapping && !self.in_ghost {
+                                            self.active_may_trap = true
+                                        }
                                         env.clear_var_len_bounds(ln.text)
                                         env.set(ln.text, Interval.top())
                                     }
                                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                    if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                        && !self.in_wrapping && !self.in_ghost {
+                                        self.active_may_trap = true
+                                    }
                                     match extract_field_path_key(arena, st.lhs) {
-                                        Some((_, fkey)) => {
+                                        Some(fp) => {
+                                            let fkey = fp.key
                                             var next_sym_lin Option[LinExpr] = None
                                             if !self.in_wrapping {
                                                 if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
@@ -890,7 +1199,6 @@ impl L0Verifier {
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         last_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
-                        self.apply_mutating_method_len(arena, st.expr, env)
                         // Early-exit guard: `if cond { break/return }` establishes `!cond` on continuation
                         match arena_get_expr(arena, st.expr) {
                             Some(exn) => {
@@ -903,7 +1211,6 @@ impl L0Verifier {
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StDiscard.tag() {
                         discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
-                        self.apply_mutating_method_len(arena, st.expr, env)
                     } else if st.kind.tag() == syntax.StmtKind.StBreak.tag() {
                         if !env.is_unreachable() {
                             if !self.has_loop_break {
@@ -927,46 +1234,57 @@ impl L0Verifier {
                             }
                         }
                         env.unreachable = true
+                    } else if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
+                        env.push_defer(stmts[i])
                     } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        let pre_ret_env = env.clone_env()
+                        let ret_is_branching = st.expr.is_some()
+                            && L0Verifier.expr_is_branching_tail(arena, st.expr)
+                        var r_iv = Interval.top()
                         if st.expr.is_some() {
-                            let r_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            r_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
                             ret_join = ret_join.join(r_iv)
                             last_iv = r_iv
-                            if !self.suppress_diags && !self.active_fn_name.is_empty() {
-                                let act_fn = self.active_fn_name
-                                let act_ret_ty = self.active_ret_ty_name
-                                let act_ret_b = self.active_ret_bounds
-                                let act_body = self.active_body
-                                let act_ens = self.active_ensures
-                                if !act_ret_b.is_top() {
-                                    self.check_return_refinement(
-                                        arena,
-                                        act_fn,
-                                        act_ret_ty,
-                                        act_ret_b,
-                                        r_iv,
-                                        st.expr,
-                                        env,
-                                        st.span
-                                    )
-                                }
-                                var ei = 0
-                                while ei < len(act_ens) {
-                                    let ecid = act_ens[ei]
-                                    self.check_ensures_clause(
-                                        arena,
-                                        ecid,
-                                        act_fn,
-                                        act_body,
-                                        env,
-                                        st.expr,
-                                        r_iv,
-                                        false,
-                                        types,
-                                        st.span
-                                    )
-                                    ei = v_inc(ei)
-                                }
+                        }
+                        if !self.suppress_diags && !self.active_fn_name.is_empty() {
+                            var ret_env = env.clone_env()
+                            self.apply_env_defers(arena, ret_env, types, true)
+                            L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
+                            self.snapshot_ret_finite(arena, st.expr, env, ret_env)
+                            let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
+                            let act_fn = self.active_fn_name
+                            let act_ret_ty = self.active_ret_ty_name
+                            let act_ret_b = self.active_ret_bounds
+                            let act_body = self.active_body
+                            let act_ens = self.active_ensures
+                            if st.expr.is_some() && !act_ret_b.is_top() {
+                                self.check_return_refinement(
+                                    arena,
+                                    act_fn,
+                                    act_ret_ty,
+                                    act_ret_b,
+                                    r_iv,
+                                    st.expr,
+                                    ret_env,
+                                    st.span
+                                )
+                            }
+                            var ei = 0
+                            while ei < len(act_ens) {
+                                let ecid = act_ens[ei]
+                                self.check_ensures_clause(
+                                    arena,
+                                    ecid,
+                                    act_fn,
+                                    act_body,
+                                    ens_ret_env,
+                                    st.expr,
+                                    r_iv,
+                                    false,
+                                    types,
+                                    st.span
+                                )
+                                ei = v_inc(ei)
                             }
                         }
                         env.unreachable = true
@@ -994,7 +1312,6 @@ impl L0Verifier {
                             var body_env = loop_env.clone_env()
                             discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
                             refine_env_from_cond(arena, st.expr, true, body_env, 0)
-                            self.apply_mutating_method_len(arena, st.expr, body_env)
                             discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
                             if !body_env.is_unreachable() {
                                 var step_out = loop_env.clone_env()
@@ -1017,7 +1334,6 @@ impl L0Verifier {
                         var verify_env = loop_env.clone_env()
                         discard self.eval_expr(arena, st.expr, verify_env, types, v_inc(depth))
                         refine_env_from_cond(arena, st.expr, true, verify_env, 0)
-                        self.apply_mutating_method_len(arena, st.expr, verify_env)
                         discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
                         var post_env = loop_env.clone_env()
                         let has_ast_brk = stmt_list_has_break(arena, st.body, 0)
@@ -1078,7 +1394,7 @@ impl L0Verifier {
                                     if last_idx > 0 {
                                         var prefix List[syntax.StmtId] = []
                                         var pi = 0
-                                        while pi < last_idx {
+                                        while pi < last_idx && pi < len(st.body) {
                                             prefix.push(st.body[pi])
                                             pi = v_inc(pi)
                                         }
@@ -1105,11 +1421,37 @@ impl L0Verifier {
                                     }
                                 }
                             } else if !self.active_in_test {
-                                // Runtime `assert P`: traps at runtime if false (Rust parity). Never emit spurious E0411
-                                // on runtime assertions (e.g. `main()`), and ONLY refine `env` when statically proved
-                                // so unproved runtime `assert`s can NEVER poison `env` to bypass `ensures`!
-                                if self.try_prove_runtime_assert(arena, st.expr, env, types) {
+                                // Runtime `assert P`: traps at runtime if false.
+                                // - If statically PROVED: refine `env` (no runtime trap).
+                                // - If statically REFUTED (e.g. `assert false` / `defer { assert false }`)
+                                //   on a reachable path: emit `E0414` fail-closed!
+                                // - If UNPROVED (`Unsupported`): mark `active_may_trap = true` without
+                                //   emitting spurious `E0411` or poisoning `env`.
+                                let ares = self.verify_pred_expr(
+                                    arena,
+                                    st.expr,
+                                    true,
+                                    env,
+                                    syntax.ExprId.none(),
+                                    Interval.top(),
+                                    false,
+                                    types,
+                                    0
+                                )
+                                if ares.status.tag() == ClauseStatus.Proved.tag() {
                                     refine_env_from_cond(arena, st.expr, true, env, 0)
+                                } else {
+                                    self.active_may_trap = true
+                                    if ares.status.tag() == ClauseStatus.Refuted.tag()
+                                        && !self.suppress_diags && !env.is_unreachable() {
+                                        let afn = self.active_fn_name
+                                        self.add_diag(
+                                            DiagCode.E0414,
+                                            "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
+                                            "fix the assertion condition or remove unreachable failing `assert`",
+                                            st.span
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1154,13 +1496,18 @@ impl L0Verifier {
             let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
             if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
                 let r = inner.neg()
-                if self.strict_overflow && !self.in_wrapping && !r.overflow_ok {
-                    self.add_diag(
-                        DiagCode.E0412,
-                        "potential overflow in unary `-`",
-                        "bound operand away from I64_MIN",
-                        en.span
-                    )
+                if !self.in_wrapping && !r.overflow_ok {
+                    if !self.in_ghost {
+                        self.active_may_trap = true
+                    }
+                    if self.strict_overflow {
+                        self.add_diag(
+                            DiagCode.E0412,
+                            "potential overflow in unary `-`",
+                            "bound operand away from I64_MIN",
+                            en.span
+                        )
+                    }
                 }
                 return r.iv
             }
@@ -1185,22 +1532,85 @@ impl L0Verifier {
             env.commit_block_scope(b_env, b_locals, b_writes)
             return iv
         }
+        if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
+            let lhs_iv = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+            let lhs_is_some_ctor = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match arena_get_expr(arena, ln.lhs) {
+                        Some(cal) => cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && (cal.text == "Some" || cal.text == "Ok")
+                        None => false
+                    }
+                } else {
+                    false
+                }
+                None => false
+            }
+            let lhs_is_none_lit = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "None"
+                None => false
+            }
+            if en.rhs.is_some() && !lhs_is_some_ctor {
+                if lhs_is_none_lit {
+                    return self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                }
+                var rhs_env = env.clone_env()
+                let rhs_iv = self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                if !rhs_env.is_unreachable() {
+                    env = env.join(rhs_env)
+                    return lhs_iv.join(rhs_iv)
+                }
+            }
+            return lhs_iv
+        }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                let lhs_bool = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        if ln.text == "true" { 1 } else { 0 }
+                    } else { -1 }
+                    None => -1
+                }
+                if lhs_bool == 0 {
+                    return Interval.top()
+                }
+                if lhs_bool == 1 {
+                    discard self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                    return Interval.top()
+                }
                 var rhs_env = env.clone_env()
                 refine_env_from_cond(arena, en.lhs, true, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
                     discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                    if !rhs_env.is_unreachable() {
+                        env = env.join(rhs_env)
+                    }
                 }
                 return Interval.top()
             }
             if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                let lhs_bool = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        if ln.text == "true" { 1 } else { 0 }
+                    } else { -1 }
+                    None => -1
+                }
+                if lhs_bool == 1 {
+                    return Interval.top()
+                }
+                if lhs_bool == 0 {
+                    discard self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+                    return Interval.top()
+                }
                 var rhs_env = env.clone_env()
                 refine_env_from_cond(arena, en.lhs, false, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
                     discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                    if !rhs_env.is_unreachable() {
+                        env = env.join(rhs_env)
+                    }
                 }
                 return Interval.top()
             }
@@ -1227,6 +1637,15 @@ impl L0Verifier {
                                 break
                             }
                             fi = v_inc(fi)
+                        }
+                    }
+                    None => {}
+                }
+            } else if env.has_const_name(en.text) {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !env.has_binding_name(ln.text) {
+                            iv = iv.intersect(env.get(en.text))
                         }
                     }
                     None => {}
@@ -1259,7 +1678,7 @@ impl L0Verifier {
             let idx_iv = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
             var len_iv = Interval.non_neg()
             var arr_name = ""
-            match expr_arr_key(arena, en.lhs) {
+            match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(key) => {
                     arr_name = key
                     len_iv = env.get_len(key)
@@ -1292,16 +1711,25 @@ impl L0Verifier {
                         Some(rn) => {
                             if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
                                 && rn.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
-                                match extract_len_target_name(arena, rn.lhs) {
-                                    Some(aname) => {
-                                        if aname == arr_name {
-                                            match eval_const_int_in_env(arena, rn.rhs, env, 0) {
-                                                Some(k) => {
-                                                    if k >= 1 {
+                                match eval_const_int_in_env(arena, rn.rhs, env, 0) {
+                                    Some(k) => {
+                                        if k >= 1 {
+                                            match extract_len_target_name(arena, rn.lhs) {
+                                                Some(aname) => {
+                                                    if aname == arr_name {
                                                         sym_lt_ok = true
                                                     }
                                                 }
-                                                None => {}
+                                                None => {
+                                                    match extract_ident_or_raw(arena, rn.lhs) {
+                                                        Some(vname) => {
+                                                            if env.has_le_len(vname, arr_name) {
+                                                                sym_lt_ok = true
+                                                            }
+                                                        }
+                                                        None => {}
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1339,6 +1767,9 @@ impl L0Verifier {
                     self.add_proof(ProofTier.TierL0Interval, "relational bounds check proved via L0", en.span)
                 }
             } else {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
                 self.add_diag(
                     DiagCode.E0410,
                     "potential out-of-bounds index " ++ idx_iv.format() ++ " against length " ++ len_iv.format(),
@@ -1364,7 +1795,11 @@ impl L0Verifier {
             if tty.kind.tag() == TyKind.TyInt.tag() || tty.kind.tag() == TyKind.TyInt64.tag() {
                 return inner
             }
-            return self.initial_interval_for_ty(tty, types)
+            let target_iv = self.initial_interval_for_ty(tty, types)
+            if !inner.empty && !target_iv.empty && inner.lo >= target_iv.lo && inner.hi <= target_iv.hi {
+                return inner
+            }
+            return target_iv
         }
         if en.kind.tag() == syntax.ExprKind.ExUnquote.tag() && len(en.args) == 1 {
             return self.eval_expr(arena, en.args[0], env, types, v_inc(depth))
@@ -1442,23 +1877,31 @@ impl L0Verifier {
         }
         if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
             let recv_iv = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+            var arg_ivs List[Interval] = []
             var ai = 0
             while ai < len(en.args) {
-                discard self.eval_expr(arena, en.args[ai], env, types, v_inc(depth))
+                arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                 ai = v_inc(ai)
             }
-            if en.text == "len" && len(en.args) == 0 {
-                match expr_arr_key(arena, en.lhs) {
+            let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let has_user_method = !owner_tn.is_empty()
+                && (FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text).is_some()
+                || types.find_method(owner_tn, en.text).is_some())
+            if en.text == "len" && len(en.args) == 0 && !has_user_method {
+                match expr_arr_key_in_env(arena, en.lhs, env) {
                     Some(key) => { return env.get_len(key) }
                     None => {}
                 }
                 return Interval.non_neg()
             }
-            if en.text == "raw" && len(en.args) == 0 {
+            if en.text == "raw" && len(en.args) == 0 && !has_user_method {
                 return recv_iv
             }
-            if en.text == "from" && len(en.args) == 1 {
-                let arg_iv = self.eval_expr(arena, en.args[0], env, types, v_inc(depth))
+            if !has_user_method {
+                self.apply_mutating_method_len(arena, eid, env)
+            }
+            if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
+                let arg_iv = arg_ivs[0]
                 match arena_get_expr(arena, en.lhs) {
                     Some(tn) => {
                         if tn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -1488,26 +1931,14 @@ impl L0Verifier {
                 return arg_iv
             }
             // Propagate method frame writes (preserving unmodified sibling fields) & return refinement
-            let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
             if !owner_tn.is_empty() {
                 match FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text) {
                     Some(fsum) => {
                         if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
                             self.apply_param_frame_to_arg(arena, en.lhs, fsum.params[0], env)
-                            var mai = 0
-                            while mai < len(en.args) {
-                                let pidx = v_inc(mai)
-                                if pidx < len(fsum.params) {
-                                    self.apply_param_frame_to_arg(arena, en.args[mai], fsum.params[pidx], env)
-                                }
-                                mai = v_inc(mai)
-                            }
+                            self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                         } else {
-                            var mai = 0
-                            while mai < len(en.args) && mai < len(fsum.params) {
-                                self.apply_param_frame_to_arg(arena, en.args[mai], fsum.params[mai], env)
-                                mai = v_inc(mai)
-                            }
+                            self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
                         }
                     }
                     None => {
@@ -1539,6 +1970,31 @@ impl L0Verifier {
                     None => {}
                 }
             }
+            // Module-qualified free function call (`spec.stage_monotonic_advance(...)`):
+            // propagate return refinement and `ensures` bounds on `result`!
+            match types.find_fn(en.text) {
+                Some(fs) => {
+                    var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
+                    var ci = 0
+                    while ci < len(fs.clauses) {
+                        let cid = fs.clauses[ci]
+                        if expr_mentions_ident(arena, cid, "result", 0) {
+                            var req_env = L0Env.new()
+                            req_env.set("result", Interval.top())
+                            var spi = 0
+                            while spi < len(arg_ivs) && spi < len(fs.param_names) {
+                                req_env.set(fs.param_names[spi], arg_ivs[spi])
+                                spi = v_inc(spi)
+                            }
+                            refine_env_from_cond(arena, cid, true, req_env, 0)
+                            ret_iv = ret_iv.intersect(req_env.get("result"))
+                        }
+                        ci = v_inc(ci)
+                    }
+                    return ret_iv
+                }
+                None => {}
+            }
             return Interval.top()
         }
         if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
@@ -1552,7 +2008,7 @@ impl L0Verifier {
                 Some(cn) => {
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         if cn.text == "len" && len(en.args) == 1 {
-                            match expr_arr_key(arena, en.args[0]) {
+                            match expr_arr_key_in_env(arena, en.args[0], env) {
                                 Some(key) => { return env.get_len(key) }
                                 None => {}
                             }
@@ -1589,11 +2045,7 @@ impl L0Verifier {
                                 // preserves unmodified fields' L0 bounds & `== old(...)`, fails closed on `All`/opaque.
                                 match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
                                     Some(fsum) => {
-                                        var ioi = 0
-                                        while ioi < len(en.args) && ioi < len(fsum.params) {
-                                            self.apply_param_frame_to_arg(arena, en.args[ioi], fsum.params[ioi], env)
-                                            ioi = v_inc(ioi)
-                                        }
+                                        self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
                                     }
                                     None => {
                                         var ioi = 0
@@ -1616,6 +2068,11 @@ impl L0Verifier {
                                     if expr_mentions_ident(arena, cid, "result", 0) {
                                         var req_env = L0Env.new()
                                         req_env.set("result", Interval.top())
+                                        var spi = 0
+                                        while spi < len(arg_ivs) && spi < len(fs.param_names) {
+                                            req_env.set(fs.param_names[spi], arg_ivs[spi])
+                                            spi = v_inc(spi)
+                                        }
                                         refine_env_from_cond(arena, cid, true, req_env, 0)
                                         ret_iv = ret_iv.intersect(req_env.get("result"))
                                     }
@@ -1627,11 +2084,7 @@ impl L0Verifier {
                                 // Check `extern fn` or fail-closed summary even when not in `types.fns`
                                 match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
                                     Some(fsum) => {
-                                        var ioi = 0
-                                        while ioi < len(en.args) && ioi < len(fsum.params) {
-                                            self.apply_param_frame_to_arg(arena, en.args[ioi], fsum.params[ioi], env)
-                                            ioi = v_inc(ioi)
-                                        }
+                                        self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
                                     }
                                     None => {}
                                 }
@@ -1666,7 +2119,7 @@ impl L0Verifier {
         if op.tag() == syntax.BinOpKind.BinAdd.tag() {
             let r = a.add(b)
             if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Add, a.lo, a.hi, b.lo, b.hi) {
+                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, a.lo, a.hi, b.lo, b.hi) {
                     self.add_proof(
                         ProofTier.TierKernelBvBounds,
                         "overflow-free `+` certified via taut-kernel BvBounds",
@@ -1675,19 +2128,21 @@ impl L0Verifier {
                 } else {
                     self.add_proof(ProofTier.TierL0Interval, "overflow-free `+` proved via L0 interval", sp)
                 }
-            } else if self.strict_overflow && !self.in_wrapping {
-                self.add_diag(
-                    DiagCode.E0412,
-                    "potential 64-bit signed overflow in `+` (" ++ a.format() ++ " + " ++ b.format() ++ ")",
-                    "bound operands or wrap in `wrapping { ... }`",
-                    sp
-                )
+            } else if !self.in_wrapping {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
+                if self.strict_overflow {
+                    self.add_diag(
+                        DiagCode.E0412,
+                        "potential 64-bit signed overflow in `+` (" ++ a.format() ++ " + " ++ b.format() ++ ")",
+                        "bound operands or wrap in `wrapping { ... }`",
+                        sp
+                    )
+                }
             }
             if !self.in_wrapping && !r.overflow_ok && !a.empty && !b.empty && a.lo >= 0 && b.lo >= 0 {
-                let sat_lo = match tk.I64Math.checked_add(a.lo, b.lo) {
-                    Some(v) => v
-                    None => a.lo
-                }
+                let sat_lo = v_checked_add(a.lo, b.lo) ?? a.lo
                 return Interval.range(sat_lo, VERIFY_I64_MAX)
             }
             return r.iv
@@ -1695,7 +2150,7 @@ impl L0Verifier {
         if op.tag() == syntax.BinOpKind.BinSub.tag() {
             let r = a.sub(b)
             if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Sub, a.lo, a.hi, b.lo, b.hi) {
+                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvSub, a.lo, a.hi, b.lo, b.hi) {
                     self.add_proof(
                         ProofTier.TierKernelBvBounds,
                         "overflow-free `-` certified via taut-kernel BvBounds",
@@ -1704,20 +2159,25 @@ impl L0Verifier {
                 } else {
                     self.add_proof(ProofTier.TierL0Interval, "overflow-free `-` proved via L0 interval", sp)
                 }
-            } else if self.strict_overflow && !self.in_wrapping {
-                self.add_diag(
-                    DiagCode.E0412,
-                    "potential 64-bit signed overflow in `-` (" ++ a.format() ++ " - " ++ b.format() ++ ")",
-                    "bound operands or wrap in `wrapping { ... }`",
-                    sp
-                )
+            } else if !self.in_wrapping {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
+                if self.strict_overflow {
+                    self.add_diag(
+                        DiagCode.E0412,
+                        "potential 64-bit signed overflow in `-` (" ++ a.format() ++ " - " ++ b.format() ++ ")",
+                        "bound operands or wrap in `wrapping { ... }`",
+                        sp
+                    )
+                }
             }
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinMul.tag() {
             let r = a.mul(b)
             if r.overflow_ok {
-                if KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Mul, a.lo, a.hi, b.lo, b.hi) {
+                if KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvMul, a.lo, a.hi, b.lo, b.hi) {
                     self.add_proof(
                         ProofTier.TierKernelBvBounds,
                         "overflow-free `*` certified via taut-kernel BvBounds",
@@ -1726,13 +2186,18 @@ impl L0Verifier {
                 } else {
                     self.add_proof(ProofTier.TierL0Interval, "overflow-free `*` proved via L0 interval", sp)
                 }
-            } else if self.strict_overflow && !self.in_wrapping {
-                self.add_diag(
-                    DiagCode.E0412,
-                    "potential 64-bit signed overflow in `*` (" ++ a.format() ++ " * " ++ b.format() ++ ")",
-                    "bound operands or wrap in `wrapping { ... }`",
-                    sp
-                )
+            } else if !self.in_wrapping {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
+                if self.strict_overflow {
+                    self.add_diag(
+                        DiagCode.E0412,
+                        "potential 64-bit signed overflow in `*` (" ++ a.format() ++ " * " ++ b.format() ++ ")",
+                        "bound operands or wrap in `wrapping { ... }`",
+                        sp
+                    )
+                }
             }
             return r.iv
         }
@@ -1747,7 +2212,14 @@ impl L0Verifier {
                 } else {
                     self.add_proof(ProofTier.TierL0Interval, "non-zero divisor proved via L0 interval", sp)
                 }
+                if !self.in_wrapping && !self.in_ghost
+                    && (a.empty || a.lo <= VERIFY_I64_MIN) && b.lo <= -1 && b.hi >= -1 {
+                    self.active_may_trap = true
+                }
             } else {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
                 self.add_diag(
                     DiagCode.E0413,
                     "potential division/modulo by zero (divisor interval " ++ b.format() ++ ")",
@@ -1768,17 +2240,25 @@ impl L0Verifier {
         }
         if op.tag() == syntax.BinOpKind.BinShl.tag() {
             let r = a.shl(b)
-            if self.strict_overflow && !self.in_wrapping && !r.overflow_ok {
-                self.add_diag(
-                    DiagCode.E0412,
-                    "potential overflow in `<<` (" ++ a.format() ++ " << " ++ b.format() ++ ")",
-                    "bound shift amount to 0..63 and value",
-                    sp
-                )
+            if !self.in_wrapping && !r.overflow_ok {
+                if !self.in_ghost {
+                    self.active_may_trap = true
+                }
+                if self.strict_overflow {
+                    self.add_diag(
+                        DiagCode.E0412,
+                        "potential overflow in `<<` (" ++ a.format() ++ " << " ++ b.format() ++ ")",
+                        "bound shift amount to 0..63 and value",
+                        sp
+                    )
+                }
             }
             return r.iv
         }
         if op.tag() == syntax.BinOpKind.BinShr.tag() {
+            if !self.in_wrapping && !self.in_ghost && (b.empty || b.lo < 0 || b.hi >= 64) {
+                self.active_may_trap = true
+            }
             return a.shr(b).iv
         }
         Interval.top()
@@ -1786,19 +2266,61 @@ impl L0Verifier {
 
     /// Returns true if `eid` may evaluate to an IEEE-754 float (not proved finite/non-NaN)
     /// or a generic type parameter lacking an `Eq` bound (D-80 reflexivity soundness).
-    pure fn expr_may_be_non_reflexive(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_is_known_finite(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
         if depth > 8 || !eid.is_some() {
             return false
         }
         match arena_get_expr(arena, eid) {
             Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+                    return true
+                }
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    return list_has_text(self.active_non_refl, en.text)
-                        && !list_has_text(self.active_finite_vars, en.text)
+                    return env.is_finite_var(en.text)
                 }
                 if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
                     && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                    return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
+                    return self.expr_is_known_finite(arena, en.lhs, env, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+        false
+    }
+
+    pure fn expr_may_be_non_reflexive(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
+        if depth > 8 || !eid.is_some() {
+            return false
+        }
+        match arena_get_expr(arena, eid) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+                    return false
+                }
+                if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    if env.is_finite_var(en.text) {
+                        return false
+                    }
+                    if list_has_text(self.active_non_refl, en.text) {
+                        return true
+                    }
+                    let vty = self.lookup_active_var_ty(en.text)
+                    return vty.match("Float" | "Float32" | "Float64")
+                }
+                if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    match extract_ident_or_raw(arena, en.lhs) {
+                        Some(anm) => {
+                            let el = self.lookup_active_var_elem(anm)
+                            if el.match("Float" | "Float32" | "Float64") {
+                                return true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                    && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    return self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
                 }
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                     let op = en.bin_op.tag()
@@ -1807,8 +2329,8 @@ impl L0Verifier {
                         || op == syntax.BinOpKind.BinMul.tag()
                         || op == syntax.BinOpKind.BinDiv.tag()
                         || op == syntax.BinOpKind.BinRem.tag() {
-                        return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
-                            || self.expr_may_be_non_reflexive(arena, en.rhs, v_inc(depth))
+                        return self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
+                            || self.expr_may_be_non_reflexive(arena, en.rhs, env, v_inc(depth))
                     }
                 }
             }

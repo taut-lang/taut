@@ -1281,3 +1281,839 @@ pub fn reset_all(inout acc Account) {
     testing.assert_true(lean_src.contains("theorem step_outer_preserves_s_inner_cap"), "Lean 4 output must emit nested s.inner.cap preservation theorem")
     testing.assert_true(lean_src.contains("opaque_touch(acc): writes = All"), "Lean 4 output must mark opaque_touch fail-closed")
 }
+
+@test
+pub fn test_d82_slice3b_higher_order_effects_and_polymorphic_hof() {
+    // 1. Polymorphic HOF `apply_all[effect E]` PASSES from `@mem.no_heap` with heap-free callback
+    let ok_hof_no_heap = """
+pub pure fn apply_all[effect E](xs List[Int], f fn(Int) Int / E) Int / E {
+    var acc = 0
+    var i = 0
+    while i < len(xs) {
+        acc = wrapping { acc + f(xs[i]) }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+
+pub pure fn inc_pure(x Int) Int {
+    wrapping { x + 1 }
+}
+
+@mem.no_heap
+pub pure fn sum_no_heap(xs List[Int]) Int {
+    apply_all(xs, inc_pure)
+}
+"""
+    let r_ok_nh = PureVerifier.check_source(ok_hof_no_heap, false)
+    testing.assert_true(r_ok_nh.ok, "polymorphic HOF apply_all(xs, inc_pure) from @mem.no_heap must PASS")
+
+    // 2. Negative control: `apply_all(xs, alloc_cb)` from `@mem.no_heap` MUST FAIL CLOSED (`E0701`)
+    let bad_hof_heap = """
+pub pure fn apply_all[effect E](xs List[Int], f fn(Int) Int / E) Int / E {
+    var acc = 0
+    var i = 0
+    while i < len(xs) {
+        acc = wrapping { acc + f(xs[i]) }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+
+pub pure fn alloc_cb(x Int) Int {
+    let tmp = [x, x]
+    len(tmp)
+}
+
+@mem.no_heap
+pub pure fn bad_sum_no_heap(xs List[Int]) Int {
+    apply_all(xs, alloc_cb)
+}
+"""
+    let r_bad_nh = PureVerifier.check_source(bad_hof_heap, false)
+    testing.assert_true(!r_bad_nh.ok && r_bad_nh.has_code(DiagCode.E0701), "apply_all(xs, alloc_cb) inside @mem.no_heap must FAIL with E0701")
+
+    // 3. Negative control: local function alias `let g = alloc_cb; g(x)` and `apply_all(xs, g)` MUST FAIL CLOSED (`E0701`)
+    let bad_alias_direct = """
+pub pure fn alloc_cb(x Int) Int {
+    let tmp = [x]
+    len(tmp)
+}
+
+@mem.no_heap
+pub pure fn bad_alias_call(x Int) Int {
+    let f = alloc_cb
+    let g = f
+    g(x)
+}
+"""
+    let r_bad_al = PureVerifier.check_source(bad_alias_direct, false)
+    testing.assert_true(!r_bad_al.ok && r_bad_al.has_code(DiagCode.E0701), "local fn alias to allocating fn inside @mem.no_heap must FAIL with E0701")
+
+    let bad_alias_hof = """
+pub pure fn fold_two[effect E](a Int, b Int, f fn(Int) Int / E) Int / E {
+    wrapping { f(a) + f(b) }
+}
+
+pub pure fn alloc_cb(x Int) Int {
+    let tmp = [x]
+    len(tmp)
+}
+
+@mem.no_heap
+pub pure fn bad_hof_alias(a Int, b Int) Int {
+    let cb = alloc_cb
+    fold_two(a, b, cb)
+}
+"""
+    let r_bad_hal = PureVerifier.check_source(bad_alias_hof, false)
+    testing.assert_true(!r_bad_hal.ok && r_bad_hal.has_code(DiagCode.E0701), "aliased allocating callback passed to HOF inside @mem.no_heap must FAIL with E0701")
+
+    // 4. Negative control: inline lambda allocating inside HOF from `@mem.no_heap` MUST FAIL CLOSED (`E0701`)
+    let bad_lam_hof = """
+pub pure fn apply_one[effect E](x Int, f fn(Int) Int / E) Int / E {
+    f(x)
+}
+
+@mem.no_heap
+pub pure fn bad_lambda_hof(x Int) Int {
+    apply_one(x, |v| len([v, v]))
+}
+"""
+    let r_bad_lam = PureVerifier.check_source(bad_lam_hof, false)
+    testing.assert_true(!r_bad_lam.ok && r_bad_lam.has_code(DiagCode.E0701), "allocating lambda passed to HOF inside @mem.no_heap must FAIL with E0701")
+
+    // 5. Multi-hop transitive HOF forwarding + `@verify.checkfree` (`E0622`) positive & negative controls
+    let ok_checkfree_hof = """
+pub pure fn apply_one[effect E](x Int, f fn(Int) Int / E) Int / E {
+    f(x)
+}
+
+pub pure fn wrap_hof[effect E](x Int, f fn(Int) Int / E) Int / E {
+    apply_one(x, f)
+}
+
+pub pure fn safe_double(x Int) Int {
+    wrapping { x + x }
+}
+
+@verify.checkfree
+pub pure fn ok_cf(x Int) Int {
+    wrap_hof(x, safe_double)
+}
+"""
+    let r_ok_cf = PureVerifier.check_source(ok_checkfree_hof, false)
+    testing.assert_true(r_ok_cf.ok, "multi-hop HOF with checkfree callback inside @verify.checkfree must PASS")
+
+    let bad_checkfree_hof = """
+pub pure fn apply_one[effect E](x Int, f fn(Int) Int / E) Int / E {
+    f(x)
+}
+
+pub pure fn wrap_hof[effect E](x Int, f fn(Int) Int / E) Int / E {
+    apply_one(x, f)
+}
+
+pub pure fn trapping_add(x Int) Int {
+    x + 1
+}
+
+@verify.checkfree
+pub pure fn bad_cf(x Int) Int {
+    wrap_hof(x, trapping_add)
+}
+"""
+    let r_bad_cf = PureVerifier.check_source(bad_checkfree_hof, false)
+    testing.assert_true(!r_bad_cf.ok && r_bad_cf.has_code(DiagCode.E0622), "multi-hop HOF with potentially-overflowing callback inside @verify.checkfree must FAIL with E0622")
+
+    // 6. Negative control: local alias to trapping fn inside `@verify.checkfree` -> `E0622`
+    let bad_cf_alias = """
+pub pure fn trapping_add(x Int) Int {
+    x + 1
+}
+
+@verify.checkfree
+pub pure fn bad_cf_via_alias(x Int) Int {
+    let f = trapping_add
+    f(x)
+}
+"""
+    let r_bad_cfa = PureVerifier.check_source(bad_cf_alias, false)
+    testing.assert_true(!r_bad_cfa.ok && r_bad_cfa.has_code(DiagCode.E0622), "local fn alias to trapping fn inside @verify.checkfree must FAIL with E0622")
+}
+
+@test
+pub fn test_d82_nounwind_vs_memory_purity_soundness_gate() {
+    // Regression test for `is_readnone` / `is_readonly` vs `may_trap` hoisting soundness:
+    //   - `identity(x)`          -> mem readnone, may_trap == false -> is_nounwind == true
+    //   - `add_one(x) = x + 1`   -> mem readnone, may_trap == true  -> is_nounwind == false (NOT hoistable!)
+    //   - `safe_add_one(x)`      -> bounded `requires x >= 0 && x < I64_MAX`, may_trap == false -> is_nounwind == true!
+    //   - `wrap_add_one(x)`      -> `wrapping { x + 1 }`, may_trap == false -> is_nounwind == true!
+    let src = """
+pub pure fn identity(x Int) Int {
+    x
+}
+
+pub pure fn add_one(x Int) Int {
+    x + 1
+}
+
+pub pure fn safe_add_one(x Int) Int
+    requires x >= 0
+    requires x < 9223372036854775807
+{
+    x + 1
+}
+
+pub pure fn wrap_add_one(x Int) Int {
+    wrapping { x + 1 }
+}
+"""
+    let rep = PureVerifier.check_source(src, false)
+    testing.assert_true(rep.ok, "nounwind regression fixture must verify cleanly")
+
+    // Memory frame summaries: all 4 are memory-readnone
+    let fr_id = match rep.hir.find_frame("identity") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing frame for identity")
+            return
+        }
+    }
+    let fr_add = match rep.hir.find_frame("add_one") {
+        Some(f) => f
+        None => {
+            testing.assert_true(false, "missing frame for add_one")
+            return
+        }
+    }
+    testing.assert_true(fr_id.is_readnone && fr_add.is_readnone, "both identity and add_one are memory-pure")
+
+    // Effect summaries: ONLY trap-free functions are `is_nounwind == true`!
+    let ef_id = match rep.hir.find_effect("identity") {
+        Some(e) => e
+        None => {
+            testing.assert_true(false, "missing effect for identity")
+            return
+        }
+    }
+    let ef_add = match rep.hir.find_effect("add_one") {
+        Some(e) => e
+        None => {
+            testing.assert_true(false, "missing effect for add_one")
+            return
+        }
+    }
+    let ef_safe = match rep.hir.find_effect("safe_add_one") {
+        Some(e) => e
+        None => {
+            testing.assert_true(false, "missing effect for safe_add_one")
+            return
+        }
+    }
+    let ef_wrap = match rep.hir.find_effect("wrap_add_one") {
+        Some(e) => e
+        None => {
+            testing.assert_true(false, "missing effect for wrap_add_one")
+            return
+        }
+    }
+
+    testing.assert_true(!ef_id.direct_effects.may_trap && ef_id.is_nounwind, "identity(x) must be nounwind")
+    testing.assert_true(ef_add.direct_effects.may_trap && !ef_add.is_nounwind, "unconstrained add_one(x) = x + 1 may trap and MUST NOT be nounwind")
+    testing.assert_true(!ef_safe.direct_effects.may_trap && ef_safe.is_nounwind, "L0-proved bounded safe_add_one(x) must be nounwind")
+    testing.assert_true(!ef_wrap.direct_effects.may_trap && ef_wrap.is_nounwind, "wrapping { x + 1 } must be nounwind")
+}
+
+@test
+pub fn test_codex_formal_review_8_soundness_and_lean4_export_regressions() {
+    // #1: Block tail-expression `if/else` mutations MUST be applied to post-state before checking `ensures`
+    let branch_bad = "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ if flag { p.x = 0 } else { p.x = 1 } }\n"
+    let r_bb = PureVerifier.check_source(branch_bad, false)
+    testing.assert_true(!r_bb.ok, "Codex #1 (branch_bad): tail if/else mutating p.x must FAIL closed")
+
+    let branch_ok = "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool)\n    requires p.y >= 7\n    ensures p.y == old(p.y)\n{ if flag { p.x = 0 } else { p.x = 1 } }\n"
+    let r_bo = PureVerifier.check_source(branch_ok, false)
+    testing.assert_true(r_bo.ok, "Codex #1 positive (branch_ok): tail if/else touching only p.x preserves p.y")
+
+    let if_bound_bad = "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool)\n    requires p.x >= 7\n    ensures p.x >= 7\n{ if flag { p.x = 0 } else { p.x = 1 } }\n"
+    testing.assert_true(!PureVerifier.check_source(if_bound_bad, false).ok, "Codex #1 (if_bound_bad): tail if/else mutating p.x must refute p.x >= 7")
+
+    let if_call_bad = "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { a.x = 0 }\npub fn probe(inout p Pair, flag Bool)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ if flag { reset(p) } else { reset(p) } }\n"
+    testing.assert_true(!PureVerifier.check_source(if_call_bad, false).ok, "Codex #1 (if_call_bad): tail if/else calling reset(p) must FAIL closed")
+
+    let scalar_bad = "pub fn probe(inout p Int, flag Bool)\n    requires p >= 7\n    ensures p == old(p)\n{ if flag { p = 0 } else { p = 1 } }\n"
+    testing.assert_true(!PureVerifier.check_source(scalar_bad, false).ok, "Codex #1 (scalar_bad): tail if/else mutating inout Int must FAIL closed")
+
+    // #2: Block tail-expression `inout` call after preceding statement MUST invalidate post-state
+    let after_call_bad = "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { a.x = 0 }\npub fn probe(inout p Pair)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ discard 1; reset(p) }\n"
+    testing.assert_true(!PureVerifier.check_source(after_call_bad, false).ok, "Codex #2 (after_call_bad): tail reset(p) must FAIL closed")
+
+    // #3: `defer` block mutations (direct and via callee) MUST run before checking `ensures`
+    let deferred_bad = "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ defer { p.x = 0 } }\n"
+    testing.assert_true(!PureVerifier.check_source(deferred_bad, false).ok, "Codex #3 (deferred_bad): defer mutating p.x must FAIL closed")
+
+    let defer_call_bad = "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { a.x = 0 }\npub fn probe(inout p Pair)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ defer { reset(p) } }\n"
+    testing.assert_true(!PureVerifier.check_source(defer_call_bad, false).ok, "Codex #3 (defer_call_bad): defer calling reset(p) must FAIL closed")
+
+    let defer_ok = "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair)\n    requires p.y >= 7\n    ensures p.y == old(p.y)\n{ defer { p.x = 0 } }\n"
+    testing.assert_true(PureVerifier.check_source(defer_ok, false).ok, "Codex #3 positive (defer_ok): defer touching only p.x preserves p.y")
+
+    // #4: Frame recursion depth cap MUST fail CLOSED (`writes = All`), never open (`writes = []`)
+    let depth13_bad = "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { a.x = 0 } } } } } } } } } } } } } }\npub fn probe(inout p Pair)\n    requires p.x >= 7\n    ensures p.x >= 7\n{ reset(p) }\n"
+    testing.assert_true(!PureVerifier.check_source(depth13_bad, false).ok, "Codex #4 (depth13_bad): hitting frame depth cap must fail CLOSED")
+
+    // #5: Named call argument reordering (`set(second = q, first = p)`) MUST bind by parameter name
+    let named_bad = "pub record Pair { pub x Int, pub y Int }\npub fn set(inout first Pair, inout second Pair) { first.x = 0 }\npub fn probe(inout p Pair, inout q Pair)\n    requires p.x >= 7\n    ensures p.x >= 7\n{ set(second = q, first = p) }\n"
+    testing.assert_true(!PureVerifier.check_source(named_bad, false).ok, "Codex #5 (named_bad): named arg reordering must apply first.x write to p")
+
+    let named_ok = "pub record Pair { pub x Int, pub y Int }\npub fn set(inout first Pair, inout second Pair) { first.x = 0 }\npub fn probe(inout p Pair, inout q Pair)\n    requires q.x >= 7\n    ensures q.x >= 7\n{ set(second = q, first = p) }\n"
+    testing.assert_true(PureVerifier.check_source(named_ok, false).ok, "Codex #5 positive (named_ok): named arg reordering leaves second=q untouched")
+
+    // #6: User-defined `inout` `.len()` method MUST NOT be shadowed by builtin pure container `.len()`
+    let onemethod_bad = "pub record Pair { pub x Int, pub y Int }\nimpl Pair { pub fn len(inout self) { self.x = 0 } }\npub fn probe(inout p Pair)\n    requires p.x >= 7\n    ensures p.x == old(p.x)\n{ p.len() }\n"
+    testing.assert_true(!PureVerifier.check_source(onemethod_bad, false).ok, "Codex #6 (onemethod_bad): user inout Pair.len() must NOT be treated as pure container len")
+
+    // #7: Lean 4 frame export MUST topologically sort forward-declared record dependencies (`Inner` before `Outer`)
+    let lean_fwd_src = "pub record Outer { pub inner Inner, pub id Int }\npub record Inner { pub x Int, pub y Int }\npub fn set(inout a Outer) { a.inner.x = 0 }\n"
+    let p_fwd = match syntax.Parser.parse_source(lean_fwd_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse lean_forward")
+            return
+        }
+    }
+    let fr_fwd = FrameAnalyzer.compute_program_frames(p_fwd.arena, p_fwd.program)
+    let lean_fwd = FrameAnalyzer.emit_lean_frame_theorems(p_fwd.arena, p_fwd.program, fr_fwd)
+    let pos_inner = lean_fwd.find("structure Inner where") ?? -1
+    let pos_outer = lean_fwd.find("structure Outer where") ?? -1
+    testing.assert_true(pos_inner >= 0 && pos_outer > pos_inner, "Codex #7 (lean_forward): structure Inner must be emitted BEFORE structure Outer")
+
+    // #8: Lean 4 frame export MUST disambiguate colliding sanitized names (`Pair.reset` vs `Pair_reset`)
+    let lean_col_src = "pub record Pair { pub x Int, pub y Int }\nimpl Pair { pub fn reset(inout self) { self.x = 0 } }\npub fn Pair_reset(inout self Pair) { self.y = 0 }\n"
+    let p_col = match syntax.Parser.parse_source(lean_col_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse lean_collision")
+            return
+        }
+    }
+    let fr_col = FrameAnalyzer.compute_program_frames(p_col.arena, p_col.program)
+    let lean_col = FrameAnalyzer.emit_lean_frame_theorems(p_col.arena, p_col.program, fr_col)
+    testing.assert_true(lean_col.contains("def Pair_reset_frame_digest"), "Codex #8: first Pair_reset digest emitted")
+    testing.assert_true(lean_col.contains("def Pair_reset_1_frame_digest"), "Codex #8: colliding Pair_reset disambiguated as Pair_reset_1")
+}
+
+@test
+pub fn test_codex_425_10_soundness_regressions() {
+    // Group A #1: Tail `ExMatch` mutating `inout` directly or via call MUST fail closed
+    let r_m1 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { match flag { true => { p.x = 0 }, false => { p.x = 1 } } }\n",
+        false
+    )
+    testing.assert_true(!r_m1.ok && r_m1.clauses_proved == 0, "Codex-425 #1a: tail ExMatch inout write must fail")
+
+    let r_m2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout a Pair) { a.x = 0 }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { match flag { true => reset(p), false => reset(p) } }\n",
+        false
+    )
+    testing.assert_true(!r_m2.ok && r_m2.clauses_proved == 0, "Codex-425 #1b: tail ExMatch inout call must fail")
+
+    // Group A #2: Path-conditional `defer` must NEVER leak to non-taken branches (while LIFO positive control passes)
+    let r_pd1 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { if flag { defer { p.x = 7 } } else { p.x = 0 } }\n",
+        false
+    )
+    testing.assert_true(!r_pd1.ok, "Codex-425 #2a: path-conditional defer must not leak to else branch")
+
+    let r_pd2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { if flag { defer { p.x = 7 }; return }; p.x = 0 }\n",
+        false
+    )
+    testing.assert_true(!r_pd2.ok, "Codex-425 #2b: early-return defer must not leak to fallthrough path")
+
+    let r_pd3 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { p.x = 0; if flag { defer { p.x = 7 } } }\n",
+        false
+    )
+    testing.assert_true(!r_pd3.ok, "Codex-425 #2c: 1-arm conditional defer must not hide fallthrough p.x = 0")
+
+    let r_lifo_ok = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 7 }; defer { p.x = 0 } }\n",
+        false
+    )
+    testing.assert_true(r_lifo_ok.ok && r_lifo_ok.clauses_proved == 1, "Codex-425 #2d: unconditional LIFO defer positive control must pass")
+
+    // Group A #3: `defer { assert false }` MUST be verified and rejected fail-closed
+    let r_da1 = PureVerifier.check_source("pub fn probe() { defer { assert false } }\n", false)
+    testing.assert_true(!r_da1.ok && r_da1.has_code(DiagCode.E0414), "Codex-425 #3a: defer { assert false } must fail with E0414")
+
+    let r_da2 = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair, flag Bool) requires p.x >= 7 ensures p.x >= 7 { defer { assert false } }\n",
+        false
+    )
+    testing.assert_true(!r_da2.ok && r_da2.has_code(DiagCode.E0414), "Codex-425 #3b: defer { assert false } with ensures must fail with E0414")
+
+    // Group B #4: Indirect calls through record fields `(b.f)(x)` MUST fail closed under both `@mem.no_heap` and `@verify.checkfree`
+    let r_fh = PureVerifier.check_source(
+        "pub record Box { pub f fn(Int) Int }\n@mem.no_heap\npub fn probe(b Box, x Int) Int { (b.f)(x) }\n",
+        false
+    )
+    testing.assert_true(!r_fh.ok && r_fh.has_code(DiagCode.E0701), "Codex-425 #4a: indirect field call (b.f)(x) must fail @mem.no_heap")
+
+    let r_ft = PureVerifier.check_source(
+        "pub record Box { pub f fn(Int) Int }\n@verify.checkfree\npub fn probe(b Box, x Int) Int { (b.f)(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ft.ok && r_ft.has_code(DiagCode.E0622), "Codex-425 #4b: indirect field call (b.f)(x) must fail @verify.checkfree")
+
+    // Group B #5: User `impl` method calls `b.go(x)` MUST propagate heap/trap effects (positive + negative)
+    let r_ih_bad = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { len([x]) } }\n@mem.no_heap\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ih_bad.ok && r_ih_bad.has_code(DiagCode.E0701), "Codex-425 #5a: allocating impl method b.go(x) must fail @mem.no_heap")
+
+    let r_it_bad = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { x + 1 } }\n@verify.checkfree\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(!r_it_bad.ok && r_it_bad.has_code(DiagCode.E0622), "Codex-425 #5b: trapping impl method b.go(x) must fail @verify.checkfree")
+
+    let r_i_ok = PureVerifier.check_source(
+        "pub record Box { pub v Int }\nimpl Box { pub fn go(self, x Int) Int { x } }\n@mem.no_heap\n@verify.checkfree\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        false
+    )
+    testing.assert_true(r_i_ok.ok, "Codex-425 #5c: pure checkfree impl method b.go(x) must pass")
+
+    // Group B #6: Reassigned `var` function aliases across branches MUST fail closed
+    let r_rh = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int, flag Bool) Int { var h = good; if flag { h = bad }; h(x) }\n",
+        false
+    )
+    testing.assert_true(!r_rh.ok && r_rh.has_code(DiagCode.E0701), "Codex-425 #6a: reassigned fn alias across branch must fail @mem.no_heap")
+
+    let r_rt = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { x + 1 }\n@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var h = good; if flag { h = bad }; h(x) }\n",
+        false
+    )
+    testing.assert_true(!r_rt.ok && r_rt.has_code(DiagCode.E0622), "Codex-425 #6b: reassigned fn alias across branch must fail @verify.checkfree")
+
+    // Group B #7: Named argument reordering in HOF calls `choose(g = good, f = bad)` MUST resolve by name
+    let r_nh = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\npub fn choose(f fn(Int) Int, g fn(Int) Int) Int { f(2) }\n@mem.no_heap\npub fn probe(x Int) Int { choose(g = good, f = bad) }\n",
+        false
+    )
+    testing.assert_true(!r_nh.ok && r_nh.has_code(DiagCode.E0701), "Codex-425 #7a: named HOF arg reordering must fail @mem.no_heap")
+
+    let r_nt = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { x + 1 }\npub fn choose(f fn(Int) Int, g fn(Int) Int) Int { f(2) }\n@verify.checkfree\npub fn probe(x Int) Int { choose(g = good, f = bad) }\n",
+        false
+    )
+    testing.assert_true(!r_nt.ok && r_nt.has_code(DiagCode.E0622), "Codex-425 #7b: named HOF arg reordering must fail @verify.checkfree")
+
+    // Group B #8: Long 18-hop call chain & deep 13-level nesting MUST converge or fail closed (never fail open)
+    let chain_src = "@mem.no_heap\npub fn f0(x Int) Int { f1(x) }\npub fn f1(x Int) Int { f2(x) }\npub fn f2(x Int) Int { f3(x) }\npub fn f3(x Int) Int { f4(x) }\npub fn f4(x Int) Int { f5(x) }\npub fn f5(x Int) Int { f6(x) }\npub fn f6(x Int) Int { f7(x) }\npub fn f7(x Int) Int { f8(x) }\npub fn f8(x Int) Int { f9(x) }\npub fn f9(x Int) Int { f10(x) }\npub fn f10(x Int) Int { f11(x) }\npub fn f11(x Int) Int { f12(x) }\npub fn f12(x Int) Int { f13(x) }\npub fn f13(x Int) Int { f14(x) }\npub fn f14(x Int) Int { f15(x) }\npub fn f15(x Int) Int { f16(x) }\npub fn f16(x Int) Int { f17(x) }\npub fn f17(x Int) Int { len([x]) }\n"
+    let r_ch = PureVerifier.check_source(chain_src, false)
+    testing.assert_true(!r_ch.ok && r_ch.has_code(DiagCode.E0701), "Codex-425 #8a: 18-hop call chain must propagate E0701")
+
+    let deep_src = "@mem.no_heap\npub fn probe(x Int) Int { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { discard len([x]) } } } } } } } } } } } } }; x }\n"
+    let r_dp = PureVerifier.check_source(deep_src, false)
+    testing.assert_true(!r_dp.ok && r_dp.has_code(DiagCode.E0701), "Codex-425 #8b: deep nested heap alloc must fail @mem.no_heap")
+
+    // Group B #9: User fn shadowing builtin `min` & `defer` trap checks MUST fail closed
+    let r_bh = PureVerifier.check_source(
+        "pub fn min(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int) Int { min(x) }\n",
+        false
+    )
+    testing.assert_true(!r_bh.ok && r_bh.has_code(DiagCode.E0701), "Codex-425 #9a: user fn shadowing builtin min must fail @mem.no_heap")
+
+    let r_bt = PureVerifier.check_source(
+        "pub fn min(x Int) Int { x + 1 }\n@verify.checkfree\npub fn probe(x Int) Int { min(x) }\n",
+        false
+    )
+    testing.assert_true(!r_bt.ok && r_bt.has_code(DiagCode.E0622), "Codex-425 #9b: user fn shadowing builtin min must fail @verify.checkfree")
+
+    let r_td = PureVerifier.check_source(
+        "@verify.checkfree\npub fn probe(x Int) Int { defer { discard x + 1 }; x }\n",
+        false
+    )
+    testing.assert_true(!r_td.ok && r_td.has_code(DiagCode.E0622), "Codex-425 #9c: defer { discard x + 1 } must fail @verify.checkfree")
+
+    // Group B #10: `@mem.no_heap` / `@verify.checkfree` on `[effect E]` functions invoking callback MUST fail closed
+    let r_ub_h = PureVerifier.check_source(
+        "@mem.no_heap\npub fn probe[effect E](x Int, f fn(Int) Int) Int { f(x) }\n",
+        false
+    )
+    testing.assert_true(!r_ub_h.ok && r_ub_h.has_code(DiagCode.E0701), "Codex-425 #10a: @mem.no_heap fn calling callback param must fail E0701")
+
+    let r_pc_h = PureVerifier.check_source(
+        "pub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }\npub fn probe(x Int) Int { apply(x, bad) }\n",
+        false
+    )
+    testing.assert_true(!r_pc_h.ok && r_pc_h.has_code(DiagCode.E0701), "Codex-425 #10b: @mem.no_heap on polymorphic [effect E] apply calling f must fail E0701")
+
+    let r_pc_t = PureVerifier.check_source(
+        "pub fn bad(x Int) Int { x + 1 }\n@verify.checkfree\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }\npub fn probe(x Int) Int { apply(x, bad) }\n",
+        false
+    )
+    testing.assert_true(!r_pc_t.ok && r_pc_t.has_code(DiagCode.E0622), "Codex-425 #10c: @verify.checkfree on polymorphic [effect E] apply calling f must fail E0622")
+
+    // Codex R2 Boundary #1: Mutating `match` guard side-effect MUST propagate to fallthrough arm
+    let r_mg = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn reset(inout p Pair) Bool { p.x = 0; false }\npub fn probe(inout p Pair, k Int) requires p.x >= 7 ensures p.x >= 7 { match k { 0 if reset(p) => { p.x = 8 }, _ => {} } }\n",
+        false
+    )
+    testing.assert_true(!r_mg.ok && r_mg.clauses_proved == 0, "Codex-425 R2 #1: mutating match guard must propagate to fallthrough arm")
+
+    // Codex R2 Boundary #2: Nested `defer { defer { assert false } }` inside `while` loop MUST fail closed
+    let r_nd = PureVerifier.check_source(
+        "pub fn probe() { var i = 0; while i < 1 { defer { defer { assert false } }; i += 1 } }\n",
+        false
+    )
+    testing.assert_true(!r_nd.ok && r_nd.has_code(DiagCode.E0414), "Codex-425 R2 #2: nested defer inside while loop must emit E0414")
+
+    // Codex R2 Boundary #3: Loop-carried `var` function alias reassignment (`while`) MUST fail closed
+    let r_wr = PureVerifier.check_source(
+        "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { len([x]) }\n@mem.no_heap\npub fn probe(x Int) Int { var h = good; var i = 0; var y = x; while i < 2 { y = h(y); h = bad; i += 1 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_wr.ok && r_wr.has_code(DiagCode.E0701), "Codex-425 R2 #3: loop-carried fn alias reassignment in while must fail @mem.no_heap")
+
+    // Codex R3 #1: True LIFO stack order for nested `defer` (negative + positive control)
+    let r_nl_bad = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 0 }; defer { defer { p.x = 7 } } }\n",
+        false
+    )
+    testing.assert_true(!r_nl_bad.ok && r_nl_bad.clauses_proved == 0, "Codex-425 R3 #1a: nested defer LIFO bad (p.x=7 then p.x=0) must fail")
+
+    let r_nl_ok = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 7 }; defer { defer { p.x = 0 } } }\n",
+        false
+    )
+    testing.assert_true(r_nl_ok.ok && r_nl_ok.clauses_proved == 1, "Codex-425 R3 #1b: nested defer LIFO ok (p.x=0 then p.x=7) must pass")
+
+    // Codex R3 #2: `match` guard mutating the matched scrutinee variable must not re-narrow live scrutinee
+    let r_sg = PureVerifier.check_source(
+        "pub fn reset(inout x Int) Bool { x = 0; false }\npub fn probe(inout x Int) requires x >= 7 ensures x >= 7 { match x { 7 if reset(x) => { x = 8 }, 7 => {}, _ => { x = 8 } } }\n",
+        false
+    )
+    testing.assert_true(!r_sg.ok && r_sg.clauses_proved == 0, "Codex-425 R3 #2: guard mutating scrutinee x must fail ensures x >= 7")
+
+    // Codex R3 #3: Reassigning the identical known alias `h = good` in a `for` loop stays precise
+    let r_fs_ok = PureVerifier.check_source(
+        "@mem.no_heap\npub fn good(x Int) Int { x }\n@mem.no_heap\npub fn probe(x Int) Int { var h = good; var y = x; for i in 0..2 { y = h(y); h = good }; y }\n",
+        false
+    )
+    testing.assert_true(r_fs_ok.ok, "Codex-425 R3 #3: reassigning identical known alias h = good in for loop must pass @mem.no_heap")
+
+    // Codex R4 #1: `inout` parameter shadowed by local `let`/`var` MUST fail closed in `ensures`
+    let r_sh = PureVerifier.check_source(
+        "pub fn probe(inout x Int) ensures x >= 7 { x = 0; let x = 7; discard x }\n",
+        false
+    )
+    testing.assert_true(!r_sh.ok && r_sh.clauses_proved == 0, "Codex-425 R4 #1: shadowed inout param must fail closed in ensures")
+
+    // Codex R4 #2: Explicit `return <branching_expr>` must NOT double-evaluate side-effects
+    let r_rb = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x == 0 ensures x >= 7 { return if x == 0 { x = 1; 1 } else { x = 7; 7 } }\n",
+        false
+    )
+    testing.assert_true(!r_rb.ok && r_rb.clauses_proved == 0, "Codex-425 R4 #2: return if-expr must evaluate once and fail ensures x >= 7")
+
+    // Codex R4 #3: Reassigning lambda alias `|v| v` -> `|v| f(v)` MUST NOT match `same_known`
+    let r_ll = PureVerifier.check_source(
+        "pub fn alloc(x Int) Int { len([x]) }\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { var h = |v| v; for i in 0..2 { h = |v| f(v) }; h(x) }\n@mem.no_heap\npub fn probe(x Int) Int { apply(x, alloc) }\n",
+        false
+    )
+    testing.assert_true(!r_ll.ok && r_ll.has_code(DiagCode.E0701), "Codex-425 R4 #3a: lambda alias reassignment in loop must fail @mem.no_heap")
+
+    let r_lt = PureVerifier.check_source(
+        "pub fn increment(x Int) Int { x + 1 }\npub fn apply[effect E](x Int, f fn(Int) Int / E) Int / E { var h = |v| v; h = |v| f(v); h(x) }\n@verify.checkfree\npub fn probe(x Int) Int { apply(x, increment) }\n",
+        false
+    )
+    testing.assert_true(!r_lt.ok && r_lt.has_code(DiagCode.E0622), "Codex-425 R4 #3b: lambda alias reassignment must fail @verify.checkfree")
+
+    // Codex R5: `match` arm pattern & `for` loop variable shadowing an `inout` param MUST fail closed
+    let r_rms = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x == 0 ensures x >= 7 { return if x == 0 { x = 1; match 7 { x => x } } else { 0 } }\n",
+        false
+    )
+    testing.assert_true(!r_rms.ok && r_rms.clauses_proved == 0, "Codex-425 R5a: match arm pattern shadowing inout x must fail ensures x >= 7")
+
+    let r_fsh = PureVerifier.check_source(
+        "pub fn probe(inout x Int) requires x == 0 ensures x >= 7 { for x in 7..8 { return } }\n",
+        false
+    )
+    testing.assert_true(!r_fsh.ok && r_fsh.clauses_proved == 0, "Codex-425 R5b: for loop var shadowing inout x must fail ensures x >= 7")
+
+    // Codex R6: `let y = if flag { reset(x) } else { 1 }` side-effects & `let x = if flag { 7 } else { 8 }` shadowing `inout x`
+    let r_mai = PureVerifier.check_source(
+        "pub fn reset(inout x Int) Int { x = 0; 1 }\npub fn probe(inout x Int, flag Bool) Int requires x == 7 ensures x >= 7 { let y = if flag { reset(x) } else { 1 }; match 1 { x => x } }\n",
+        false
+    )
+    testing.assert_true(!r_mai.ok && r_mai.clauses_proved == 0, "Codex-425 R6a: let-if branch calling reset(x) must preserve side-effect")
+
+    let r_ish = PureVerifier.check_source(
+        "pub fn probe(inout x Int, flag Bool) Int requires x == 0 ensures x >= 7 { let x = if flag { 7 } else { 8 }; x }\n",
+        false
+    )
+    testing.assert_true(!r_ish.ok && r_ish.clauses_proved == 0, "Codex-425 R6b: let-if shadowing inout x must fail closed in ensures")
+
+    // Codex R7: `LinExpr` symbols (`old(x)`) MUST evaluate against entry-state `active_entry_env`, never post-mutation `x`
+    let r_or = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int ensures old(x) == result { let y = if x == 7 { 7 } else { x = 0; 0 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_or.ok && r_or.clauses_proved == 0, "Codex-425 R7a: old(x) == result must not read post-mutation x = 0")
+
+    let r_oe = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int ensures old(x) == 7 { let y = if x == 7 { 1 } else { x = 7; 1 }; y }\n",
+        false
+    )
+    testing.assert_true(!r_oe.ok && r_oe.clauses_proved == 0, "Codex-425 R7b: old(x) == 7 must not read post-mutation x = 7")
+
+    let r_og = PureVerifier.check_source(
+        "pub fn probe(inout x Int) ensures old(x) >= 0 { x = 0 }\n",
+        false
+    )
+    testing.assert_true(!r_og.ok && r_og.clauses_proved == 0, "Codex-425 R7c: old(x) >= 0 must fail when entry x is unbounded")
+
+    let r_og_ok = PureVerifier.check_source(
+        "pub fn probe(inout x Int) requires x >= 7 ensures old(x) >= 7 { x = 0 }\n",
+        false
+    )
+    testing.assert_true(r_og_ok.ok && r_og_ok.clauses_proved == 1, "Codex-425 R7d: old(x) >= 7 with requires x >= 7 must pass even after x = 0")
+
+    // Codex R8: parameter literally named `result` must never alias return-value symbol `"result"` in `rel_le`
+    let r_rp = PureVerifier.check_source(
+        "pub fn probe(inout x Int, result Int) Int requires x == 7 requires result == 7 ensures old(x) == result { x = 0; x + 1 }\n",
+        false
+    )
+    testing.assert_true(!r_rp.ok && r_rp.clauses_proved == 0, "Codex-425 R8: param named result must not satisfy ensures old(x) == result")
+
+    // Codex R9a: non-linear return expression `2 / 2` uses `$result` sentinel so `old(x) < result` proves without I64_MIN underflow
+    let r_old_div = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x <= 0 ensures old(x) < result { 2 / 2 }\n",
+        false
+    )
+    testing.assert_true(r_old_div.ok && r_old_div.clauses_proved == 1, "Codex-425 R9a: old(x) < result with 2 / 2 must prove")
+
+    // Codex R9b: mutated inout `x` before `2 / 2` still proves `old(x) < result` against entry-state `x`
+    let r_old_div_mut = PureVerifier.check_source(
+        "pub fn probe(inout x Int) Int requires x >= -1000 && x <= 0 ensures old(x) < result { x = x + 100; 2 / 2 }\n",
+        false
+    )
+    testing.assert_true(r_old_div_mut.ok && r_old_div_mut.clauses_proved == 1, "Codex-425 R9b: mutated inout x before 2 / 2 must still prove old(x) < result")
+
+    // Codex R9c: Step 4 symbolic len check must not fall back to param `result` when returning non-ident `len(xs)`
+    let r_res_len = PureVerifier.check_source(
+        "pub fn probe(result Int, xs List[Int]) Int requires result < len(xs) ensures result < len(xs) { len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_res_len.ok && r_res_len.clauses_proved == 0, "Codex-425 R9c: param named result must not satisfy ensures result < len(xs) when returning len(xs)")
+
+    // Codex R9d: shadowed `xs` local binding must not satisfy `ensures result < len(xs)`
+    let r_shadow_xs = PureVerifier.check_source(
+        "pub fn probe(xs List[Int]) Int ensures result < len(xs) { let xs = [1, 2, 3]; 0 }\n",
+        false
+    )
+    testing.assert_true(!r_shadow_xs.ok && r_shadow_xs.clauses_proved == 0, "Codex-425 R9d: shadowed xs must not prove ensures result < len(xs)")
+
+    // Codex R10a: `result` list return value length must never be overwritten by parameter `result` length
+    let r_res_list_1 = PureVerifier.check_source(
+        "pub fn probe(result List[Int]) List[Int] requires len(result) == 1 ensures len(result) == 1 { let result = [1, 2]; result }\n",
+        false
+    )
+    testing.assert_true(!r_res_list_1.ok && r_res_list_1.clauses_proved == 0, "Codex-425 R10a: res_list_len_1 must be rejected")
+
+    let r_res_list_ok = PureVerifier.check_source(
+        "pub fn probe(result List[Int]) List[Int] requires len(result) == 1 ensures len(result) == 2 { let result = [1, 2]; result }\n",
+        false
+    )
+    testing.assert_true(r_res_list_ok.ok && r_res_list_ok.clauses_proved == 1, "Codex-425 R10b: res_list_len_ok must pass")
+
+    // Codex R10c/d: re-shadowing a parameter must clear stale `lt_len`/`le_len` bounds
+    let r_stale_lt = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int ensures result < len(ys) { let xs = len(ys) - 1; let xs = len(ys); xs }\n",
+        false
+    )
+    testing.assert_true(!r_stale_lt.ok && r_stale_lt.clauses_proved == 0, "Codex-425 R10c: stale_lt_xs_control must be rejected")
+
+    let r_stale_le = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int ensures result <= len(ys) { let xs = len(ys); let xs = 1; xs }\n",
+        false
+    )
+    testing.assert_true(!r_stale_le.ok && r_stale_le.clauses_proved == 0, "Codex-425 R10d: stale_le_xs_control must be rejected")
+
+    // Codex R10e: `let xs = ys` must reset stale length of `xs` instead of preserving outer `len(xs) >= 1`
+    let r_len_stale = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], ys List[Int]) Int requires len(xs) >= 1 ensures result >= 1 { let xs = ys; len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_len_stale.ok && r_len_stale.clauses_proved == 0, "Codex-425 R10e: len_val_stale_bad must be rejected")
+
+    // Codex R10f: structural `result == ret_eid` shortcut must not fire when RHS mentions `result`
+    let r_struct_res = PureVerifier.check_source(
+        "pub fn probe(result Int) Int requires result == 0 ensures result == result + 1 { result + 1 }\n",
+        false
+    )
+    testing.assert_true(!r_struct_res.ok && r_struct_res.clauses_proved == 0, "Codex-425 R10f: result_rel_struct_bad must be rejected")
+
+    // Codex R10g: nested shadowed `xs[0]` must not prove `ensures result < len(xs[0])`
+    let r_nested_xs = PureVerifier.check_source(
+        "pub fn probe(xs List[List[Int]]) Int requires len(xs) > 0 ensures result < len(xs[0]) { let xs = [[1, 2, 3]]; 1 }\n",
+        false
+    )
+    testing.assert_true(!r_nested_xs.ok && r_nested_xs.clauses_proved == 0, "Codex-425 R10g: lt_val_xs_nested_bad must be rejected")
+
+    // Codex R11a/b: `ys.pop()` inside `let` / `assign` must update `len(ys)`
+    let r_pop_let_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5, 6]; let last = ys.pop(); ys }\n",
+        false
+    )
+    testing.assert_true(!r_pop_let_bad.ok && r_pop_let_bad.clauses_proved == 0, "Codex-425 R11a: pop_let_bad must be rejected")
+
+    let r_pop_assign_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5, 6]; var last Option[Int] = None; last = ys.pop(); ys }\n",
+        false
+    )
+    testing.assert_true(!r_pop_assign_bad.ok && r_pop_assign_bad.clauses_proved == 0, "Codex-425 R11b: pop_assign_bad must be rejected")
+
+    // Codex R11c: indexed write `ys[0] = [4, 5]` must invalidate stale element length `ys[0]`
+    let r_idx_write_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [[7, 8, 9]]; ys[0] = [4, 5]; ys[0] }\n",
+        false
+    )
+    testing.assert_true(!r_idx_write_bad.ok && r_idx_write_bad.clauses_proved == 0, "Codex-425 R11c: idx_write_bad must be rejected")
+
+    // Codex R11d/e: return value length must be snapshotted BEFORE `defer` blocks run
+    let r_defer_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5]; defer { ys.push(6) }; ys }\n",
+        false
+    )
+    testing.assert_true(!r_defer_bad.ok && r_defer_bad.clauses_proved == 0, "Codex-425 R11d: defer_bad must be rejected")
+
+    let r_defer_set_bad = PureVerifier.check_source(
+        "pub fn probe(xs List[Int], flag Bool) List[Int] requires len(xs) == 2 ensures len(result) == 3 { var ys = [4, 5]; defer { ys = [4, 5, 6] }; ys }\n",
+        false
+    )
+    testing.assert_true(!r_defer_set_bad.ok && r_defer_set_bad.clauses_proved == 0, "Codex-425 R11e: defer_set_bad must be rejected")
+
+    // Codex R11f: nested return length `len(result[0]) == 2` preserved via pre-defer snapshot
+    let r_nested_res_ok = PureVerifier.check_source(
+        "pub fn probe() List[List[Int]] ensures len(result[0]) == 2 { let result = [[1, 2]]; result }\n",
+        false
+    )
+    testing.assert_true(r_nested_res_ok.ok && r_nested_res_ok.clauses_proved == 1, "Codex-425 R11f: nested_result_ident_ok must pass")
+
+    // Codex R11g: `Float` return type must never prove `ensures result == result` via reflexivity (NaN != NaN)
+    let r_float_local = PureVerifier.check_source(
+        "pub fn probe(x Float) Float ensures result == result { let y = x; y }\n",
+        false
+    )
+    testing.assert_true(!r_float_local.ok && r_float_local.clauses_proved == 0, "Codex-425 R11g: float_local must be rejected")
+
+    // Codex R12a/b: short-circuit `??` and `&&` must apply RHS side-effects conditionally (joined)
+    let r_lazy_bad = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 0 { var xs = [1, 2]; discard xs.pop() ?? xs.pop() ?? 0; len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_lazy_bad.ok && r_lazy_bad.clauses_proved == 0, "Codex-425 R12a: expr_lazy_bad must be rejected")
+
+    let r_and_bad = PureVerifier.check_source(
+        "pub fn probe(b Bool) Int ensures result == 1 { var xs = [1]; discard b && xs.pop().is_some(); len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_and_bad.ok && r_and_bad.clauses_proved == 0, "Codex-425 R12b: expr_and_bad must be rejected")
+
+    // Codex R12c: nominal `N.from(...)` must evaluate argument ONCE (no double-pop)
+    let r_from_bad = PureVerifier.check_source(
+        "type N = Int\npub fn probe() Int ensures result == 0 { var xs = [1, 2]; discard N.from(xs.pop() ?? 0); len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_from_bad.ok && r_from_bad.clauses_proved == 0, "Codex-425 R12c: expr_from_bad must be rejected")
+
+    // Codex R12d/e/f: canonical constant-index aliasing & `.set(...)` element invalidation
+    let r_alias_bad = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 2 { var xs = [[1]]; let i = 0; xs[i].push(2); xs[0].clear(); len(xs[i]) }\n",
+        false
+    )
+    testing.assert_true(!r_alias_bad.ok && r_alias_bad.clauses_proved == 0, "Codex-425 R12d: expr_alias_bad must be rejected")
+
+    let r_set_bad = PureVerifier.check_source(
+        "pub fn probe() List[Int] ensures len(result) == 1 { var xs = [[1]]; discard xs.set(0, [2, 3]); xs[0] }\n",
+        false
+    )
+    testing.assert_true(!r_set_bad.ok && r_set_bad.clauses_proved == 0, "Codex-425 R12e: expr_set_bad must be rejected")
+
+    let r_write_alias_bad = PureVerifier.check_source(
+        "pub fn probe() List[Int] ensures len(result) == 1 { var xs = [[[1]]]; let i = 0; xs[i].push([1]); xs[0][0] = [1]; xs[i][0] = [2, 3]; xs[0][0] }\n",
+        false
+    )
+    testing.assert_true(!r_write_alias_bad.ok && r_write_alias_bad.clauses_proved == 0, "Codex-425 R12f: write_alias_bad must be rejected")
+
+    // Codex R12g/h/i: flow-sensitive `Float` finiteness (`-1.0`, `let y = x`, `let x = y` shadow)
+    let r_float_neg = PureVerifier.check_source(
+        "pub fn probe() Float ensures result == result { -1.0 }\n",
+        false
+    )
+    testing.assert_true(r_float_neg.ok && r_float_neg.clauses_proved == 1, "Codex-425 R12g: float_neg_ok must pass")
+
+    let r_float_copy = PureVerifier.check_source(
+        "pub fn probe(x Finite[Float]) Float ensures result == result { let y = x; y }\n",
+        false
+    )
+    testing.assert_true(r_float_copy.ok && r_float_copy.clauses_proved == 1, "Codex-425 R12h: float_copy_ok must pass")
+
+    let r_float_shadow = PureVerifier.check_source(
+        "pub fn probe(x Finite[Float], y Float) Float ensures result == result { let x = y; x }\n",
+        false
+    )
+    testing.assert_true(!r_float_shadow.ok && r_float_shadow.clauses_proved == 0, "Codex-425 R12i: float_shadow_bad must be rejected")
+
+    // Codex R13a/b: `mark_mutated` clears `finite_vars` across `inout` calls and `match` arms
+    let r_float_inout = PureVerifier.check_source(
+        "pub fn store(inout x Float, y Float) { x = y }\npub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; store(z, y); z }\n",
+        false
+    )
+    testing.assert_true(!r_float_inout.ok && r_float_inout.clauses_proved == 0, "Codex-425 R13a: float_inout must be rejected")
+
+    let r_float_match = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; match b { true => { z = y }, false => {} }; z }\n",
+        false
+    )
+    testing.assert_true(!r_float_match.ok && r_float_match.clauses_proved == 0, "Codex-425 R13b: float_match must be rejected")
+
+    // Codex R13c/d/e: pre-defer return finiteness snapshot & shadowed param finiteness in ensures
+    let r_float_defer = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = y; defer { z = 1.0 }; return z }\n",
+        false
+    )
+    testing.assert_true(!r_float_defer.ok && r_float_defer.clauses_proved == 0, "Codex-425 R13c: float_defer must be rejected")
+
+    let r_float_defer_ok = PureVerifier.check_source(
+        "pub fn probe(y Float, b Bool) Float ensures result == result { var z = 1.0; defer { z = y }; return z }\n",
+        false
+    )
+    testing.assert_true(r_float_defer_ok.ok && r_float_defer_ok.clauses_proved == 1, "Codex-425 R13d: float_defer_ok must pass")
+
+    let r_float_shadow_ens = PureVerifier.check_source(
+        "pub fn probe(x Float) Int ensures x == x { let x = 1.0; 5 }\n",
+        false
+    )
+    testing.assert_true(!r_float_shadow_ens.ok && r_float_shadow_ens.clauses_proved == 0, "Codex-425 R13e: float_shadow_ens must be rejected")
+
+    // Codex R13f/g: `inout` indexed arg `wipe(xs[i])` invalidation & canonical `ExIndex` bounds check
+    let r_idx_clear = PureVerifier.check_source(
+        "pub fn wipe(inout x List[Int]) { x.clear() }\npub fn probe() Int ensures result == 1 { var xs = [[1]]; let i = 0; wipe(xs[i]); len(xs[i]) }\n",
+        false
+    )
+    testing.assert_true(!r_idx_clear.ok && r_idx_clear.clauses_proved == 0, "Codex-425 R13f: index_clear must be rejected")
+
+    let r_idx_read_ok = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 2 { var xs = [[1]]; let i = 0; xs[i].push(2); discard xs[i][1]; len(xs) + 1 }\n",
+        false
+    )
+    testing.assert_true(r_idx_read_ok.ok && r_idx_read_ok.clauses_proved == 1, "Codex-425 R13g: index_read_ok must pass")
+}

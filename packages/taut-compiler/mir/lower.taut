@@ -64,6 +64,10 @@ impl AstLowerer {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
+        match lo.maybe_lower_builtin_text_helpers() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         match lo.lower_decls(prog.decls) {
             Ok(_) => {}
             Err(e) => { return Err(e) }

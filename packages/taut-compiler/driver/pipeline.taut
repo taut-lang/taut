@@ -249,7 +249,7 @@ impl CompilerPipeline {
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
-        while head < len(queue) && len(visited_paths) < 64 {
+        while head < len(queue) && len(visited_paths) < 128 {
             let cur = queue[head]
             head = d_inc(head)
             var already = false
@@ -368,12 +368,14 @@ impl CompilerPipeline {
         Ok(b.finish())
     }
 
-    /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4 `FnFrameSummary` metadata
-    /// (`is_readonly`, `is_readnone`, `frame_digest`) onto every matching `MirFunc`.
+    /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4/3b frame & effect metadata
+    /// (`is_readonly`, `is_readnone`, `is_nounwind`, `frame_digest`) onto every matching `MirFunc`.
+    /// Backend `is_readonly`/`is_readnone` hoisting flags are strictly gated by `is_nounwind` (`!may_trap`).
     pub pure fn lower_source_with_frames(
         mod_name Text,
         src Text,
-        frames List[taut_verify_pure.FnFrameSummary]
+        frames List[taut_verify_pure.FnFrameSummary],
+        effects List[taut_verify_pure.FnEffectSummary]
     ) Result[mir.MirModule, Text] {
         var m = match mir.AstLowerer.lower_source(mod_name, src) {
             Ok(mm) => mm
@@ -382,7 +384,8 @@ impl CompilerPipeline {
         var fi = 0
         while fi < len(frames) {
             let f = frames[fi]
-            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, f.digest)
+            let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(effects, f.fn_name)
+            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
             fi = d_inc(fi)
         }
         Ok(m)
@@ -399,9 +402,11 @@ impl CompilerPipeline {
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
         var frames List[taut_verify_pure.FnFrameSummary] = []
+        var effects List[taut_verify_pure.FnEffectSummary] = []
         if !skip_verify {
             let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
             frames = rep.hir.frames
+            effects = rep.hir.effects
             summary = CompilerPipeline.summary_from_report(rep)
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok,
@@ -421,8 +426,8 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower AST -> SSA MIR and attach canonical `FnFrameSummary` metadata (`D-82` Slice 4)
-        var m = CompilerPipeline.lower_source_with_frames(mod_name, src, frames)?
+        // Lower AST -> SSA MIR and attach canonical `FnFrameSummary` + `is_nounwind` metadata (`D-82`)
+        var m = CompilerPipeline.lower_source_with_frames(mod_name, src, frames, effects)?
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}
