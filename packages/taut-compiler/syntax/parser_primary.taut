@@ -334,7 +334,8 @@ impl Parser {
             if (tok.text == "forall" || tok.text == "exists") && self.is_quantifier_start() {
                 return self.parse_quantifier_expr()
             }
-            if (tok.text == "unquote" || tok.text == "unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
+            if tok.text.match("unquote" | "unquote_ident" | "unquote_args" | "unquote_path")
+                && self.peek_offset(1).is_kind(TokKind.LParen) {
                 discard self.bump()
                 let args = match self.parse_call_args() {
                     Ok(a) => a
@@ -343,7 +344,12 @@ impl Parser {
                 let nid = self.arena.alloc_node_id()
                 var node = ExprNode.make(nid, ExprKind.ExUnquote, tok.text, sp)
                 node.args = args
-                return Ok(self.arena.alloc_expr(node))
+                let uq_id = self.arena.alloc_expr(node)
+                // Allow record literal construction on dynamic path: `unquote_path("pkg.Args") { ... }`
+                if tok.text == "unquote_path" && !self.no_struct_lit && self.at(TokKind.LBrace) {
+                    return self.parse_record_lit("__unquote_path", uq_id, sp)
+                }
+                return Ok(uq_id)
             }
             discard self.bump()
             // Versioned record literal `Rec@v1 { ... }`
@@ -364,50 +370,63 @@ impl Parser {
     }
 
     pure fn parse_lambda(inout self, start_sp Span) Result[ExprId, SyntaxError] {
+        var param_names List[Text] = []
+        var param_types List[TypeId] = []
+        let pb = text.TextBuilder.new()
+        var first_p = true
         if self.eat(TokKind.PipePipe) {
             // Zero-param lambda `|| body`
         } else {
-            match self.expect(TokKind.Pipe, "`|`") {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            discard self.expect(TokKind.Pipe, "`|`")?
             self.skip_newlines()
             while !self.at(TokKind.Pipe) && !self.at_eof() {
-                discard self.eat(TokKind.KwInout)
-                match self.expect_ident() {
-                    Ok(_) => {}
-                    Err(e) => { return Err(e) }
+                if !first_p {
+                    pb.push("\n")
                 }
+                first_p = false
+                let has_inout = self.eat(TokKind.KwInout)
+                let ptok = self.expect_ident()?
+                param_names.push(ptok.text)
+                if has_inout {
+                    pb.push("inout")
+                }
+                var parsed_pty = TypeId.none()
                 if !self.at(TokKind.Comma) && !self.at(TokKind.Pipe) && !self.at(TokKind.Newline) {
                     discard self.eat(TokKind.Colon)
-                    match self.parse_type_expr() {
-                        Ok(_) => {}
-                        Err(e) => { return Err(e) }
+                    let pty = self.parse_type_expr()?
+                    parsed_pty = pty
+                    if has_inout {
+                        pb.push(" ")
                     }
+                    SyntaxFmt.fmt_type(self.arena, pty, pb, 0)
                 }
+                param_types.push(parsed_pty)
                 self.skip_newlines()
                 if !self.eat(TokKind.Comma) {
                     break
                 }
                 self.skip_newlines()
             }
-            match self.expect(TokKind.Pipe, "`|`") {
-                Ok(_) => {}
-                Err(e) => { return Err(e) }
-            }
+            discard self.expect(TokKind.Pipe, "`|`")?
         }
+        let params_src = pb.finish()
+        var ret_ty = TypeId.none()
         // Optional explicit return type before `{`
         if !self.at(TokKind.LBrace) && self.can_start_type() && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
-            discard self.parse_type_expr()
+            match self.parse_type_expr() {
+                Ok(rt) => { ret_ty = rt }
+                Err(_) => {}
+            }
         }
         self.skip_newlines()
-        let body = match self.parse_expr() {
-            Ok(e) => e
-            Err(e) => { return Err(e) }
-        }
+        let body = self.parse_expr()?
         let nid = self.arena.alloc_node_id()
         var node = ExprNode.make(nid, ExprKind.ExLambda, "lambda", start_sp)
         node.lhs = body
+        node.ty = ret_ty
+        node.arg_names = param_names
+        node.param_types = param_types
+        node.raw_body = params_src
         Ok(self.arena.alloc_expr(node))
     }
 
@@ -442,6 +461,10 @@ impl Parser {
             self.skip_newlines()
             discard self.bump()
             self.skip_newlines()
+            if self.at(TokKind.KwComptime) && self.peek_ahead_non_nl(1).is_kind(TokKind.KwIf) {
+                discard self.bump()
+                self.skip_newlines()
+            }
             if self.at(TokKind.KwIf) {
                 match self.parse_if_expr() {
                     Ok(e) => { else_expr = e }
@@ -511,18 +534,40 @@ impl Parser {
                 self.skip_newlines()
                 continue
             }
-            if self.at_ident("unquote") && self.peek_offset(1).is_kind(TokKind.LParen)
-                && !self.peek_ahead_non_nl(4).is_kind(TokKind.FatArrow) {
-                let saved = self.pos
+            // Macro arm producer inside `match`: `my_arms!(...)` or `pkg.my_arms!(...)`
+            if self.at_macro_call_start() {
                 match self.parse_expr() {
-                    Ok(ue) => {
-                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) {
+                    Ok(me) => {
+                        arms.push(MatchArmNode {
+                                pat = PatId.none()
+                                guard = ExprId.none()
+                                body = me
+                                span = arm_sp
+                        })
+                    }
+                    Err(e) => { return Err(e) }
+                }
+                discard self.eat(TokKind.Comma)
+                self.skip_newlines()
+                continue
+            }
+            if self.at_ident("unquote") && self.peek_offset(1).is_kind(TokKind.LParen) {
+                let saved = self.pos
+                let utok = self.bump()
+                match self.parse_call_args() {
+                    Ok(uargs) => {
+                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) && !self.at(TokKind.LParen)
+                            && !self.at(TokKind.Pipe) && !self.at(TokKind.DotDot) && !self.at(TokKind.DotDotEq) {
+                            let unid = self.arena.alloc_node_id()
+                            var unode = ExprNode.make(unid, ExprKind.ExUnquote, utok.text, utok.span)
+                            unode.args = uargs
                             arms.push(MatchArmNode {
                                     pat = PatId.none()
                                     guard = ExprId.none()
-                                    body = ue
+                                    body = self.arena.alloc_expr(unode)
                                     span = arm_sp
                             })
+                            discard self.eat(TokKind.Comma)
                             self.skip_newlines()
                             continue
                         }
@@ -620,6 +665,13 @@ impl Parser {
             node.stmts = [fs]
             return Ok(self.arena.alloc_expr(node))
         }
+        if self.at(TokKind.KwMatch) {
+            let inner = self.parse_match_expr()?
+            let nid = self.arena.alloc_node_id()
+            var node = ExprNode.make(nid, ExprKind.ExComptime, "comptime_match", start_sp)
+            node.lhs = inner
+            return Ok(self.arena.alloc_expr(node))
+        }
         let inner = match self.parse_postfix() {
             Ok(e) => e
             Err(e) => { return Err(e) }
@@ -696,8 +748,7 @@ impl Parser {
         if n1.is_kind(TokKind.LBrace) {
             return !self.no_struct_lit
         }
-        if n1.is_kind(TokKind.Ident)
-            && (n1.text == "expr" || n1.text == "items" || n1.text == "match_arms" || n1.text == "arms") {
+        if n1.is_kind(TokKind.Ident) && n1.text.match("expr" | "items" | "match_arms" | "arms" | "args" | "fields") {
             return self.peek_ahead_non_nl(2).is_kind(TokKind.LBrace)
         }
         false
@@ -710,10 +761,9 @@ impl Parser {
             mode = self.bump().text
         }
         self.skip_newlines()
-        match self.expect(TokKind.LBrace, "`{`") {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
+        let open_tok = self.expect(TokKind.LBrace, "`{`")?
+        let body_start = open_tok.span.end.raw()
+        var body_end = body_start
         // Balanced quote body capture (handles nested quotes, match_arms, items, and unquote splices)
         let b = text.TextBuilder.new()
         var depth = 1
@@ -726,11 +776,31 @@ impl Parser {
                 b.push("{ ")
             } else if t.is_kind(TokKind.RBrace) {
                 depth = step_dec(depth)
-                if depth > 0 {
+                if depth == 0 {
+                    body_end = t.span.start.raw()
+                } else {
                     b.push("} ")
                 }
             } else if t.is_kind(TokKind.Newline) {
                 b.push("\n")
+            } else if t.is_kind(TokKind.DocComment) {
+                b.push("/// ")
+                b.push(t.text)
+            } else if t.is_kind(TokKind.StrLit) {
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.CStrLit) {
+                b.push("c")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.ByteStrLit) {
+                b.push("b")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
+            } else if t.is_kind(TokKind.FStrLit) {
+                b.push("f")
+                SyntaxFmt.push_json_str(b, t.text)
+                b.push(" ")
             } else {
                 b.push(t.text)
                 b.push(" ")
@@ -740,9 +810,17 @@ impl Parser {
             discard b.finish()
             return Err(SyntaxError.new("E0023", "unterminated `quote` block; expected `}`", kw.span))
         }
-        discard b.finish()
+        let fallback_body = b.finish()
+        let raw_body = if !self.src.is_empty() && body_start >= 0 && body_start <= body_end
+            && body_end <= self.src.len() {
+            self.slice_source(body_start, body_end)
+        } else {
+            fallback_body
+        }
         let nid = self.arena.alloc_node_id()
-        Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExQuote, mode, kw.span.merge(end_sp))))
+        var node = ExprNode.make(nid, ExprKind.ExQuote, mode, kw.span.merge(end_sp))
+        node.raw_body = raw_body
+        Ok(self.arena.alloc_expr(node))
     }
 
     pure fn is_quantifier_start(self) Bool {
@@ -760,40 +838,68 @@ impl Parser {
         let is_forall = kw.text == "forall"
         // Parse one or more binders: `x in lo..hi` or `x Type`
         var binders List[ExprId] = []
+        var binder_names List[Text] = []
+        var binder_types List[TypeId] = []
         while !self.at_eof() {
-            let var_tok = match self.expect_ident() {
-                Ok(t) => t
-                Err(e) => { return Err(e) }
-            }
+            let var_tok = self.expect_ident()?
             if self.eat(TokKind.KwIn) {
                 let prev_nsl = self.no_struct_lit
                 self.no_struct_lit = true
-                let dom_res = self.parse_expr()
+                let dom_res = self.parse_range()
                 self.no_struct_lit = prev_nsl
-                match dom_res {
-                    Ok(d) => { binders.push(d) }
-                    Err(e) => { return Err(e) }
-                }
+                let d = dom_res?
+                binder_names.push(var_tok.text ++ " in")
+                binders.push(d)
+                binder_types.push(TypeId.none())
             } else {
                 discard self.eat(TokKind.Colon)
-                match self.parse_type_expr() {
-                    Ok(_) => {
-                        let bnid = self.arena.alloc_node_id()
-                        binders.push(self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExIdent, var_tok.text, var_tok.span)))
-                    }
-                    Err(e) => { return Err(e) }
-                }
+                let bty = self.parse_type_expr()?
+                let tb = text.TextBuilder.new()
+                tb.push(var_tok.text)
+                tb.push(" ")
+                SyntaxFmt.fmt_type(self.arena, bty, tb, 0)
+                binder_names.push(tb.finish())
+                let bnid = self.arena.alloc_node_id()
+                binders.push(self.arena.alloc_expr(ExprNode.make(bnid, ExprKind.ExIdent, var_tok.text, var_tok.span)))
+                binder_types.push(bty)
             }
             if !self.eat(TokKind.Comma) {
                 break
             }
         }
-        // Optional `@verify.trigger(...)` annotations before body
+        // Optional `@verify.trigger(...)` annotations before body: store trigger arg ExprIds in
+        // `binders` / `binder_names` (`"@<path>"`) so macros, hygiene, depth & E0905 audits traverse them (R3 `trigger`)!
+        let trig_start = self.peek().span.start.raw()
+        var trig_end = trig_start
         while self.at(TokKind.At) {
             match self.parse_attr() {
-                Ok(_) => {}
+                Ok(at) => {
+                    let prev_i = step_dec(self.pos.raw())
+                    if prev_i >= 0 && prev_i < len(self.tokens) {
+                        trig_end = self.tokens[prev_i].span.end.raw()
+                    }
+                    if len(at.args) == 0 {
+                        let an = self.arena.alloc_node_id()
+                        binder_names.push("@" ++ at.path)
+                        binders.push(self.arena.alloc_expr(ExprNode.make(an, ExprKind.ExTuple, "()", at.span)))
+                        binder_types.push(TypeId.none())
+                    } else {
+                        var tai = 0
+                        while tai < len(at.args) {
+                            binder_names.push("@" ++ at.path)
+                            binders.push(at.args[tai])
+                            binder_types.push(TypeId.none())
+                            tai = step_inc(tai)
+                        }
+                    }
+                }
                 Err(e) => { return Err(e) }
             }
+        }
+        let trig_raw = if trig_end > trig_start && trig_start >= 0 && trig_end <= self.src.len() {
+            self.slice_source(trig_start, trig_end).trim()
+        } else {
+            ""
         }
         // Body: `: expr`, `=> expr`, or `{ expr }`
         var body = ExprId.none()
@@ -822,6 +928,9 @@ impl Parser {
         var node = ExprNode.make(nid, kind, kw.text, kw.span)
         node.lhs = body
         node.args = binders
+        node.arg_names = binder_names
+        node.param_types = binder_types
+        node.raw_body = trig_raw
         Ok(self.arena.alloc_expr(node))
     }
 }

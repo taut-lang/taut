@@ -1,0 +1,1365 @@
+// packages/taut-compiler/comptime/eval.taut
+// Pure-Taut compile-time evaluator (`ComptimeEvaluator`):
+//   - Full expression, statement, loop, pattern-match, closure, f-string, and D-76 cast evaluation
+//   - Exact `inout self` & `inout param` writeback for BOTH `Enum` and `Record` receivers (P0 #3)
+//     (enabling `JsonValue.put(inout self, ...)` / `.append(inout self, ...)` at compile time!)
+//   - Deterministic scalar `simd_*` & `std/` intrinsic dispatch via `eval_scalar_intrinsic` (P0 #3)
+//   - Strongly typed reflection builtins (`fns_with_attr`, `records_with_attr`, `has_attr`, `attr_arg`, ...)
+//   - Step & call-depth budgets (`E0907`), zero `_ =>` on closed AST/comptime enums
+
+import std.text
+import taut_compiler.syntax
+
+pub record CallOutcome {
+    pub flow       CtFlow
+    pub writebacks List[CtValId]
+}
+
+pub record ComptimeEvaluator {
+    pub ctx                           ComptimeContext
+    pub heap                          CtHeap
+    pub steps                         Int
+    pub call_depth                    Int
+    pub macro_depth                   Int
+    pub used_whole_program_reflection Bool
+    pub in_wrapping                   Bool
+    pub active_macro_hyg_id           HygieneId
+    pub active_macro_avoid            List[Text]
+    pub runtime_locals                List[Text]
+    pub quote_entry_rt                List[Text]
+    pub in_quote                      Bool
+    pub rt_shadow_depth               Int
+}
+
+impl ComptimeEvaluator {
+    pub pure fn new(ctx ComptimeContext) ComptimeEvaluator {
+        ComptimeEvaluator {
+            ctx = ctx
+            heap = CtHeap.new()
+            steps = 0
+            call_depth = 0
+            macro_depth = 0
+            used_whole_program_reflection = false
+            in_wrapping = false
+            active_macro_hyg_id = HygieneId.none()
+            active_macro_avoid = []
+            runtime_locals = []
+            quote_entry_rt = []
+            in_quote = false
+            rt_shadow_depth = -1
+        }
+    }
+
+    /// Returns true iff `name` is shadowed by a quoted runtime parameter/local at the current
+    /// `rt_shadow_depth`, preventing outer quoter `env` bindings from leaking through any lookup/place path (`R8`).
+    pub pure fn is_shadowed_by_runtime(self, env CtEnv, name Text) Bool {
+        self.rt_shadow_depth >= 0 && list_contains_name(self.runtime_locals, name)
+            && env.binding_depth(name) < self.rt_shadow_depth
+    }
+
+    pub pure fn tick(inout self, sp syntax.Span) Result[Bool, ComptimeError] {
+        if self.steps >= MAX_EVAL_STEPS {
+            return Err(ComptimeError.budget_exceeded("comptime evaluation exceeded step limit", sp))
+        }
+        self.steps = ct_step_inc(self.steps)
+        Ok(true)
+    }
+
+    pub pure fn eval_stmts(inout self, stmts List[syntax.StmtId], inout env CtEnv) CtFlow {
+        var last = self.heap.alloc_unit()
+        var i = 0
+        while i < len(stmts) {
+            let f = self.eval_stmt(stmts[i], env)
+            if !f.is_normal() {
+                return f
+            }
+            last = f.val
+            i = ct_step_inc(i)
+        }
+        CtFlow.ok(last)
+    }
+
+    pub pure fn eval_stmt(inout self, sid syntax.StmtId, inout env CtEnv) CtFlow {
+        let s = match self.ctx.get_stmt(sid) {
+            Some(x) => x
+            None => { return CtFlow.ok(self.heap.alloc_unit()) }
+        }
+        match self.tick(s.span) {
+            Err(e) => { return CtFlow.fail(e) }
+            Ok(_) => {}
+        }
+        match s.kind {
+            StLet | StVar => {
+                let init_f = self.eval_expr(s.expr, env)
+                if !init_f.is_normal() {
+                    return init_f
+                }
+                if s.pat.is_some() {
+                    if self.match_pattern(s.pat, init_f.val, env) {
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if len(s.else_body) > 0 {
+                        env.push_scope()
+                        let ef = self.eval_stmts(s.else_body, env)
+                        env.pop_scope()
+                        return ef
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err("irrefutable pattern mismatch in `let`", s.span))
+                }
+                if !s.name.is_empty() {
+                    env.define(s.name, init_f.val)
+                }
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+            StAssign => {
+                let rp = match self.resolve_place(s.lhs, env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                let rhs_f = self.eval_expr(s.expr, env)
+                if !rhs_f.is_normal() {
+                    return rhs_f
+                }
+                let final_val = match s.assign_op {
+                    AssignEq => rhs_f.val
+                    AssignAdd | AssignSub | AssignMul | AssignDiv | AssignBitAnd | AssignBitOr | AssignBitXor
+                        | AssignShl | AssignShr => {
+                        let bop = match s.assign_op {
+                            AssignAdd => syntax.BinOpKind.BinAdd
+                            AssignSub => syntax.BinOpKind.BinSub
+                            AssignMul => syntax.BinOpKind.BinMul
+                            AssignDiv => syntax.BinOpKind.BinDiv
+                            AssignBitAnd => syntax.BinOpKind.BinBitAnd
+                            AssignBitOr => syntax.BinOpKind.BinBitOr
+                            AssignBitXor => syntax.BinOpKind.BinBitXor
+                            AssignShl => syntax.BinOpKind.BinShl
+                            AssignShr => syntax.BinOpKind.BinShr
+                            AssignEq => syntax.BinOpKind.BinNone
+                        }
+                        let bf = self.eval_binary_vals(bop, rp.val, rhs_f.val, s.span)
+                        if !bf.is_normal() {
+                            return bf
+                        }
+                        bf.val
+                    }
+                }
+                discard self.writeback_resolved(rp, final_val, env)
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+            StExpr => self.eval_expr(s.expr, env)
+            StReturn => {
+                if s.expr.is_some() {
+                    let rf = self.eval_expr(s.expr, env)
+                    if !rf.is_normal() {
+                        return rf
+                    }
+                    CtFlow.ret(rf.val)
+                } else {
+                    CtFlow.ret(self.heap.alloc_unit())
+                }
+            }
+            StBreak => {
+                let bv = if s.expr.is_some() {
+                    let bf = self.eval_expr(s.expr, env)
+                    if !bf.is_normal() {
+                        return bf
+                    }
+                    bf.val
+                } else {
+                    self.heap.alloc_unit()
+                }
+                CtFlow.brk(s.label, bv)
+            }
+            StContinue => CtFlow.cont(s.label)
+            StWhile => {
+                while true {
+                    match self.tick(s.span) {
+                        Err(e) => { return CtFlow.fail(e) }
+                        Ok(_) => {}
+                    }
+                    let cf = self.eval_expr(s.expr, env)
+                    if !cf.is_normal() {
+                        return cf
+                    }
+                    if s.pat.is_some() {
+                        env.push_scope()
+                        if !self.match_pattern(s.pat, cf.val, env) {
+                            env.pop_scope()
+                            break
+                        }
+                        let bf = self.eval_stmts(s.body, env)
+                        env.pop_scope()
+                        match bf.kind {
+                            FlowNormal => {}
+                            FlowContinue => {
+                                if !bf.label.is_empty() && bf.label != s.label {
+                                    return bf
+                                }
+                            }
+                            FlowBreak => {
+                                if !bf.label.is_empty() && bf.label != s.label {
+                                    return bf
+                                }
+                                break
+                            }
+                            FlowReturn | FlowErr => { return bf }
+                        }
+                    } else {
+                        if !self.heap.get(cf.val).bool_val {
+                            break
+                        }
+                        env.push_scope()
+                        let bf = self.eval_stmts(s.body, env)
+                        env.pop_scope()
+                        match bf.kind {
+                            FlowNormal => {}
+                            FlowContinue => {
+                                if !bf.label.is_empty() && bf.label != s.label {
+                                    return bf
+                                }
+                            }
+                            FlowBreak => {
+                                if !bf.label.is_empty() && bf.label != s.label {
+                                    return bf
+                                }
+                                break
+                            }
+                            FlowReturn | FlowErr => { return bf }
+                        }
+                    }
+                }
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+            StFor => self.eval_for_stmt(s, env)
+            StAssert => {
+                if s.name == "assert_block" || (!s.expr.is_some() && len(s.body) > 0) {
+                    env.push_scope()
+                    let bf = self.eval_stmts(s.body, env)
+                    env.pop_scope()
+                    if !bf.is_normal() {
+                        return bf
+                    }
+                    let bn = self.heap.get(bf.val)
+                    if bn.kind.tag() != CtValKind.CvBool.tag() || !bn.bool_val {
+                        return CtFlow.fail(ComptimeError.compile_err("comptime assertion block failed", s.span))
+                    }
+                    return CtFlow.ok(self.heap.alloc_unit())
+                }
+                if s.expr.is_some() {
+                    let cf = self.eval_expr(s.expr, env)
+                    if !cf.is_normal() {
+                        return cf
+                    }
+                    let cn = self.heap.get(cf.val)
+                    if cn.kind.tag() != CtValKind.CvBool.tag() || !cn.bool_val {
+                        return CtFlow.fail(ComptimeError.compile_err("comptime assertion failed", s.span))
+                    }
+                }
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+            StDiscard => {
+                if s.expr.is_some() {
+                    let df = self.eval_expr(s.expr, env)
+                    if !df.is_normal() {
+                        return df
+                    }
+                }
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+            StDefer | StGhost | StProof | StPhase => CtFlow.ok(self.heap.alloc_unit())
+            StDecl => {
+                if s.decl_id.is_some() {
+                    let apkg = self.ctx.active_pkg
+                    let afile = self.ctx.active_file
+                    self.ctx.index_decl(apkg, afile, s.decl_id, false)
+                }
+                CtFlow.ok(self.heap.alloc_unit())
+            }
+        }
+    }
+
+    pure fn eval_iter_list(
+        inout self,
+        iter_eid syntax.ExprId,
+        inout env CtEnv,
+        sp syntax.Span
+    ) Result[List[CtValId], ComptimeError] {
+        let ie = match self.ctx.get_expr(iter_eid) {
+            Some(x) => x
+            None => { return Err(ComptimeError.eval_err("missing iterator expression", sp)) }
+        }
+        // Evaluate against live `inout env` (NEVER a copy!) so `inout` mutations in `0..bump(x)` persist,
+        // while `rt_shadow_depth` enforces shadowing by quoted runtime params/locals (`R7-2`)!
+        let prev_sd = self.rt_shadow_depth
+        if self.in_quote && len(self.runtime_locals) > 0 {
+            self.rt_shadow_depth = ct_step_inc(env.depth)
+        }
+        if ie.kind.tag() == syntax.ExprKind.ExRange.tag() {
+            let lf = self.eval_expr(ie.lhs, env)
+            if !lf.is_normal() {
+                self.rt_shadow_depth = prev_sd
+                return Err(lf.err)
+            }
+            let rf = self.eval_expr(ie.rhs, env)
+            self.rt_shadow_depth = prev_sd
+            if !rf.is_normal() {
+                return Err(rf.err)
+            }
+            let lo = self.heap.get(lf.val).int_val
+            let hi = self.heap.get(rf.val).int_val
+            var out List[CtValId] = []
+            var cur = lo
+            var count = 0
+            while (if ie.flag { cur <= hi } else { cur < hi }) && count < 65536 {
+                out.push(self.heap.alloc_int(cur))
+                cur = wrapping { cur + 1 }
+                count = ct_step_inc(count)
+            }
+            return Ok(out)
+        }
+        let vf = self.eval_expr(iter_eid, env)
+        self.rt_shadow_depth = prev_sd
+        if !vf.is_normal() {
+            return Err(vf.err)
+        }
+        let vn = self.heap.get(vf.val)
+        if vn.kind.tag() == CtValKind.CvList.tag() || vn.kind.tag() == CtValKind.CvTuple.tag() {
+            return Ok(vn.items)
+        }
+        Err(ComptimeError.eval_err("`for` iterator must evaluate to a Range or List in comptime", sp))
+    }
+
+    pure fn eval_for_stmt(inout self, s syntax.StmtNode, inout env CtEnv) CtFlow {
+        let items = match self.eval_iter_list(s.expr, env, s.span) {
+            Ok(xs) => xs
+            Err(e) => { return CtFlow.fail(e) }
+        }
+        let comma = s.name.find(",")
+        var i = 0
+        while i < len(items) {
+            match self.tick(s.span) {
+                Err(e) => { return CtFlow.fail(e) }
+                Ok(_) => {}
+            }
+            env.push_scope()
+            if s.pat.is_some() {
+                discard self.match_pattern(s.pat, items[i], env)
+            } else {
+                match comma {
+                    Some(cpos) => {
+                        let idx_name = s.name[0..cpos]
+                        let val_name = s.name[ct_step_inc(cpos)..s.name.len()]
+                        env.define(idx_name, self.heap.alloc_int(i))
+                        env.define(val_name, items[i])
+                    }
+                    None => {
+                        env.define(s.name, items[i])
+                    }
+                }
+            }
+            let bf = self.eval_stmts(s.body, env)
+            env.pop_scope()
+            match bf.kind {
+                FlowNormal => {}
+                FlowContinue => {
+                    if !bf.label.is_empty() && bf.label != s.label {
+                        return bf
+                    }
+                }
+                FlowBreak => {
+                    if !bf.label.is_empty() && bf.label != s.label {
+                        return bf
+                    }
+                    break
+                }
+                FlowReturn | FlowErr => { return bf }
+            }
+            i = ct_step_inc(i)
+        }
+        CtFlow.ok(self.heap.alloc_unit())
+    }
+
+    /// Matches a pattern against `val_id`, binding any captured variables into `env`.
+    pub pure fn match_pattern(inout self, pid syntax.PatId, val_id CtValId, inout env CtEnv) Bool {
+        let p = match self.ctx.get_pat(pid) {
+            Some(x) => x
+            None => { return false }
+        }
+        let v = self.heap.get(val_id)
+        match p.kind {
+            PatWild => true
+            PatIdent => {
+                // Check if this ident is actually a unit enum variant like `None` / `JNull`
+                if p.name == "None" {
+                    return v.kind.tag() == CtValKind.CvEnum.tag() && v.variant_name == "None"
+                }
+                match self.ctx.lookup_enum_by_variant(p.name) {
+                    Some(_) => {
+                        if v.kind.tag() == CtValKind.CvEnum.tag() && v.variant_name == p.name && len(v.items) == 0 {
+                            return true
+                        }
+                        return false
+                    }
+                    None => {}
+                }
+                env.define(p.name, val_id)
+                true
+            }
+            PatBool => v.kind.tag() == CtValKind.CvBool.tag() && ((p.name == "true") == v.bool_val)
+            PatStr => v.kind.tag() == CtValKind.CvText.tag() && v.text_val == p.name
+            PatInt => {
+                if v.kind.tag() != CtValKind.CvInt.tag() {
+                    return false
+                }
+                let target = if p.bound_lo.is_some() {
+                    let f = self.eval_expr(p.bound_lo, env)
+                    if f.is_normal() { self.heap.get(f.val).int_val } else { parse_int_lit_text(p.name) }
+                } else {
+                    parse_int_lit_text(p.name)
+                }
+                v.int_val == target
+            }
+            PatRange => {
+                if v.kind.tag() != CtValKind.CvInt.tag() {
+                    return false
+                }
+                let lf = self.eval_expr(p.bound_lo, env)
+                let hf = self.eval_expr(p.bound_hi, env)
+                if !lf.is_normal() || !hf.is_normal() {
+                    return false
+                }
+                let lo = self.heap.get(lf.val).int_val
+                let hi = self.heap.get(hf.val).int_val
+                if p.incl { v.int_val >= lo && v.int_val <= hi } else { v.int_val >= lo && v.int_val < hi }
+            }
+            PatTuple => {
+                if v.kind.tag() != CtValKind.CvTuple.tag() || len(p.sub_pats) != len(v.items) {
+                    return false
+                }
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if !self.match_pattern(p.sub_pats[i], v.items[i], env) {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            PatVariant => {
+                if v.kind.tag() != CtValKind.CvEnum.tag() {
+                    return false
+                }
+                let expected_var = match p.name.rfind(".") {
+                    Some(dot) => p.name[ct_step_inc(dot)..p.name.len()]
+                    None => p.name
+                }
+                if v.variant_name != expected_var {
+                    return false
+                }
+                if len(p.sub_pats) != len(v.items) {
+                    return false
+                }
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if !self.match_pattern(p.sub_pats[i], v.items[i], env) {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            PatRecord => {
+                if v.kind.tag() != CtValKind.CvRecord.tag() {
+                    return false
+                }
+                var i = 0
+                while i < len(p.sub_pats) {
+                    match self.ctx.get_pat(p.sub_pats[i]) {
+                        Some(spn) => {
+                            match self.heap.record_get_field(val_id, spn.name) {
+                                Some(fv) => {
+                                    if !self.match_pattern(p.sub_pats[i], fv, env) {
+                                        return false
+                                    }
+                                }
+                                None => { return false }
+                            }
+                        }
+                        None => { return false }
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    if self.match_pattern(p.sub_pats[i], val_id, env) {
+                        return true
+                    }
+                    i = ct_step_inc(i)
+                }
+                false
+            }
+            PatBind => {
+                if len(p.sub_pats) == 1 && !self.match_pattern(p.sub_pats[0], val_id, env) {
+                    return false
+                }
+                env.define(p.name, val_id)
+                true
+            }
+            PatUnquote => {
+                let uf = self.eval_expr(p.bound_lo, env)
+                if !uf.is_normal() {
+                    return false
+                }
+                self.heap.deep_eq(uf.val, val_id, 0)
+            }
+        }
+    }
+
+    pub pure fn eval_expr(inout self, eid syntax.ExprId, inout env CtEnv) CtFlow {
+        let e = match self.ctx.get_expr(eid) {
+            Some(x) => x
+            None => { return CtFlow.ok(self.heap.alloc_unit()) }
+        }
+        match self.tick(e.span) {
+            Err(err) => { return CtFlow.fail(err) }
+            Ok(_) => {}
+        }
+        match e.kind {
+            ExInt => {
+                let iv = parse_int_lit_text(e.text)
+                let bits = int_lit_bit_width(e.text)
+                let is_uns = int_lit_is_unsigned(e.text)
+                let is_ptr = int_lit_is_ptr_width(e.text)
+                CtFlow.ok(self.heap.alloc_int_typed(iv, bits, is_uns, is_ptr))
+            }
+            ExFloat => {
+                let fv = parse_float_lit_text(e.text)
+                if e.text.ends_with("f32") || e.text.ends_with("F32") {
+                    CtFlow.ok(self.heap.alloc_f32(fv))
+                } else {
+                    CtFlow.ok(self.heap.alloc_float(fv))
+                }
+            }
+            ExBool => CtFlow.ok(self.heap.alloc_bool(e.text == "true"))
+            ExStr | ExCStr => CtFlow.ok(self.heap.alloc_text(e.text))
+            ExByteStr => CtFlow.ok(self.heap.alloc_bytes(text_to_byte_list(e.text)))
+            ExFStr => self.eval_fstring(e.text, env, e.span)
+            ExIdent => {
+                if e.text == "None" {
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                if self.is_shadowed_by_runtime(env, e.text) {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ e.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
+                match env.lookup(e.text) {
+                    Some(v) => CtFlow.ok(v)
+                    None => {
+                        // Runtime parameter / local shadowing a builtin/module name fails closed (R2 `badident`)!
+                        if list_contains_name(self.runtime_locals, e.text) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ e.text ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
+                        // Unit enum variant (e.g. `JNull` or `.JNull`)
+                        let vname = if e.text.starts_with(".") { e.text[1..e.text.len()] } else { e.text }
+                        match self.ctx.lookup_enum_by_variant(vname) {
+                            Some(ed) => {
+                                return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, vname, []))
+                            }
+                            None => {}
+                        }
+                        // Named `const` (strict visibility + callee-file scope switching, R2 `privconst`/`privbare`/`privpkg`)
+                        match self.ctx.lookup_const_checked(e.text, e.span) {
+                            Err(err) => { return CtFlow.fail(err) }
+                            Ok(Some(cd_ref)) => {
+                                match self.ctx.get_decl(cd_ref.decl_id) {
+                                    Some(cd) => {
+                                        return self.eval_const_in_scope(cd_ref, cd.ret_ty, cd.expr, e.span)
+                                    }
+                                    None => {}
+                                }
+                            }
+                            Ok(None) => {}
+                        }
+                        // ONLY synthesize `CvType` when `e.text` is a KNOWN type or imported package/alias (P0-3)!
+                        // Never silently fabricate `0` for runtime/unbound identifiers!
+                        if self.ctx.is_known_type_or_pkg(e.text) {
+                            return CtFlow.ok(self.heap.alloc_type(e.text, syntax.TypeId.none()))
+                        }
+                        CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate unbound or runtime identifier `" ++ e.text ++ "` at comptime",
+                                e.span
+                        ))
+                    }
+                }
+            }
+            ExBinary => {
+                if e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                    let lf = self.eval_expr(e.lhs, env)
+                    if !lf.is_normal() {
+                        return lf
+                    }
+                    if !self.heap.get(lf.val).bool_val {
+                        return CtFlow.ok(self.heap.alloc_bool(false))
+                    }
+                    return self.eval_expr(e.rhs, env)
+                }
+                if e.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                    let lf = self.eval_expr(e.lhs, env)
+                    if !lf.is_normal() {
+                        return lf
+                    }
+                    if self.heap.get(lf.val).bool_val {
+                        return CtFlow.ok(self.heap.alloc_bool(true))
+                    }
+                    return self.eval_expr(e.rhs, env)
+                }
+                let lf = self.eval_expr(e.lhs, env)
+                if !lf.is_normal() {
+                    return lf
+                }
+                let rf = self.eval_expr(e.rhs, env)
+                if !rf.is_normal() {
+                    return rf
+                }
+                self.eval_binary_vals(e.bin_op, lf.val, rf.val, e.span)
+            }
+            ExUnary => {
+                // Exact `-9223372036854775808` (`Int.MIN`) literal handling (R2 `probe3: min`, R6-3 `isize`)
+                if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    match self.ctx.get_expr(e.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() && is_min_i64_literal_text(le.text)
+                                && !int_lit_is_unsigned(le.text) && int_lit_bit_width(le.text) == 64 {
+                                let is_ptr = int_lit_is_ptr_width(le.text)
+                                return CtFlow.ok(self.heap.alloc_int_typed(MIN_COMPTIME_INT, 64, false, is_ptr))
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let sf = self.eval_expr(e.lhs, env)
+                if !sf.is_normal() {
+                    return sf
+                }
+                let sn = self.heap.get(sf.val)
+                match e.un_op {
+                    UnNeg => {
+                        if sn.kind.tag() == CtValKind.CvFloat.tag() {
+                            // Use unary `-` (NOT `0.0 - x`) so IEEE-754 `-0.0` sign bit is preserved (R3 `ieee`, R4 `scalar`)!
+                            if sn.is_f32 {
+                                CtFlow.ok(self.heap.alloc_f32(-sn.float_val))
+                            } else {
+                                CtFlow.ok(self.heap.alloc_float(-sn.float_val))
+                            }
+                        } else {
+                            let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
+                            if sn.is_unsigned {
+                                if !self.in_wrapping && sn.int_val != 0 {
+                                    return CtFlow.fail(ComptimeError.eval_err("cannot negate non-zero unsigned integer at comptime", e.span))
+                                }
+                                let w = wrap_unsigned_bits(wrapping { 0 - sn.int_val }, bits)
+                                return CtFlow.ok(self.heap.alloc_int_typed(w, bits, true, sn.is_ptr_width))
+                            }
+                            let smin = if bits == 8 {
+                                -128
+                            } else if bits == 16 {
+                                -32768
+                            } else if bits == 32 {
+                                -2147483648
+                            } else {
+                                MIN_COMPTIME_INT
+                            }
+                            if sn.int_val == smin {
+                                if !self.in_wrapping {
+                                    return CtFlow.fail(ComptimeError.eval_err("comptime integer negation overflow", e.span))
+                                }
+                                return CtFlow.ok(self.heap.alloc_int_typed(smin, bits, false, sn.is_ptr_width))
+                            }
+                            let neg = wrapping { 0 - sn.int_val }
+                            let res = if bits < 64 { wrap_signed_bits(neg, bits) } else { neg }
+                            CtFlow.ok(self.heap.alloc_int_typed(res, bits, false, sn.is_ptr_width))
+                        }
+                    }
+                    UnNot => CtFlow.ok(self.heap.alloc_bool(!sn.bool_val))
+                    UnBitNot => {
+                        let bits = if sn.int_bits > 0 { sn.int_bits } else { 64 }
+                        let raw = ~sn.int_val
+                        let res = if sn.is_unsigned { wrap_unsigned_bits(raw, bits) } else { wrap_signed_bits(raw, bits) }
+                        CtFlow.ok(self.heap.alloc_int_typed(res, bits, sn.is_unsigned, sn.is_ptr_width))
+                    }
+                    UnAwait => CtFlow.ok(sf.val)
+                }
+            }
+            ExImplies => {
+                let lf = self.eval_expr(e.lhs, env)
+                if !lf.is_normal() {
+                    return lf
+                }
+                if !self.heap.get(lf.val).bool_val {
+                    return CtFlow.ok(self.heap.alloc_bool(true))
+                }
+                self.eval_expr(e.rhs, env)
+            }
+            ExRange => {
+                let items = match self.eval_iter_list(eid, env, e.span) {
+                    Ok(xs) => xs
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                CtFlow.ok(self.heap.alloc_list(items))
+            }
+            ExCoalesce => {
+                let lf = self.eval_expr(e.lhs, env)
+                if !lf.is_normal() {
+                    return lf
+                }
+                let ln = self.heap.get(lf.val)
+                if ln.kind.tag() == CtValKind.CvEnum.tag() && ln.variant_name == "Some" && len(ln.items) == 1 {
+                    return CtFlow.ok(ln.items[0])
+                }
+                self.eval_expr(e.rhs, env)
+            }
+            ExCast => self.eval_cast_expr(e, env)
+            ExTry => {
+                let sf = self.eval_expr(e.lhs, env)
+                if !sf.is_normal() {
+                    return sf
+                }
+                let sn = self.heap.get(sf.val)
+                if sn.kind.tag() == CtValKind.CvEnum.tag() {
+                    if (sn.variant_name == "Ok" || sn.variant_name == "Some") && len(sn.items) == 1 {
+                        return CtFlow.ok(sn.items[0])
+                    }
+                    if sn.variant_name == "Err" || sn.variant_name == "None" {
+                        return CtFlow.ret(sf.val)
+                    }
+                }
+                CtFlow.ok(sf.val)
+            }
+            ExAwait => self.eval_expr(e.lhs, env)
+            ExField => self.eval_field_access(e, env)
+            ExTupleIdx => {
+                let tf = self.eval_expr(e.lhs, env)
+                if !tf.is_normal() {
+                    return tf
+                }
+                let tn = self.heap.get(tf.val)
+                let idx = parse_int_lit_text(e.text)
+                if idx >= 0 && idx < len(tn.items) {
+                    CtFlow.ok(tn.items[idx])
+                } else {
+                    CtFlow.fail(ComptimeError.eval_err("tuple index out of bounds in comptime", e.span))
+                }
+            }
+            ExIndex => {
+                let lf = self.eval_expr(e.lhs, env)
+                if !lf.is_normal() {
+                    return lf
+                }
+                let rf = self.eval_expr(e.rhs, env)
+                if !rf.is_normal() {
+                    return rf
+                }
+                let ln = self.heap.get(lf.val)
+                let idx = self.heap.get(rf.val).int_val
+                if ln.kind.tag() == CtValKind.CvList.tag() || ln.kind.tag() == CtValKind.CvTuple.tag() {
+                    if idx >= 0 && idx < len(ln.items) {
+                        return CtFlow.ok(ln.items[idx])
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err("list index out of bounds in comptime", e.span))
+                }
+                if ln.kind.tag() == CtValKind.CvBytes.tag() {
+                    if idx >= 0 && idx < len(ln.bytes_val) {
+                        return CtFlow.ok(self.heap.alloc_int(ln.bytes_val[idx]))
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err("bytes index out of bounds in comptime", e.span))
+                }
+                if ln.kind.tag() == CtValKind.CvText.tag() {
+                    // Range slice `s[a..b]` or single byte
+                    let rn = self.heap.get(rf.val)
+                    if rn.kind.tag() == CtValKind.CvList.tag() {
+                        if len(rn.items) == 0 {
+                            return CtFlow.ok(self.heap.alloc_text(""))
+                        }
+                        let lo = self.heap.get(rn.items[0]).int_val
+                        let hi = ct_step_inc(self.heap.get(rn.items[len(rn.items) - 1]).int_val)
+                        let n = ln.text_val.len()
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        return CtFlow.ok(self.heap.alloc_text(ln.text_val[c_lo..c_hi]))
+                    }
+                    if idx >= 0 && idx < ln.text_val.len() {
+                        return CtFlow.ok(self.heap.alloc_int(ln.text_val.byte_at(idx)))
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err("text index out of bounds in comptime", e.span))
+                }
+                CtFlow.fail(ComptimeError.eval_err("unsupported index target in comptime", e.span))
+            }
+            ExSlice => {
+                let lf = self.eval_expr(e.lhs, env)
+                if !lf.is_normal() {
+                    return lf
+                }
+                let ln = self.heap.get(lf.val)
+                let hi = if e.rhs.is_some() {
+                    let hf = self.eval_expr(e.rhs, env)
+                    if !hf.is_normal() {
+                        return hf
+                    }
+                    let hv = self.heap.get(hf.val).int_val
+                    if e.flag { ct_step_inc(hv) } else { hv }
+                } else if ln.kind.tag() == CtValKind.CvText.tag() {
+                    ln.text_val.len()
+                } else {
+                    len(ln.items)
+                }
+                if ln.kind.tag() == CtValKind.CvText.tag() {
+                    let c_hi = if hi < 0 { 0 } else if hi > ln.text_val.len() { ln.text_val.len() } else { hi }
+                    return CtFlow.ok(self.heap.alloc_text(ln.text_val[0..c_hi]))
+                }
+                var out List[CtValId] = []
+                var i = 0
+                while i < hi && i < len(ln.items) {
+                    out.push(ln.items[i])
+                    i = ct_step_inc(i)
+                }
+                CtFlow.ok(self.heap.alloc_list(out))
+            }
+            ExIf => self.eval_if_expr(e, env)
+            ExMatch => self.eval_match_expr(e, env)
+            ExBlock | ExUnsafe => {
+                env.push_scope()
+                let bf = self.eval_stmts(e.stmts, env)
+                env.pop_scope()
+                bf
+            }
+            ExWrapping => {
+                let prev_w = self.in_wrapping
+                self.in_wrapping = true
+                env.push_scope()
+                let bf = self.eval_stmts(e.stmts, env)
+                env.pop_scope()
+                self.in_wrapping = prev_w
+                bf
+            }
+            ExTuple => {
+                var vals List[CtValId] = []
+                var i = 0
+                while i < len(e.args) {
+                    let f = self.eval_expr(e.args[i], env)
+                    if !f.is_normal() {
+                        return f
+                    }
+                    vals.push(f.val)
+                    i = ct_step_inc(i)
+                }
+                if len(vals) == 0 {
+                    CtFlow.ok(self.heap.alloc_unit())
+                } else {
+                    CtFlow.ok(self.heap.alloc_tuple(vals))
+                }
+            }
+            ExList => {
+                var vals List[CtValId] = []
+                var i = 0
+                while i < len(e.args) {
+                    let f = self.eval_expr(e.args[i], env)
+                    if !f.is_normal() {
+                        return f
+                    }
+                    vals.push(f.val)
+                    i = ct_step_inc(i)
+                }
+                CtFlow.ok(self.heap.alloc_list(vals))
+            }
+            ExArrayRepeat => {
+                let vf = self.eval_expr(e.lhs, env)
+                if !vf.is_normal() {
+                    return vf
+                }
+                let cf = self.eval_expr(e.rhs, env)
+                if !cf.is_normal() {
+                    return cf
+                }
+                let cnt = self.heap.get(cf.val).int_val
+                var vals List[CtValId] = []
+                var i = 0
+                while i < cnt && i < 65536 {
+                    vals.push(vf.val)
+                    i = ct_step_inc(i)
+                }
+                CtFlow.ok(self.heap.alloc_list(vals))
+            }
+            ExRecordLit => {
+                var fnames List[Text] = []
+                var fvals List[CtValId] = []
+                if e.rhs.is_some() {
+                    let bf = self.eval_expr(e.rhs, env)
+                    if !bf.is_normal() {
+                        return bf
+                    }
+                    let bn = self.heap.get(bf.val)
+                    fnames = bn.field_names
+                    fvals = bn.items
+                }
+                var i = 0
+                while i < len(e.args) && i < len(e.arg_names) {
+                    let ff = self.eval_expr(e.args[i], env)
+                    if !ff.is_normal() {
+                        return ff
+                    }
+                    let fnm = e.arg_names[i]
+                    var replaced = false
+                    var k = 0
+                    while k < len(fnames) && k < len(fvals) {
+                        if fnames[k] == fnm {
+                            fvals[k] = ff.val
+                            replaced = true
+                            break
+                        }
+                        k = ct_step_inc(k)
+                    }
+                    if !replaced {
+                        fnames.push(fnm)
+                        fvals.push(ff.val)
+                    }
+                    i = ct_step_inc(i)
+                }
+                var rec_pkg = self.ctx.active_pkg
+                if e.lhs.is_some() {
+                    let qstr = self.ctx.expr_to_str(e.lhs)
+                    if !qstr.is_empty() {
+                        // Reject runtime/local shadowing package qualifier in record literal (`R4 shadowrecord`)!
+                        let qroot = match qstr.find(".") {
+                            Some(dot) => qstr[0..dot]
+                            None => qstr
+                        }
+                        if env.lookup(qroot).is_some() || list_contains_name(self.runtime_locals, qroot) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ qroot ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
+                        match self.ctx.resolve_imported_pkg(qstr) {
+                            Some(rp) => { rec_pkg = rp }
+                            None => {
+                                return CtFlow.fail(ComptimeError.eval_err(
+                                        "unknown or unimported package `" ++ qstr ++ "` in record literal",
+                                        e.span
+                                ))
+                            }
+                        }
+                    }
+                } else {
+                    match self.ctx.lookup_record_in_scope("", e.text) {
+                        Some(rd) => { rec_pkg = rd.pkg_name }
+                        None => {}
+                    }
+                }
+                CtFlow.ok(self.heap.alloc_record_in_pkg(rec_pkg, e.text, fnames, fvals))
+            }
+            ExCall => self.eval_call_expr(e, env)
+            ExMethodCall => self.eval_method_call_expr(e, env)
+            ExComptime => {
+                if e.text == "comptime_if" || e.text == "comptime_match" {
+                    return self.eval_expr(e.lhs, env)
+                }
+                if e.text == "comptime_for" {
+                    return self.eval_stmts(e.stmts, env)
+                }
+                if len(e.stmts) > 0 {
+                    env.push_scope()
+                    let bf = self.eval_stmts(e.stmts, env)
+                    env.pop_scope()
+                    return bf
+                }
+                self.eval_expr(e.lhs, env)
+            }
+            ExQuote => self.eval_quote_expr_node(e, env)
+            ExUnquote => {
+                if len(e.args) == 1 {
+                    return self.eval_unquote_arg(e.args[0], env)
+                }
+                CtFlow.fail(ComptimeError.eval_err("`unquote` expects 1 argument", e.span))
+            }
+            ExBreak => {
+                let bv = if e.lhs.is_some() {
+                    let bf = self.eval_expr(e.lhs, env)
+                    if !bf.is_normal() {
+                        return bf
+                    }
+                    bf.val
+                } else {
+                    self.heap.alloc_unit()
+                }
+                CtFlow.brk(e.text, bv)
+            }
+            ExContinue => CtFlow.cont(e.text)
+            ExMacroCall | ExLambda | ExOld | ExPackBits | ExForall | ExExists => {
+                CtFlow.fail(ComptimeError.eval_err("unsupported expression `" ++ e.kind.name() ++ "` in comptime evaluation", e.span))
+            }
+        }
+    }
+
+    pure fn ensure_type_splices_expanded(inout self, tname Text, sp syntax.Span) Result[Bool, ComptimeError] {
+        var tpkg = ""
+        var tleaf = tname
+        match tname.rfind(".") {
+            Some(dot) => {
+                let q = tname[0..dot]
+                tleaf = tname[ct_step_inc(dot)..tname.len()]
+                match self.ctx.resolve_imported_pkg(q) {
+                    Some(rp) => { tpkg = rp }
+                    None => { tpkg = q }
+                }
+            }
+            None => {}
+        }
+        match self.ctx.lookup_record_in_scope(tpkg, tleaf) {
+            Some(rd) => {
+                match self.ctx.get_decl(rd.decl_id) {
+                    Some(d) => {
+                        var has_sp = false
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            if d.fields[fi].comptime_expr.is_some() {
+                                has_sp = true
+                                break
+                            }
+                            fi = ct_step_inc(fi)
+                        }
+                        if has_sp {
+                            let prev_pkg = self.ctx.active_pkg
+                            let prev_file = self.ctx.active_file
+                            let prev_imps = self.ctx.active_imports
+                            let prev_attrs = self.ctx.active_attr_scope
+                            self.ctx.activate_file_scope(rd.pkg_name, rd.file_path)
+                            var fenv = CtEnv.new()
+                            let res = self.instantiate_fields(d.fields, fenv, 0)
+                            self.ctx.active_pkg = prev_pkg
+                            self.ctx.active_file = prev_file
+                            self.ctx.active_imports = prev_imps
+                            self.ctx.active_attr_scope = prev_attrs
+                            let nf = res?
+                            let idx = rd.decl_id.raw() - 1
+                            if idx >= 0 && idx < len(self.ctx.arena.decls) {
+                                var nd = self.ctx.arena.decls[idx]
+                                nd.fields = nf
+                                self.ctx.arena.decls[idx] = nd
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match self.ctx.lookup_enum_in_scope(tpkg, tleaf) {
+            Some(ed) => {
+                match self.ctx.get_decl(ed.decl_id) {
+                    Some(d) => {
+                        var has_sp = false
+                        var vi = 0
+                        while vi < len(d.variants) {
+                            if d.variants[vi].comptime_expr.is_some() {
+                                has_sp = true
+                                break
+                            }
+                            vi = ct_step_inc(vi)
+                        }
+                        if has_sp {
+                            let prev_pkg = self.ctx.active_pkg
+                            let prev_file = self.ctx.active_file
+                            let prev_imps = self.ctx.active_imports
+                            let prev_attrs = self.ctx.active_attr_scope
+                            self.ctx.activate_file_scope(ed.pkg_name, ed.file_path)
+                            var venv = CtEnv.new()
+                            let res = self.instantiate_variants(d.variants, venv, 0)
+                            self.ctx.active_pkg = prev_pkg
+                            self.ctx.active_file = prev_file
+                            self.ctx.active_imports = prev_imps
+                            self.ctx.active_attr_scope = prev_attrs
+                            let nv = res?
+                            let idx = ed.decl_id.raw() - 1
+                            if idx >= 0 && idx < len(self.ctx.arena.decls) {
+                                var nd = self.ctx.arena.decls[idx]
+                                nd.variants = nv
+                                self.ctx.arena.decls[idx] = nd
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        discard sp
+        Ok(true)
+    }
+
+    pure fn eval_const_in_scope(
+        inout self,
+        cd_ref IndexedDecl,
+        ret_ty syntax.TypeId,
+        expr syntax.ExprId,
+        sp syntax.Span
+    ) CtFlow {
+        let prev_pkg = self.ctx.active_pkg
+        let prev_file = self.ctx.active_file
+        let prev_imps = self.ctx.active_imports
+        let prev_attrs = self.ctx.active_attr_scope
+        let prev_rt = self.runtime_locals
+        let prev_wrap = self.in_wrapping
+        self.ctx.activate_file_scope(cd_ref.pkg_name, cd_ref.file_path)
+        self.runtime_locals = []
+        self.in_wrapping = false
+        var cenv = CtEnv.new()
+        var res = self.eval_expr(expr, cenv)
+        // Tag evaluated `const` integer/float values with their explicit declared scalar width (`R4 narrowct`)!
+        if res.is_normal() && ret_ty.is_some() {
+            let rn = self.heap.get(res.val)
+            let raw_ty = self.ctx.type_to_str(ret_ty)
+            let bty = self.ctx.resolve_base_ty_name_in_file(cd_ref.pkg_name, cd_ref.file_path, raw_ty)
+            if rn.kind.tag() == CtValKind.CvInt.tag() {
+                if bty == "UInt8" || bty == "Byte" {
+                    match check_narrow_int_range(rn.int_val, 8, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt16" {
+                    match check_narrow_int_range(rn.int_val, 16, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 16, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt32" {
+                    match check_narrow_int_range(rn.int_val, 32, true, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 32, true)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "UInt64" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, false))
+                } else if bty == "USize" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, true, true))
+                } else if bty == "ISize" {
+                    res = CtFlow.ok(self.heap.alloc_int_typed(rn.int_val, 64, false, true))
+                } else if bty == "Int8" {
+                    match check_narrow_int_range(rn.int_val, 8, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 8, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "Int16" {
+                    match check_narrow_int_range(rn.int_val, 16, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 16, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                } else if bty == "Int32" {
+                    match check_narrow_int_range(rn.int_val, 32, false, sp) {
+                        Ok(v) => { res = CtFlow.ok(self.heap.alloc_int_bits(v, 32, false)) }
+                        Err(err) => { res = CtFlow.fail(err) }
+                    }
+                }
+            } else if rn.kind.tag() == CtValKind.CvFloat.tag() && bty == "Float32" {
+                res = CtFlow.ok(self.heap.alloc_f32(rn.float_val))
+            }
+        }
+        self.ctx.active_pkg = prev_pkg
+        self.ctx.active_file = prev_file
+        self.ctx.active_imports = prev_imps
+        self.ctx.active_attr_scope = prev_attrs
+        self.runtime_locals = prev_rt
+        self.in_wrapping = prev_wrap
+        res
+    }
+
+    pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        // `T.type` or `pkg.T.type` reflection projection (D-76): fail closed on unknown/cyclic/deep types (`badtype`, R4 `cycleSize`/`65size`)!
+        if e.text == "type" {
+            match self.ctx.get_expr(e.lhs) {
+                Some(le) => {
+                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        || le.kind.tag() == syntax.ExprKind.ExField.tag() {
+                        let tq = if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            le.text
+                        } else {
+                            self.ctx.expr_to_str(e.lhs)
+                        }
+                        let troot = match tq.find(".") {
+                            Some(dot) => tq[0..dot]
+                            None => tq
+                        }
+                        if list_contains_name(self.runtime_locals, troot) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ troot ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
+                        if !self.ctx.is_known_type_strict(tq) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "unknown type `" ++ tq ++ "` in `.type` reflection",
+                                    e.span
+                            ))
+                        }
+                        match self.ensure_type_splices_expanded(tq, e.span) {
+                            Err(err) => { return CtFlow.fail(err) }
+                            Ok(_) => {}
+                        }
+                        match self.ctx.build_type_info_checked(tq, e.span) {
+                            Ok(ti) => { return CtFlow.ok(self.heap.box_type_info(ti)) }
+                            Err(err) => { return CtFlow.fail(err) }
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        // Qualified enum unit variant (`Enum.Variant` or `pkg.Enum.Variant`)
+        match self.ctx.get_expr(e.lhs) {
+            Some(le) => {
+                if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.is_shadowed_by_runtime(env, le.text) {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ le.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
+                if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(le.text).is_none() {
+                    if list_contains_name(self.runtime_locals, le.text) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ le.text ++ "` at comptime",
+                                e.span
+                        ))
+                    }
+                    match self.ctx.lookup_enum_in_scope("", le.text) {
+                        Some(ed) => {
+                            return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
+                        }
+                        None => {}
+                    }
+                    // Module-qualified const (`pkg.CONST`) with visibility & alias enforcement (P0-5)
+                    match self.ctx.lookup_const_checked(le.text ++ "." ++ e.text, e.span) {
+                        Err(err) => { return CtFlow.fail(err) }
+                        Ok(Some(cd_ref)) => {
+                            match self.ctx.get_decl(cd_ref.decl_id) {
+                                Some(cd) => {
+                                    return self.eval_const_in_scope(cd_ref, cd.ret_ty, cd.expr, e.span)
+                                }
+                                None => {}
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                    if self.ctx.is_known_type_or_pkg(le.text) {
+                        return CtFlow.ok(self.heap.alloc_type(le.text ++ "." ++ e.text, syntax.TypeId.none()))
+                    }
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot access `" ++ le.text ++ "." ++ e.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
+            }
+            None => {}
+        }
+        let tf = self.eval_expr(e.lhs, env)
+        if !tf.is_normal() {
+            return tf
+        }
+        let tn = self.heap.get(tf.val)
+        if tn.kind.tag() == CtValKind.CvType.tag() {
+            var epkg = ""
+            var eleaf = tn.type_name
+            match tn.type_name.rfind(".") {
+                Some(dot) => {
+                    let qp = tn.type_name[0..dot]
+                    eleaf = tn.type_name[ct_step_inc(dot)..tn.type_name.len()]
+                    match self.ctx.resolve_imported_pkg(qp) {
+                        Some(rp) => { epkg = rp }
+                        None => { epkg = qp }
+                    }
+                }
+                None => {}
+            }
+            match self.ctx.lookup_enum_in_scope(epkg, eleaf) {
+                Some(ed) => {
+                    return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
+                }
+                None => {}
+            }
+            return CtFlow.ok(self.heap.alloc_type(tn.type_name ++ "." ++ e.text, syntax.TypeId.none()))
+        }
+        match self.heap.record_get_field(tf.val, e.text) {
+            Some(fv) => CtFlow.ok(fv)
+            None => CtFlow.fail(ComptimeError.eval_err("unknown field `" ++ e.text ++ "` on `" ++ tn.type_name ++ "`", e.span))
+        }
+    }
+
+    pure fn eval_if_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        if e.pat.is_some() {
+            let cf = self.eval_expr(e.cond, env)
+            if !cf.is_normal() {
+                return cf
+            }
+            env.push_scope()
+            if self.match_pattern(e.pat, cf.val, env) {
+                let tf = self.eval_stmts(e.stmts, env)
+                env.pop_scope()
+                return tf
+            }
+            env.pop_scope()
+            if e.rhs.is_some() {
+                return self.eval_expr(e.rhs, env)
+            }
+            return CtFlow.ok(self.heap.alloc_unit())
+        }
+        let cf = self.eval_expr(e.cond, env)
+        if !cf.is_normal() {
+            return cf
+        }
+        if self.heap.get(cf.val).bool_val {
+            env.push_scope()
+            let tf = self.eval_stmts(e.stmts, env)
+            env.pop_scope()
+            return tf
+        }
+        if e.rhs.is_some() {
+            return self.eval_expr(e.rhs, env)
+        }
+        CtFlow.ok(self.heap.alloc_unit())
+    }
+
+    pure fn eval_match_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let sf = self.eval_expr(e.lhs, env)
+        if !sf.is_normal() {
+            return sf
+        }
+        var i = 0
+        while i < len(e.arms) {
+            let arm = e.arms[i]
+            env.push_scope()
+            if self.match_pattern(arm.pat, sf.val, env) {
+                var guard_ok = true
+                if arm.guard.is_some() {
+                    let gf = self.eval_expr(arm.guard, env)
+                    if !gf.is_normal() {
+                        env.pop_scope()
+                        return gf
+                    }
+                    guard_ok = self.heap.get(gf.val).bool_val
+                }
+                if guard_ok {
+                    let bf = self.eval_expr(arm.body, env)
+                    env.pop_scope()
+                    return bf
+                }
+            }
+            env.pop_scope()
+            i = ct_step_inc(i)
+        }
+        CtFlow.fail(ComptimeError.eval_err("non-exhaustive `match` in comptime evaluation", e.span))
+    }
+}

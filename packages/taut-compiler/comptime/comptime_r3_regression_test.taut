@@ -1,0 +1,444 @@
+// packages/taut-compiler/comptime/comptime_r3_regression_test.taut
+// Comprehensive FTDD regression tests covering ALL 9 Codex R3 defect groups:
+//   1. D-08 plain `.as(T)` wrapping inside `wrapping {}` vs checked `.as?`/`.as!` (`wrap`)
+//   2. Narrow integer `int_bits` propagation across `/`, `%`, `-x`, `<<`, `>>`, `&`, `|`, `^`, `~` (`narrow`, `neg`, `shift`, `narrowlim`)
+//   3. Lexical runtime local / lambda param / match-arm / for-loop shadowing `const` & packages (`shadow`, `lambda`, `shadowp`)
+//   4. Package-scoped static/instance/enum method dispatch, type aliases, alias chains, `.type.size`, aliased attrs & unimported pkg rejection (`static`, `inst`, `enum`, `astype`, `aliaschain`, `typalias`, `attralias`, `attrdefault`, `nopkg`)
+//   5. Array-typed lambda parameter formatting & hygienic re-parsing (`larr`, `tag`)
+//   6. Quantifier (`forall`/`exists`) hygiene + `@verify.trigger(...)` macro expansion & audit (`formal`, `marm`, `trigger`)
+//   7. `E0905` in array length expressions `[T; expr]` & fail-closed depth guard across fields/params/attrs/comptime records (`array`, `deepfield`, `deepfn`, `dead`, `deepattr`)
+//   8. Union field attributes preservation (`union`) & leading `unquote(...) | 6` or-patterns (`qcase`)
+//   9. IEEE-754 SIMD f32 signed-zero division (`ieee`: `1.0f32 / -0.0f32 == -inf < 0.0f32`)
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+pure fn r3_assert_ok_contains(src Text, needle Text) Text {
+    match expand_program_to_source(src) {
+        Ok(out) => {
+            assert out.contains(needle)
+            match syntax.Parser.parse_source(out) {
+                Ok(_) => out
+                Err(_) => {
+                    assert false
+                    out
+                }
+            }
+        }
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+}
+
+pure fn r3_assert_err_code(src Text, expected_code Text) {
+    match expand_program_to_source(src) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == expected_code }
+    }
+}
+
+pure fn r3_build_deep_add(count Int) Text {
+    let b = text.TextBuilder.new()
+    b.push("1")
+    var i = 0
+    while i < count {
+        b.push(" + 1")
+        i = ct_step_inc(i)
+    }
+    b.finish()
+}
+
+@test
+fn test_codex_r3_1_d08_wrapping_cast_vs_checked_casts() {
+    // D-08: plain `.as(T)` wraps inside `wrapping { ... }` (`wrap`)
+    discard r3_assert_ok_contains(
+        "fn f() Int {\n    comptime { wrapping { 256.as(UInt8).as(Int) } }\n}",
+        "0"
+    )
+    discard r3_assert_ok_contains(
+        "const W1 Int = comptime { wrapping { 256.as(UInt8).as(Int) } }\nconst W2 Int = comptime { wrapping { (-1).as(UInt8).as(Int) } }\nconst W3 Int = comptime { wrapping { 128.as(Int8).as(Int) } }",
+        "const W1 Int = 0"
+    )
+    discard r3_assert_ok_contains(
+        "const W2 Int = comptime { wrapping { (-1).as(UInt8).as(Int) } }",
+        "const W2 Int = 255"
+    )
+    discard r3_assert_ok_contains(
+        "const W3 Int = comptime { wrapping { 128.as(Int8).as(Int) } }",
+        "const W3 Int = -128"
+    )
+    // `.as?(T)` and `.as!(T)` MUST stay checked even inside `wrapping { ... }`!
+    discard r3_assert_ok_contains(
+        "const OPT Bool = comptime { wrapping { 256.as?(UInt8).is_some() } }",
+        "const OPT Bool = false"
+    )
+    r3_assert_err_code("const BAD Int = comptime { wrapping { 256.as!(UInt8).as(Int) } }", "E0900")
+    // Plain `.as(T)` outside `wrapping` stays checked!
+    r3_assert_err_code("const BAD Int = comptime { 256.as(UInt8).as(Int) }", "E0900")
+}
+
+@test
+fn test_codex_r3_2_narrow_int_bits_div_mod_neg_shift_and_bitwise() {
+    // `narrow`: `255u8 / 1u8` preserves UInt8 bit width -> `x + x` overflows outside `wrapping`, wraps to 254 inside!
+    r3_assert_err_code(
+        "const BAD Int = comptime { let x = 255u8 / 1u8\n(x + x).as(Int) }",
+        "E0900"
+    )
+    discard r3_assert_ok_contains(
+        "const OK Int = comptime { wrapping { let x = 255u8 / 1u8\n(x + x).as(Int) } }",
+        "const OK Int = 254"
+    )
+    // `narrow2`: `%`, `&`, `|`, `^`, `>>`, `~` all preserve narrow bit width
+    r3_assert_err_code(
+        "const BAD Int = comptime { let x = 250u8 % 255u8\n(x + 10u8).as(Int) }",
+        "E0900"
+    )
+    discard r3_assert_ok_contains(
+        "const OK Int = comptime { wrapping { let x = 250u8 % 255u8\n(x + 10u8).as(Int) } }",
+        "const OK Int = 4"
+    )
+    r3_assert_err_code(
+        "const BAD Int = comptime { let x = 255u8 & 255u8\n(x + 1u8).as(Int) }",
+        "E0900"
+    )
+    discard r3_assert_ok_contains(
+        "const OK Int = comptime { wrapping { let x = 255u8 & 255u8\n(x + 1u8).as(Int) } }",
+        "const OK Int = 0"
+    )
+    // `neg`: `-(-128i8)` overflows Int8 outside `wrapping`, wraps to -128 inside!
+    r3_assert_err_code(
+        "const BAD Int = comptime { let x = (-128).as!(Int8)\n(-x).as(Int) }",
+        "E0900"
+    )
+    discard r3_assert_ok_contains(
+        "const OK Int = comptime { wrapping { let x = (-128).as!(Int8)\n(-x).as(Int) } }",
+        "const OK Int = -128"
+    )
+    // `narrowlim`: `-128i8 / -1i8` overflows Int8 outside `wrapping`, wraps to -128 inside!
+    r3_assert_err_code(
+        "const BAD Int = comptime { let x = (-128).as!(Int8)\n(x / (-1).as!(Int8)).as(Int) }",
+        "E0900"
+    )
+    discard r3_assert_ok_contains(
+        "const OK Int = comptime { wrapping { let x = (-128).as!(Int8)\n(x / (-1).as!(Int8)).as(Int) } }",
+        "const OK Int = -128"
+    )
+    // `shift`: 8-bit shift wraps to 8 bits (`128u8 << 1 == 0u8`), shift >= bit_width fails closed (`1u8 << 8`)!
+    discard r3_assert_ok_contains(
+        "const S1 Bool = comptime { let x = 128u8\n(x << 1) == 0u8 }",
+        "const S1 Bool = true"
+    )
+    r3_assert_err_code("const S2 Bool = comptime { (1u8 << 8) == 0u8 }", "E0900")
+    r3_assert_err_code("const S3 Bool = comptime { (1u8 >> 8) == 0u8 }", "E0900")
+    r3_assert_err_code("const S4 Int = comptime { let x = 1u16 << 15\n(x + x).as(Int) }", "E0900")
+    discard r3_assert_ok_contains(
+        "const S5 Int = comptime { wrapping { let x = 1u16 << 15\n(x + x).as(Int) } }",
+        "const S5 Int = 0"
+    )
+}
+
+@test
+fn test_codex_r3_3_lexical_runtime_shadowing_of_const_and_pkg() {
+    // `shadow`: `let x = y` shadows outer `const x = 99`
+    r3_assert_err_code(
+        "const x Int = 99\nfn f(y Int) Int {\n    let x = y\n    comptime { x }\n}",
+        "E0900"
+    )
+    r3_assert_err_code(
+        "const x Int = 99\nfn f(y Int) Int {\n    var x = y\n    comptime { x }\n}",
+        "E0900"
+    )
+    r3_assert_err_code(
+        "const x Int = 99\nfn f(y Int) Int {\n    let (x, _) = (y, 1)\n    comptime { x }\n}",
+        "E0900"
+    )
+    // `lambda`: lambda parameter `|x Int|` shadows outer `const x = 99`
+    r3_assert_err_code(
+        "const x Int = 99\nfn f() Int {\n    let g = |x Int| comptime { x }\n    g(1)\n}",
+        "E0900"
+    )
+    // Match arm binder & `for` loop binder shadowing `const x = 99`
+    r3_assert_err_code(
+        "const x Int = 99\nfn f(y Int) Int {\n    match y {\n        x => comptime { x }\n    }\n}",
+        "E0900"
+    )
+    r3_assert_err_code(
+        "const x Int = 99\nfn f() Int {\n    for x in 0..3 {\n        let k = comptime { x }\n        discard k\n    }\n    0\n}",
+        "E0900"
+    )
+    // Inner block shadowing must pop cleanly on block exit!
+    discard r3_assert_ok_contains(
+        "const x Int = 99\nfn f(y Int) Int {\n    if y > 0 {\n        let x = y\n        discard x\n    }\n    comptime { x }\n}",
+        "99"
+    )
+    // `shadowp`: runtime param or local `a` shadows `import a`!
+    let m_shadowp = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub fn foo() Int { 7 }"),
+            ModuleSource.new("main", "main.taut", "import a\nfn f(a Int) Int { comptime { a.foo() } }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_shadowp {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
+    let m_shadowp_let = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub fn foo() Int { 7 }"),
+            ModuleSource.new("main", "main.taut", "import a\nfn f(y Int) Int { let a = y\ncomptime { a.foo() } }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_shadowp_let {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
+}
+
+@test
+fn test_codex_r3_4_pkg_scoped_methods_aliases_attrs_and_imports() {
+    // `static` + `inst`: package `a` has `R.k() -> 7`, package `b` has `R.k() -> 5`; inside `a` MUST return 7!
+    let m_si = expand_modules_to_sources(
+        [
+            ModuleSource.new(
+                "a",
+                "a.taut",
+                "pub record R {\n    pub n Int\n}\nimpl R {\n    pub fn k() Int { 7 }\n    pub fn m(self) Int { 7 + self.n }\n}\nconst KS Int = comptime { R.k() }\nconst KI Int = comptime { let r = R { n = 1 }\nr.m() }"
+            ),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "pub record R {\n    pub n Int\n}\nimpl R {\n    pub fn k() Int { 5 }\n    pub fn m(self) Int { 5 + self.n }\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_si {
+        Ok(mods) => {
+            assert mods[0].source.contains("const KS Int = 7")
+            assert mods[0].source.contains("const KI Int = 8")
+        }
+        Err(err) => {
+            testing.assert_true(false, err.format("r3"))
+        }
+    }
+
+    // `enum`: `a.E.A(1).value()` and `a.E.Unit.value()` MUST resolve `a`'s impl (7), NOT `b`'s (5)!
+    let m_enum = expand_modules_to_sources(
+        [
+            ModuleSource.new(
+                "a",
+                "a.taut",
+                "pub enum E {\n    A(Int)\n    Unit\n}\nimpl E {\n    pub fn value(self) Int { 7 }\n}"
+            ),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "pub enum E {\n    A(Int)\n    Unit\n}\nimpl E {\n    pub fn value(self) Int { 5 }\n}"
+            ),
+            ModuleSource.new(
+                "main",
+                "main.taut",
+                "import a\nconst V1 Int = comptime { a.E.A(1).value() }\nconst V2 Int = comptime { a.E.Unit.value() }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_enum {
+        Ok(mods) => {
+            assert mods[2].source.contains("const V1 Int = 7")
+            assert mods[2].source.contains("const V2 Int = 7")
+        }
+        Err(err) => {
+            testing.assert_true(false, err.format("r3"))
+        }
+    }
+
+    // `astype`: package-scoped alias lookup (`a.Small < 10` rejects 42 even when `b.Small < 100` exists!)
+    let m_astype = expand_modules_to_sources(
+        [
+            ModuleSource.new(
+                "a",
+                "a.taut",
+                "alias Small = Int where self < 10\nconst OK Bool = comptime { 42.as?(Small).is_some() }"
+            ),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "alias Small = Int where self < 100"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_astype {
+        Ok(mods) => { assert mods[0].source.contains("const OK Bool = false") }
+        Err(err) => {
+            testing.assert_true(false, err.format("r3"))
+        }
+    }
+
+    // `aliaschain`: 9-deep transitive alias chain -> UInt8 + cycle detection fails closed!
+    discard r3_assert_ok_contains(
+        "alias A0 = A1\nalias A1 = A2\nalias A2 = A3\nalias A3 = A4\nalias A4 = A5\nalias A5 = A6\nalias A6 = A7\nalias A7 = A8\nalias A8 = UInt8\nconst OK Bool = comptime { 256.as?(A0).is_some() }\nconst FIT Bool = comptime { 255.as?(A0).is_some() }",
+        "const OK Bool = false"
+    )
+    discard r3_assert_ok_contains(
+        "alias A0 = A1\nalias A1 = A2\nalias A2 = A3\nalias A3 = A4\nalias A4 = A5\nalias A5 = A6\nalias A6 = A7\nalias A7 = A8\nalias A8 = UInt8\nconst FIT Bool = comptime { 255.as?(A0).is_some() }",
+        "const FIT Bool = true"
+    )
+    r3_assert_err_code("alias C0 = C1\nalias C1 = C0\nconst BAD Bool = comptime { 1.as?(C0).is_some() }", "E0900")
+
+    // `typalias`: `alias B = UInt8; B.type.size == 1`
+    discard r3_assert_ok_contains(
+        "alias B = UInt8\nalias B2 = B\nconst S1 Int = comptime { B.type.size }\nconst S2 Int = comptime { B2.type.size }",
+        "const S1 Int = 1"
+    )
+    discard r3_assert_ok_contains(
+        "alias B = UInt8\nalias B2 = B\nconst S2 Int = comptime { B2.type.size }",
+        "const S2 Int = 1"
+    )
+
+    // `attralias`: `import a as z; @z.tool("x")` matches `fns_with_attr(attr_id(z.tool))` (1)!
+    let m_attralias = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub attr tool(name Text)"),
+            ModuleSource.new("b", "b.taut", "import a as z\n@z.tool(\"x\")\npub fn x() Int { 7 }"),
+            ModuleSource.new(
+                "c",
+                "c.taut",
+                "import a as z\ncomptime {\n    let n = len(fns_with_attr(attr_id(z.tool)))\n    quote items { const N Int = unquote(n) }\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_attralias {
+        Ok(mods) => { assert mods[2].source.contains("const N Int = 1") }
+        Err(err) => {
+            testing.assert_true(false, err.format("r3"))
+        }
+    }
+
+    // `attrdefault`: `import a as z; @tool("x")` MUST NOT match `attr_id(z.tool)` (0)!
+    let m_attrdefault = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub attr tool(name Text)"),
+            ModuleSource.new("b", "b.taut", "import a as z\n@tool(\"x\")\npub fn x() Int { 7 }"),
+            ModuleSource.new(
+                "c",
+                "c.taut",
+                "import a as z\ncomptime {\n    let n = len(fns_with_attr(attr_id(z.tool)))\n    quote items { const N Int = unquote(n) }\n}"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_attrdefault {
+        Ok(mods) => { assert mods[2].source.contains("const N Int = 0") }
+        Err(err) => {
+            testing.assert_true(false, err.format("r3"))
+        }
+    }
+
+    // `nopkg`: calling `a.foo()` WITHOUT `import a` MUST fail closed (`E0900`)!
+    let m_nopkg = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub fn foo() Int { 7 }"),
+            ModuleSource.new("main", "main.taut", "const K Int = comptime { a.foo() }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_nopkg {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0900" }
+    }
+}
+
+@test
+fn test_codex_r3_5_and_6_array_lambda_and_quantifier_hygiene_triggers() {
+    // `larr`: array-typed lambda param `[Int; 2]` formats cleanly & re-parses!
+    discard r3_assert_ok_contains(
+        "fn f() Int {\n    let g = |a [Int; 2], b Int| a[1] + b\n    g([1, 2], 1)\n}",
+        "|a [Int; 2], b Int|"
+    )
+
+    // `tag`: hygienic macro with array-typed lambda param `[Int; 2]` formats & re-parses!
+    let tag_out = r3_assert_ok_contains(
+        "macro m(x) {\n    let g = |tmp [Int; 2]| tmp[0] + x\n    g([1, 2])\n}\nfn f(tmp Int) Int {\n    m!(tmp)\n}",
+        "[Int; 2]|"
+    )
+    assert tag_out.contains("__hyg_")
+    assert tag_out.contains(" + tmp)")
+
+    // `formal`: quantifier inside lambda inside quote macro renames `tmp` -> `__hyg_*` AND hygienizes binder `i` without capturing caller `tmp`!
+    let formal_out = r3_assert_ok_contains(
+        "macro positive(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall i Int => tmp == tmp\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    positive!(tmp)\n}",
+        "assert forall __hyg_"
+    )
+    assert formal_out.contains("(__hyg_1_tmp == __hyg_1_tmp)")
+    assert formal_out.contains("(tmp + __hyg_1_tmp)")
+
+    // `marm`: quantifier inside `quote match_arms` renames arm binder `k` -> `__hyg_*` AND hygienizes binder `i` without capturing caller `k`!
+    let marm_out = r3_assert_ok_contains(
+        "macro arm_q(x) {\n    quote match_arms {\n        k => {\n            assert forall i Int => k == k\n            unquote(x) + k\n        }\n    }\n}\nfn f(k Int) Int {\n    match 3 {\n        arm_q!(k)\n    }\n}",
+        "assert forall __hyg_"
+    )
+    assert marm_out.contains("(__hyg_1_k == __hyg_1_k)")
+    assert marm_out.contains("(k + __hyg_1_k)")
+
+    // Quantifier binder shadowing inside macro: inner `forall tmp Int` gets a distinct hygienic binder from outer lambda `__hyg_1_tmp`!
+    let qshadow_out = r3_assert_ok_contains(
+        "macro qs(x) {\n    quote expr {\n        let g = |tmp Int| {\n            assert forall tmp Int => tmp == tmp\n            unquote(x) + tmp\n        }\n        g(4)\n    }\n}\nfn f(tmp Int) Int {\n    qs!(tmp)\n}",
+        "assert forall __hyg_1_1_tmp Int => (__hyg_1_1_tmp == __hyg_1_1_tmp)"
+    )
+    assert qshadow_out.contains("(tmp + __hyg_1_tmp)")
+
+    // `trigger`: unresolved macro inside `@verify.trigger(m!())` fails closed (`E0904`)!
+    r3_assert_err_code("fn f() {\n    assert forall i Int @verify.trigger(m!()) { i == i }\n}", "E0904")
+    // Valid macro inside `@verify.trigger(id!(g(i)))` expands cleanly & re-parses!
+    discard r3_assert_ok_contains(
+        "macro id(x) { x }\nfn g(i Int) Int { i }\nfn f() {\n    assert forall i Int @verify.trigger(id!(g(i))) { i == i }\n}",
+        "@verify.trigger(g(i))"
+    )
+}
+
+@test
+fn test_codex_r3_7_8_9_array_leak_depth_guard_union_orpat_and_ieee_f32() {
+    // Group 7 (`array`): `comptime record T` in `[Int; T.value()]` rejected with `E0905`!
+    r3_assert_err_code(
+        "comptime record T {\n    n Int\n}\nimpl T {\n    fn value() Int { 1 }\n}\nrecord R {\n    x [Int; T.value()]\n}",
+        "E0905"
+    )
+    // Macro inside array length audited & fails closed on missing macro!
+    r3_assert_err_code("record R {\n    x [Int; missing!()]\n}", "E0904")
+
+    // Group 7 (`deepfield`, `deepfn`, `dead`, `deepattr`): 300-deep exprs fail closed `E0907` with ZERO silent truncation!
+    let deep = r3_build_deep_add(290)
+    r3_assert_err_code("record R {\n    x Int = " ++ deep ++ "\n}", "E0907")
+    r3_assert_err_code("fn f(x Int = " ++ deep ++ ") Int { x }", "E0907")
+    r3_assert_err_code("comptime record T {\n    x Int = " ++ deep ++ "\n}\nfn f() Int { 1 }", "E0907")
+    r3_assert_err_code("@tag(" ++ deep ++ ")\ncomptime record T {\n    x Int\n}\nfn f() Int { 1 }", "E0907")
+
+    // Group 8 (`union`): union field attributes & doc comments preserved in `ExpandFmt`!
+    let union_out = r3_assert_ok_contains(
+        "union R {\n    @tag\n    /// field doc\n    x Int\n}",
+        "@tag"
+    )
+    assert union_out.contains("/// field doc")
+
+    // Group 8 (`qcase`): leading `unquote(2 + 3) | 6 => 9` or-pattern parses & expands cleanly!
+    discard r3_assert_ok_contains(
+        "fn f(x Int) Int {\n    match x {\n        unquote(2 + 3) | 6 => 9\n        _ => 0\n    }\n}",
+        "5 | 6 => 9"
+    )
+
+    // Group 9 (`ieee`): IEEE-754 signed-zero f32 SIMD division (`1.0f32 / -0.0f32 == -inf < 0.0f32`)!
+    let ieee_out = r3_assert_ok_contains(
+        "const NEG_INF Bool = comptime {\n    let a = simd_f32x4_splat(1.0f32)\n    let b = simd_f32x4_splat(-0.0f32)\n    simd_f32x4_lane(simd_f32x4_binop(a, b, 3), 0) < 0.0f32\n}\nconst POS_INF Bool = comptime {\n    let a = simd_f32x4_splat(-1.0f32)\n    let b = simd_f32x4_splat(-0.0f32)\n    simd_f32x4_lane(simd_f32x4_binop(a, b, 3), 0) > 0.0f32\n}\nconst IS_NAN Bool = comptime {\n    let a = simd_f32x4_splat(0.0f32)\n    let b = simd_f32x4_splat(-0.0f32)\n    let r = simd_f32x4_lane(simd_f32x4_binop(a, b, 3), 0)\n    r != r\n}",
+        "const NEG_INF Bool = true"
+    )
+    assert ieee_out.contains("const POS_INF Bool = true")
+    assert ieee_out.contains("const IS_NAN Bool = true")
+}

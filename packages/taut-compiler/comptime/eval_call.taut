@@ -1,0 +1,1222 @@
+// packages/taut-compiler/comptime/eval_call.taut
+// Function invocation, `inout self`/`inout param` writeback dispatch, reflection builtins,
+// and method-call evaluation for `ComptimeEvaluator`.
+
+import std.text
+import taut_compiler.syntax
+
+impl ComptimeEvaluator {
+    /// Invokes a user/std function declaration and returns BOTH its return value AND updated
+    /// values for every parameter so `inout self` (on Enums & Records) and `inout` parameters
+    /// write back faithfully to the caller's place (P0 #3).
+    pub pure fn invoke_fn_with_writebacks(
+        inout self,
+        fn_decl syntax.DeclNode,
+        arg_vals List[CtValId],
+        sp syntax.Span
+    ) CallOutcome {
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return CallOutcome {
+                flow = CtFlow.fail(ComptimeError.budget_exceeded("comptime call depth exceeded limit", sp))
+                writebacks = []
+            }
+        }
+        self.call_depth = ct_step_inc(self.call_depth)
+        let prev_sd = self.rt_shadow_depth
+        let prev_rt = self.runtime_locals
+        self.rt_shadow_depth = -1
+        self.runtime_locals = []
+        var callee_env = CtEnv.new()
+        var param_slots List[Int] = []
+        var pi = 0
+        while pi < len(fn_decl.params) {
+            let pm = fn_decl.params[pi]
+            let val = if pi < len(arg_vals) {
+                arg_vals[pi]
+            } else if pm.has_def {
+                let df = self.eval_expr(pm.def_expr, callee_env)
+                if !df.is_normal() {
+                    self.rt_shadow_depth = prev_sd
+                    self.runtime_locals = prev_rt
+                    self.call_depth = ct_step_dec(self.call_depth)
+                    return CallOutcome { flow = df, writebacks = [] }
+                }
+                df.val
+            } else {
+                self.heap.alloc_unit()
+            }
+            param_slots.push(callee_env.define_slot(pm.name, val))
+            pi = ct_step_inc(pi)
+        }
+        let body_flow = self.eval_stmts(fn_decl.body, callee_env)
+        // Snapshot final bindings from exact parameter slots (immune to inner `var x` shadowing, P0-1)!
+        var wbs List[CtValId] = []
+        var wi = 0
+        while wi < len(param_slots) {
+            let final_v = callee_env.get_slot(param_slots[wi]) ?? self.heap.alloc_unit()
+            wbs.push(final_v)
+            wi = ct_step_inc(wi)
+        }
+        self.rt_shadow_depth = prev_sd
+        self.runtime_locals = prev_rt
+        self.call_depth = ct_step_dec(self.call_depth)
+        let out_flow = match body_flow.kind {
+            FlowReturn => CtFlow.ok(body_flow.val)
+            FlowNormal | FlowBreak | FlowContinue | FlowErr => body_flow
+        }
+        CallOutcome {
+            flow = out_flow
+            writebacks = wbs
+        }
+    }
+
+    /// Reorders evaluated call arguments & their resolved places into parameter order when
+    /// named arguments (`sub(b = 2, a = 9)`) are used (P1-8 Case 78), preserving exact
+    /// place mapping for `inout` writebacks (P0-1).
+    pure fn map_named_call_args(
+        self,
+        params List[syntax.ParamNode],
+        param_offset Int,
+        arg_names List[Text],
+        raw_vals List[CtValId],
+        raw_places List[ResolvedPlace],
+        inout out_vals List[CtValId],
+        inout out_places List[ResolvedPlace]
+    ) {
+        let param_slots = if len(params) > param_offset { len(params) - param_offset } else { 0 }
+        var has_named = false
+        var ni = 0
+        while ni < len(arg_names) {
+            if !arg_names[ni].is_empty() {
+                has_named = true
+                break
+            }
+            ni = ct_step_inc(ni)
+        }
+        if !has_named {
+            out_vals = raw_vals
+            out_places = raw_places
+            return
+        }
+        var pi = 0
+        while pi < param_slots {
+            let pname = params[param_offset + pi].name
+            var found_idx = -1
+            var ai = 0
+            while ai < len(raw_vals) {
+                let aname = if ai < len(arg_names) { arg_names[ai] } else { "" }
+                if aname == pname {
+                    found_idx = ai
+                    break
+                }
+                ai = ct_step_inc(ai)
+            }
+            if found_idx < 0 && pi < len(raw_vals) {
+                let aname = if pi < len(arg_names) { arg_names[pi] } else { "" }
+                if aname.is_empty() {
+                    found_idx = pi
+                }
+            }
+            if found_idx >= 0 && found_idx < len(raw_vals) {
+                out_vals.push(raw_vals[found_idx])
+                out_places.push(raw_places[found_idx])
+            } else {
+                out_vals.push(CtValId.none())
+                out_places.push(ResolvedPlace.invalid(CtValId.none()))
+            }
+            pi = ct_step_inc(pi)
+        }
+    }
+
+    pure fn invoke_with_resolved_args(
+        inout self,
+        callee_pkg Text,
+        callee_file Text,
+        fd syntax.DeclNode,
+        has_self Bool,
+        recv_place ResolvedPlace,
+        arg_names List[Text],
+        raw_vals List[CtValId],
+        raw_places List[ResolvedPlace],
+        sp syntax.Span,
+        inout env CtEnv
+    ) CtFlow {
+        let offset = if has_self { 1 } else { 0 }
+        var ordered_vals List[CtValId] = []
+        var ordered_places List[ResolvedPlace] = []
+        self.map_named_call_args(fd.params, offset, arg_names, raw_vals, raw_places, ordered_vals, ordered_places)
+        // Switch active context to callee's defining module/file for defaults & body (R2 `callee`/`privcallee`)!
+        // Reset `in_wrapping = false` across every call boundary (R4 `wrapcallee`: `wrapping {}` is strictly lexical)!
+        let prev_pkg = self.ctx.active_pkg
+        let prev_file = self.ctx.active_file
+        let prev_imps = self.ctx.active_imports
+        let prev_attrs = self.ctx.active_attr_scope
+        let prev_rt = self.runtime_locals
+        let prev_wrap = self.in_wrapping
+        if !callee_pkg.is_empty() {
+            self.ctx.activate_file_scope(callee_pkg, callee_file)
+        }
+        self.runtime_locals = []
+        self.in_wrapping = false
+        var full_args List[CtValId] = []
+        if has_self {
+            full_args.push(recv_place.val)
+        }
+        var vi = 0
+        while vi < len(ordered_vals) {
+            if ordered_vals[vi].is_some() {
+                full_args.push(ordered_vals[vi])
+            } else if offset + vi < len(fd.params) && fd.params[offset + vi].has_def {
+                var def_env = CtEnv.new()
+                let df = self.eval_expr(fd.params[offset + vi].def_expr, def_env)
+                if df.is_normal() {
+                    full_args.push(df.val)
+                } else {
+                    self.ctx.active_pkg = prev_pkg
+                    self.ctx.active_file = prev_file
+                    self.ctx.active_imports = prev_imps
+                    self.ctx.active_attr_scope = prev_attrs
+                    self.runtime_locals = prev_rt
+                    self.in_wrapping = prev_wrap
+                    return df
+                }
+            } else {
+                full_args.push(self.heap.alloc_unit())
+            }
+            vi = ct_step_inc(vi)
+        }
+        let outcome = self.invoke_fn_with_writebacks(fd, full_args, sp)
+        self.ctx.active_pkg = prev_pkg
+        self.ctx.active_file = prev_file
+        self.ctx.active_imports = prev_imps
+        self.ctx.active_attr_scope = prev_attrs
+        self.runtime_locals = prev_rt
+        self.in_wrapping = prev_wrap
+        if has_self && len(fd.params) > 0 && fd.params[0].is_inout && len(outcome.writebacks) > 0 {
+            discard self.writeback_resolved(recv_place, outcome.writebacks[0], env)
+        }
+        var wi = offset
+        while wi < len(fd.params) && wi < len(outcome.writebacks) {
+            let p_idx = wi - offset
+            if fd.params[wi].is_inout && p_idx < len(ordered_places) {
+                discard self.writeback_resolved(ordered_places[p_idx], outcome.writebacks[wi], env)
+            }
+            wi = ct_step_inc(wi)
+        }
+        outcome.flow
+    }
+
+    pure fn eval_reflection_builtin(
+        inout self,
+        fname Text,
+        vals List[CtValId],
+        sp syntax.Span
+    ) Result[Option[CtValId], ComptimeError] {
+        let argc = len(vals)
+        if (fname == "fns_with_attr" || fname == "annotated_fns") && argc == 1 {
+            self.used_whole_program_reflection = true
+            let target = self.heap.get(vals[0]).text_val
+            let fns = self.ctx.fns_with_attr(target)
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(fns) {
+                var matched Option[AttrInfo] = None
+                var ai = 0
+                while ai < len(fns[i].attrs) {
+                    if fns[i].attrs[ai].matches_name(target)
+                        || fns[i].attrs[ai].matches_name(self.ctx.resolve_attr_target(target)) {
+                        matched = Some(fns[i].attrs[ai])
+                        break
+                    }
+                    ai = ct_step_inc(ai)
+                }
+                out.push(self.heap.box_fn_info(fns[i], matched))
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "all_fns" && argc == 0 {
+            self.used_whole_program_reflection = true
+            let fns = self.ctx.all_fns()
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(fns) {
+                out.push(self.heap.box_fn_info(fns[i], None))
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "records_with_attr" && argc == 1 {
+            self.used_whole_program_reflection = true
+            let target = self.heap.get(vals[0]).text_val
+            let recs = self.ctx.records_with_attr(target)
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(recs) {
+                out.push(self.heap.box_type_info(recs[i]))
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "enums_with_attr" && argc == 1 {
+            self.used_whole_program_reflection = true
+            let target = self.heap.get(vals[0]).text_val
+            let ens = self.ctx.enums_with_attr(target)
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(ens) {
+                out.push(self.heap.box_type_info(ens[i]))
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "types_with_attr" && argc == 1 {
+            self.used_whole_program_reflection = true
+            let target = self.heap.get(vals[0]).text_val
+            let recs = self.ctx.records_with_attr(target)
+            let ens = self.ctx.enums_with_attr(target)
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(recs) {
+                out.push(self.heap.box_type_info(recs[i]))
+                i = ct_step_inc(i)
+            }
+            var j = 0
+            while j < len(ens) {
+                out.push(self.heap.box_type_info(ens[j]))
+                j = ct_step_inc(j)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if (fname == "type_info_of" || fname == "type_info") && argc == 1 {
+            self.used_whole_program_reflection = true
+            let tname = self.heap.get(vals[0]).text_val
+            discard self.ensure_type_splices_expanded(tname, sp)?
+            let ti = self.ctx.build_type_info_checked(tname, sp)?
+            return Ok(Some(self.heap.box_type_info(ti)))
+        }
+        if (fname == "fn_info_of" || fname == "fn_info") && argc == 1 {
+            self.used_whole_program_reflection = true
+            let target_fn = self.heap.get(vals[0]).text_val
+            let all = self.ctx.all_fns()
+            var i = 0
+            while i < len(all) {
+                if all[i].name == target_fn || all[i].full_name == target_fn {
+                    return Ok(Some(self.heap.box_fn_info(all[i], None)))
+                }
+                i = ct_step_inc(i)
+            }
+            return Err(ComptimeError.eval_err("unknown function `" ++ target_fn ++ "` in `fn_info`", sp))
+        }
+        if fname == "has_attr" && argc == 2 {
+            let target = self.heap.get(vals[1]).text_val
+            let resolved = self.ctx.resolve_attr_target(target)
+            match self.heap.record_get_field(vals[0], "attrs") {
+                Some(av) => {
+                    let xs = self.heap.get(av).items
+                    var i = 0
+                    while i < len(xs) {
+                        let an = self.heap.get(xs[i]).text_val
+                        if an == target || an == resolved || an.ends_with("." ++ target) {
+                            return Ok(Some(self.heap.alloc_bool(true)))
+                        }
+                        i = ct_step_inc(i)
+                    }
+                    return Ok(Some(self.heap.alloc_bool(false)))
+                }
+                None => { return Ok(Some(self.heap.alloc_bool(false))) }
+            }
+        }
+        if fname == "attr_arg" && argc == 2 {
+            let target = self.heap.get(vals[1]).text_val
+            let resolved = self.ctx.resolve_attr_target(target)
+            match self.heap.record_get_field(vals[0], "attr_entries") {
+                Some(ev) => {
+                    let xs = self.heap.get(ev).items
+                    var i = 0
+                    while i < len(xs) {
+                        match self.heap.record_get_field(xs[i], "name") {
+                            Some(nv) => {
+                                let an = self.heap.get(nv).text_val
+                                if an == target || an == resolved || an.ends_with("." ++ target) {
+                                    match self.heap.record_get_field(xs[i], "arg") {
+                                        Some(argv) => { return Ok(Some(argv)) }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        i = ct_step_inc(i)
+                    }
+                }
+                None => {}
+            }
+            return Ok(Some(self.heap.alloc_text("")))
+        }
+        if fname == "attr_named_arg" && argc == 3 {
+            let target = self.heap.get(vals[1]).text_val
+            let resolved = self.ctx.resolve_attr_target(target)
+            let key = self.heap.get(vals[2]).text_val
+            match self.heap.record_get_field(vals[0], "attr_entries") {
+                Some(ev) => {
+                    let xs = self.heap.get(ev).items
+                    var i = 0
+                    while i < len(xs) {
+                        match self.heap.record_get_field(xs[i], "name") {
+                            Some(nv) => {
+                                let an = self.heap.get(nv).text_val
+                                if an == target || an == resolved || an.ends_with("." ++ target) {
+                                    let ks = match self.heap.record_get_field(xs[i], "named_keys") {
+                                        Some(kv) => self.heap.get(kv).items
+                                        None => []
+                                    }
+                                    let vs = match self.heap.record_get_field(xs[i], "named_vals") {
+                                        Some(vv) => self.heap.get(vv).items
+                                        None => []
+                                    }
+                                    var ki = 0
+                                    while ki < len(ks) && ki < len(vs) {
+                                        if self.heap.get(ks[ki]).text_val == key {
+                                            return Ok(Some(vs[ki]))
+                                        }
+                                        ki = ct_step_inc(ki)
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        i = ct_step_inc(i)
+                    }
+                }
+                None => {}
+            }
+            return Ok(Some(self.heap.alloc_text("")))
+        }
+        if fname == "compile_error" && argc == 1 {
+            let msg = self.heap.get(vals[0]).text_val
+            return Err(ComptimeError.compile_err(msg, sp))
+        }
+        if fname == "comptime_assert" && argc == 2 {
+            if !self.heap.get(vals[0]).bool_val {
+                return Err(ComptimeError.compile_err(self.heap.get(vals[1]).text_val, sp))
+            }
+            return Ok(Some(self.heap.alloc_unit()))
+        }
+        Ok(None)
+    }
+
+    pure fn eval_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let callee = match self.ctx.get_expr(e.lhs) {
+            Some(x) => x
+            None => { return CtFlow.fail(ComptimeError.eval_err("missing callee in comptime call", e.span)) }
+        }
+        let fname = if callee.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            callee.text
+        } else if callee.kind.tag() == syntax.ExprKind.ExField.tag() {
+            self.ctx.expr_to_str(e.lhs)
+        } else {
+            return CtFlow.fail(ComptimeError.eval_err("unsupported callee expression in comptime", e.span))
+        }
+        // `attr_id(tool)` / `attr_id(z.tool)` resolves against `active_attr_scope` & `active_imports` (P0-5 & R2 `attr`)!
+        if fname == "attr_id" && len(e.args) == 1 {
+            let raw_attr = self.ctx.expr_to_str(e.args[0])
+            let resolved_attr = self.ctx.resolve_attr_target(raw_attr)
+            return CtFlow.ok(self.heap.alloc_text(resolved_attr))
+        }
+        // Evaluate arguments ONCE while capturing resolved places for any `inout` parameters (P0-1)!
+        var vals List[CtValId] = []
+        var arg_places List[ResolvedPlace] = []
+        var i = 0
+        while i < len(e.args) {
+            let rp = match self.resolve_place(e.args[i], env) {
+                Ok(p) => p
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            vals.push(rp.val)
+            arg_places.push(rp)
+            i = ct_step_inc(i)
+        }
+        // 1. Scalar & SIMD pure stdlib intrinsics
+        match self.heap.eval_scalar_intrinsic(fname, vals, e.span) {
+            Err(err) => { return CtFlow.fail(err) }
+            Ok(Some(v)) => { return CtFlow.ok(v) }
+            Ok(None) => {}
+        }
+        // 2. Reflection & compile_error builtins
+        match self.eval_reflection_builtin(fname, vals, e.span) {
+            Err(err) => { return CtFlow.fail(err) }
+            Ok(Some(v)) => { return CtFlow.ok(v) }
+            Ok(None) => {}
+        }
+        // 3. User / stdlib function call (visibility-checked, named-arg-reordered, single-eval `inout` writebacks!)
+        match self.ctx.lookup_fn_checked(fname, e.span) {
+            Err(err) => { return CtFlow.fail(err) }
+            Ok(Some(fn_ref)) => {
+                match self.ctx.get_decl(fn_ref.decl_id) {
+                    Some(fd) => {
+                        return self.invoke_with_resolved_args(
+                            fn_ref.pkg_name,
+                            fn_ref.file_path,
+                            fd,
+                            false,
+                            ResolvedPlace.invalid(CtValId.none()),
+                            e.arg_names,
+                            vals,
+                            arg_places,
+                            e.span,
+                            env
+                        )
+                    }
+                    None => {}
+                }
+            }
+            Ok(None) => {}
+        }
+        // 4. Enum tuple-variant constructor (`JStr(s)`, `JObj(xs)`, `JArr(xs)`, etc.)
+        let vleaf = match fname.rfind(".") {
+            Some(dot) => fname[ct_step_inc(dot)..fname.len()]
+            None => fname
+        }
+        match self.ctx.lookup_enum_by_variant(vleaf) {
+            Some(ed) => {
+                return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, vleaf, vals))
+            }
+            None => {}
+        }
+        CtFlow.fail(ComptimeError.eval_err("unknown function `" ++ fname ++ "` in comptime evaluation", e.span))
+    }
+
+    pure fn eval_method_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let method = e.text
+        // Check static type / module calls FIRST (`TextBuilder.new()`, `Text.from_int(x)`, `JsonValue.object()`, `pkg.fn(...)`)
+        // Never treat a `const` (e.g. `MSG.contains(next(i))`) as a static receiver — prevents double arg eval (R2 `double`)!
+        let recv_node_opt = self.ctx.get_expr(e.lhs)
+        var is_static_recv = false
+        var static_tname = ""
+        var static_owner_pkg = ""
+        match recv_node_opt {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.is_shadowed_by_runtime(env, rn.text) {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ rn.text ++ "` at comptime",
+                            e.span
+                    ))
+                }
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none() {
+                    // Reject runtime param/local shadowing a package or type (`R3 shadowp`: `fn f(a Int) { comptime { a.foo() } }`)!
+                    if list_contains_name(self.runtime_locals, rn.text) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ rn.text ++ "` at comptime",
+                                e.span
+                        ))
+                    }
+                    let is_const = match self.ctx.lookup_const_checked(rn.text, e.span) {
+                        Ok(Some(_)) => true
+                        Ok(None) => false
+                        Err(err) => { return CtFlow.fail(err) }
+                    }
+                    if !is_const {
+                        is_static_recv = true
+                        static_tname = rn.text
+                    }
+                } else if rn.kind.tag() == syntax.ExprKind.ExField.tag()
+                    && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
+                    || self.ctx.lookup_record(rn.text).is_some()) {
+                    let qbase = self.ctx.expr_to_str(rn.lhs)
+                    let qroot = match qbase.find(".") {
+                        Some(dot) => qbase[0..dot]
+                        None => qbase
+                    }
+                    if !qroot.is_empty() && (self.is_shadowed_by_runtime(env, qroot)
+                        || (env.lookup(qroot).is_none() && list_contains_name(self.runtime_locals, qroot))) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ qroot ++ "` at comptime",
+                                e.span
+                        ))
+                    }
+                    if !qbase.is_empty() && env.lookup(qroot).is_none() {
+                        is_static_recv = true
+                        static_tname = rn.text
+                        match self.ctx.resolve_imported_pkg(qbase) {
+                            Some(rp) => { static_owner_pkg = rp }
+                            None => {
+                                if rn.text == "TextBuilder" && qbase.match("text" | "builder" | "std.text") {
+                                    static_owner_pkg = ""
+                                } else {
+                                    return CtFlow.fail(ComptimeError.eval_err(
+                                            "unknown or unimported package `" ++ qbase ++ "`",
+                                            e.span
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        var pre_eval_done = false
+        var pre_vals List[CtValId] = []
+        var pre_places List[ResolvedPlace] = []
+        if is_static_recv {
+            var ai = 0
+            while ai < len(e.args) {
+                let rp = match self.resolve_place(e.args[ai], env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                pre_vals.push(rp.val)
+                pre_places.push(rp)
+                ai = ct_step_inc(ai)
+            }
+            pre_eval_done = true
+            let vals = pre_vals
+            let arg_places = pre_places
+            let tname = static_tname
+            if tname == "TextBuilder" && method == "new" && len(vals) == 0 {
+                return CtFlow.ok(self.heap.make_text_builder_val())
+            }
+            if tname == "Text" && len(vals) == 1 {
+                if method == "from_int" {
+                    return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
+                }
+                if method == "from_float" || method == "from_f32" {
+                    return CtFlow.ok(self.heap.alloc_text(Text.from_float(self.heap.get(vals[0]).float_val)))
+                }
+                if method == "from_byte" {
+                    let bv = self.heap.get(vals[0]).int_val & 255
+                    let tb = text.TextBuilder.new()
+                    tb.push_byte(bv)
+                    return CtFlow.ok(self.heap.alloc_text(tb.finish()))
+                }
+            }
+            if tname == "Bytes" {
+                if method == "with_capacity" || method == "new" {
+                    return CtFlow.ok(self.heap.alloc_bytes([]))
+                }
+                if method == "zeroed" && len(vals) == 1 {
+                    let cnt = self.heap.get(vals[0]).int_val
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < cnt && bi < 65536 {
+                        bs.push(0)
+                        bi = ct_step_inc(bi)
+                    }
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+                if method == "filled" && len(vals) == 2 {
+                    let cnt = self.heap.get(vals[0]).int_val
+                    let fill_b = self.heap.get(vals[1]).int_val & 255
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < cnt && bi < 65536 {
+                        bs.push(fill_b)
+                        bi = ct_step_inc(bi)
+                    }
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+                if method == "from_text" && len(vals) == 1 {
+                    let s = self.heap.get(vals[0]).text_val
+                    var bs List[Int] = []
+                    var bi = 0
+                    while bi < s.len() {
+                        bs.push(s.byte_at(bi))
+                        bi = ct_step_inc(bi)
+                    }
+                    return CtFlow.ok(self.heap.alloc_bytes(bs))
+                }
+            }
+            // Module-qualified std/user function (`types.hex_nibble(x)`, `text.from_int(n)`, `pkg.helper(a)`)
+            // Strictly enforces cross-package visibility (`E0105`) and `import a as b` alias precedence (P0-5)!
+            let full_q = self.ctx.expr_to_str(e.lhs) ++ "." ++ method
+            match self.ctx.lookup_fn_checked(full_q, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(fn_ref)) => {
+                    match self.ctx.get_decl(fn_ref.decl_id) {
+                        Some(fd) => {
+                            return self.invoke_with_resolved_args(
+                                fn_ref.pkg_name,
+                                fn_ref.file_path,
+                                fd,
+                                false,
+                                ResolvedPlace.invalid(CtValId.none()),
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) => {}
+            }
+            if (tname == "text" || tname == "builder") && method == "from_int" && len(vals) == 1 {
+                return CtFlow.ok(self.heap.alloc_text(text.from_int(self.heap.get(vals[0]).int_val)))
+            }
+            if (tname == "types" || tname == "core") && method == "hex_nibble" && len(vals) == 1 {
+                let v = self.heap.get(vals[0]).int_val & 15
+                let hex = "0123456789abcdef"
+                return CtFlow.ok(self.heap.alloc_text(hex[v..(v + 1)]))
+            }
+            if (tname == "types" || tname == "core") && method == "clamp_non_neg" && len(vals) == 1 {
+                let v = self.heap.get(vals[0]).int_val
+                return CtFlow.ok(self.heap.alloc_int(if v < 0 { 0 } else { v }))
+            }
+            // Enum variant constructor `MyEnum.Var(x)` / `a.E.A(1)` — preserve defining `pkg_name` (R3 `enum`)!
+            match self.ctx.lookup_enum_in_scope(static_owner_pkg, tname) {
+                Some(ed) => {
+                    match self.ctx.get_decl(ed.decl_id) {
+                        Some(edecl) => {
+                            var vi = 0
+                            while vi < len(edecl.variants) {
+                                if edecl.variants[vi].name == method {
+                                    return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, method, vals))
+                                }
+                                vi = ct_step_inc(vi)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            // Static associated method on Record/Enum (`a.R.secret()`, `a.R.k()`, `JsonValue.object()`, ...)
+            // Enforces exact package scoping & visibility (`E0105`, R2 `privmethod`/`methods`)!
+            match self.ctx.lookup_method_checked(static_owner_pkg, tname, method, false, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(mref)) => {
+                    match self.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return self.invoke_with_resolved_args(
+                                mref.pkg_name,
+                                mref.file_path,
+                                md,
+                                false,
+                                ResolvedPlace.invalid(CtValId.none()),
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) => {}
+            }
+        }
+
+        // Instance method call: resolve receiver place ONCE BEFORE arguments (P0-1)!
+        // Never re-evaluate arguments if `is_static_recv` already evaluated them (R2 `double`)!
+        let recv_place = match self.resolve_place(e.lhs, env) {
+            Ok(p) => p
+            Err(err) => { return CtFlow.fail(err) }
+        }
+        let recv_id = recv_place.val
+        let recv = self.heap.get(recv_id)
+
+        // `TypeInfo.offset_of(field)`: accept bare field ident (`T.type.offset_of(y)`, D-76) OR Text expr
+        // BEFORE evaluating arguments, reading pre-computed defining-file layout directly from `recv_id` (R5-5)!
+        if recv.kind.tag() == CtValKind.CvRecord.tag() && recv.type_name == "TypeInfo" && method == "offset_of"
+            && len(e.args) == 1 {
+            let tname = match self.heap.record_get_field(recv_id, "name") {
+                Some(v) => self.heap.get(v).text_val
+                None => ""
+            }
+            let fname = match self.ctx.get_expr(e.args[0]) {
+                Some(ae) => {
+                    if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        ae.text
+                    } else {
+                        let af = self.eval_expr(e.args[0], env)
+                        if !af.is_normal() {
+                            return af
+                        }
+                        self.heap.get(af.val).text_val
+                    }
+                }
+                None => ""
+            }
+            match self.heap.record_get_field(recv_id, "fields") {
+                Some(fv) => {
+                    let fs = self.heap.get(fv).items
+                    var fi = 0
+                    while fi < len(fs) {
+                        match self.heap.record_get_field(fs[fi], "name") {
+                            Some(fnv) => {
+                                if self.heap.get(fnv).text_val == fname {
+                                    match self.heap.record_get_field(fs[fi], "byte_offset") {
+                                        Some(offv) => { return CtFlow.ok(offv) }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        fi = ct_step_inc(fi)
+                    }
+                }
+                None => {}
+            }
+            return CtFlow.fail(ComptimeError.eval_err("unknown field `" ++ fname ++ "` on `" ++ tname ++ "`", e.span))
+        }
+
+        var vals List[CtValId] = pre_vals
+        var arg_places List[ResolvedPlace] = pre_places
+        if !pre_eval_done {
+            var ai = 0
+            while ai < len(e.args) {
+                let rp = match self.resolve_place(e.args[ai], env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                vals.push(rp.val)
+                arg_places.push(rp)
+                ai = ct_step_inc(ai)
+            }
+        }
+
+        // Built-in `Text` / `List` / `Bytes` / `TextBuilder` / `Option` / `Result` / `TypeInfo` methods
+        match recv.kind {
+            CvText => {
+                if method == "len" || method == "byte_len" {
+                    return CtFlow.ok(self.heap.alloc_int(recv.text_val.len()))
+                }
+                if method == "is_empty" {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.text_val.is_empty()))
+                }
+                if method == "trim" {
+                    return CtFlow.ok(self.heap.alloc_text(recv.text_val.trim()))
+                }
+                if method == "contains" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.text_val.contains(self.heap.get(vals[0]).text_val)))
+                }
+                if method == "starts_with" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.text_val.starts_with(self.heap.get(vals[0]).text_val)))
+                }
+                if method == "ends_with" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.text_val.ends_with(self.heap.get(vals[0]).text_val)))
+                }
+                if method == "byte_at" && len(vals) == 1 {
+                    let idx = self.heap.get(vals[0]).int_val
+                    let bv = if idx >= 0 && idx < recv.text_val.len() { recv.text_val.byte_at(idx) } else { 0 }
+                    return CtFlow.ok(self.heap.alloc_int(bv))
+                }
+                if (method == "replace" || method == "replace_all") && len(vals) == 2 {
+                    let a = self.heap.get(vals[0]).text_val
+                    let b = self.heap.get(vals[1]).text_val
+                    return CtFlow.ok(self.heap.alloc_text(recv.text_val.replace_all(a, b)))
+                }
+                if method == "split" && len(vals) == 1 {
+                    let sep = self.heap.get(vals[0]).text_val
+                    let parts = recv.text_val.split(sep)
+                    return CtFlow.ok(self.heap.box_text_list(parts))
+                }
+                if method == "cmpeq_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_text_cmp_mask16(
+                                recv.text_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                0
+                    )))
+                }
+                if method == "cmplt_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_text_cmp_mask16(
+                                recv.text_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                1
+                    )))
+                }
+                if method == "cmpgt_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_text_cmp_mask16(
+                                recv.text_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                2
+                    )))
+                }
+                if method == "display" || method == "to_text" {
+                    return CtFlow.ok(recv_id)
+                }
+            }
+            CvList => {
+                if method == "len" {
+                    return CtFlow.ok(self.heap.alloc_int(len(recv.items)))
+                }
+                if method == "is_empty" {
+                    return CtFlow.ok(self.heap.alloc_bool(len(recv.items) == 0))
+                }
+                if method == "get" && len(vals) == 1 {
+                    let idx = self.heap.get(vals[0]).int_val
+                    if idx >= 0 && idx < len(recv.items) {
+                        return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [recv.items[idx]]))
+                    }
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                if method == "push" && len(vals) == 1 {
+                    var xs = recv.items
+                    xs.push(vals[0])
+                    let updated = self.heap.alloc_list(xs)
+                    discard self.writeback_resolved(recv_place, updated, env)
+                    return CtFlow.ok(self.heap.alloc_unit())
+                }
+                if method == "pop" && len(vals) == 0 {
+                    var xs = recv.items
+                    if len(xs) == 0 {
+                        return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                    }
+                    let last = xs[len(xs) - 1]
+                    var trimmed List[CtValId] = []
+                    var ti = 0
+                    while ti < len(xs) - 1 {
+                        trimmed.push(xs[ti])
+                        ti = ct_step_inc(ti)
+                    }
+                    let updated = self.heap.alloc_list(trimmed)
+                    discard self.writeback_resolved(recv_place, updated, env)
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [last]))
+                }
+            }
+            CvBytes => {
+                if method == "len" {
+                    return CtFlow.ok(self.heap.alloc_int(len(recv.bytes_val)))
+                }
+                if method == "cmpeq_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_bytes_cmp_mask16(
+                                recv.bytes_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                0
+                    )))
+                }
+                if method == "cmplt_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_bytes_cmp_mask16(
+                                recv.bytes_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                1
+                    )))
+                }
+                if method == "cmpgt_mask16" && len(vals) == 2 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_bytes_cmp_mask16(
+                                recv.bytes_val,
+                                self.heap.get(vals[0]).int_val,
+                                self.heap.get(vals[1]).int_val,
+                                2
+                    )))
+                }
+            }
+            CvInt => {
+                if method == "ctz" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(ctz64_bounded(recv.int_val)))
+                }
+                if method == "clz" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_clz64(recv.int_val)))
+                }
+                if method == "popcnt" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_int(scalar_popcnt64(recv.int_val)))
+                }
+                if method == "bswap16" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap16(recv.int_val)))
+                }
+                if method == "bswap32" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap32(recv.int_val)))
+                }
+                if method == "bswap64" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_bswap64(recv.int_val)))
+                }
+                if method == "rotl" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_rotl64(recv.int_val, self.heap.get(vals[0]).int_val)))
+                }
+                if method == "rotr" && len(vals) == 1 {
+                    return CtFlow.ok(self.heap.alloc_uint(scalar_rotr64(recv.int_val, self.heap.get(vals[0]).int_val)))
+                }
+                if method == "to_text" || method == "display" {
+                    return CtFlow.ok(self.heap.alloc_text(self.heap.to_display(recv_id, 0)))
+                }
+                if method == "raw" {
+                    return CtFlow.ok(recv_id)
+                }
+            }
+            CvFloat | CvBool => {
+                if method == "to_text" || method == "display" {
+                    return CtFlow.ok(self.heap.alloc_text(self.heap.to_display(recv_id, 0)))
+                }
+                if method == "raw" {
+                    return CtFlow.ok(recv_id)
+                }
+            }
+            CvRecord => {
+                // `TextBuilder` methods
+                if recv.type_name == "TextBuilder" {
+                    let hv = match self.heap.record_get_field(recv_id, "handle") {
+                        Some(v) => self.heap.get(v).int_val
+                        None => 0
+                    }
+                    let h = if hv >= 1 { BufId.from(hv) } else { BufId.none() }
+                    if (method == "push" || method == "push_str") && len(vals) == 1 {
+                        discard self.heap.ct_buf_push_text(h, self.heap.get(vals[0]).text_val)
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if method == "push_line" && len(vals) == 1 {
+                        discard self.heap.ct_buf_push_text(h, self.heap.get(vals[0]).text_val)
+                        discard self.heap.ct_buf_push_byte(h, 10)
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if method == "push_byte" && len(vals) == 1 {
+                        discard self.heap.ct_buf_push_byte(h, self.heap.get(vals[0]).int_val)
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if method == "push_int" && len(vals) == 1 {
+                        discard self.heap.ct_buf_push_text(h, text.from_int(self.heap.get(vals[0]).int_val))
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if method == "push_slice" && len(vals) == 3 {
+                        let s = self.heap.get(vals[0]).text_val
+                        let n = s.len()
+                        let lo = self.heap.get(vals[1]).int_val
+                        let hi = self.heap.get(vals[2]).int_val
+                        let c_lo = if lo < 0 { 0 } else if lo > n { n } else { lo }
+                        let c_hi = if hi < c_lo { c_lo } else if hi > n { n } else { hi }
+                        discard self.heap.ct_buf_push_text(h, s[c_lo..c_hi])
+                        return CtFlow.ok(self.heap.alloc_unit())
+                    }
+                    if method == "len" && len(vals) == 0 {
+                        return CtFlow.ok(self.heap.alloc_int(self.heap.ct_buf_len(h)))
+                    }
+                    if method == "is_empty" && len(vals) == 0 {
+                        return CtFlow.ok(self.heap.alloc_bool(self.heap.ct_buf_len(h) == 0))
+                    }
+                    if method == "finish" && len(vals) == 0 {
+                        let finished = self.heap.ct_buf_finish(h)
+                        return CtFlow.ok(self.heap.alloc_text(finished))
+                    }
+                }
+                // Strongly typed reflection record OOP methods (P2 #7)
+                if recv.type_name.match("FnInfo" | "TypeInfo" | "FieldInfo" | "VariantInfo") {
+                    if method == "has_attr" && len(vals) == 1 {
+                        let target = self.heap.get(vals[0]).text_val
+                        let resolved = self.ctx.resolve_attr_target(target)
+                        match self.heap.record_get_field(recv_id, "attrs") {
+                            Some(av) => {
+                                let xs = self.heap.get(av).items
+                                var ai = 0
+                                while ai < len(xs) {
+                                    let an = self.heap.get(xs[ai]).text_val
+                                    if an == target || an == resolved || an.ends_with("." ++ target) {
+                                        return CtFlow.ok(self.heap.alloc_bool(true))
+                                    }
+                                    ai = ct_step_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
+                        return CtFlow.ok(self.heap.alloc_bool(false))
+                    }
+                    if method == "attr_arg" && (len(vals) == 1 || len(vals) == 2) {
+                        let target = self.heap.get(vals[0]).text_val
+                        let resolved = self.ctx.resolve_attr_target(target)
+                        let idx_want = if len(vals) == 2 { self.heap.get(vals[1]).int_val } else { 0 }
+                        match self.heap.record_get_field(recv_id, "attr_entries") {
+                            Some(ev) => {
+                                let xs = self.heap.get(ev).items
+                                var ai = 0
+                                while ai < len(xs) {
+                                    match self.heap.record_get_field(xs[ai], "name") {
+                                        Some(nv) => {
+                                            let an = self.heap.get(nv).text_val
+                                            if an == target || an == resolved || an.ends_with("." ++ target) {
+                                                if len(vals) == 1 {
+                                                    match self.heap.record_get_field(xs[ai], "arg") {
+                                                        Some(argv) => { return CtFlow.ok(argv) }
+                                                        None => {}
+                                                    }
+                                                } else {
+                                                    match self.heap.record_get_field(xs[ai], "positional_args") {
+                                                        Some(pv) => {
+                                                            let pxs = self.heap.get(pv).items
+                                                            if idx_want >= 0 && idx_want < len(pxs) {
+                                                                return CtFlow.ok(pxs[idx_want])
+                                                            }
+                                                        }
+                                                        None => {}
+                                                    }
+                                                    if idx_want == 0 {
+                                                        match self.heap.record_get_field(xs[ai], "arg") {
+                                                            Some(argv) => { return CtFlow.ok(argv) }
+                                                            None => {}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    ai = ct_step_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
+                        return CtFlow.ok(self.heap.alloc_text(""))
+                    }
+                    if method == "attr_named_arg" && len(vals) == 2 {
+                        let target = self.heap.get(vals[0]).text_val
+                        let resolved = self.ctx.resolve_attr_target(target)
+                        let key = self.heap.get(vals[1]).text_val
+                        match self.heap.record_get_field(recv_id, "attr_entries") {
+                            Some(ev) => {
+                                let xs = self.heap.get(ev).items
+                                var ai = 0
+                                while ai < len(xs) {
+                                    match self.heap.record_get_field(xs[ai], "name") {
+                                        Some(nv) => {
+                                            let an = self.heap.get(nv).text_val
+                                            if an == target || an == resolved || an.ends_with("." ++ target) {
+                                                let ks = match self.heap.record_get_field(xs[ai], "named_keys") {
+                                                    Some(kv) => self.heap.get(kv).items
+                                                    None => []
+                                                }
+                                                let vs = match self.heap.record_get_field(xs[ai], "named_vals") {
+                                                    Some(vv) => self.heap.get(vv).items
+                                                    None => []
+                                                }
+                                                var ki = 0
+                                                while ki < len(ks) && ki < len(vs) {
+                                                    if self.heap.get(ks[ki]).text_val == key {
+                                                        return CtFlow.ok(vs[ki])
+                                                    }
+                                                    ki = ct_step_inc(ki)
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    ai = ct_step_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
+                        return CtFlow.ok(self.heap.alloc_text(""))
+                    }
+                }
+                if recv.type_name == "FnInfo" && method == "non_self_params" && len(vals) == 0 {
+                    var out List[CtValId] = []
+                    match self.heap.record_get_field(recv_id, "params") {
+                        Some(pv) => {
+                            let pxs = self.heap.get(pv).items
+                            var pi = 0
+                            while pi < len(pxs) {
+                                let pname = match self.heap.record_get_field(pxs[pi], "name") {
+                                    Some(nv) => self.heap.get(nv).text_val
+                                    None => ""
+                                }
+                                if pname != "self" {
+                                    out.push(pxs[pi])
+                                }
+                                pi = ct_step_inc(pi)
+                            }
+                        }
+                        None => {}
+                    }
+                    return CtFlow.ok(self.heap.alloc_list(out))
+                }
+                if recv.type_name == "ParamInfo" && method == "is_self_param" && len(vals) == 0 {
+                    let pname = match self.heap.record_get_field(recv_id, "name") {
+                        Some(nv) => self.heap.get(nv).text_val
+                        None => ""
+                    }
+                    return CtFlow.ok(self.heap.alloc_bool(pname == "self"))
+                }
+                if recv.type_name == "VariantInfo" && method == "is_unit" && len(vals) == 0 {
+                    let p_len = match self.heap.record_get_field(recv_id, "payload_types") {
+                        Some(pv) => len(self.heap.get(pv).items)
+                        None => 0
+                    }
+                    let f_len = match self.heap.record_get_field(recv_id, "fields") {
+                        Some(fv) => len(self.heap.get(fv).items)
+                        None => 0
+                    }
+                    return CtFlow.ok(self.heap.alloc_bool(p_len == 0 && f_len == 0))
+                }
+                if recv.type_name == "AttrInfo" && method == "named_arg" && len(vals) == 1 {
+                    let key = self.heap.get(vals[0]).text_val
+                    let ks = match self.heap.record_get_field(recv_id, "named_keys") {
+                        Some(kv) => self.heap.get(kv).items
+                        None => []
+                    }
+                    let vs = match self.heap.record_get_field(recv_id, "named_vals") {
+                        Some(vv) => self.heap.get(vv).items
+                        None => []
+                    }
+                    var ki = 0
+                    while ki < len(ks) && ki < len(vs) {
+                        if self.heap.get(ks[ki]).text_val == key {
+                            return CtFlow.ok(vs[ki])
+                        }
+                        ki = ct_step_inc(ki)
+                    }
+                    return CtFlow.ok(self.heap.alloc_text(""))
+                }
+            }
+            CvEnum => {
+                if method == "is_some" {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.variant_name == "Some"))
+                }
+                if method == "is_none" {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.variant_name == "None"))
+                }
+                if method == "is_ok" {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.variant_name == "Ok"))
+                }
+                if method == "is_err" {
+                    return CtFlow.ok(self.heap.alloc_bool(recv.variant_name == "Err"))
+                }
+            }
+            CvUnit | CvTuple | CvType | CvQuoteExpr | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields
+                | CvQuoteVariants | CvSimdF32x4 | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4
+                | CvSimdU8x16 => {}
+        }
+
+        // User / stdlib instance method dispatch on `Record` or `Enum` WITH FULL single-eval `inout self` WRITEBACK
+        // AND package-scoped visibility enforcement (`E0105`, R2 `checkparam`)!
+        if recv.kind.tag() == CtValKind.CvRecord.tag() || recv.kind.tag() == CtValKind.CvEnum.tag() {
+            match self.ctx.lookup_method_checked(recv.pkg_name, recv.type_name, method, true, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(mref)) => {
+                    match self.ctx.get_decl(mref.decl_id) {
+                        Some(md) => {
+                            return self.invoke_with_resolved_args(
+                                mref.pkg_name,
+                                mref.file_path,
+                                md,
+                                true,
+                                recv_place,
+                                e.arg_names,
+                                vals,
+                                arg_places,
+                                e.span,
+                                env
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                Ok(None) => {}
+            }
+            if recv.kind.tag() == CtValKind.CvEnum.tag() && (method == "name" || method == "display")
+                && len(vals) == 0 {
+                return CtFlow.ok(self.heap.alloc_text(recv.variant_name))
+            }
+        }
+
+        CtFlow.fail(ComptimeError.eval_err(
+                "unknown method `" ++ method ++ "` on `" ++ recv.type_name ++ "` (" ++ recv.kind.name() ++ ")",
+                e.span
+        ))
+    }
+}

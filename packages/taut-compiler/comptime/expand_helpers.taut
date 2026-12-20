@@ -1,0 +1,153 @@
+// packages/taut-compiler/comptime/expand_helpers.taut
+// Helper methods on `ComptimeExpander` for recursive type/attribute macro expansion
+// and pre-reflection record/enum `comptime` splice materialization.
+
+import taut_compiler.syntax
+
+impl ComptimeExpander {
+    pure fn expand_in_type(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        tid syntax.TypeId,
+        depth Int
+    ) Result[syntax.TypeId, ComptimeError] {
+        if !tid.is_some() {
+            return Ok(tid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("type expansion depth exceeded", syntax.Span.zero()))
+        }
+        let t = match ev.ctx.get_type(tid) {
+            Some(x) => x
+            None => { return Ok(tid) }
+        }
+        var nargs List[syntax.TypeId] = []
+        var i = 0
+        while i < len(t.args) {
+            nargs.push(ComptimeExpander.expand_in_type(ev, m, t.args[i], ct_step_inc(depth))?)
+            i = ct_step_inc(i)
+        }
+        let nret = ComptimeExpander.expand_in_type(ev, m, t.ret_ty, ct_step_inc(depth))?
+        let nlen = ComptimeExpander.expand_in_expr(ev, m, t.arr_len, ct_step_inc(depth))?
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < len(ev.ctx.arena.types) {
+            var nt = ev.ctx.arena.types[idx]
+            nt.args = nargs
+            nt.ret_ty = nret
+            nt.arr_len = nlen
+            ev.ctx.arena.types[idx] = nt
+        }
+        Ok(tid)
+    }
+
+    pure fn expand_in_attrs(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        attrs List[syntax.AttrNode],
+        depth Int
+    ) Result[List[syntax.AttrNode], ComptimeError] {
+        var out List[syntax.AttrNode] = []
+        var ai = 0
+        while ai < len(attrs) {
+            let a = attrs[ai]
+            var a_args List[syntax.ExprId] = []
+            var aj = 0
+            while aj < len(a.args) {
+                a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
+                aj = ct_step_inc(aj)
+            }
+            out.push(syntax.AttrNode {
+                    id = a.id
+                    path = a.path
+                    args = a_args
+                    arg_names = a.arg_names
+                    span = a.span
+            })
+            ai = ct_step_inc(ai)
+        }
+        Ok(out)
+    }
+
+    /// Expands `comptime for`/`if`/`match` splices inside ALL `record` (including `comptime record`!)
+    /// fields and `enum` variants whose inputs are ready. Returns true iff any declaration changed.
+    pure fn expand_record_enum_splices(
+        inout ctx ComptimeContext,
+        modules List[ExpandedModule]
+    ) Bool {
+        var changed = false
+        var mr = 0
+        while mr < len(modules) {
+            ctx.active_pkg = modules[mr].pkg_name
+            ctx.active_file = modules[mr].file_path
+            ctx.active_imports = modules[mr].imports
+            ctx.active_attr_scope = modules[mr].attr_scope
+            var di = 0
+            while di < len(modules[mr].decls) {
+                let did = modules[mr].decls[di]
+                match ctx.get_decl(did) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                            var has_splice = false
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                if d.fields[fi].comptime_expr.is_some() {
+                                    has_splice = true
+                                    break
+                                }
+                                fi = ct_step_inc(fi)
+                            }
+                            if has_splice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_fields(d.fields, env, 0) {
+                                    Ok(nf) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.fields = nf
+                                            ctx.arena.decls[idx] = nd
+                                            changed = true
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                            var has_vsplice = false
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                if d.variants[vi].comptime_expr.is_some() {
+                                    has_vsplice = true
+                                    break
+                                }
+                                vi = ct_step_inc(vi)
+                            }
+                            if has_vsplice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_variants(d.variants, env, 0) {
+                                    Ok(nv) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.variants = nv
+                                            ctx.arena.decls[idx] = nd
+                                            changed = true
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                di = ct_step_inc(di)
+            }
+            mr = ct_step_inc(mr)
+        }
+        changed
+    }
+}

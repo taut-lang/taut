@@ -1,0 +1,1073 @@
+// packages/taut-compiler/comptime/value.taut
+// Flat-arena compile-time value heap (`CtHeap`), `@ffi.repr(UInt8)` value kinds (`CtValKind`),
+// lexically scoped mutable environment (`CtEnv`), control-flow results (`CtFlow`),
+// and strongly typed reflection boxing (`FnInfo`/`ParamInfo`/`FieldInfo`/`TypeInfo`/`AttrInfo`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum CtValKind {
+    CvUnit = 0
+    CvInt = 1
+    CvFloat = 2
+    CvBool = 3
+    CvText = 4
+    CvBytes = 5
+    CvList = 6
+    CvTuple = 7
+    CvRecord = 8
+    CvEnum = 9
+    CvType = 10
+    CvQuoteExpr = 11
+    CvQuoteItems = 12
+    CvQuoteMatchArms = 13
+    CvQuoteArgs = 14
+    CvQuoteFields = 15
+    CvQuoteVariants = 16
+    CvSimdF32x4 = 17
+    CvSimdF32x8 = 18
+    CvSimdF64x4 = 19
+    CvSimdI32x4 = 20
+    CvSimdI64x4 = 21
+    CvSimdU8x16 = 22
+}
+
+pub record CtValNode {
+    pub kind          CtValKind
+    pub int_val       Int
+    pub int_bits      Int
+    pub is_unsigned   Bool
+    pub is_ptr_width  Bool
+    pub float_val     Float
+    pub is_f32        Bool
+    pub bool_val      Bool
+    pub text_val      Text
+    pub pkg_name      Text
+    pub type_name     Text
+    pub variant_name  Text
+    pub field_names   List[Text]
+    pub items         List[CtValId]
+    pub bytes_val     List[Int]
+    pub float_lanes   List[Float]
+    pub int_lanes     List[Int]
+    pub ast_expr      syntax.ExprId
+    pub ast_exprs     List[syntax.ExprId]
+    pub ast_arg_names List[Text]
+    pub ast_decls     List[syntax.DeclId]
+    pub ast_arms      List[syntax.MatchArmNode]
+    pub ast_fields    List[syntax.FieldNode]
+    pub ast_variants  List[syntax.VariantNode]
+    pub type_id       syntax.TypeId
+}
+
+impl CtValNode {
+    pub pure fn empty(kind CtValKind) CtValNode {
+        CtValNode {
+            kind = kind
+            int_val = 0
+            int_bits = 64
+            is_unsigned = false
+            is_ptr_width = false
+            float_val = 0.0
+            is_f32 = false
+            bool_val = false
+            text_val = ""
+            pkg_name = ""
+            type_name = ""
+            variant_name = ""
+            field_names = []
+            items = []
+            bytes_val = []
+            float_lanes = []
+            int_lanes = []
+            ast_expr = syntax.ExprId.none()
+            ast_exprs = []
+            ast_arg_names = []
+            ast_decls = []
+            ast_arms = []
+            ast_fields = []
+            ast_variants = []
+            type_id = syntax.TypeId.none()
+        }
+    }
+}
+
+pub record CtHeap {
+    pub nodes List[CtValNode]
+    pub bufs  List[List[Int]]
+}
+
+impl CtHeap {
+    pub pure fn new() CtHeap {
+        CtHeap {
+            nodes = []
+            bufs = []
+        }
+    }
+
+    pub pure fn alloc_node(inout self, n CtValNode) CtValId {
+        self.nodes.push(n)
+        CtValId.from(len(self.nodes))
+    }
+
+    pub pure fn get(self, id CtValId) CtValNode {
+        if !id.is_some() {
+            return CtValNode.empty(CtValKind.CvUnit)
+        }
+        let idx = id.raw() - 1
+        if idx >= 0 && idx < len(self.nodes) {
+            self.nodes[idx]
+        } else {
+            CtValNode.empty(CtValKind.CvUnit)
+        }
+    }
+
+    pub pure fn alloc_unit(inout self) CtValId {
+        self.alloc_node(CtValNode.empty(CtValKind.CvUnit))
+    }
+
+    pub pure fn alloc_int(inout self, v Int) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = 64
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_uint(inout self, v Int) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = 64
+        n.is_unsigned = true
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_int_bits(inout self, v Int, bits Int, is_uns Bool) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = if bits > 0 { bits } else { 64 }
+        n.is_unsigned = is_uns
+        n.is_ptr_width = false
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_int_typed(inout self, v Int, bits Int, is_uns Bool, is_ptr Bool) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = if bits > 0 { bits } else { 64 }
+        n.is_unsigned = is_uns
+        n.is_ptr_width = is_ptr
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_float(inout self, v Float) CtValId {
+        var n = CtValNode.empty(CtValKind.CvFloat)
+        n.float_val = v
+        n.is_f32 = false
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_f32(inout self, v Float) CtValId {
+        var n = CtValNode.empty(CtValKind.CvFloat)
+        n.float_val = scalar_f32_round(v)
+        n.is_f32 = true
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_bool(inout self, v Bool) CtValId {
+        var n = CtValNode.empty(CtValKind.CvBool)
+        n.bool_val = v
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_text(inout self, s Text) CtValId {
+        var n = CtValNode.empty(CtValKind.CvText)
+        n.text_val = s
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_bytes(inout self, bs List[Int]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvBytes)
+        n.bytes_val = bs
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_list(inout self, elems List[CtValId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvList)
+        n.items = elems
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_tuple(inout self, elems List[CtValId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvTuple)
+        n.items = elems
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_record(inout self, tname Text, fnames List[Text], fvals List[CtValId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvRecord)
+        n.type_name = tname
+        n.field_names = fnames
+        n.items = fvals
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_record_in_pkg(
+        inout self,
+        pkg Text,
+        tname Text,
+        fnames List[Text],
+        fvals List[CtValId]
+    ) CtValId {
+        var n = CtValNode.empty(CtValKind.CvRecord)
+        n.pkg_name = pkg
+        n.type_name = tname
+        n.field_names = fnames
+        n.items = fvals
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_enum(inout self, ename Text, vname Text, payload List[CtValId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvEnum)
+        n.type_name = ename
+        n.variant_name = vname
+        n.items = payload
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_enum_in_pkg(
+        inout self,
+        pkg Text,
+        ename Text,
+        vname Text,
+        payload List[CtValId]
+    ) CtValId {
+        var n = CtValNode.empty(CtValKind.CvEnum)
+        n.pkg_name = pkg
+        n.type_name = ename
+        n.variant_name = vname
+        n.items = payload
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_type(inout self, tname Text, tid syntax.TypeId) CtValId {
+        var n = CtValNode.empty(CtValKind.CvType)
+        n.type_name = tname
+        n.type_id = tid
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_expr(inout self, eid syntax.ExprId) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteExpr)
+        n.ast_expr = eid
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_items(inout self, dids List[syntax.DeclId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteItems)
+        n.ast_decls = dids
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_arms(inout self, arms List[syntax.MatchArmNode]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteMatchArms)
+        n.ast_arms = arms
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_args(inout self, eids List[syntax.ExprId]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteArgs)
+        n.ast_exprs = eids
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_args_named(inout self, eids List[syntax.ExprId], names List[Text]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteArgs)
+        n.ast_exprs = eids
+        n.ast_arg_names = names
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_fields(inout self, fs List[syntax.FieldNode]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteFields)
+        n.ast_fields = fs
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_quote_variants(inout self, vs List[syntax.VariantNode]) CtValId {
+        var n = CtValNode.empty(CtValKind.CvQuoteVariants)
+        n.ast_variants = vs
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_simd_float(inout self, kind CtValKind, lanes List[Float]) CtValId {
+        var n = CtValNode.empty(kind)
+        n.float_lanes = lanes
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_simd_int(inout self, kind CtValKind, lanes List[Int]) CtValId {
+        var n = CtValNode.empty(kind)
+        n.int_lanes = lanes
+        self.alloc_node(n)
+    }
+
+    // ---- Stateful TextBuilder / buf_* comptime buffer pool ----
+
+    pub pure fn ct_buf_alloc(inout self) BufId {
+        let empty List[Int] = []
+        self.bufs.push(empty)
+        BufId.from(len(self.bufs))
+    }
+
+    pub pure fn ct_buf_push_text(inout self, h BufId, s Text) Int {
+        if !h.is_valid() {
+            return 0
+        }
+        let idx = h.raw() - 1
+        if idx < 0 || idx >= len(self.bufs) {
+            return 0
+        }
+        var b = self.bufs[idx]
+        var i = 0
+        while i < s.len() {
+            b.push(s.byte_at(i))
+            i = ct_step_inc(i)
+        }
+        let n = len(b)
+        self.bufs[idx] = b
+        n
+    }
+
+    pub pure fn ct_buf_push_byte(inout self, h BufId, byte_val Int) Int {
+        if !h.is_valid() {
+            return 0
+        }
+        let idx = h.raw() - 1
+        if idx < 0 || idx >= len(self.bufs) {
+            return 0
+        }
+        var b = self.bufs[idx]
+        b.push(byte_val & 255)
+        let n = len(b)
+        self.bufs[idx] = b
+        n
+    }
+
+    pub pure fn ct_buf_len(self, h BufId) Int {
+        if !h.is_valid() {
+            return 0
+        }
+        let idx = h.raw() - 1
+        if idx < 0 || idx >= len(self.bufs) {
+            return 0
+        }
+        len(self.bufs[idx])
+    }
+
+    pub pure fn ct_buf_finish(inout self, h BufId) Text {
+        if !h.is_valid() {
+            return ""
+        }
+        let idx = h.raw() - 1
+        if idx < 0 || idx >= len(self.bufs) {
+            return ""
+        }
+        let bs = self.bufs[idx]
+        let empty List[Int] = []
+        self.bufs[idx] = empty
+        let tb = text.TextBuilder.new()
+        var i = 0
+        while i < len(bs) {
+            let bv = bs[i]
+            if bv >= 0 && bv <= 255 {
+                tb.push_byte(bv)
+            }
+            i = ct_step_inc(i)
+        }
+        tb.finish()
+    }
+
+    pub pure fn make_text_builder_val(inout self) CtValId {
+        let h = self.ct_buf_alloc()
+        let hv = self.alloc_int(h.raw())
+        self.alloc_record("TextBuilder", ["handle"], [hv])
+    }
+
+    // ---- Field & Element Access / MVS Copy-on-Write Update ----
+
+    pub pure fn record_get_field(self, id CtValId, fname Text) Option[CtValId] {
+        let n = self.get(id)
+        if n.kind.tag() != CtValKind.CvRecord.tag() {
+            return None
+        }
+        var i = 0
+        while i < len(n.field_names) && i < len(n.items) {
+            if n.field_names[i] == fname {
+                return Some(n.items[i])
+            }
+            i = ct_step_inc(i)
+        }
+        None
+    }
+
+    pub pure fn record_set_field(inout self, id CtValId, fname Text, val CtValId) CtValId {
+        let n = self.get(id)
+        if n.kind.tag() != CtValKind.CvRecord.tag() {
+            return id
+        }
+        var fnames = n.field_names
+        var fvals = n.items
+        var found = false
+        var i = 0
+        while i < len(fnames) && i < len(fvals) {
+            if fnames[i] == fname {
+                fvals[i] = val
+                found = true
+                break
+            }
+            i = ct_step_inc(i)
+        }
+        if !found {
+            fnames.push(fname)
+            fvals.push(val)
+        }
+        self.alloc_record_in_pkg(n.pkg_name, n.type_name, fnames, fvals)
+    }
+
+    pub pure fn list_set_elem(inout self, id CtValId, idx Int, val CtValId) CtValId {
+        let n = self.get(id)
+        if n.kind.tag() == CtValKind.CvBytes.tag() {
+            if idx < 0 || idx >= len(n.bytes_val) {
+                return id
+            }
+            let bv = self.get(val).int_val & 255
+            var bs = n.bytes_val
+            bs[idx] = bv
+            return self.alloc_bytes(bs)
+        }
+        if n.kind.tag() == CtValKind.CvTuple.tag() {
+            if idx < 0 || idx >= len(n.items) {
+                return id
+            }
+            var elems = n.items
+            elems[idx] = val
+            return self.alloc_tuple(elems)
+        }
+        if n.kind.tag() != CtValKind.CvList.tag() {
+            return id
+        }
+        if idx < 0 || idx >= len(n.items) {
+            return id
+        }
+        var elems = n.items
+        elems[idx] = val
+        self.alloc_list(elems)
+    }
+
+    pub pure fn deep_eq(self, a CtValId, b CtValId, depth Int) Bool {
+        if depth > 32 {
+            return false
+        }
+        let na = self.get(a)
+        let nb = self.get(b)
+        if na.kind.tag() != nb.kind.tag() {
+            return false
+        }
+        match na.kind {
+            CvUnit => true
+            CvInt => na.int_val == nb.int_val
+            CvFloat => na.float_val == nb.float_val
+            CvBool => na.bool_val == nb.bool_val
+            CvText => na.text_val == nb.text_val
+            CvType => na.type_name == nb.type_name
+            CvBytes => {
+                if len(na.bytes_val) != len(nb.bytes_val) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.bytes_val) {
+                    if na.bytes_val[i] != nb.bytes_val[i] {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvList | CvTuple => {
+                if len(na.items) != len(nb.items) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.items) {
+                    if !self.deep_eq(na.items[i], nb.items[i], ct_step_inc(depth)) {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvRecord => {
+                if na.type_name != nb.type_name || len(na.field_names) != len(nb.field_names)
+                    || len(na.items) != len(nb.items) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.field_names) && i < len(na.items) {
+                    let fk = na.field_names[i]
+                    match self.record_get_field(b, fk) {
+                        None => { return false }
+                        Some(bv) => {
+                            if !self.deep_eq(na.items[i], bv, ct_step_inc(depth)) {
+                                return false
+                            }
+                        }
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvEnum => {
+                if na.variant_name != nb.variant_name || len(na.items) != len(nb.items) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.items) {
+                    if !self.deep_eq(na.items[i], nb.items[i], ct_step_inc(depth)) {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvSimdF32x4 | CvSimdF32x8 | CvSimdF64x4 => {
+                if len(na.float_lanes) != len(nb.float_lanes) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.float_lanes) {
+                    if na.float_lanes[i] != nb.float_lanes[i] {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
+                if len(na.int_lanes) != len(nb.int_lanes) {
+                    return false
+                }
+                var i = 0
+                while i < len(na.int_lanes) {
+                    if na.int_lanes[i] != nb.int_lanes[i] {
+                        return false
+                    }
+                    i = ct_step_inc(i)
+                }
+                true
+            }
+            CvQuoteExpr | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants => false
+        }
+    }
+
+    pub pure fn to_display(self, id CtValId, depth Int) Text {
+        if depth > 16 {
+            return "..."
+        }
+        let n = self.get(id)
+        match n.kind {
+            CvUnit => "()"
+            CvInt => text.from_int(n.int_val)
+            CvFloat => Text.from_float(n.float_val)
+            CvBool => if n.bool_val { "true" } else { "false" }
+            CvText => n.text_val
+            CvType => n.type_name
+            CvBytes => {
+                let tb = text.TextBuilder.new()
+                tb.push("Bytes(")
+                tb.push_int(len(n.bytes_val))
+                tb.push(")")
+                tb.finish()
+            }
+            CvList => {
+                let tb = text.TextBuilder.new()
+                tb.push("[")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 {
+                        tb.push(", ")
+                    }
+                    tb.push(self.to_display(n.items[i], ct_step_inc(depth)))
+                    i = ct_step_inc(i)
+                }
+                tb.push("]")
+                tb.finish()
+            }
+            CvTuple => {
+                let tb = text.TextBuilder.new()
+                tb.push("(")
+                var i = 0
+                while i < len(n.items) {
+                    if i > 0 {
+                        tb.push(", ")
+                    }
+                    tb.push(self.to_display(n.items[i], ct_step_inc(depth)))
+                    i = ct_step_inc(i)
+                }
+                tb.push(")")
+                tb.finish()
+            }
+            CvRecord => n.type_name
+            CvEnum => n.variant_name
+            CvQuoteExpr | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants => n.kind.name()
+            CvSimdF32x4 | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => n.kind.name()
+        }
+    }
+
+    // ---- Strongly Typed Reflection Boxing into `CtHeap` (P2 #7 + P1 #4) ----
+
+    pub pure fn box_text_list(inout self, xs List[Text]) CtValId {
+        var ids List[CtValId] = []
+        var i = 0
+        while i < len(xs) {
+            ids.push(self.alloc_text(xs[i]))
+            i = ct_step_inc(i)
+        }
+        self.alloc_list(ids)
+    }
+
+    pub pure fn box_span_info(inout self, sp SpanInfo) CtValId {
+        let v0 = self.alloc_int(sp.file_id)
+        let v1 = self.alloc_int(sp.line)
+        let v2 = self.alloc_int(sp.col)
+        let v3 = self.alloc_int(sp.start)
+        let v4 = self.alloc_int(sp.end)
+        self.alloc_record("SpanInfo", ["file_id", "line", "col", "start", "end"], [v0, v1, v2, v3, v4])
+    }
+
+    pub pure fn box_attr_info(inout self, a AttrInfo) CtValId {
+        let v_name = self.alloc_text(a.name)
+        let v_disp = self.alloc_text(a.display_name)
+        let v_arg = self.alloc_text(a.arg)
+        let v_args = self.box_text_list(a.args)
+        let v_pos = self.box_text_list(a.positional_args)
+        let v_nk = self.box_text_list(a.named_keys)
+        let v_nv = self.box_text_list(a.named_vals)
+        let v_sp = self.box_span_info(a.span)
+        self.alloc_record(
+            "AttrInfo",
+            ["name", "display_name", "arg", "args", "positional_args", "named_keys", "named_vals", "span"],
+            [v_name, v_disp, v_arg, v_args, v_pos, v_nk, v_nv, v_sp]
+        )
+    }
+
+    pub pure fn box_attr_list(inout self, attrs List[AttrInfo]) CtValId {
+        var entries List[CtValId] = []
+        var i = 0
+        while i < len(attrs) {
+            entries.push(self.box_attr_info(attrs[i]))
+            i = ct_step_inc(i)
+        }
+        self.alloc_list(entries)
+    }
+
+    pub pure fn box_attr_names(inout self, attrs List[AttrInfo]) CtValId {
+        var names List[CtValId] = []
+        var i = 0
+        while i < len(attrs) {
+            names.push(self.alloc_text(attrs[i].name))
+            i = ct_step_inc(i)
+        }
+        self.alloc_list(names)
+    }
+
+    pub pure fn box_param_info(inout self, p ParamInfo) CtValId {
+        let v_name = self.alloc_text(p.name)
+        let v_ty = self.alloc_text(p.ty)
+        let v_bty = self.alloc_text(p.base_ty)
+        let v_idx = self.alloc_int(p.index)
+        let v_io = self.alloc_bool(p.is_inout)
+        let v_hd = self.alloc_bool(p.has_default)
+        let v_ds = self.alloc_text(p.default_src)
+        let v_doc = self.alloc_text(p.doc)
+        let v_sp = self.box_span_info(p.span)
+        self.alloc_record(
+            "ParamInfo",
+            ["name", "ty", "type_name", "base_ty", "index", "is_inout", "has_default", "default_src", "doc", "span"],
+            [v_name, v_ty, v_ty, v_bty, v_idx, v_io, v_hd, v_ds, v_doc, v_sp]
+        )
+    }
+
+    pub pure fn box_field_info(inout self, f FieldInfo) CtValId {
+        let v_name = self.alloc_text(f.name)
+        let v_ty = self.alloc_text(f.ty)
+        let v_bty = self.alloc_text(f.base_ty)
+        let v_idx = self.alloc_int(f.index)
+        let v_anames = self.box_attr_names(f.attrs)
+        let v_aents = self.box_attr_list(f.attrs)
+        let v_href = self.alloc_bool(f.has_refinement)
+        let v_ref = self.alloc_text(f.refinement)
+        let v_hd = self.alloc_bool(f.has_default)
+        let v_ds = self.alloc_text(f.default_src)
+        let v_off = self.alloc_int(f.byte_offset)
+        let v_sz = self.alloc_int(f.byte_size)
+        let v_al = self.alloc_int(f.align)
+        let v_doc = self.alloc_text(f.doc)
+        let v_sp = self.box_span_info(f.span)
+        self.alloc_record(
+            "FieldInfo",
+            [
+                "name", "ty", "base_ty", "index", "attrs", "attr_entries", "has_refinement", "refinement",
+                "has_default", "default_src", "byte_offset", "byte_size", "align", "doc", "span"
+            ],
+            [
+                v_name, v_ty, v_bty, v_idx, v_anames, v_aents, v_href, v_ref, v_hd, v_ds, v_off, v_sz, v_al, v_doc,
+                v_sp
+            ]
+        )
+    }
+
+    pub pure fn box_variant_info(inout self, v VariantInfo) CtValId {
+        let v_name = self.alloc_text(v.name)
+        let v_idx = self.alloc_int(v.index)
+        let v_disc = self.alloc_int(v.discriminant)
+        let v_hdisc = self.alloc_bool(v.has_explicit_discriminant)
+        let v_pc = self.alloc_int(if v.has_named_fields { len(v.fields) } else { len(v.payload_types) })
+        let v_pt = self.box_text_list(v.payload_types)
+        var fnames List[Text] = []
+        var fi = 0
+        while fi < len(v.fields) {
+            fnames.push(v.fields[fi].name)
+            fi = ct_step_inc(fi)
+        }
+        let v_fn = self.box_text_list(fnames)
+        let v_hnf = self.alloc_bool(v.has_named_fields)
+        var anames List[Text] = []
+        var a_ids List[CtValId] = []
+        var ai = 0
+        while ai < len(v.attrs) {
+            anames.push(v.attrs[ai].name)
+            a_ids.push(self.box_attr_info(v.attrs[ai]))
+            ai = ct_step_inc(ai)
+        }
+        let v_anames = self.box_text_list(anames)
+        let v_aents = self.alloc_list(a_ids)
+        let v_doc = self.alloc_text(v.doc)
+        let v_sp = self.box_span_info(v.span)
+        self.alloc_record(
+            "VariantInfo",
+            [
+                "name", "index", "discriminant", "has_explicit_discriminant", "payload_count", "payload_types",
+                "field_names", "has_named_fields", "attrs", "attr_entries", "doc", "span"
+            ],
+            [v_name, v_idx, v_disc, v_hdisc, v_pc, v_pt, v_fn, v_hnf, v_anames, v_aents, v_doc, v_sp]
+        )
+    }
+
+    pub pure fn box_type_info(inout self, ti TypeInfo) CtValId {
+        var f_ids List[CtValId] = []
+        var fi = 0
+        while fi < len(ti.fields) {
+            f_ids.push(self.box_field_info(ti.fields[fi]))
+            fi = ct_step_inc(fi)
+        }
+        var v_names List[Text] = []
+        var v_ids List[CtValId] = []
+        var vi = 0
+        while vi < len(ti.variants) {
+            v_names.push(ti.variants[vi].name)
+            v_ids.push(self.box_variant_info(ti.variants[vi]))
+            vi = ct_step_inc(vi)
+        }
+        let v_name = self.alloc_text(ti.name)
+        let v_kind = self.alloc_text(ti.kind)
+        let v_fc = self.alloc_int(len(ti.fields))
+        let v_fields = self.alloc_list(f_ids)
+        let v_dist = self.alloc_bool(ti.is_distinct)
+        let v_ct = self.alloc_bool(ti.is_comptime)
+        let v_ue = self.alloc_bool(ti.is_unit_enum)
+        let v_repr = self.alloc_text(ti.repr_ty)
+        let v_tp = self.box_text_list(ti.type_params)
+        let v_vars = self.box_text_list(v_names)
+        let v_vis = self.alloc_list(v_ids)
+        let v_anames = self.box_attr_names(ti.attrs)
+        let v_aents = self.box_attr_list(ti.attrs)
+        let v_wc = self.box_text_list(ti.where_clauses)
+        let v_sz = self.alloc_int(ti.size)
+        let v_al = self.alloc_int(ti.align)
+        let v_doc = self.alloc_text(ti.doc)
+        let v_sp = self.box_span_info(ti.span)
+        self.alloc_record(
+            "TypeInfo",
+            [
+                "name", "kind", "field_count", "fields", "is_distinct", "is_comptime", "is_unit_enum", "repr_ty",
+                "type_params", "variants", "variant_infos", "attrs", "attr_entries", "where_clauses", "size",
+                "size_bytes", "align", "align_bytes", "doc", "span"
+            ],
+            [
+                v_name, v_kind, v_fc, v_fields, v_dist, v_ct, v_ue, v_repr, v_tp, v_vars, v_vis, v_anames, v_aents,
+                v_wc, v_sz, v_sz, v_al, v_al, v_doc, v_sp
+            ]
+        )
+    }
+
+    pub pure fn box_fn_info(inout self, fi FnInfo, matched_attr Option[AttrInfo]) CtValId {
+        var pnames List[Text] = []
+        var ptypes List[Text] = []
+        var pinfos List[CtValId] = []
+        var pi = 0
+        while pi < len(fi.params) {
+            pnames.push(fi.params[pi].name)
+            ptypes.push(fi.params[pi].ty)
+            pinfos.push(self.box_param_info(fi.params[pi]))
+            pi = ct_step_inc(pi)
+        }
+        let ma_name = match matched_attr {
+            Some(a) => a.name
+            None => ""
+        }
+        let ma_arg = match matched_attr {
+            Some(a) => a.arg
+            None => ""
+        }
+        let ma_args = match matched_attr {
+            Some(a) => a.args
+            None => []
+        }
+        let v_name = self.alloc_text(fi.name)
+        let v_full = self.alloc_text(fi.full_name)
+        let v_owner = self.alloc_text(fi.owner_type)
+        let v_pkg = self.alloc_text(fi.pkg_name)
+        let v_attr = self.alloc_text(ma_name)
+        let v_arg = self.alloc_text(ma_arg)
+        let v_args = self.box_text_list(ma_args)
+        let v_anames = self.box_attr_names(fi.attrs)
+        let v_aents = self.box_attr_list(fi.attrs)
+        let v_pc = self.alloc_int(len(fi.params))
+        let v_pnames = self.box_text_list(pnames)
+        let v_ptypes = self.box_text_list(ptypes)
+        let v_params = self.alloc_list(pinfos)
+        let v_ret = self.alloc_text(fi.ret_ty)
+        let v_pub = self.alloc_bool(fi.is_pub)
+        let v_pure = self.alloc_bool(fi.is_pure)
+        let v_async = self.alloc_bool(fi.is_async)
+        let v_unsafe = self.alloc_bool(fi.is_unsafe)
+        let v_ghost = self.alloc_bool(fi.is_ghost)
+        let v_reqs = self.box_text_list(fi.requires_clauses)
+        let v_enss = self.box_text_list(fi.ensures_clauses)
+        let v_doc = self.alloc_text(fi.doc)
+        let v_sp = self.box_span_info(fi.span)
+        self.alloc_record(
+            "FnInfo",
+            [
+                "name", "full_name", "owner_type", "pkg_name", "attr", "arg", "args", "attrs", "attr_entries",
+                "param_count", "param_names", "param_types", "params", "ret_ty", "return_type", "is_pub", "is_pure",
+                "is_async", "is_unsafe", "is_ghost", "requires", "ensures", "doc", "span"
+            ],
+            [
+                v_name, v_full, v_owner, v_pkg, v_attr, v_arg, v_args, v_anames, v_aents, v_pc, v_pnames, v_ptypes,
+                v_params, v_ret, v_ret, v_pub, v_pure, v_async, v_unsafe, v_ghost, v_reqs, v_enss, v_doc, v_sp
+            ]
+        )
+    }
+
+    pub pure fn box_alias_info(inout self, ai AliasInfo) CtValId {
+        let v0 = self.alloc_bool(ai.exists)
+        let v1 = self.alloc_text(ai.name)
+        let v2 = self.alloc_text(ai.base_ty)
+        let v3 = self.alloc_text(ai.refinement)
+        self.alloc_record("AliasInfo", ["exists", "name", "base_ty", "refinement"], [v0, v1, v2, v3])
+    }
+}
+
+// ============================================================================
+// Lexically Scoped Environment & Control Flow (`CtEnv` / `CtFlow`)
+// ============================================================================
+
+pub record CtBinding {
+    pub name  Text
+    pub val   CtValId
+    pub depth Int
+}
+
+pub record CtEnv {
+    pub bindings List[CtBinding]
+    pub depth    Int
+}
+
+impl CtEnv {
+    pub pure fn new() CtEnv {
+        CtEnv { bindings = [], depth = 0 }
+    }
+
+    pub pure fn push_scope(inout self) {
+        self.depth = ct_step_inc(self.depth)
+    }
+
+    pub pure fn pop_scope(inout self) {
+        let target = self.depth
+        var kept List[CtBinding] = []
+        var i = 0
+        while i < len(self.bindings) {
+            if self.bindings[i].depth < target {
+                kept.push(self.bindings[i])
+            }
+            i = ct_step_inc(i)
+        }
+        self.bindings = kept
+        self.depth = ct_step_dec(self.depth)
+    }
+
+    pub pure fn define(inout self, name Text, val CtValId) {
+        // Always push a fresh binding slot so same-scope shadowing (`var x = ...` shadowing
+        // an `inout x` parameter) NEVER mutates the shadowed parameter's binding slot (P0-1)!
+        self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
+    }
+
+    pub pure fn define_slot(inout self, name Text, val CtValId) Int {
+        let slot = len(self.bindings)
+        self.bindings.push(CtBinding { name = name, val = val, depth = self.depth })
+        slot
+    }
+
+    pub pure fn lookup(self, name Text) Option[CtValId] {
+        var i = len(self.bindings)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.bindings[i].name == name {
+                return Some(self.bindings[i].val)
+            }
+        }
+        None
+    }
+
+    pub pure fn lookup_slot(self, name Text) Option[Int] {
+        var i = len(self.bindings)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.bindings[i].name == name {
+                return Some(i)
+            }
+        }
+        None
+    }
+
+    pub pure fn get_slot(self, slot Int) Option[CtValId] {
+        if slot >= 0 && slot < len(self.bindings) {
+            Some(self.bindings[slot].val)
+        } else {
+            None
+        }
+    }
+
+    pub pure fn set_slot(inout self, slot Int, val CtValId) Bool {
+        if slot >= 0 && slot < len(self.bindings) {
+            let b = self.bindings[slot]
+            self.bindings[slot] = CtBinding { name = b.name, val = val, depth = b.depth }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the innermost visible binding for `name` across scopes (critical for `self = Variant(...)`
+    /// inside `match` arms and `inout` writebacks).
+    pub pure fn assign(inout self, name Text, val CtValId) Bool {
+        var i = len(self.bindings)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.bindings[i].name == name {
+                let d = self.bindings[i].depth
+                self.bindings[i] = CtBinding { name = name, val = val, depth = d }
+                return true
+            }
+        }
+        false
+    }
+
+    /// Returns the lexical scope depth of the innermost binding for `name`, or `-1` if unbound (R7-2).
+    pub pure fn binding_depth(self, name Text) Int {
+        var i = len(self.bindings)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.bindings[i].name == name {
+                return self.bindings[i].depth
+            }
+        }
+        -1
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum CtFlowKind {
+    FlowNormal = 0
+    FlowReturn = 1
+    FlowBreak = 2
+    FlowContinue = 3
+    FlowErr = 4
+}
+
+pub record CtFlow {
+    pub kind  CtFlowKind
+    pub val   CtValId
+    pub label Text
+    pub err   ComptimeError
+}
+
+impl CtFlow {
+    pub pure fn ok(val CtValId) CtFlow {
+        CtFlow {
+            kind = CtFlowKind.FlowNormal
+            val = val
+            label = ""
+            err = ComptimeError.eval_err("", syntax.Span.zero())
+        }
+    }
+
+    pub pure fn ret(val CtValId) CtFlow {
+        CtFlow {
+            kind = CtFlowKind.FlowReturn
+            val = val
+            label = ""
+            err = ComptimeError.eval_err("", syntax.Span.zero())
+        }
+    }
+
+    pub pure fn brk(label Text, val CtValId) CtFlow {
+        CtFlow {
+            kind = CtFlowKind.FlowBreak
+            val = val
+            label = label
+            err = ComptimeError.eval_err("", syntax.Span.zero())
+        }
+    }
+
+    pub pure fn cont(label Text) CtFlow {
+        CtFlow {
+            kind = CtFlowKind.FlowContinue
+            val = CtValId.none()
+            label = label
+            err = ComptimeError.eval_err("", syntax.Span.zero())
+        }
+    }
+
+    pub pure fn fail(err ComptimeError) CtFlow {
+        CtFlow {
+            kind = CtFlowKind.FlowErr
+            val = CtValId.none()
+            label = ""
+            err = err
+        }
+    }
+
+    pub pure fn is_normal(self) Bool {
+        self.kind.tag() == CtFlowKind.FlowNormal.tag()
+    }
+
+    pub pure fn is_err(self) Bool {
+        self.kind.tag() == CtFlowKind.FlowErr.tag()
+    }
+}

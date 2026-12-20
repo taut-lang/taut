@@ -217,14 +217,45 @@ impl Parser {
         }
         // 6. Identifier, qualified variant, record destructuring, range, `@`-binding, or `unquote`
         if tok.is_kind(TokKind.Ident) {
-            if (tok.text == "unquote" || tok.text == "unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
-                let uq = match self.parse_expr() {
-                    Ok(e) => e
-                    Err(e) => { return Err(e) }
+            if tok.text.match("unquote" | "unquote_ident" | "unquote_path")
+                && self.peek_offset(1).is_kind(TokKind.LParen) {
+                let uq_tok = self.bump()
+                let uq_args = self.parse_call_args()?
+                let unid = self.arena.alloc_node_id()
+                var unode = ExprNode.make(unid, ExprKind.ExUnquote, uq_tok.text, uq_tok.span)
+                unode.args = uq_args
+                let uq = self.arena.alloc_expr(unode)
+                var subs List[PatId] = []
+                if self.eat(TokKind.LParen) {
+                    self.paren_depth = step_inc(self.paren_depth)
+                    self.skip_newlines()
+                    while !self.at(TokKind.RParen) && !self.at_eof() {
+                        match self.parse_pattern() {
+                            Ok(p) => { subs.push(p) }
+                            Err(e) => {
+                                self.paren_depth = step_dec(self.paren_depth)
+                                return Err(e)
+                            }
+                        }
+                        self.skip_newlines()
+                        if !self.eat(TokKind.Comma) {
+                            break
+                        }
+                        self.skip_newlines()
+                    }
+                    match self.expect(TokKind.RParen, "`)`") {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                    self.paren_depth = step_dec(self.paren_depth)
                 }
                 let nid = self.arena.alloc_node_id()
                 var node = PatNode.make(nid, PatKind.PatUnquote, tok.text, tok.span)
                 node.bound_lo = uq
+                node.sub_pats = subs
                 return Ok(self.arena.alloc_pat(node))
             }
             discard self.bump()

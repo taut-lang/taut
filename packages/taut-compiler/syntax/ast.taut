@@ -271,6 +271,7 @@ pub enum TokKind {
     // Layout & EOF
     Newline = 91
     Eof = 92
+    DocComment = 93
 }
 
 @ffi.repr(UInt8)
@@ -609,10 +610,11 @@ impl SyntaxError {
 // ============================================================================
 
 pub record AttrNode {
-    pub id   NodeId
-    pub path Text
-    pub args List[ExprId]
-    pub span Span
+    pub id        NodeId
+    pub path      Text
+    pub args      List[ExprId]
+    pub arg_names List[Text]
+    pub span      Span
 }
 
 pub record ParsedTypeParams {
@@ -626,35 +628,41 @@ pub record ParsedCallArgs {
 }
 
 pub record ParamNode {
-    pub name     Text
-    pub ty       TypeId
-    pub is_inout Bool
-    pub is_var   Bool
-    pub has_def  Bool
-    pub def_expr ExprId
-    pub span     Span
+    pub name          Text
+    pub ty            TypeId
+    pub is_inout      Bool
+    pub is_var        Bool
+    pub has_def       Bool
+    pub def_expr      ExprId
+    pub doc           Text
+    pub comptime_expr ExprId
+    pub span          Span
 }
 
 pub record FieldNode {
-    pub attrs    List[AttrNode]
-    pub vis      VisKind
-    pub is_ghost Bool
-    pub name     Text
-    pub ty       TypeId
-    pub bit_w    Int
-    pub has_pred Bool
-    pub pred     ExprId
-    pub def_expr ExprId
-    pub span     Span
+    pub attrs         List[AttrNode]
+    pub vis           VisKind
+    pub is_ghost      Bool
+    pub name          Text
+    pub ty            TypeId
+    pub bit_w         Int
+    pub has_pred      Bool
+    pub pred          ExprId
+    pub def_expr      ExprId
+    pub doc           Text
+    pub comptime_expr ExprId
+    pub span          Span
 }
 
 pub record VariantNode {
-    pub attrs   List[AttrNode]
-    pub name    Text
-    pub discr   ExprId
-    pub payload List[TypeId]
-    pub fields  List[FieldNode]
-    pub span    Span
+    pub attrs         List[AttrNode]
+    pub name          Text
+    pub discr         ExprId
+    pub payload       List[TypeId]
+    pub fields        List[FieldNode]
+    pub doc           Text
+    pub comptime_expr ExprId
+    pub span          Span
 }
 
 pub record MatchArmNode {
@@ -691,6 +699,7 @@ pub record ExprNode {
     pub id        NodeId
     pub kind      ExprKind
     pub text      Text
+    pub raw_body  Text
     pub bin_op    BinOpKind
     pub un_op     UnOpKind
     pub lhs       ExprId
@@ -698,9 +707,11 @@ pub record ExprNode {
     pub cond      ExprId
     pub ty        TypeId
     pub pat       PatId
-    pub args      List[ExprId]
-    pub arg_names List[Text]
-    pub stmts     List[StmtId]
+    pub args        List[ExprId]
+    pub arg_names   List[Text]
+    pub param_types List[TypeId]
+    pub type_args   List[TypeId]
+    pub stmts       List[StmtId]
     pub arms      List[MatchArmNode]
     pub flag      Bool
     pub span      Span
@@ -723,32 +734,34 @@ pub record StmtNode {
 }
 
 pub record DeclNode {
-    pub id          NodeId
-    pub kind        DeclKind
-    pub vis         VisKind
-    pub attrs       List[AttrNode]
-    pub name        Text
-    pub target_name Text
-    pub is_pure     Bool
-    pub is_async    Bool
-    pub is_unsafe   Bool
-    pub is_ghost    Bool
-    pub is_proof    Bool
-    pub is_comptime Bool
+    pub id            NodeId
+    pub kind          DeclKind
+    pub vis           VisKind
+    pub attrs         List[AttrNode]
+    pub doc           Text
+    pub name          Text
+    pub target_name   Text
+    pub is_pure       Bool
+    pub is_async      Bool
+    pub is_unsafe     Bool
+    pub is_ghost      Bool
+    pub is_proof      Bool
+    pub is_comptime   Bool
     pub is_distinct   Bool
     pub type_params   List[Text]
     pub effect_params List[Text]
     pub effects       List[Text]
     pub supertraits   List[Text]
     pub params        List[ParamNode]
-    pub ret_ty      TypeId
-    pub fields      List[FieldNode]
-    pub variants    List[VariantNode]
-    pub methods     List[DeclId]
-    pub body        List[StmtId]
-    pub expr        ExprId
-    pub clauses     List[ExprId]
-    pub span        Span
+    pub ret_ty        TypeId
+    pub fields        List[FieldNode]
+    pub variants      List[VariantNode]
+    pub methods       List[DeclId]
+    pub body          List[StmtId]
+    pub expr          ExprId
+    pub clauses       List[ExprId]
+    pub clause_kinds  List[Text]
+    pub span          Span
 }
 
 pub record ProgramNode {
@@ -841,6 +854,7 @@ impl ExprNode {
             id = id
             kind = kind
             text = lexeme
+            raw_body = ""
             bin_op = BinOpKind.BinNone
             un_op = UnOpKind.UnNeg
             lhs = ExprId.none()
@@ -850,6 +864,8 @@ impl ExprNode {
             pat = PatId.none()
             args = []
             arg_names = []
+            param_types = []
+            type_args = []
             stmts = []
             arms = []
             flag = false
@@ -916,6 +932,7 @@ impl DeclNode {
             kind = kind
             vis = vis
             attrs = attrs
+            doc = ""
             name = name
             target_name = ""
             is_pure = false
@@ -937,6 +954,7 @@ impl DeclNode {
             body = []
             expr = ExprId.none()
             clauses = []
+            clause_kinds = []
             span = span
         }
     }

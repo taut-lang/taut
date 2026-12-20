@@ -517,3 +517,388 @@ pub async fn chained_await(f Future[Int]) Int {
         }
     }
 }
+
+@test
+fn test_t3b_doc_comments_ast_and_fmt_contiguity() {
+    let src = """
+//// Divider comment (NOT a doc comment)
+
+/// Detached doc with blank line after it
+
+/// Search documents by query.
+/// Returns matching snippets.
+@tool("search")
+pub fn search(
+    /// Query string to match
+    query Text,
+    /// Max results
+    limit Int = 10,
+) Text {
+    query
+}
+
+/// Request payload
+pub record SearchReq {
+    /// Target query
+    pub query Text
+    //// Not a doc
+    pub top_k Int
+}
+
+/// Search status
+pub enum Status {
+    /// Operation succeeded
+    Ok
+    /// Failed with message
+    Err(Text)
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 3
+            let f = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert f.doc == "Search documents by query.\nReturns matching snippets."
+            assert len(f.params) == 2
+            assert f.params[0].doc == "Query string to match"
+            assert f.params[1].doc == "Max results"
+
+            let r = out.arena.decls[out.program.decls[1].raw() - 1]
+            assert r.doc == "Request payload"
+            assert len(r.fields) == 2
+            assert r.fields[0].doc == "Target query"
+            assert r.fields[1].doc == ""
+
+            let e = out.arena.decls[out.program.decls[2].raw() - 1]
+            assert e.doc == "Search status"
+            assert len(e.variants) == 2
+            assert e.variants[0].doc == "Operation succeeded"
+            assert e.variants[1].doc == "Failed with message"
+
+            let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
+            assert formatted.contains("/// Search documents by query.")
+            assert formatted.contains("/// Returns matching snippets.")
+            assert formatted.contains("/// Request payload")
+            assert formatted.contains("/// Search status")
+        }
+    }
+}
+
+@test
+fn test_t3b_metaprogramming_surface_syntax() {
+    let src = """
+pub comptime record ToolSpec {
+    pub name Text
+    pub summary Text
+}
+
+pkg.register_tool!("read_file")
+
+comptime match "Int" {
+    "Int" => { pub const MATCHED Int = 1 }
+    _ => { pub const MATCHED Int = 0 }
+}
+
+pub record DynamicArgs {
+    comptime for p in params {
+        pub unquote_ident(p.name) unquote_path(p.ty)
+    }
+}
+
+pub enum DynamicChoice {
+    comptime for v in variants {
+        unquote_ident(v.name)(unquote_path(v.ty))
+    }
+}
+
+pub fn caller(x unquote_path("other_pkg.MyArgs")) Int {
+    let a = unquote_path("other_pkg.MyArgs") { x = 1 }
+    let r = target(
+        a,
+        comptime for p in params {
+            extract(p)
+        },
+        unquote_args(extra_args),
+    )
+    let m = comptime match kind {
+        "a" => 1
+        "b" => 2
+        _ => 3
+    }
+    let c = comptime if flag1 {
+        10
+    } else if flag2 {
+        20
+    } else {
+        30
+    }
+    let q = quote items {
+        pub fn generated() Int { 42 }
+    }
+    discard r
+    discard m
+    discard c
+    discard q
+    pkg.local_macro!(1, 2)
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 6
+            let d0 = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert d0.kind.tag() == syntax.DeclKind.DkRecord.tag()
+            assert d0.is_comptime
+            let d1 = out.arena.decls[out.program.decls[1].raw() - 1]
+            assert d1.kind.tag() == syntax.DeclKind.DkMacroCall.tag()
+            assert d1.name == "pkg.register_tool"
+            let d2 = out.arena.decls[out.program.decls[2].raw() - 1]
+            assert d2.kind.tag() == syntax.DeclKind.DkComptime.tag()
+            let d3 = out.arena.decls[out.program.decls[3].raw() - 1]
+            assert len(d3.fields) == 1
+            assert d3.fields[0].comptime_expr.is_some()
+            let d4 = out.arena.decls[out.program.decls[4].raw() - 1]
+            assert len(d4.variants) == 1
+            assert d4.variants[0].comptime_expr.is_some()
+            // Verify quote preserved raw_body (not discarded!)
+            var found_quote = false
+            var i = 0
+            while i < len(out.arena.exprs) {
+                if out.arena.exprs[i].kind.tag() == syntax.ExprKind.ExQuote.tag() {
+                    assert out.arena.exprs[i].raw_body.contains("pub fn generated() Int { 42 }")
+                    found_quote = true
+                }
+                i = syntax.step_inc(i)
+            }
+            assert found_quote
+        }
+    }
+}
+
+@test
+fn test_t3b_codex_p1_9_doc_attachment_and_fmt_regressions() {
+    let src = """
+impl R {
+    /// first impl doc
+    fn one() Int { 1 }
+    /// second impl doc
+    fn two() Int { 2 }
+}
+
+trait T {
+    /// first trait doc
+    fn alpha(self) Int
+    /// second trait doc
+    fn beta(self) Int
+}
+
+pub union U {
+    /// first union field
+    pub a Int
+    /// second union field
+    pub b Int
+}
+
+fn trailing_a() Int { 1 } /// not a leading doc
+fn trailing_b() Int { 0 }
+
+@one
+/// doc between attrs
+@three
+fn attr_doc(
+    /// param doc
+    x unquote_path("List")[Int],
+) Int {
+    match x {
+        unquote_path("V.Some")(n) => n
+    }
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 6
+            let d_impl = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert len(d_impl.methods) == 2
+            assert out.arena.decls[d_impl.methods[0].raw() - 1].doc == "first impl doc"
+            assert out.arena.decls[d_impl.methods[1].raw() - 1].doc == "second impl doc"
+
+            let d_trait = out.arena.decls[out.program.decls[1].raw() - 1]
+            assert len(d_trait.methods) == 2
+            assert out.arena.decls[d_trait.methods[0].raw() - 1].doc == "first trait doc"
+            assert out.arena.decls[d_trait.methods[1].raw() - 1].doc == "second trait doc"
+
+            let d_union = out.arena.decls[out.program.decls[2].raw() - 1]
+            assert len(d_union.fields) == 2
+            assert d_union.fields[0].doc == "first union field"
+            assert d_union.fields[0].vis.tag() == syntax.VisKind.VisPub.tag()
+            assert d_union.fields[1].doc == "second union field"
+
+            let d_tb = out.arena.decls[out.program.decls[4].raw() - 1]
+            assert d_tb.doc == ""
+
+            let d_ad = out.arena.decls[out.program.decls[5].raw() - 1]
+            assert d_ad.doc == "doc between attrs"
+            assert len(d_ad.attrs) == 2
+            assert len(d_ad.params) == 1
+            assert d_ad.params[0].doc == "param doc"
+            let pty = out.arena.types[d_ad.params[0].ty.raw() - 1]
+            assert pty.name == "unquote_path"
+            assert len(pty.args) == 1
+
+            let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
+            assert formatted.contains("/// first impl doc")
+            assert formatted.contains("/// first trait doc")
+            assert formatted.contains("/// first union field")
+            assert formatted.contains("pub a Int")
+            assert formatted.contains("/// doc between attrs")
+            assert formatted.contains("/// param doc")
+        }
+    }
+
+    // Codex R2 Group 7: `///` doc comments placed AFTER an attribute on record fields & enum variants
+    let doc_after_attr = """
+record Foo {
+    /// Good
+    a Int
+    @tag
+    /// after attr
+    b Int
+    /// before attr
+    @tag
+    c Int
+}
+enum E {
+    /// simple
+    A
+    @tag
+    /// after variant attr
+    B(Int)
+    /// named
+    C {
+        /// payload
+        n Int
+    }
+}
+"""
+    match syntax.Parser.parse_source(doc_after_attr) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let rd = p.arena.decls[p.program.decls[0].raw() - 1]
+            let ed = p.arena.decls[p.program.decls[1].raw() - 1]
+            assert rd.fields[1].doc == "after attr"
+            assert rd.fields[2].doc == "before attr"
+            assert ed.variants[1].doc == "after variant attr"
+            assert ed.variants[2].fields[0].doc == "payload"
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("/// after attr")
+            assert fmted.contains("/// after variant attr")
+        }
+    }
+
+    // Codex R3/R4 Groups 5/6/8: union field attrs WITH args, leading `unquote(...) | 6` or-pattern, array-typed lambda param
+    let r3_src = """
+union Raw {
+    @tag(13)
+    /// field doc
+    x Int
+    @tag(name = "y")
+    y Int
+}
+fn check(x Int) Int {
+    let g = |a [Int; 2], b Int| a[1] + b
+    let k = match x {
+        unquote(2 + 3) | 6 => 9
+        _ => 0
+    }
+    g([1, 2], k)
+}
+"""
+    match syntax.Parser.parse_source(r3_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let ud = p.arena.decls[p.program.decls[0].raw() - 1]
+            assert len(ud.fields) == 2
+            assert len(ud.fields[0].attrs) == 1
+            assert ud.fields[0].attrs[0].path == "tag"
+            assert ud.fields[0].doc == "field doc"
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag(13)")
+            assert fmted.contains("@tag(name = \"y\")")
+            assert fmted.contains("/// field doc")
+        }
+    }
+
+    // Codex R5-6: `SyntaxFmt` formats complex attribute args (`ExList`, `ExTuple`, `ExRecordLit`) verbatim (NOT `ExList`!)
+    let r5_src = """
+union Tagged {
+    @tag([1, 2])
+    @tag(Cfg { x = 1, y = (3, 4) })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r5_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag([1, 2])")
+            assert fmted.contains("@tag(Cfg { x = 1, y = (3, 4) })")
+            assert !fmted.contains("ExList")
+            assert !fmted.contains("ExRecordLit")
+            assert !fmted.contains("ExTuple")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
+
+    // Codex R6-6: `SyntaxFmt` formats `ExIf`, `ExLambda`, and mixed type+const generic args verbatim (zero `ExIf`!)
+    let r6_src = """
+union AttrExprs {
+    @tag(if c { 1 } else { 2 })
+    @tag(g[Int, 3]())
+    @tag(|z Int| z + 1)
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r6_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag(if c { 1 } else { 2 })")
+            assert fmted.contains("@tag(g[Int, 3]())")
+            assert fmted.contains("@tag(|z Int| (z + 1))")
+            assert !fmted.contains("ExIf")
+            assert !fmted.contains("ExLambda")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
+
+    // Codex R7-3: `SyntaxFmt` formats `ExComptime` (incl. empty `comptime { }`) & compound `AssignOpKind` (`+=`) verbatim!
+    let r7_src = """
+union ComptimeAttrs {
+    @tag(comptime { var x = 1; x += 2; x })
+    @tag(comptime { })
+    @tag(comptime if c { 1 } else { 2 })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r7_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag(comptime { var x = 1; x += 2; x })")
+            assert fmted.contains("@tag(comptime {  })")
+            assert fmted.contains("@tag(comptime if c { 1 } else { 2 })")
+            assert !fmted.contains("x = 2")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
+}

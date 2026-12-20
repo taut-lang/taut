@@ -1,0 +1,644 @@
+// packages/taut-compiler/comptime/comptime_dogfood_test.taut
+// End-to-end Wave T3b flagship dogfood & parity tests:
+//   1. P0 #3: Real `JsonValue` enum (`inout self` `.put` / `.append`) + 16-byte SIMD
+//      `json_write_escaped` (`simd_bytes_cmpeq_mask16`/`cmplt` + `ctz` + `TextBuilder.push_slice`)
+//      evaluated inside `ComptimeEvaluator` and bit-for-bit verified against runtime `std.encoding.json`!
+//   2. P2 #8 (Part A): Pure AST `quote items` `@derive_impl(JsonCodec)` with ZERO `buf_push_str`
+//      string-concatenation boilerplate + `///` doc comment schema extraction!
+//   3. P2 #8 (Part B): Complete 4-module `ToolRegistry` mirroring `dast-os-v3/agent/tools/registry.taut`,
+//      exercising ALL 8 metaprogramming pain points together + full round-trip re-parse + `live=0`!
+
+import std.encoding.json
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+/// Shared Pure-Taut mini-copy of `std.encoding.json` (`JsonValue` + `inout self` `put`/`append` +
+/// 16-byte SIMD `json_write_escaped` + `stringify`) fed directly into `ComptimeEvaluator` to prove
+/// 100% comptime <-> runtime parity (P0 #3).
+pure fn json_comptime_prelude() Text {
+    "pub record JsonEntry {\n" ++
+    "    pub key Text\n" ++
+    "    pub val JsonValue\n" ++
+    "}\n" ++
+    "pub enum JsonValue {\n" ++
+    "    JNull\n" ++
+    "    JBool(Bool)\n" ++
+    "    JInt(Int)\n" ++
+    "    JStr(Text)\n" ++
+    "    JArr(List[JsonValue])\n" ++
+    "    JObj(List[JsonEntry])\n" ++
+    "}\n" ++
+    "impl JsonValue {\n" ++
+    "    pub pure fn object() JsonValue {\n" ++
+    "        let empty List[JsonEntry] = []\n" ++
+    "        JsonValue.JObj(empty)\n" ++
+    "    }\n" ++
+    "    pub pure fn array() JsonValue {\n" ++
+    "        let empty List[JsonValue] = []\n" ++
+    "        JsonValue.JArr(empty)\n" ++
+    "    }\n" ++
+    "    pub pure fn put(inout self, key Text, val JsonValue) {\n" ++
+    "        match self {\n" ++
+    "            JObj(entries) => {\n" ++
+    "                var next List[JsonEntry] = entries\n" ++
+    "                self = JsonValue.JNull\n" ++
+    "                let n = next.len()\n" ++
+    "                var i = 0\n" ++
+    "                while i < n {\n" ++
+    "                    if next[i].key == key {\n" ++
+    "                        next[i] = JsonEntry { key = key, val = val }\n" ++
+    "                        self = JsonValue.JObj(next)\n" ++
+    "                        return\n" ++
+    "                    }\n" ++
+    "                    i += 1\n" ++
+    "                }\n" ++
+    "                next.push(JsonEntry { key = key, val = val })\n" ++
+    "                self = JsonValue.JObj(next)\n" ++
+    "            }\n" ++
+    "            JNull => {\n" ++
+    "                self = JsonValue.JObj([JsonEntry { key = key, val = val }])\n" ++
+    "            }\n" ++
+    "            JBool(_) | JInt(_) | JStr(_) | JArr(_) => {}\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "    pub pure fn append(inout self, val JsonValue) {\n" ++
+    "        match self {\n" ++
+    "            JArr(items) => {\n" ++
+    "                var next List[JsonValue] = items\n" ++
+    "                self = JsonValue.JNull\n" ++
+    "                next.push(val)\n" ++
+    "                self = JsonValue.JArr(next)\n" ++
+    "            }\n" ++
+    "            JNull => {\n" ++
+    "                self = JsonValue.JArr([val])\n" ++
+    "            }\n" ++
+    "            JBool(_) | JInt(_) | JStr(_) | JObj(_) => {}\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "    pub pure fn stringify(self) Text {\n" ++
+    "        let b = text.TextBuilder.new()\n" ++
+    "        json_write_val(b, self)\n" ++
+    "        b.finish()\n" ++
+    "    }\n" ++
+    "}\n" ++
+    "pure fn json_write_escaped(b text.TextBuilder, s Text) {\n" ++
+    "    b.push_byte(34)\n" ++
+    "    let n = s.len()\n" ++
+    "    var i = 0\n" ++
+    "    var chunk_start = 0\n" ++
+    "    while i + 16 <= n {\n" ++
+    "        let m_quote = simd_bytes_cmpeq_mask16(s, i, 34)\n" ++
+    "        let m_bs = simd_bytes_cmpeq_mask16(s, i, 92)\n" ++
+    "        let m_ctrl = simd_bytes_cmplt_mask16(s, i, 32)\n" ++
+    "        let mask = m_quote | m_bs | m_ctrl\n" ++
+    "        if mask == 0 {\n" ++
+    "            i += 16\n" ++
+    "        } else {\n" ++
+    "            let hit = i + ctz(mask)\n" ++
+    "            if hit > chunk_start {\n" ++
+    "                b.push_slice(s, chunk_start, hit)\n" ++
+    "            }\n" ++
+    "            json_write_esc_byte(b, s.byte_at(hit))\n" ++
+    "            i = hit + 1\n" ++
+    "            chunk_start = i\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "    while i < n {\n" ++
+    "        let c = s.byte_at(i)\n" ++
+    "        if c == 34 || c == 92 || c < 32 {\n" ++
+    "            if i > chunk_start {\n" ++
+    "                b.push_slice(s, chunk_start, i)\n" ++
+    "            }\n" ++
+    "            json_write_esc_byte(b, c)\n" ++
+    "            chunk_start = i + 1\n" ++
+    "        }\n" ++
+    "        i += 1\n" ++
+    "    }\n" ++
+    "    if n > chunk_start {\n" ++
+    "        b.push_slice(s, chunk_start, n)\n" ++
+    "    }\n" ++
+    "    b.push_byte(34)\n" ++
+    "}\n" ++
+    "pure fn json_write_esc_byte(b text.TextBuilder, c Int) {\n" ++
+    "    if c == 34 { b.push(\"\\\\\\\"\") }\n" ++
+    "    else if c == 92 { b.push(\"\\\\\\\\\") }\n" ++
+    "    else if c == 10 { b.push(\"\\\\n\") }\n" ++
+    "    else if c == 13 { b.push(\"\\\\r\") }\n" ++
+    "    else if c == 9 { b.push(\"\\\\t\") }\n" ++
+    "    else {\n" ++
+    "        let hex = \"0123456789abcdef\"\n" ++
+    "        b.push(\"\\\\u00\")\n" ++
+    "        b.push_byte(hex.byte_at((c / 16) & 15))\n" ++
+    "        b.push_byte(hex.byte_at(c & 15))\n" ++
+    "    }\n" ++
+    "}\n" ++
+    "pure fn json_write_val(b text.TextBuilder, v JsonValue) {\n" ++
+    "    match v {\n" ++
+    "        JNull => { b.push(\"null\") }\n" ++
+    "        JBool(bv) => { if bv { b.push(\"true\") } else { b.push(\"false\") } }\n" ++
+    "        JInt(iv) => { b.push_int(iv) }\n" ++
+    "        JStr(s) => { json_write_escaped(b, s) }\n" ++
+    "        JArr(items) => {\n" ++
+    "            b.push_byte(91)\n" ++
+    "            var i = 0\n" ++
+    "            while i < items.len() {\n" ++
+    "                if i > 0 { b.push_byte(44) }\n" ++
+    "                json_write_val(b, items[i])\n" ++
+    "                i += 1\n" ++
+    "            }\n" ++
+    "            b.push_byte(93)\n" ++
+    "        }\n" ++
+    "        JObj(entries) => {\n" ++
+    "            b.push_byte(123)\n" ++
+    "            var i = 0\n" ++
+    "            while i < entries.len() {\n" ++
+    "                if i > 0 { b.push_byte(44) }\n" ++
+    "                json_write_escaped(b, entries[i].key)\n" ++
+    "                b.push_byte(58)\n" ++
+    "                json_write_val(b, entries[i].val)\n" ++
+    "                i += 1\n" ++
+    "            }\n" ++
+    "            b.push_byte(125)\n" ++
+    "        }\n" ++
+    "    }\n" ++
+    "}\n"
+}
+
+// =========================================================================
+// 1. P0 #3: Real `JsonValue` (`inout self` `.put`/`.append`) + 16-byte SIMD
+//    `json_write_escaped` + `stringify` COMPTIME <-> RUNTIME BIT-FOR-BIT PARITY
+// =========================================================================
+
+@test
+fn test_t3b_p0_3_real_json_value_stringify_simd_comptime_parity() {
+    let long_desc = "Reads a workspace file with \"quotes\", backslashes \\path\\to\\file,\nmulti-line\tdocs, and tail!"
+
+    // Build expected JSON using RUNTIME `std.encoding.json`
+    var rt_tags = json.JsonValue.array()
+    rt_tags.append(json.JsonValue.JStr("fs"))
+    rt_tags.append(json.JsonValue.JStr("read-only"))
+    var rt_obj = json.JsonValue.object()
+    rt_obj.put("name", json.JsonValue.JStr("read_file"))
+    rt_obj.put("description", json.JsonValue.JStr(long_desc))
+    rt_obj.put("max_bytes", json.JsonValue.JInt(65536))
+    rt_obj.put("safe", json.JsonValue.JBool(true))
+    rt_obj.put("tags", rt_tags)
+    // Verify overwrite-in-place via `put(inout self, ...)` works identically too!
+    rt_obj.put("max_bytes", json.JsonValue.JInt(131072))
+    let expected_runtime_json = rt_obj.stringify()
+
+    // Now execute the EXACT SAME `JsonValue.put` / `.append` / SIMD `stringify()` AT COMPTIME!
+    let src = json_comptime_prelude() ++
+    "comptime {\n" ++
+    "    var ct_tags = JsonValue.array()\n" ++
+    "    ct_tags.append(JsonValue.JStr(\"fs\"))\n" ++
+    "    ct_tags.append(JsonValue.JStr(\"read-only\"))\n" ++
+    "    var ct_obj = JsonValue.object()\n" ++
+    "    ct_obj.put(\"name\", JsonValue.JStr(\"read_file\"))\n" ++
+    "    ct_obj.put(\"description\", JsonValue.JStr(\"Reads a workspace file with \\\"quotes\\\", backslashes \\\\path\\\\to\\\\file,\\nmulti-line\\tdocs, and tail!\"))\n" ++
+    "    ct_obj.put(\"max_bytes\", JsonValue.JInt(65536))\n" ++
+    "    ct_obj.put(\"safe\", JsonValue.JBool(true))\n" ++
+    "    ct_obj.put(\"tags\", ct_tags)\n" ++
+    "    ct_obj.put(\"max_bytes\", JsonValue.JInt(131072))\n" ++
+    "    let out_json = ct_obj.stringify()\n" ++
+    "    quote items {\n" ++
+    "        pub const COMPTIME_SCHEMA Text = unquote(out_json)\n" ++
+    "    }\n" ++
+    "}\n"
+
+    let res = match ComptimeExpander.expand_source(src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "JsonValue comptime expansion failed: " ++ e.format("json_parity.taut"))
+            ExpansionResult {
+                arena = syntax.AstArena.new()
+                modules = []
+                exports = ModuleExportTable.new()
+                origins = []
+            }
+        }
+    }
+
+    // Extract the actual evaluated `Text` literal from the generated `pub const COMPTIME_SCHEMA`
+    var ct_json = ""
+    let decls = res.primary_decls()
+    var i = 0
+    while i < len(decls) {
+        let idx = decls[i].raw() - 1
+        if idx >= 0 && idx < len(res.arena.decls) {
+            let d = res.arena.decls[idx]
+            if d.kind.tag() == syntax.DeclKind.DkConst.tag() && d.name == "COMPTIME_SCHEMA" {
+                let eidx = d.expr.raw() - 1
+                if eidx >= 0 && eidx < len(res.arena.exprs) {
+                    ct_json = res.arena.exprs[eidx].text
+                }
+            }
+        }
+        i = ct_step_inc(i)
+    }
+
+    testing.assert_true(
+        ct_json == expected_runtime_json,
+        "COMPTIME vs RUNTIME JSON MISMATCH!\ncomptime: " ++ ct_json ++ "\nruntime:  " ++ expected_runtime_json
+    )
+
+    // Verify runtime `json.parse` parses the comptime-generated JSON cleanly!
+    match json.parse(ct_json) {
+        Ok(parsed) => {
+            testing.assert_true(parsed.get_str("name") == Some("read_file"), "parsed name")
+            testing.assert_true(parsed.get_str("description") == Some(long_desc), "parsed escaped description")
+            testing.assert_true(parsed.get_int("max_bytes") == Some(131072), "parsed overwritten max_bytes")
+            testing.assert_true(parsed.get_bool("safe") == Some(true), "parsed safe")
+        }
+        Err(je) => {
+            testing.assert_true(false, "comptime JSON failed runtime json.parse: " ++ je.message)
+        }
+    }
+}
+
+// =========================================================================
+// 2. P2 #8 (Part A): AST `quote items` `@derive_impl(JsonCodec)` with
+//    ZERO `buf_push_str` string-concatenation boilerplate + `///` doc schema
+// =========================================================================
+
+@test
+fn test_t3b_p2_8_ast_quote_items_derive_impl_zero_string_concat() {
+    let src = json_comptime_prelude() ++
+    """
+@derive_impl(JsonCodec)
+comptime fn derive_json_codec(t TypeInfo) {
+    let tname = t.name
+    var schema = JsonValue.object()
+    schema.put("type", JsonValue.JStr("object"))
+    schema.put("title", JsonValue.JStr(t.name))
+    schema.put("description", JsonValue.JStr(t.doc))
+    var props = JsonValue.object()
+    for f in t.fields {
+        var fobj = JsonValue.object()
+        let jty = comptime match f.ty {
+            "Int" => "integer"
+            "Bool" => "boolean"
+            _ => "string"
+        }
+        fobj.put("type", JsonValue.JStr(jty))
+        fobj.put("description", JsonValue.JStr(f.doc))
+        props.put(f.name, fobj)
+    }
+    schema.put("properties", props)
+    let schema_str = schema.stringify()
+
+    quote items {
+        impl unquote_ident(tname) {
+            pub pure fn schema_json() Text {
+                unquote(schema_str)
+            }
+
+            pub pure fn to_json_value(self) JsonValue {
+                var out = JsonValue.object()
+                comptime for f in t.fields {
+                    comptime match f.ty {
+                        "Int" => { out.put(unquote(f.name), JsonValue.JInt(self.unquote_ident(f.name))) }
+                        "Bool" => { out.put(unquote(f.name), JsonValue.JBool(self.unquote_ident(f.name))) }
+                        _ => { out.put(unquote(f.name), JsonValue.JStr(self.unquote_ident(f.name))) }
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Request payload for semantic code search.
+@derive(JsonCodec)
+pub record SearchRequest {
+    /// Natural-language search query.
+    pub query Text
+    /// Maximum number of matches to return.
+    pub limit Int
+    /// Whether to include hidden files.
+    pub include_hidden Bool
+}
+"""
+
+    let expanded = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "AST @derive_impl expansion failed: " ++ e.format("derive_dogfood.taut"))
+            ""
+        }
+    }
+
+    // Verify provenance comment, synthesized impl, zero string-concat hacks, and doc schema!
+    testing.assert_true(expanded.contains("// @expanded-from derive_impl JsonCodec(SearchRequest)"), "missing derive_impl origin:\n" ++ expanded)
+    testing.assert_true(expanded.contains("impl SearchRequest"), "missing impl SearchRequest:\n" ++ expanded)
+    testing.assert_true(expanded.contains("pub pure fn schema_json() Text"), "missing schema_json:\n" ++ expanded)
+    testing.assert_true(expanded.contains("pub pure fn to_json_value(self) JsonValue"), "missing to_json_value:\n" ++ expanded)
+    testing.assert_true(expanded.contains("Request payload for semantic code search."), "missing record doc in schema:\n" ++ expanded)
+    testing.assert_true(expanded.contains("Natural-language search query."), "missing field doc in schema:\n" ++ expanded)
+    testing.assert_true(expanded.contains("JsonValue.JStr(self.query)"), "missing JStr(self.query):\n" ++ expanded)
+    testing.assert_true(expanded.contains("JsonValue.JInt(self.limit)"), "missing JInt(self.limit):\n" ++ expanded)
+    testing.assert_true(expanded.contains("JsonValue.JBool(self.include_hidden)"), "missing JBool(self.include_hidden):\n" ++ expanded)
+    testing.assert_true(!expanded.contains("derive_json_codec"), "comptime derive_impl fn must be erased:\n" ++ expanded)
+
+    // Round-trip re-parse & closure verification!
+    match syntax.Parser.parse_source(expanded) {
+        Ok(p) => {
+            testing.assert_true(len(p.errors) == 0, "expanded derive output must re-parse with 0 errors")
+            match assert_post_expansion_closed(p.arena, p.program.decls) {
+                Ok(_) => {}
+                Err(ce) => {
+                    testing.assert_true(false, "expanded derive failed closure check: " ++ ce.format("derive"))
+                }
+            }
+        }
+        Err(se) => {
+            testing.assert_true(false, "expanded derive output failed re-parse: " ++ se.message ++ "\n---\n" ++ expanded)
+        }
+    }
+}
+
+// =========================================================================
+// 3. P2 #8 (Part B): Complete 4-Module `ToolRegistry` Dogfood mirroring
+//    `dast-os-v3/agent/tools/registry.taut` (ALL 8 pain points end-to-end!)
+// =========================================================================
+
+@test
+fn test_t3b_p2_8_dast_tool_registry_end_to_end_dogfood() {
+    let mod_attr = ModuleSource.new(
+        "agent_attr",
+        "agent/attr.taut",
+        """
+pub attr tool(name Text)
+
+/// Hygienic timing/tracing wrapper macro invocable across packages (P1 #6).
+pub macro trace_call(expr) {
+    let trace_tmp = expr
+    trace_tmp
+}
+"""
+    )
+
+    let mod_tools = ModuleSource.new(
+        "fs_tools",
+        "agent/tools/fs.taut",
+        """
+import agent_attr
+
+/// Compile-time-only tool category descriptor (erased from runtime, P2 #7).
+comptime record ToolCategory {
+    pub group Text
+    pub risk_level Int
+}
+
+/// Reads a UTF-8 file from the workspace.
+@tool("read_file")
+pub fn read_file(
+    /// Workspace-relative file path.
+    path Text,
+    /// Maximum line count to return.
+    max_lines Int
+) Text {
+    path
+}
+
+/// Searches files matching a regular expression.
+@tool("grep_code")
+pub fn grep_code(
+    /// Regex pattern to search.
+    pattern Text,
+    /// Case-sensitive matching flag.
+    case_sensitive Bool
+) Text {
+    pattern
+}
+"""
+    )
+
+    let mod_registry = ModuleSource.new(
+        "tool_registry",
+        "agent/tools/registry.taut",
+        "import agent_attr\n" ++
+        "import fs_tools\n\n" ++
+        json_comptime_prelude() ++
+        """
+comptime fn parse_arg_int(s Text) Int { 0 }
+comptime fn parse_arg_bool(s Text) Bool { false }
+
+pub pure fn runtime_parse_int(s Text) Int { s.len() }
+pub pure fn runtime_parse_bool(s Text) Bool { s == "true" }
+
+comptime {
+    let tools = fns_with_attr("tool")
+
+    // Build real OpenAI/MCP tool JSON schema via `JsonValue.put` / `.append` / SIMD `stringify()` (P0 #3 + P1 #4)!
+    var arr = JsonValue.array()
+    for f in tools {
+        var entry = JsonValue.object()
+        entry.put("name", JsonValue.JStr(f.attr_arg("tool")))
+        entry.put("description", JsonValue.JStr(f.doc))
+        var props = JsonValue.object()
+        for p in f.params {
+            var pdesc = JsonValue.object()
+            let jty = comptime match p.ty {
+                "Int" => "integer"
+                "Bool" => "boolean"
+                _ => "string"
+            }
+            pdesc.put("type", JsonValue.JStr(jty))
+            pdesc.put("description", JsonValue.JStr(p.doc))
+            props.put(p.name, pdesc)
+        }
+        entry.put("parameters", props)
+        arr.append(entry)
+    }
+    let schema_json = arr.stringify()
+
+    // Pure AST `quote items` code generation (ZERO string concatenation, P0 #1 + P0 #2 + P1 #6 + P2 #8!)
+    quote items {
+        /// Auto-generated JSON schema for all `@tool` functions (including `///` doc comments).
+        pub const TOOLS_SCHEMA_JSON Text = unquote(schema_json)
+
+        comptime for f in tools {
+            /// Auto-generated typed argument record for tool.
+            pub record unquote_ident(f.name ++ "_Args") {
+                comptime for p in f.params {
+                    pub unquote_ident(p.name) unquote_path(p.ty)
+                }
+            }
+        }
+
+        /// Auto-generated zero-overhead dispatcher for all `@tool` functions.
+        pub fn dispatch_tool(name Text, raw_args List[Text]) Text {
+            comptime for f in tools {
+                if name == unquote(f.attr_arg("tool")) {
+                    let target_path = unquote("fs_tools." ++ f.name)
+                    return unquote_path("fs_tools." ++ f.name)(
+                        comptime for p in f.params {
+                            comptime match p.ty {
+                                "Int" => runtime_parse_int(raw_args[unquote(p.index)])
+                                "Bool" => runtime_parse_bool(raw_args[unquote(p.index)])
+                                _ => raw_args[unquote(p.index)]
+                            }
+                        }
+                    )
+                }
+            }
+            "unknown_tool"
+        }
+    }
+}
+"""
+    )
+
+    let mod_app = ModuleSource.new(
+        "agent_app",
+        "agent/app.taut",
+        """
+import agent_attr
+import tool_registry
+
+pub fn run_agent() Text {
+    let trace_tmp = "caller-owned"
+    let schema = tool_registry.TOOLS_SCHEMA_JSON
+    let out = agent_attr.trace_call!(tool_registry.dispatch_tool("read_file", ["README.md", "50"]))
+    if schema.len() > 0 && trace_tmp == "caller-owned" {
+        out
+    } else {
+        ""
+    }
+}
+"""
+    )
+
+    let sources = [mod_attr, mod_tools, mod_registry, mod_app]
+    let res = match ComptimeExpander.expand_modules(sources) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "4-module ToolRegistry expansion failed: " ++ e.format("dogfood"))
+            ExpansionResult {
+                arena = syntax.AstArena.new()
+                modules = []
+                exports = ModuleExportTable.new()
+                origins = []
+            }
+        }
+    }
+
+    // 1. Verify Stage-2 exports registered & resolvable from `agent_app` (P0 #2)
+    let sp = syntax.Span.zero()
+    let check_syms = ["TOOLS_SCHEMA_JSON", "dispatch_tool", "read_file_Args", "grep_code_Args"]
+    var si = 0
+    while si < len(check_syms) {
+        match res.resolve_cross_pkg_symbol("agent_app", "tool_registry", check_syms[si], sp) {
+            Ok(entry) => {
+                testing.assert_true(entry.is_stage2_generated, check_syms[si] ++ " must be Stage-2 registered")
+            }
+            Err(e) => {
+                testing.assert_true(false, "agent_app failed to resolve Stage-2 `" ++ check_syms[si] ++ "`: " ++ e.format("app"))
+            }
+        }
+        si = ct_step_inc(si)
+    }
+
+    // 2. Verify `expand_modules_to_sources` produces valid, re-parseable formatted `.taut` for EVERY module (P1 #5)
+    let formatted = match expand_modules_to_sources(sources, ExpandFormatOptions.default()) {
+        Ok(ms) => ms
+        Err(e) => {
+            testing.assert_true(false, "expand_modules_to_sources failed: " ++ e.format("fmt"))
+            []
+        }
+    }
+    testing.assert_true(len(formatted) == 4, "must return 4 formatted modules")
+
+    // Check `fs_tools`: `comptime record ToolCategory` must be completely erased (P2 #7)
+    let tools_src = formatted[1].source
+    testing.assert_true(!tools_src.contains("ToolCategory"), "comptime record ToolCategory must be erased:\n" ++ tools_src)
+    testing.assert_true(tools_src.contains("/// Reads a UTF-8 file from the workspace."), "/// doc must survive:\n" ++ tools_src)
+
+    // Check `tool_registry`: dynamic record fields, dynamic call args, `unquote_path`, and real JSON schema!
+    let reg_src = formatted[2].source
+    testing.assert_true(reg_src.contains("pub record read_file_Args"), "missing read_file_Args:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("pub path Text"), "missing read_file_Args.path:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("pub max_lines Int"), "missing read_file_Args.max_lines:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("pub record grep_code_Args"), "missing grep_code_Args:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("pub case_sensitive Bool"), "missing grep_code_Args.case_sensitive:\n" ++ reg_src)
+    testing.assert_true(
+        reg_src.contains("fs_tools.read_file(raw_args[0], runtime_parse_int(raw_args[1]))"),
+        "missing dynamic call arg unpack for read_file:\n" ++ reg_src
+    )
+    testing.assert_true(
+        reg_src.contains("fs_tools.grep_code(raw_args[0], runtime_parse_bool(raw_args[1]))"),
+        "missing dynamic call arg unpack for grep_code:\n" ++ reg_src
+    )
+    testing.assert_true(reg_src.contains("Reads a UTF-8 file from the workspace."), "missing fn doc in TOOLS_SCHEMA_JSON:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("Workspace-relative file path."), "missing param doc in TOOLS_SCHEMA_JSON:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("Regex pattern to search."), "missing grep_code param doc:\n" ++ reg_src)
+
+    // Check `agent_app`: cross-pkg hygienic macro `agent_attr.trace_call!` expanded without capturing `trace_tmp`!
+    let app_src = formatted[3].source
+    testing.assert_true(!app_src.contains("trace_call!"), "trace_call! must be expanded:\n" ++ app_src)
+    testing.assert_true(app_src.contains("let trace_tmp = \"caller-owned\""), "caller trace_tmp preserved:\n" ++ app_src)
+    testing.assert_true(app_src.contains("__hyg_") && app_src.contains("_trace_tmp"), "macro trace_tmp hygienized:\n" ++ app_src)
+
+    // 3. Round-trip re-parse EVERY SINGLE expanded module cleanly with 0 errors and pass D-03 closure!
+    var mi = 0
+    while mi < len(formatted) {
+        let fm = formatted[mi]
+        match syntax.Parser.parse_source(fm.source) {
+            Ok(p) => {
+                testing.assert_true(len(p.errors) == 0, "module `" ++ fm.pkg_name ++ "` re-parse had errors")
+                match assert_post_expansion_closed(p.arena, p.program.decls) {
+                    Ok(_) => {}
+                    Err(ce) => {
+                        testing.assert_true(false, "module `" ++ fm.pkg_name ++ "` failed closure: " ++ ce.format(fm.file_path))
+                    }
+                }
+            }
+            Err(se) => {
+                testing.assert_true(false, "module `" ++ fm.pkg_name ++ "` failed re-parse: " ++ se.message ++ "\n---\n" ++ fm.source)
+            }
+        }
+        mi = ct_step_inc(mi)
+    }
+
+    // 4. Parse the comptime-generated `TOOLS_SCHEMA_JSON` using RUNTIME `std.encoding.json.parse`!
+    var schema_val = ""
+    let reg_mod = res.modules[2]
+    var rdi = 0
+    while rdi < len(reg_mod.decls) {
+        let idx = reg_mod.decls[rdi].raw() - 1
+        if idx >= 0 && idx < len(res.arena.decls) {
+            let d = res.arena.decls[idx]
+            if d.kind.tag() == syntax.DeclKind.DkConst.tag() && d.name == "TOOLS_SCHEMA_JSON" {
+                let eidx = d.expr.raw() - 1
+                if eidx >= 0 && eidx < len(res.arena.exprs) {
+                    schema_val = res.arena.exprs[eidx].text
+                }
+            }
+        }
+        rdi = ct_step_inc(rdi)
+    }
+    match json.parse(schema_val) {
+        Ok(arr_v) => {
+            testing.assert_true(arr_v.len() == 2, "TOOLS_SCHEMA_JSON must have 2 tools")
+            match arr_v.at(0) {
+                Some(t0) => {
+                    testing.assert_true(t0.get_str("name") == Some("read_file"), "tool 0 name")
+                    testing.assert_true(t0.get_str("description") == Some("Reads a UTF-8 file from the workspace."), "tool 0 doc")
+                }
+                None => { testing.assert_true(false, "missing tool 0") }
+            }
+            match arr_v.at(1) {
+                Some(t1) => {
+                    testing.assert_true(t1.get_str("name") == Some("grep_code"), "tool 1 name")
+                    testing.assert_true(t1.get_str("description") == Some("Searches files matching a regular expression."), "tool 1 doc")
+                }
+                None => { testing.assert_true(false, "missing tool 1") }
+            }
+        }
+        Err(je) => {
+            testing.assert_true(false, "TOOLS_SCHEMA_JSON failed runtime json.parse: " ++ je.message ++ "\njson=" ++ schema_val)
+        }
+    }
+}

@@ -1,0 +1,1298 @@
+// packages/taut-compiler/comptime/quote.taut
+// AST-native `quote` / `unquote` / `unquote_ident` / `unquote_path` / `unquote_args` engine,
+// `comptime for` / `comptime if ... else if ...` / `comptime match` splicing inside items,
+// record fields, enum variants, fn params, call argument lists, record literals, and match arms.
+
+import std.text
+import taut_compiler.syntax
+
+impl ComptimeEvaluator {
+    /// Converts a compile-time `CtValId` into an AST `ExprId` allocated in `self.ctx.arena`.
+    pub pure fn ctval_to_ast_expr(
+        inout self,
+        val_id CtValId,
+        sp syntax.Span,
+        depth Int
+    ) Result[syntax.ExprId, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("AST quotation depth limit exceeded", sp))
+        }
+        let n = self.heap.get(val_id)
+        match n.kind {
+            CvInt => {
+                let nid = self.ctx.arena.alloc_node_id()
+                let lit_s = if n.is_ptr_width {
+                    if n.is_unsigned {
+                        if n.int_val < 0 {
+                            let u64s = format_u64_lit(n.int_val)
+                            u64s[0..(u64s.len() - 3)] ++ "usize"
+                        } else {
+                            text.from_int(n.int_val) ++ "usize"
+                        }
+                    } else {
+                        text.from_int(n.int_val) ++ "isize"
+                    }
+                } else if n.is_unsigned {
+                    if n.int_bits == 8 {
+                        text.from_int(n.int_val) ++ "u8"
+                    } else if n.int_bits == 16 {
+                        text.from_int(n.int_val) ++ "u16"
+                    } else if n.int_bits == 32 {
+                        text.from_int(n.int_val) ++ "u32"
+                    } else if n.int_val < 0 {
+                        format_u64_lit(n.int_val)
+                    } else {
+                        text.from_int(n.int_val) ++ "u64"
+                    }
+                } else if n.int_bits == 8 {
+                    text.from_int(n.int_val) ++ "i8"
+                } else if n.int_bits == 16 {
+                    text.from_int(n.int_val) ++ "i16"
+                } else if n.int_bits == 32 {
+                    text.from_int(n.int_val) ++ "i32"
+                } else {
+                    text.from_int(n.int_val)
+                }
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit_s, sp)))
+            }
+            CvFloat => {
+                // Preserve IEEE-754 `-0.0`, `+inf`, `-inf`, `NaN` as valid re-parseable expressions (R5-2)!
+                let fv = n.float_val
+                let zero_lit = if n.is_f32 { "0.0f32" } else { "0.0" }
+                let one_lit = if n.is_f32 { "1.0f32" } else { "1.0" }
+                if fv != fv {
+                    let z1_id = self.ctx.arena.alloc_node_id()
+                    let z1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(z1_id, syntax.ExprKind.ExFloat, zero_lit, sp))
+                    let z2_id = self.ctx.arena.alloc_node_id()
+                    let z2 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(z2_id, syntax.ExprKind.ExFloat, zero_lit, sp))
+                    let d_id = self.ctx.arena.alloc_node_id()
+                    var dn = syntax.ExprNode.make(d_id, syntax.ExprKind.ExBinary, "/", sp)
+                    dn.bin_op = syntax.BinOpKind.BinDiv
+                    dn.lhs = z1
+                    dn.rhs = z2
+                    return Ok(self.ctx.arena.alloc_expr(dn))
+                }
+                if fv > 0.0 && (fv - fv) != 0.0 {
+                    let o1_id = self.ctx.arena.alloc_node_id()
+                    let o1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(o1_id, syntax.ExprKind.ExFloat, one_lit, sp))
+                    let z1_id = self.ctx.arena.alloc_node_id()
+                    let z1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(z1_id, syntax.ExprKind.ExFloat, zero_lit, sp))
+                    let d_id = self.ctx.arena.alloc_node_id()
+                    var dn = syntax.ExprNode.make(d_id, syntax.ExprKind.ExBinary, "/", sp)
+                    dn.bin_op = syntax.BinOpKind.BinDiv
+                    dn.lhs = o1
+                    dn.rhs = z1
+                    return Ok(self.ctx.arena.alloc_expr(dn))
+                }
+                if fv < 0.0 && (fv - fv) != 0.0 {
+                    let o1_id = self.ctx.arena.alloc_node_id()
+                    let o1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(o1_id, syntax.ExprKind.ExFloat, one_lit, sp))
+                    let neg_nid = self.ctx.arena.alloc_node_id()
+                    var neg = syntax.ExprNode.make(neg_nid, syntax.ExprKind.ExUnary, "-", sp)
+                    neg.un_op = syntax.UnOpKind.UnNeg
+                    neg.lhs = o1
+                    let neg_id = self.ctx.arena.alloc_expr(neg)
+                    let z1_id = self.ctx.arena.alloc_node_id()
+                    let z1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(z1_id, syntax.ExprKind.ExFloat, zero_lit, sp))
+                    let d_id = self.ctx.arena.alloc_node_id()
+                    var dn = syntax.ExprNode.make(d_id, syntax.ExprKind.ExBinary, "/", sp)
+                    dn.bin_op = syntax.BinOpKind.BinDiv
+                    dn.lhs = neg_id
+                    dn.rhs = z1
+                    return Ok(self.ctx.arena.alloc_expr(dn))
+                }
+                if fv == 0.0 && (1.0 / fv) < 0.0 {
+                    let z1_id = self.ctx.arena.alloc_node_id()
+                    let z1 = self.ctx.arena.alloc_expr(syntax.ExprNode.make(z1_id, syntax.ExprKind.ExFloat, zero_lit, sp))
+                    let neg_nid = self.ctx.arena.alloc_node_id()
+                    var neg = syntax.ExprNode.make(neg_nid, syntax.ExprKind.ExUnary, "-", sp)
+                    neg.un_op = syntax.UnOpKind.UnNeg
+                    neg.lhs = z1
+                    return Ok(self.ctx.arena.alloc_expr(neg))
+                }
+                let nid = self.ctx.arena.alloc_node_id()
+                var fs = Text.from_float(fv)
+                if !fs.contains(".") && !fs.contains("e") && !fs.contains("E") {
+                    fs = fs ++ ".0"
+                }
+                let lit_s = if n.is_f32 { fs ++ "f32" } else { fs }
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExFloat, lit_s, sp)))
+            }
+            CvBool => {
+                let nid = self.ctx.arena.alloc_node_id()
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(
+                            nid,
+                            syntax.ExprKind.ExBool,
+                            if n.bool_val { "true" } else { "false" },
+                            sp
+                )))
+            }
+            CvText => {
+                let nid = self.ctx.arena.alloc_node_id()
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExStr, n.text_val, sp)))
+            }
+            CvUnit => {
+                let nid = self.ctx.arena.alloc_node_id()
+                Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExTuple, "()", sp)))
+            }
+            CvQuoteExpr => {
+                // Deep-clone so every splice receives fresh distinct NodeIds (fail-closed E0907 on overflow!)
+                let src_copy = self.ctx.arena
+                AstCloner.clone_expr(src_copy, self.ctx.arena, n.ast_expr, 0)
+            }
+            CvList => {
+                var elems List[syntax.ExprId] = []
+                var i = 0
+                while i < len(n.items) {
+                    let e = self.ctval_to_ast_expr(n.items[i], sp, ct_step_inc(depth))?
+                    elems.push(e)
+                    i = ct_step_inc(i)
+                }
+                let nid = self.ctx.arena.alloc_node_id()
+                var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExList, "[]", sp)
+                en.args = elems
+                Ok(self.ctx.arena.alloc_expr(en))
+            }
+            CvTuple => {
+                var elems List[syntax.ExprId] = []
+                var i = 0
+                while i < len(n.items) {
+                    let e = self.ctval_to_ast_expr(n.items[i], sp, ct_step_inc(depth))?
+                    elems.push(e)
+                    i = ct_step_inc(i)
+                }
+                let nid = self.ctx.arena.alloc_node_id()
+                var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExTuple, "()", sp)
+                en.args = elems
+                Ok(self.ctx.arena.alloc_expr(en))
+            }
+            CvEnum => {
+                let qname = if n.type_name.is_empty() || n.type_name == "Option" || n.type_name == "Result" {
+                    n.variant_name
+                } else {
+                    n.type_name ++ "." ++ n.variant_name
+                }
+                let base_eid = match validate_path_strict(qname, sp) {
+                    Ok(segs) => self.build_path_expr(segs, sp)
+                    Err(_) => {
+                        let nid = self.ctx.arena.alloc_node_id()
+                        self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, n.variant_name, sp))
+                    }
+                }
+                if len(n.items) == 0 {
+                    return Ok(base_eid)
+                }
+                var pargs List[syntax.ExprId] = []
+                var pi = 0
+                while pi < len(n.items) {
+                    pargs.push(self.ctval_to_ast_expr(n.items[pi], sp, ct_step_inc(depth))?)
+                    pi = ct_step_inc(pi)
+                }
+                let cnid = self.ctx.arena.alloc_node_id()
+                var cn = syntax.ExprNode.make(cnid, syntax.ExprKind.ExCall, "", sp)
+                cn.lhs = base_eid
+                cn.args = pargs
+                Ok(self.ctx.arena.alloc_expr(cn))
+            }
+            CvRecord => {
+                var fvals List[syntax.ExprId] = []
+                var fi = 0
+                while fi < len(n.items) {
+                    fvals.push(self.ctval_to_ast_expr(n.items[fi], sp, ct_step_inc(depth))?)
+                    fi = ct_step_inc(fi)
+                }
+                let nid = self.ctx.arena.alloc_node_id()
+                var rn = syntax.ExprNode.make(nid, syntax.ExprKind.ExRecordLit, n.type_name, sp)
+                rn.arg_names = n.field_names
+                rn.args = fvals
+                Ok(self.ctx.arena.alloc_expr(rn))
+            }
+            CvType => {
+                let segs = validate_path_strict(n.type_name, sp)?
+                Ok(self.build_path_expr(segs, sp))
+            }
+            CvBytes | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants | CvSimdF32x4
+                | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
+                Err(ComptimeError.eval_err("cannot splice `" ++ n.kind.name() ++ "` into expression position", sp))
+            }
+        }
+    }
+
+    pub pure fn build_path_expr(inout self, segs List[Text], sp syntax.Span) syntax.ExprId {
+        if len(segs) == 0 {
+            return syntax.ExprId.none()
+        }
+        let id0 = self.ctx.arena.alloc_node_id()
+        var cur = self.ctx.arena.alloc_expr(syntax.ExprNode.make(id0, syntax.ExprKind.ExIdent, segs[0], sp))
+        var i = 1
+        while i < len(segs) {
+            let nid = self.ctx.arena.alloc_node_id()
+            var fn_node = syntax.ExprNode.make(nid, syntax.ExprKind.ExField, segs[i], sp)
+            fn_node.lhs = cur
+            cur = self.ctx.arena.alloc_expr(fn_node)
+            i = ct_step_inc(i)
+        }
+        cur
+    }
+
+    /// Evaluates an `unquote*` operand in the enclosing quoting scope (`quote_entry_rt`), never shadowed
+    /// by quoted runtime locals or generated function params (R5-3, R6-4, R7-2).
+    pub pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv) CtFlow {
+        let saved_rt = self.runtime_locals
+        let saved_sd = self.rt_shadow_depth
+        if self.in_quote {
+            self.runtime_locals = self.quote_entry_rt
+            self.rt_shadow_depth = -1
+        }
+        let vf = self.eval_expr(eid, env)
+        self.runtime_locals = saved_rt
+        self.rt_shadow_depth = saved_sd
+        vf
+    }
+
+    /// Evaluates `__unquote_ident__(<expr>)` in declaration, field, variant, or parameter name position.
+    pub pure fn resolve_unquote_name(
+        inout self,
+        raw_name Text,
+        inout env CtEnv,
+        sp syntax.Span
+    ) Result[Text, ComptimeError] {
+        let prefix = "__unquote_ident__("
+        if !raw_name.starts_with(prefix) || !raw_name.ends_with(")") {
+            return Ok(raw_name)
+        }
+        let inner = raw_name[prefix.len()..(raw_name.len() - 1)]
+        let wrapped = "const __uq_nm = " ++ inner ++ "\n"
+        let parsed = match syntax.Parser.parse_source(wrapped) {
+            Ok(p) => p
+            Err(se) => {
+                return Err(ComptimeError.parse_err("invalid expression inside `unquote_ident(...)`: " ++ se.message, sp))
+            }
+        }
+        let decls = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
+        if len(decls) != 1 {
+            return Err(ComptimeError.invalid_ident("malformed `unquote_ident(...)` expression", sp))
+        }
+        let cd = match self.ctx.get_decl(decls[0]) {
+            Some(d) => d
+            None => { return Err(ComptimeError.invalid_ident("missing `unquote_ident(...)` expr", sp)) }
+        }
+        let vf = self.eval_unquote_arg(cd.expr, env)
+        if !vf.is_normal() {
+            return Err(vf.err)
+        }
+        let vn = self.heap.get(vf.val)
+        if vn.kind.tag() != CtValKind.CvText.tag() {
+            return Err(ComptimeError.invalid_ident("`unquote_ident(...)` expects Text, got " ++ vn.kind.name(), sp))
+        }
+        validate_ident_strict(vn.text_val, sp)
+    }
+
+    /// Evaluates an `ExQuote` AST node (`quote expr`, `quote items`, `quote match_arms`, `quote args`).
+    pub pure fn eval_quote_expr_node(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let prev_q = self.in_quote
+        let prev_qrt = self.quote_entry_rt
+        self.in_quote = true
+        self.quote_entry_rt = self.runtime_locals
+        let res = self.eval_quote_expr_node_inner(e, env)
+        self.in_quote = prev_q
+        self.quote_entry_rt = prev_qrt
+        res
+    }
+
+    pure fn eval_quote_expr_node_inner(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
+        let mode = e.text
+        let raw = e.raw_body
+        if mode == "items" {
+            let parsed = match syntax.Parser.parse_quote_items_source(raw) {
+                Ok(p) => p
+                Err(se) => {
+                    return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote items`: " ++ se.message, e.span))
+                }
+            }
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            // Hygienize macro-originated quote item bodies, contracts (`requires`/`ensures`/`where`),
+            // const exprs, and nested methods BEFORE instantiating caller `unquote(...)` (P0-4, R5-4)!
+            if self.active_macro_hyg_id.is_valid() {
+                var di = 0
+                while di < len(imported) {
+                    var hyg = Hygienizer.new_with_avoid(self.active_macro_hyg_id, [], self.active_macro_avoid)
+                    hyg.hygienize_decl(self.ctx.arena, imported[di], 0)
+                    self.active_macro_avoid = hyg.avoid_names
+                    di = ct_step_inc(di)
+                }
+            }
+            match self.instantiate_decls(imported, env, 0) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(expanded) => { return CtFlow.ok(self.heap.alloc_quote_items(expanded)) }
+            }
+        }
+        if mode == "match_arms" || mode == "arms" {
+            let wrapped = "fn __q_arms() {\nmatch __q_scrut {\n" ++ raw ++ "\n}\n}\n"
+            let parsed = match syntax.Parser.parse_source(wrapped) {
+                Ok(p) => p
+                Err(se) => {
+                    return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote match_arms`: " ++ se.message, e.span))
+                }
+            }
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            if len(imported) == 1 {
+                match self.ctx.get_decl(imported[0]) {
+                    Some(fd) => {
+                        if len(fd.body) == 1 {
+                            match self.ctx.get_stmt(fd.body[0]) {
+                                Some(st) => {
+                                    match self.ctx.get_expr(st.expr) {
+                                        Some(me) => {
+                                            // Hygienize match-arm pattern binders BEFORE `unquote(...)` (R2 `qarm`)!
+                                            if self.active_macro_hyg_id.raw() > 0 {
+                                                var hyg = Hygienizer.new_with_avoid(
+                                                    self.active_macro_hyg_id,
+                                                    [],
+                                                    self.active_macro_avoid
+                                                )
+                                                hyg.hygienize_expr(self.ctx.arena, st.expr, 0)
+                                            }
+                                            let me_after = self.ctx.get_expr(st.expr) ?? me
+                                            match self.instantiate_match_arms(me_after.arms, env, 0) {
+                                                Err(err) => { return CtFlow.fail(err) }
+                                                Ok(arms) => { return CtFlow.ok(self.heap.alloc_quote_arms(arms)) }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return CtFlow.ok(self.heap.alloc_quote_arms([]))
+        }
+        if mode == "args" {
+            let wrapped = "fn __q_args() { __call(" ++ raw ++ ") }\n"
+            let parsed = match syntax.Parser.parse_source(wrapped) {
+                Ok(p) => p
+                Err(se) => {
+                    return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote args`: " ++ se.message, e.span))
+                }
+            }
+            let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+                Ok(ds) => ds
+                Err(err) => { return CtFlow.fail(err) }
+            }
+            if len(imported) == 1 {
+                match self.ctx.get_decl(imported[0]) {
+                    Some(fd) => {
+                        if len(fd.body) == 1 {
+                            match self.ctx.get_stmt(fd.body[0]) {
+                                Some(st) => {
+                                    match self.ctx.get_expr(st.expr) {
+                                        Some(ce) => {
+                                            var out_names List[Text] = []
+                                            match self.instantiate_call_args(ce.args, ce.arg_names, out_names, env, 0) {
+                                                Err(err) => { return CtFlow.fail(err) }
+                                                Ok(aids) => {
+                                                    return CtFlow.ok(self.heap.alloc_quote_args_named(aids, out_names))
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return CtFlow.ok(self.heap.alloc_quote_args([]))
+        }
+        // Default: `quote expr { ... }` or `quote { ... }`
+        let wrapped = "fn __q_expr() {\n" ++ raw ++ "\n}\n"
+        let parsed = match syntax.Parser.parse_source(wrapped) {
+            Ok(p) => p
+            Err(se) => {
+                return CtFlow.fail(ComptimeError.parse_err("parse error inside `quote expr`: " ++ se.message, e.span))
+            }
+        }
+        let imported = match AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena) {
+            Ok(ds) => ds
+            Err(err) => { return CtFlow.fail(err) }
+        }
+        if len(imported) == 1 {
+            match self.ctx.get_decl(imported[0]) {
+                Some(fd) => {
+                    // CRITICAL P0-4 (Case 5): Hygienize template binders BEFORE instantiating
+                    // `unquote(...)` so caller expressions are NEVER captured by macro locals!
+                    if self.active_macro_hyg_id.is_valid() {
+                        var hyg = Hygienizer.new_with_avoid(self.active_macro_hyg_id, [], self.active_macro_avoid)
+                        hyg.hygienize_stmts(self.ctx.arena, fd.body, 0)
+                        self.active_macro_avoid = hyg.avoid_names
+                    }
+                    match self.instantiate_stmts(fd.body, env, 0) {
+                        Err(err) => { return CtFlow.fail(err) }
+                        Ok(new_stmts) => {
+                            if len(new_stmts) == 1 {
+                                match self.ctx.get_stmt(new_stmts[0]) {
+                                    Some(st) => {
+                                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                            return CtFlow.ok(self.heap.alloc_quote_expr(st.expr))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            let bnid = self.ctx.arena.alloc_node_id()
+                            var bnode = syntax.ExprNode.make(bnid, syntax.ExprKind.ExBlock, "{}", e.span)
+                            bnode.stmts = new_stmts
+                            return CtFlow.ok(self.heap.alloc_quote_expr(self.ctx.arena.alloc_expr(bnode)))
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        CtFlow.fail(ComptimeError.parse_err("empty `quote expr` body", e.span))
+    }
+
+    // ========================================================================
+    // AST Instantiation Walkers (Items, Fields, Variants, Params, Call Args, Exprs, Types)
+    // ========================================================================
+
+    pub pure fn instantiate_type(
+        inout self,
+        tid syntax.TypeId,
+        inout env CtEnv,
+        depth Int
+    ) Result[syntax.TypeId, ComptimeError] {
+        if !tid.is_some() {
+            return Ok(tid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("type instantiation depth limit exceeded", syntax.Span.zero()))
+        }
+        let t = match self.ctx.get_type(tid) {
+            Some(x) => x
+            None => { return Ok(tid) }
+        }
+        // `unquote_ident(...)` or `unquote_path(...)` in type position (P1 #6!)
+        if (t.name == "unquote_ident" || t.name == "unquote_path") && t.arr_len.is_some() {
+            let ue = match self.ctx.get_expr(t.arr_len) {
+                Some(x) => x
+                None => { return Err(ComptimeError.invalid_path("missing argument to `" ++ t.name ++ "` in type position", t.span)) }
+            }
+            if len(ue.args) != 1 {
+                return Err(ComptimeError.invalid_path("`" ++ t.name ++ "` expects 1 argument", t.span))
+            }
+            let vf = self.eval_unquote_arg(ue.args[0], env)
+            if !vf.is_normal() {
+                return Err(vf.err)
+            }
+            let vn = self.heap.get(vf.val)
+            let raw_ty = if vn.kind.tag() == CtValKind.CvText.tag() {
+                vn.text_val
+            } else if vn.kind.tag() == CtValKind.CvType.tag() {
+                vn.type_name
+            } else {
+                return Err(ComptimeError.invalid_path("`" ++ t.name ++ "` in type position expects Text or Type", t.span))
+            }
+            if t.name == "unquote_ident" {
+                let valid = validate_ident_strict(raw_ty, t.span)?
+                var nargs List[syntax.TypeId] = []
+                var ai = 0
+                while ai < len(t.args) {
+                    nargs.push(self.instantiate_type(t.args[ai], env, ct_step_inc(depth))?)
+                    ai = ct_step_inc(ai)
+                }
+                let nid = self.ctx.arena.alloc_node_id()
+                var nt = syntax.TypeNode.make(nid, t.kind, valid, t.span)
+                nt.args = nargs
+                return Ok(self.ctx.arena.alloc_type(nt))
+            }
+            // `unquote_path(...)` in type position: validates qualified path or clean parameterized type path!
+            let parsed_ty = validate_type_path_strict(raw_ty, t.span)?
+            let imported = AstCloner.import_program_decls(parsed_ty.arena, parsed_ty.program, self.ctx.arena)?
+            let ad = match self.ctx.get_decl(imported[0]) {
+                Some(d) => d
+                None => { return Err(ComptimeError.invalid_path("failed to import parsed type", t.span)) }
+            }
+            var res_tid = ad.ret_ty
+            // Merge any outer generic args e.g. `unquote_path("std.core.Option")[Int]`
+            if len(t.args) > 0 && res_tid.is_some() {
+                let ridx = res_tid.raw() - 1
+                if ridx >= 0 && ridx < len(self.ctx.arena.types) {
+                    var rn = self.ctx.arena.types[ridx]
+                    var ai = 0
+                    while ai < len(t.args) {
+                        rn.args.push(self.instantiate_type(t.args[ai], env, ct_step_inc(depth))?)
+                        ai = ct_step_inc(ai)
+                    }
+                    self.ctx.arena.types[ridx] = rn
+                }
+            }
+            return Ok(res_tid)
+        }
+        var nargs List[syntax.TypeId] = []
+        var i = 0
+        while i < len(t.args) {
+            nargs.push(self.instantiate_type(t.args[i], env, ct_step_inc(depth))?)
+            i = ct_step_inc(i)
+        }
+        let nret = self.instantiate_type(t.ret_ty, env, ct_step_inc(depth))?
+        let nlen = if t.arr_len.is_some() {
+            self.instantiate_expr(t.arr_len, env, ct_step_inc(depth))?
+        } else {
+            syntax.ExprId.none()
+        }
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < len(self.ctx.arena.types) {
+            var nt = self.ctx.arena.types[idx]
+            nt.args = nargs
+            nt.ret_ty = nret
+            nt.arr_len = nlen
+            self.ctx.arena.types[idx] = nt
+        }
+        Ok(tid)
+    }
+
+    pub pure fn instantiate_pat(
+        inout self,
+        pid syntax.PatId,
+        inout env CtEnv,
+        depth Int
+    ) Result[syntax.PatId, ComptimeError] {
+        if !pid.is_some() {
+            return Ok(pid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("pattern instantiation depth limit exceeded", syntax.Span.zero()))
+        }
+        let p = match self.ctx.get_pat(pid) {
+            Some(x) => x
+            None => { return Ok(pid) }
+        }
+        if p.kind.tag() == syntax.PatKind.PatUnquote.tag() {
+            let ue = match self.ctx.get_expr(p.bound_lo) {
+                Some(x) => x
+                None => { return Err(ComptimeError.eval_err("missing unquote pattern arg", p.span)) }
+            }
+            if len(ue.args) != 1 {
+                return Err(ComptimeError.eval_err("unquote pattern expects 1 argument", p.span))
+            }
+            let vf = self.eval_unquote_arg(ue.args[0], env)
+            if !vf.is_normal() {
+                return Err(vf.err)
+            }
+            let vn = self.heap.get(vf.val)
+            var new_subs List[syntax.PatId] = []
+            var si = 0
+            while si < len(p.sub_pats) {
+                new_subs.push(self.instantiate_pat(p.sub_pats[si], env, ct_step_inc(depth))?)
+                si = ct_step_inc(si)
+            }
+            if p.name == "unquote_ident" {
+                let id_s = validate_ident_strict(vn.text_val, p.span)?
+                let nid = self.ctx.arena.alloc_node_id()
+                let pk = if syntax.is_upper_ident(id_s) || len(new_subs) > 0 {
+                    syntax.PatKind.PatVariant
+                } else {
+                    syntax.PatKind.PatIdent
+                }
+                var np = syntax.PatNode.make(nid, pk, id_s, p.span)
+                np.sub_pats = new_subs
+                return Ok(self.ctx.arena.alloc_pat(np))
+            }
+            if p.name == "unquote_path" {
+                let segs = validate_path_strict(vn.text_val, p.span)?
+                let joined = vn.text_val
+                discard segs
+                let nid = self.ctx.arena.alloc_node_id()
+                var np = syntax.PatNode.make(nid, syntax.PatKind.PatVariant, joined, p.span)
+                np.sub_pats = new_subs
+                return Ok(self.ctx.arena.alloc_pat(np))
+            }
+            // `unquote(val)` pattern literal
+            let nid = self.ctx.arena.alloc_node_id()
+            match vn.kind {
+                CvText => { return Ok(self.ctx.arena.alloc_pat(syntax.PatNode.make(nid, syntax.PatKind.PatStr, vn.text_val, p.span))) }
+                CvInt => {
+                    let s = text.from_int(vn.int_val)
+                    let enid = self.ctx.arena.alloc_node_id()
+                    let lo = self.ctx.arena.alloc_expr(syntax.ExprNode.make(enid, syntax.ExprKind.ExInt, s, p.span))
+                    var np = syntax.PatNode.make(nid, syntax.PatKind.PatInt, s, p.span)
+                    np.bound_lo = lo
+                    return Ok(self.ctx.arena.alloc_pat(np))
+                }
+                CvBool => {
+                    return Ok(self.ctx.arena.alloc_pat(syntax.PatNode.make(
+                                nid,
+                                syntax.PatKind.PatBool,
+                                if vn.bool_val { "true" } else { "false" },
+                                p.span
+                    )))
+                }
+                CvUnit | CvFloat | CvBytes | CvList | CvTuple | CvRecord | CvEnum | CvType | CvQuoteExpr
+                    | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields | CvQuoteVariants | CvSimdF32x4
+                    | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4 | CvSimdU8x16 => {
+                    return Err(ComptimeError.eval_err("cannot splice `" ++ vn.kind.name() ++ "` into pattern position", p.span))
+                }
+            }
+        }
+        var subs List[syntax.PatId] = []
+        var i = 0
+        while i < len(p.sub_pats) {
+            subs.push(self.instantiate_pat(p.sub_pats[i], env, ct_step_inc(depth))?)
+            i = ct_step_inc(i)
+        }
+        let idx = pid.raw() - 1
+        if idx >= 0 && idx < len(self.ctx.arena.pats) {
+            var np = self.ctx.arena.pats[idx]
+            np.sub_pats = subs
+            self.ctx.arena.pats[idx] = np
+        }
+        Ok(pid)
+    }
+
+    /// Expands a call argument list supporting `comptime for`, `comptime if`/`else if`,
+    /// `comptime match`, and `unquote_args(exprs)` splicing (P0 #1!).
+    pub pure fn instantiate_call_args(
+        inout self,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        inout out_names List[Text],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.ExprId], ComptimeError] {
+        var out List[syntax.ExprId] = []
+        var i = 0
+        while i < len(args) {
+            let aid = args[i]
+            let aname = if i < len(arg_names) { arg_names[i] } else { "" }
+            match self.ctx.get_expr(aid) {
+                Some(ae) => {
+                    // 1. `unquote_args(list_or_quote_args)`
+                    if ae.kind.tag() == syntax.ExprKind.ExUnquote.tag() && ae.text == "unquote_args" {
+                        if len(ae.args) != 1 {
+                            return Err(ComptimeError.invalid_unquote_args("`unquote_args(...)` expects exactly 1 argument", ae.span))
+                        }
+                        let vf = self.eval_unquote_arg(ae.args[0], env)
+                        if !vf.is_normal() {
+                            return Err(vf.err)
+                        }
+                        let vn = self.heap.get(vf.val)
+                        if vn.kind.tag() == CtValKind.CvQuoteArgs.tag() {
+                            var qi = 0
+                            while qi < len(vn.ast_exprs) {
+                                let src_copy = self.ctx.arena
+                                let cloned = AstCloner.clone_expr(src_copy, self.ctx.arena, vn.ast_exprs[qi], 0)?
+                                out.push(cloned)
+                                let qnm = if qi < len(vn.ast_arg_names) { vn.ast_arg_names[qi] } else { "" }
+                                out_names.push(qnm)
+                                qi = ct_step_inc(qi)
+                            }
+                            i = ct_step_inc(i)
+                            continue
+                        }
+                        if vn.kind.tag() == CtValKind.CvList.tag() {
+                            var li = 0
+                            while li < len(vn.items) {
+                                let spliced = self.ctval_to_ast_expr(vn.items[li], ae.span, 0)?
+                                out.push(spliced)
+                                out_names.push("")
+                                li = ct_step_inc(li)
+                            }
+                            i = ct_step_inc(i)
+                            continue
+                        }
+                        return Err(ComptimeError.invalid_unquote_args(
+                                "`unquote_args(...)` expects a `List` of values/quoted expressions or `quote args`, got `" ++ vn.kind.name() ++ "`",
+                                ae.span
+                        ))
+                    }
+                    // 2. `comptime for` inside call argument list!
+                    if ae.kind.tag() == syntax.ExprKind.ExComptime.tag() && ae.text == "comptime_for"
+                        && len(ae.stmts) == 1 {
+                        let produced = self.expand_comptime_for_exprs(ae.stmts[0], env, ct_step_inc(depth))?
+                        var pi = 0
+                        while pi < len(produced) {
+                            out.push(produced[pi])
+                            out_names.push("")
+                            pi = ct_step_inc(pi)
+                        }
+                        i = ct_step_inc(i)
+                        continue
+                    }
+                    // 3. `comptime if` / `comptime match` inside call argument list!
+                    if ae.kind.tag() == syntax.ExprKind.ExComptime.tag()
+                        && (ae.text == "comptime_if" || ae.text == "comptime_match") {
+                        let produced = self.expand_comptime_branch_exprs(ae, env, ct_step_inc(depth))?
+                        var pi = 0
+                        while pi < len(produced) {
+                            out.push(produced[pi])
+                            out_names.push("")
+                            pi = ct_step_inc(pi)
+                        }
+                        i = ct_step_inc(i)
+                        continue
+                    }
+                }
+                None => {}
+            }
+            let inst = self.instantiate_expr(aid, env, ct_step_inc(depth))?
+            out.push(inst)
+            out_names.push(aname)
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Binds `for v in xs` or counted `for i, v in xs` (splitting `"i,v"` on `,`, P1-8 Cases 79 & 81).
+    pub pure fn define_for_loop_vars(
+        inout self,
+        inout env CtEnv,
+        pat syntax.PatId,
+        raw_name Text,
+        idx Int,
+        item CtValId
+    ) {
+        if pat.is_some() {
+            discard self.match_pattern(pat, item, env)
+            return
+        }
+        match raw_name.find(",") {
+            Some(cpos) => {
+                let kname = raw_name[0..cpos].trim()
+                let vname = raw_name[ct_step_inc(cpos)..raw_name.len()].trim()
+                if !kname.is_empty() {
+                    env.define(kname, self.heap.alloc_int(idx))
+                }
+                if !vname.is_empty() {
+                    env.define(vname, item)
+                }
+            }
+            None => {
+                if !raw_name.is_empty() {
+                    env.define(raw_name, item)
+                }
+            }
+        }
+    }
+
+    pure fn expand_comptime_for_exprs(
+        inout self,
+        for_sid syntax.StmtId,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.ExprId], ComptimeError] {
+        let fs = match self.ctx.get_stmt(for_sid) {
+            Some(s) => s
+            None => { return Ok([]) }
+        }
+        let items = self.eval_iter_list(fs.expr, env, fs.span)?
+        let comma = fs.name.find(",")
+        var out List[syntax.ExprId] = []
+        var i = 0
+        while i < len(items) {
+            env.push_scope()
+            if fs.pat.is_some() {
+                discard self.match_pattern(fs.pat, items[i], env)
+            } else {
+                match comma {
+                    Some(cpos) => {
+                        env.define(fs.name[0..cpos], self.heap.alloc_int(i))
+                        env.define(fs.name[ct_step_inc(cpos)..fs.name.len()], items[i])
+                    }
+                    None => {
+                        env.define(fs.name, items[i])
+                    }
+                }
+            }
+            var bi = 0
+            while bi < len(fs.body) {
+                let src_copy = self.ctx.arena
+                let cloned_st = AstCloner.clone_stmt(src_copy, self.ctx.arena, fs.body[bi], 0)?
+                match self.ctx.get_stmt(cloned_st) {
+                    Some(st) => {
+                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            let inst_e = self.instantiate_expr(st.expr, env, ct_step_inc(depth))?
+                            out.push(inst_e)
+                        } else if st.kind.tag() == syntax.StmtKind.StLet.tag()
+                            || st.kind.tag() == syntax.StmtKind.StVar.tag() {
+                            let ef = self.eval_stmt(cloned_st, env)
+                            if !ef.is_normal() {
+                                env.pop_scope()
+                                return Err(ef.err)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                bi = ct_step_inc(bi)
+            }
+            env.pop_scope()
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn expand_comptime_branch_exprs(
+        inout self,
+        ce syntax.ExprNode,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.ExprId], ComptimeError] {
+        let selected = self.select_comptime_branch_stmts(ce, env, depth)?
+        var out List[syntax.ExprId] = []
+        var i = 0
+        while i < len(selected) {
+            match self.ctx.get_stmt(selected[i]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        out.push(self.instantiate_expr(st.expr, env, ct_step_inc(depth))?)
+                    }
+                }
+                None => {}
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Selects the winning branch statements of `comptime if ... else if ... else ...` or `comptime match`.
+    /// Untaken branches are NEVER evaluated (so `compile_error(...)` in untaken arms does NOT fire!).
+    pure fn select_comptime_branch_stmts(
+        inout self,
+        ce syntax.ExprNode,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("comptime branch nesting limit exceeded", ce.span))
+        }
+        if ce.text.match("comptime_if" | "comptime_if_fields" | "comptime_if_variants" | "comptime_if_params") {
+            return self.select_if_chain_stmts(ce.lhs, env, ct_step_inc(depth))
+        }
+        if ce.text.match("comptime_match" | "comptime_match_fields" | "comptime_match_variants" |
+            "comptime_match_params") {
+            let me = match self.ctx.get_expr(ce.lhs) {
+                Some(x) => x
+                None => { return Ok([]) }
+            }
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = ct_step_inc(env.depth)
+            }
+            let sf = self.eval_expr(me.lhs, env)
+            self.rt_shadow_depth = prev_sd
+            if !sf.is_normal() {
+                return Err(sf.err)
+            }
+            var i = 0
+            while i < len(me.arms) {
+                let arm = me.arms[i]
+                env.push_scope()
+                if self.match_pattern(arm.pat, sf.val, env) {
+                    var guard_ok = true
+                    if arm.guard.is_some() {
+                        let prev_gsd = self.rt_shadow_depth
+                        if self.in_quote && len(self.runtime_locals) > 0 {
+                            self.rt_shadow_depth = env.depth
+                        }
+                        let gf = self.eval_expr(arm.guard, env)
+                        self.rt_shadow_depth = prev_gsd
+                        if !gf.is_normal() {
+                            env.pop_scope()
+                            return Err(gf.err)
+                        }
+                        guard_ok = self.heap.get(gf.val).bool_val
+                    }
+                    if guard_ok {
+                        match self.ctx.get_expr(arm.body) {
+                            Some(be) => {
+                                if be.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                    let res = self.eval_comptime_match_block_arm(
+                                        be.stmts,
+                                        arm.span,
+                                        env,
+                                        ct_step_inc(depth)
+                                    )
+                                    env.pop_scope()
+                                    return res
+                                }
+                                let res = self.eval_comptime_match_expr_arm(arm.body, arm.span, env, ct_step_inc(depth))
+                                env.pop_scope()
+                                return res
+                            }
+                            None => {
+                                env.pop_scope()
+                                return Ok([])
+                            }
+                        }
+                    }
+                }
+                env.pop_scope()
+                i = ct_step_inc(i)
+            }
+            return Err(ComptimeError.eval_err("non-exhaustive `comptime match`", ce.span))
+        }
+        Ok(ce.stmts)
+    }
+
+    pure fn is_direct_compile_error_call(self, eid syntax.ExprId) Bool {
+        match self.ctx.get_expr(eid) {
+            Some(e) => {
+                if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match self.ctx.get_expr(e.lhs) {
+                        Some(cal) => cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "compile_error"
+                        None => false
+                    }
+                } else {
+                    false
+                }
+            }
+            None => false
+        }
+    }
+
+    pure fn select_if_chain_stmts(
+        inout self,
+        if_eid syntax.ExprId,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        if !if_eid.is_some() || depth > MAX_AST_DEPTH {
+            return Ok([])
+        }
+        let ie = match self.ctx.get_expr(if_eid) {
+            Some(x) => x
+            None => { return Ok([]) }
+        }
+        if ie.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+            var cloned List[syntax.StmtId] = []
+            var si = 0
+            while si < len(ie.stmts) {
+                let src_copy = self.ctx.arena
+                cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0)?)
+                si = ct_step_inc(si)
+            }
+            return Ok(cloned)
+        }
+        if ie.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = ct_step_inc(env.depth)
+            }
+            let cf = self.eval_expr(ie.cond, env)
+            self.rt_shadow_depth = prev_sd
+            if !cf.is_normal() {
+                return Err(cf.err)
+            }
+            if self.heap.get(cf.val).bool_val {
+                var cloned List[syntax.StmtId] = []
+                var si = 0
+                while si < len(ie.stmts) {
+                    let src_copy = self.ctx.arena
+                    cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, ie.stmts[si], 0)?)
+                    si = ct_step_inc(si)
+                }
+                return Ok(cloned)
+            }
+            return self.select_if_chain_stmts(ie.rhs, env, ct_step_inc(depth))
+        }
+        Ok([])
+    }
+
+    /// Evaluates a matched `{ ... }` arm of `comptime match` while pattern bindings (`k`) are in `env`
+    /// (handles `m1` `{ let p = k + 1; quote items { ... } }`, `m5` `{ let err = "bad"; compile_error(err) }`,
+    /// `match2` `{ let m = k + 1; unquote(m) }`, `m3` `{ let n = unquote(k); n }`, and `StDecl` blocks!).
+    pub pure fn eval_comptime_match_block_arm(
+        inout self,
+        arm_stmts List[syntax.StmtId],
+        sp syntax.Span,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        var cloned List[syntax.StmtId] = []
+        var si = 0
+        while si < len(arm_stmts) {
+            let src_copy = self.ctx.arena
+            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, arm_stmts[si], 0)?)
+            si = ct_step_inc(si)
+        }
+        var is_comptime_eval_block = false
+        if len(cloned) > 0 {
+            var has_decl = false
+            var ci = 0
+            while ci < len(cloned) {
+                match self.ctx.get_stmt(cloned[ci]) {
+                    Some(st) => {
+                        if st.kind.tag() == syntax.StmtKind.StDecl.tag() {
+                            has_decl = true
+                        }
+                    }
+                    None => {}
+                }
+                ci = ct_step_inc(ci)
+            }
+            if !has_decl {
+                match self.ctx.get_stmt(cloned[len(cloned) - 1]) {
+                    Some(last_st) => {
+                        if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() && last_st.expr.is_some() {
+                            if self.is_direct_compile_error_call(last_st.expr) {
+                                is_comptime_eval_block = true
+                            } else {
+                                match self.ctx.get_expr(last_st.expr) {
+                                    Some(le) => {
+                                        if le.kind.tag() == syntax.ExprKind.ExQuote.tag()
+                                            || le.kind.tag() == syntax.ExprKind.ExUnquote.tag() {
+                                            is_comptime_eval_block = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if is_comptime_eval_block {
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
+            let bf = self.eval_stmts(cloned, env)
+            self.rt_shadow_depth = prev_sd
+            if !bf.is_normal() {
+                return Err(bf.err)
+            }
+            let bn = self.heap.get(bf.val)
+            if bn.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                var out List[syntax.StmtId] = []
+                var qi = 0
+                while qi < len(bn.ast_decls) {
+                    let snid = self.ctx.arena.alloc_node_id()
+                    var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StDecl, "", sp)
+                    sn.decl_id = bn.ast_decls[qi]
+                    out.push(self.ctx.arena.alloc_stmt(sn))
+                    qi = ct_step_inc(qi)
+                }
+                return Ok(out)
+            }
+            let eid = self.ctval_to_ast_expr(bf.val, sp, 0)?
+            let snid = self.ctx.arena.alloc_node_id()
+            var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+            sn.expr = eid
+            return Ok([self.ctx.arena.alloc_stmt(sn)])
+        }
+        self.instantiate_stmts(cloned, env, depth)
+    }
+
+    /// Evaluates a matched non-block expression arm of `comptime match` while pattern bindings (`k`)
+    /// are in `env` (handles `m2` `k => quote items { ... }`, `match`/`match5`/`m4` `k => k + 1`, and `compile_error`).
+    pub pure fn eval_comptime_match_expr_arm(
+        inout self,
+        body_eid syntax.ExprId,
+        sp syntax.Span,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        let src_copy = self.ctx.arena
+        let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)?
+        if self.is_direct_compile_error_call(cbe) {
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
+            let ef = self.eval_expr(cbe, env)
+            self.rt_shadow_depth = prev_sd
+            if !ef.is_normal() {
+                return Err(ef.err)
+            }
+            return Ok([])
+        }
+        match self.ctx.get_expr(cbe) {
+            Some(be) => {
+                if be.kind.tag() == syntax.ExprKind.ExQuote.tag() && be.text == "items" {
+                    let qf = self.eval_quote_expr_node(be, env)
+                    if !qf.is_normal() {
+                        return Err(qf.err)
+                    }
+                    let qn = self.heap.get(qf.val)
+                    var out List[syntax.StmtId] = []
+                    if qn.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                        var qi = 0
+                        while qi < len(qn.ast_decls) {
+                            let snid = self.ctx.arena.alloc_node_id()
+                            var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StDecl, "", sp)
+                            sn.decl_id = qn.ast_decls[qi]
+                            out.push(self.ctx.arena.alloc_stmt(sn))
+                            qi = ct_step_inc(qi)
+                        }
+                    }
+                    return Ok(out)
+                }
+            }
+            None => {}
+        }
+        // If arm expr has no `quote`/`unquote`, try evaluating directly with the comptime match bindings!
+        // Keep `rt_shadow_depth` active AND roll back `(env, heap, steps)` on fallback so shadowed
+        // runtime params (e.g. `1 => bump(x)` under `fn f(x Int)`) NEVER mutate outer quoter vars (`R9-1`)!
+        if !Hygienizer.expr_has_quote_or_comptime(self.ctx.arena, cbe, 0) {
+            let saved_steps = self.steps
+            let saved_env = env
+            let saved_heap = self.heap
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = env.depth
+            }
+            let ef = self.eval_expr(cbe, env)
+            self.rt_shadow_depth = prev_sd
+            if ef.is_normal() {
+                match self.ctval_to_ast_expr(ef.val, sp, 0) {
+                    Ok(lit_eid) => {
+                        let snid = self.ctx.arena.alloc_node_id()
+                        var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+                        sn.expr = lit_eid
+                        return Ok([self.ctx.arena.alloc_stmt(sn)])
+                    }
+                    Err(_) => {
+                        self.steps = saved_steps
+                        env = saved_env
+                        self.heap = saved_heap
+                    }
+                }
+            } else {
+                self.steps = saved_steps
+                env = saved_env
+                self.heap = saved_heap
+            }
+        }
+        let inst_be = self.instantiate_expr(cbe, env, depth)?
+        let snid = self.ctx.arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+        sn.expr = inst_be
+        Ok([self.ctx.arena.alloc_stmt(sn)])
+    }
+
+    pub pure fn expand_comptime_decl_expr(
+        inout self,
+        ce_id syntax.ExprId,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        let ce = match self.ctx.get_expr(ce_id) {
+            Some(x) => x
+            None => { return Ok([]) }
+        }
+        if ce.text == "comptime_for" && len(ce.stmts) == 1 {
+            let fs = match self.ctx.get_stmt(ce.stmts[0]) {
+                Some(s) => s
+                None => { return Ok([]) }
+            }
+            let items = self.eval_iter_list(fs.expr, env, fs.span)?
+            let comma = fs.name.find(",")
+            var out List[syntax.DeclId] = []
+            var i = 0
+            while i < len(items) {
+                env.push_scope()
+                if fs.pat.is_some() {
+                    discard self.match_pattern(fs.pat, items[i], env)
+                } else {
+                    match comma {
+                        Some(cpos) => {
+                            env.define(fs.name[0..cpos], self.heap.alloc_int(i))
+                            env.define(fs.name[ct_step_inc(cpos)..fs.name.len()], items[i])
+                        }
+                        None => { env.define(fs.name, items[i]) }
+                    }
+                }
+                let iter_decls = self.extract_decls_from_comptime_stmts(fs.body, env, ct_step_inc(depth))?
+                env.pop_scope()
+                var di = 0
+                while di < len(iter_decls) {
+                    out.push(iter_decls[di])
+                    di = ct_step_inc(di)
+                }
+                i = ct_step_inc(i)
+            }
+            return Ok(out)
+        }
+        if ce.text == "comptime_if" || ce.text == "comptime_match" {
+            let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
+            return self.extract_decls_from_comptime_stmts(selected, env, ct_step_inc(depth))
+        }
+        // General top-level `comptime { ... }`: evaluate block and splice `QuoteItems` or `Text`!
+        self.extract_decls_from_comptime_stmts(ce.stmts, env, ct_step_inc(depth))
+    }
+
+    pub pure fn extract_decls_from_comptime_stmts(
+        inout self,
+        stmts List[syntax.StmtId],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        var out List[syntax.DeclId] = []
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            match self.ctx.get_stmt(sid) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
+                        let src_copy = self.ctx.arena
+                        let cdid = AstCloner.clone_decl(src_copy, self.ctx.arena, st.decl_id, 0)?
+                        let inst = self.instantiate_decls([cdid], env, ct_step_inc(depth))?
+                        var di = 0
+                        while di < len(inst) {
+                            out.push(inst[di])
+                            di = ct_step_inc(di)
+                        }
+                    } else {
+                        let f = self.eval_stmt(sid, env)
+                        if !f.is_normal() && f.kind.tag() != CtFlowKind.FlowReturn.tag() {
+                            return Err(f.err)
+                        }
+                        let vn = self.heap.get(f.val)
+                        if vn.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                            var qi = 0
+                            while qi < len(vn.ast_decls) {
+                                out.push(vn.ast_decls[qi])
+                                qi = ct_step_inc(qi)
+                            }
+                        } else if i == len(stmts) - 1 && vn.kind.tag() == CtValKind.CvText.tag()
+                            && !vn.text_val.trim().is_empty() {
+                            // Legacy string-returning comptime block fallback
+                            let parsed = match syntax.Parser.parse_source(vn.text_val) {
+                                Ok(p) => p
+                                Err(se) => { return Err(ComptimeError.parse_err(se.message, st.span)) }
+                            }
+                            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
+                            var qi = 0
+                            while qi < len(imported) {
+                                out.push(imported[qi])
+                                qi = ct_step_inc(qi)
+                            }
+                        }
+                        if f.kind.tag() == CtFlowKind.FlowReturn.tag() {
+                            break
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+}

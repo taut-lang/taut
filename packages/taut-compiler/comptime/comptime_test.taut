@@ -1,0 +1,956 @@
+// packages/taut-compiler/comptime/comptime_test.taut
+// Comprehensive FTDD positive & negative-control test suite for the Pure-Taut
+// `comptime/` metaprogramming & reflection engine (Wave T3b, P0 #1-#3, P1 #4-#6, P2 #7).
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+fn dummy_parse_output() syntax.ParseOutput {
+    syntax.ParseOutput {
+        arena = syntax.AstArena.new()
+        program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+        errors = []
+    }
+}
+
+fn assert_expand_and_reparse(src Text, expected List[Text]) Text {
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "expand_program_to_source failed: " ++ e.format("test.taut"))
+            ""
+        }
+    }
+    var i = 0
+    while i < len(expected) {
+        testing.assert_true(
+            out.contains(expected[i]),
+            "expanded output missing `" ++ expected[i] ++ "`:\n" ++ out
+        )
+        i = ct_step_inc(i)
+    }
+    let reparsed = match syntax.Parser.parse_source(out) {
+        Ok(p) => p
+        Err(se) => {
+            testing.assert_true(false, "expanded output failed re-parse: " ++ se.message ++ "\n---\n" ++ out)
+            dummy_parse_output()
+        }
+    }
+    testing.assert_true(len(reparsed.errors) == 0, "re-parse must produce 0 errors")
+    match assert_post_expansion_closed(reparsed.arena, reparsed.program.decls) {
+        Ok(_) => {}
+        Err(ce) => {
+            testing.assert_true(false, "re-parsed expanded AST failed closure check: " ++ ce.format("test.taut") ++ "\n---\n" ++ out)
+        }
+    }
+    out
+}
+
+fn assert_expand_err_kind(src Text, want ComptimeErrKind, label Text) {
+    match ComptimeExpander.expand_source(src) {
+        Ok(_) => {
+            testing.assert_true(false, label ++ ": expected failure " ++ want.name() ++ " but expansion succeeded")
+        }
+        Err(e) => {
+            testing.assert_true(
+                e.kind.tag() == want.tag(),
+                label ++ ": expected " ++ want.name() ++ ", got " ++ e.format("test.taut")
+            )
+        }
+    }
+}
+
+// =========================================================================
+// P0 #1: Dynamic call arg lists (`comptime for`, `unquote_args`) &
+//        dynamic `record` fields / `enum` variants / `fn` params
+// =========================================================================
+
+@test
+fn test_t3b_p0_1_dynamic_call_args_and_record_enum_splices() {
+    let src = """
+comptime fn field_names() List[Text] {
+    ["path", "limit", "recursive"]
+}
+
+pub record ReadDirArgs {
+    comptime for name in field_names() {
+        pub unquote_ident(name) Text
+    }
+}
+
+pub enum ToolOp {
+    comptime for op in ["Read", "Write", "List"] {
+        unquote_ident(op)(Text)
+    }
+    comptime if true {
+        Stat(Int)
+    }
+}
+
+pub fn invoke_target(a Text, b Text, c Text) Text {
+    a ++ b ++ c
+}
+
+pub fn call_with_comptime_for(raw List[Text]) Text {
+    invoke_target(
+        comptime for idx in [0, 1, 2] {
+            raw[unquote(idx)]
+        }
+    )
+}
+
+pub fn call_via_spliced_args(raw List[Text]) Text {
+    comptime {
+        let arg_exprs = [
+            quote expr { raw[0] },
+            quote expr { raw[1] },
+            quote expr { raw[2] }
+        ]
+        quote expr {
+            invoke_target(unquote_args(arg_exprs))
+        }
+    }
+}
+"""
+
+    let out = assert_expand_and_reparse(
+        src,
+        [
+            "pub record ReadDirArgs",
+            "pub path Text",
+            "pub limit Text",
+            "pub recursive Text",
+            "pub enum ToolOp",
+            "Read(Text)",
+            "Write(Text)",
+            "List(Text)",
+            "Stat(Int)",
+            "invoke_target(raw[0], raw[1], raw[2])"
+        ]
+    )
+    testing.assert_true(!out.contains("comptime for"), "no comptime for should remain")
+    testing.assert_true(!out.contains("unquote_args"), "no unquote_args should remain")
+}
+
+// =========================================================================
+// P0 #2: Stage-2 top-level `comptime { quote items { ... } }` import context,
+//        attribute scope preservation, and `ModuleExportTable` registration
+// =========================================================================
+
+@test
+fn test_t3b_p0_2_stage2_import_context_and_cross_pkg_exports() {
+    let mod_attr = ModuleSource.new(
+        "attr_pkg",
+        "attr_pkg/attr.taut",
+        """
+pub attr tool(name Text)
+"""
+    )
+
+    let mod_tools = ModuleSource.new(
+        "tools_pkg",
+        "tools_pkg/fs.taut",
+        """
+import attr_pkg
+
+/// Reads a file from disk.
+@tool("read_file")
+pub fn read_file(path Text) Text {
+    path
+}
+
+/// Deletes a file from disk.
+@tool("delete_file")
+pub fn delete_file(path Text) Text {
+    path
+}
+"""
+    )
+
+    let mod_registry = ModuleSource.new(
+        "registry_pkg",
+        "registry_pkg/registry.taut",
+        """
+import attr_pkg
+import tools_pkg
+
+comptime {
+    let fns = fns_with_attr("tool")
+    let count = len(fns)
+    quote items {
+        /// Number of registered tools discovered at Stage-2.
+        pub const TOOL_COUNT Int = unquote(count)
+
+        /// Stage-2 generated public dispatcher.
+        pub fn dispatch_tool(name Text, arg Text) Text {
+            comptime for f in fns {
+                if name == unquote(f.attr_arg("tool", 0)) {
+                    return unquote_ident(f.name)(arg)
+                }
+            }
+            "unknown"
+        }
+
+        fn internal_helper() Int {
+            unquote(count)
+        }
+    }
+}
+"""
+    )
+
+    let mod_caller = ModuleSource.new(
+        "caller_pkg",
+        "caller_pkg/app.taut",
+        """
+import registry_pkg
+
+pub fn main_call() Text {
+    let n = registry_pkg.TOOL_COUNT
+    if n == 2 {
+        registry_pkg.dispatch_tool("read_file", "/tmp/a")
+    } else {
+        "bad"
+    }
+}
+"""
+    )
+
+    let res = match ComptimeExpander.expand_modules([mod_attr, mod_tools, mod_registry, mod_caller]) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "expand_modules failed: " ++ e.format("multi"))
+            ExpansionResult {
+                arena = syntax.AstArena.new()
+                modules = []
+                exports = ModuleExportTable.new()
+                origins = []
+            }
+        }
+    }
+
+    let reg_mod = match res.get_module("registry_pkg") {
+        Some(m) => m
+        None => {
+            testing.assert_true(false, "missing registry_pkg")
+            res.modules[0]
+        }
+    }
+    testing.assert_true(reg_mod.stage2_generated >= 3, "Stage-2 should generate TOOL_COUNT, dispatch_tool, internal_helper")
+    testing.assert_true(len(reg_mod.imports) == 2, "origin imports must be preserved across Stage-2")
+    testing.assert_true(len(reg_mod.attr_scope) >= 1, "origin attr_scope must contain imported @tool")
+
+    let sp = syntax.Span.zero()
+    let sym_fn = res.resolve_cross_pkg_symbol("caller_pkg", "registry_pkg", "dispatch_tool", sp)
+    match sym_fn {
+        Ok(entry) => {
+            testing.assert_true(entry.is_stage2_generated, "dispatch_tool must be marked is_stage2_generated")
+            testing.assert_true(entry.decl_kind.tag() == syntax.DeclKind.DkFn.tag(), "dispatch_tool must be DkFn")
+        }
+        Err(e) => {
+            testing.assert_true(false, "caller_pkg failed to resolve Stage-2 dispatch_tool: " ++ e.format("caller"))
+        }
+    }
+
+    let sym_const = res.resolve_cross_pkg_symbol("caller_pkg", "registry_pkg", "TOOL_COUNT", sp)
+    match sym_const {
+        Ok(entry) => {
+            testing.assert_true(entry.is_stage2_generated, "TOOL_COUNT must be marked is_stage2_generated")
+        }
+        Err(e) => {
+            testing.assert_true(false, "caller_pkg failed to resolve Stage-2 TOOL_COUNT: " ++ e.format("caller"))
+        }
+    }
+
+    // Negative control: Stage-2 generated private `internal_helper` MUST fail with E0105!
+    let sym_priv = res.resolve_cross_pkg_symbol("caller_pkg", "registry_pkg", "internal_helper", sp)
+    match sym_priv {
+        Ok(_) => {
+            testing.assert_true(false, "caller_pkg MUST NOT resolve private Stage-2 fn `internal_helper`")
+        }
+        Err(e) => {
+            testing.assert_true(e.kind.tag() == ComptimeErrKind.ErrPrivateSymbol.tag(), "expected E0105, got " ++ e.format("caller"))
+        }
+    }
+
+    let reg_src = ExpandFmt.format_module(res, 2, ExpandFormatOptions.default())
+    testing.assert_true(reg_src.contains("pub const TOOL_COUNT Int = 2"), "TOOL_COUNT must evaluate to 2:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("pub fn dispatch_tool"), "dispatch_tool missing:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("\"read_file\""), "read_file branch missing:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("\"delete_file\""), "delete_file branch missing:\n" ++ reg_src)
+    testing.assert_true(reg_src.contains("// @expanded-from comptime_stage2"), "Stage-2 origin comment missing:\n" ++ reg_src)
+    match syntax.Parser.parse_source(reg_src) {
+        Ok(p) => { testing.assert_true(len(p.errors) == 0, "Stage-2 formatted module must re-parse cleanly") }
+        Err(se) => { testing.assert_true(false, "Stage-2 formatted module failed re-parse: " ++ se.message) }
+    }
+}
+
+// =========================================================================
+// P0 #3: Enum `inout self` writeback, Record `inout self` writeback,
+//        and scalar `simd_*` / bit-ops / `buf_*` / `bytes_*` parity
+// =========================================================================
+
+@test
+fn test_t3b_p0_3_enum_and_record_inout_self_writeback() {
+    let src = """
+pub enum BoxedState {
+    Empty
+    Counter(Int)
+    Pairs(List[Text], List[Int])
+}
+
+impl BoxedState {
+    pub fn bump(inout self, delta Int) {
+        match self {
+            Empty => {
+                self = BoxedState.Counter(delta)
+            }
+            Counter(n) => {
+                self = BoxedState.Counter(n + delta)
+            }
+            Pairs(ks, vs) => {
+                self = BoxedState.Pairs(ks, vs)
+            }
+        }
+    }
+
+    pub fn put_pair(inout self, k Text, v Int) {
+        match self {
+            Pairs(ks, vs) => {
+                var nks = ks
+                var nvs = vs
+                nks.push(k)
+                nvs.push(v)
+                self = BoxedState.Pairs(nks, nvs)
+            }
+            Empty | Counter(_) => {
+                self = BoxedState.Pairs([k], [v])
+            }
+        }
+    }
+
+    pub fn summary(self) Text {
+        match self {
+            Empty => "empty"
+            Counter(n) => f"count={n}"
+            Pairs(ks, vs) => f"pairs={len(ks)}:{ks[0]}={vs[0]},{ks[1]}={vs[1]}"
+        }
+    }
+}
+
+pub record Acc {
+    pub total Int
+}
+
+impl Acc {
+    pub fn add(inout self, x Int) {
+        self.total = self.total + x
+    }
+}
+
+comptime {
+    var st = BoxedState.Empty
+    st.bump(10)
+    st.bump(32)
+    let s1 = st.summary()
+
+    var mp = BoxedState.Pairs([], [])
+    mp.put_pair("alpha", 7)
+    mp.put_pair("beta", 9)
+    let s2 = mp.summary()
+
+    var a = Acc { total = 1 }
+    a.add(5)
+    a.add(6)
+    let total = a.total
+
+    quote items {
+        pub const ENUM_STATE Text = unquote(s1)
+        pub const MAP_STATE Text = unquote(s2)
+        pub const ACC_TOTAL Int = unquote(total)
+    }
+}
+"""
+
+    discard assert_expand_and_reparse(
+        src,
+        [
+            "pub const ENUM_STATE Text = \"count=42\"",
+            "pub const MAP_STATE Text = \"pairs=2:alpha=7,beta=9\"",
+            "pub const ACC_TOTAL Int = 12"
+        ]
+    )
+}
+
+@test
+fn test_t3b_p0_3_scalar_simd_and_bit_intrinsics_at_comptime() {
+    let sample = "01234\"6789\\bcdef"
+    let eq_q = scalar_text_cmp_mask16(sample, 0, 34, 0)
+    let eq_bs = scalar_text_cmp_mask16(sample, 0, 92, 0)
+    testing.assert_true(eq_q == 32, "quote at lane 5 must produce mask 32 (1<<5)")
+    testing.assert_true(eq_bs == 1024, "backslash at lane 10 must produce mask 1024 (1<<10)")
+    testing.assert_true(ctz64_bounded(eq_q) == 5, "ctz(32) == 5")
+    testing.assert_true(ctz64_bounded(eq_bs) == 10, "ctz(1024) == 10")
+    testing.assert_true(scalar_popcnt64(eq_q | eq_bs) == 2, "popcnt == 2")
+    testing.assert_true(scalar_clz64(1) == 63, "clz(1) == 63")
+    testing.assert_true(scalar_bswap16(0x1234) == 0x3412, "bswap16")
+    testing.assert_true(scalar_bswap32(0x12345678) == 0x78563412, "bswap32")
+
+    let src = "comptime {\n" ++
+    "    let s = \"hello\\\"world\\\\line\\nend\"\n" ++
+    "    let m_quote = simd_bytes_cmpeq_mask16(s, 0, 34)\n" ++
+    "    let m_bs = simd_bytes_cmpeq_mask16(s, 0, 92)\n" ++
+    "    let m_ctrl = simd_bytes_cmplt_mask16(s, 4, 32)\n" ++
+    "    let first_q = ctz(m_quote)\n" ++
+    "    let first_bs = ctz(m_bs)\n" ++
+    "    let first_ctrl = ctz(m_ctrl)\n" ++
+    "    let pop = popcnt(m_quote | m_bs)\n" ++
+    "    let swapped = bswap16(0x1234)\n" ++
+    "    let v1 = simd_i32x4_new(1, 2, 3, 4)\n" ++
+    "    let v2 = simd_i32x4_splat(10)\n" ++
+    "    let v3 = simd_i32x4_binop(v1, v2, 0)\n" ++
+    "    let lane2 = simd_i32x4_lane(v3, 2)\n" ++
+    "    let h = buf_new()\n" ++
+    "    discard buf_push_str(h, \"q=\")\n" ++
+    "    discard buf_push_int(h, first_q)\n" ++
+    "    discard buf_push_str(h, \",bs=\")\n" ++
+    "    discard buf_push_int(h, first_bs)\n" ++
+    "    discard buf_push_str(h, \",ctrl=\")\n" ++
+    "    discard buf_push_int(h, first_ctrl)\n" ++
+    "    discard buf_push_str(h, \",pop=\")\n" ++
+    "    discard buf_push_int(h, pop)\n" ++
+    "    discard buf_push_str(h, \",lane2=\")\n" ++
+    "    discard buf_push_int(h, lane2)\n" ++
+    "    discard buf_push_str(h, \",bsw=\")\n" ++
+    "    discard buf_push_int(h, swapped)\n" ++
+    "    let report = buf_finish(h)\n" ++
+    "    quote items {\n" ++
+    "        pub const SIMD_REPORT Text = unquote(report)\n" ++
+    "    }\n" ++
+    "}\n"
+
+    // s[5] == '"', s[11] == '\\', s[16] == '\n' (offset 4 -> lane 12!)
+    discard assert_expand_and_reparse(
+        src,
+        ["pub const SIMD_REPORT Text = \"q=5,bs=11,ctrl=12,pop=2,lane2=13,bsw=13330\""]
+    )
+}
+
+// =========================================================================
+// P1 #4: `///` doc comments preserved in AST, reflection (`FnInfo`,
+//        `ParamInfo`, `FieldInfo`, `TypeInfo`, `VariantInfo`), and `expand`
+// =========================================================================
+
+@test
+fn test_t3b_p1_4_doc_comments_in_reflection_and_expansion() {
+    let src = """
+/// Detached doc comment should NOT attach to Config.
+
+//// Divider comment should NOT attach to Config.
+/// Application runtime configuration.
+/// Loaded at startup.
+pub record Config {
+    /// Listen TCP port.
+    pub port Int
+    /// Optional bind host.
+    pub host Text
+}
+
+/// Searches workspace files by glob.
+pub fn search_files(
+    /// Glob pattern to match.
+    pattern Text,
+    /// Maximum result count.
+    limit Int
+) Int {
+    limit
+}
+
+comptime {
+    let ti = type_info("Config")
+    let fi = fn_info("search_files")
+    let tdoc = ti.doc
+    let f0doc = ti.fields[0].doc
+    let f1doc = ti.fields[1].doc
+    let fndoc = fi.doc
+    let p0doc = fi.params[0].doc
+    let p1doc = fi.params[1].doc
+
+    quote items {
+        pub const TYPE_DOC Text = unquote(tdoc)
+        pub const FIELD0_DOC Text = unquote(f0doc)
+        pub const FIELD1_DOC Text = unquote(f1doc)
+        pub const FN_DOC Text = unquote(fndoc)
+        pub const PARAM0_DOC Text = unquote(p0doc)
+        pub const PARAM1_DOC Text = unquote(p1doc)
+    }
+}
+"""
+
+    let out = assert_expand_and_reparse(
+        src,
+        [
+            "/// Application runtime configuration.",
+            "/// Loaded at startup.",
+            "/// Listen TCP port.",
+            "pub const TYPE_DOC Text = \"Application runtime configuration.\\nLoaded at startup.\"",
+            "pub const FIELD0_DOC Text = \"Listen TCP port.\"",
+            "pub const FIELD1_DOC Text = \"Optional bind host.\"",
+            "pub const FN_DOC Text = \"Searches workspace files by glob.\"",
+            "pub const PARAM0_DOC Text = \"Glob pattern to match.\"",
+            "pub const PARAM1_DOC Text = \"Maximum result count.\""
+        ]
+    )
+    testing.assert_true(!out.contains("Detached doc"), "detached doc must not attach")
+    testing.assert_true(!out.contains("Divider comment"), "//// divider must not attach")
+}
+
+// =========================================================================
+// P1 #5: `expand_program_to_source` provenance comments & round-trip formatting
+// =========================================================================
+
+@test
+fn test_t3b_p1_5_expand_program_to_source_provenance_and_clean_mode() {
+    let src = """
+comptime {
+    quote items {
+        /// Synthesized greeting constant.
+        pub const GREETING Text = "hello-expanded"
+    }
+}
+"""
+
+    let with_origins = assert_expand_and_reparse(
+        src,
+        [
+            "// @expanded-from comptime",
+            "/// Synthesized greeting constant.",
+            "pub const GREETING Text = \"hello-expanded\""
+        ]
+    )
+    testing.assert_true(with_origins.contains("main.taut:"), "origin comment must include file path")
+
+    let clean = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "clean expand failed: " ++ e.format("test.taut"))
+            ""
+        }
+    }
+    testing.assert_true(!clean.contains("@expanded-from"), "clean mode must omit origin comments")
+    testing.assert_true(clean.contains("pub const GREETING Text = \"hello-expanded\""), "clean mode keeps decl")
+}
+
+// =========================================================================
+// P1 #6: `comptime match`, `comptime if ... else if ...`, `unquote_path`
+//        in expr & type positions, and cross-package qualified hygienic macros
+// =========================================================================
+
+@test
+fn test_t3b_p1_6_comptime_match_else_if_and_unquote_path() {
+    let src = """
+comptime fn pick_mode(kind Text) Text {
+    comptime match kind {
+        "json" => "ModeJson"
+        "yaml" => "ModeYaml"
+        _ => "ModeText"
+    }
+}
+
+comptime {
+    let arg_ty = "other_pkg.SearchArgs"
+    let mode = "json"
+    let tier = 2
+    quote items {
+        pub fn decode_with_path(x unquote_path(arg_ty)) unquote_path(arg_ty) {
+            let chosen = comptime match mode {
+                "json" => 100
+                "xml" => compile_error("untaken arm must NOT fire!")
+                _ => 0
+            }
+            let tier_tag = comptime if tier == 1 {
+                "t1"
+            } else if tier == 2 {
+                "t2"
+            } else {
+                "t3"
+            }
+            let built = unquote_path(arg_ty) { query = tier_tag, limit = chosen }
+            built
+        }
+    }
+}
+"""
+
+    discard assert_expand_and_reparse(
+        src,
+        [
+            "pub fn decode_with_path(x other_pkg.SearchArgs) other_pkg.SearchArgs",
+            "let chosen = 100",
+            "let tier_tag = \"t2\"",
+            "other_pkg.SearchArgs { query = tier_tag, limit = chosen }"
+        ]
+    )
+}
+
+@test
+fn test_t3b_p1_6_cross_package_qualified_macro_and_hygiene() {
+    let mod_mac = ModuleSource.new(
+        "mac_pkg",
+        "mac_pkg/macros.taut",
+        """
+pub macro add_double(x) {
+    let tmp = x * 2
+    tmp + 1
+}
+
+macro private_only(x) {
+    x + 1
+}
+"""
+    )
+
+    let mod_user = ModuleSource.new(
+        "user_pkg",
+        "user_pkg/main.taut",
+        """
+import mac_pkg
+
+pub fn compute(v Int) Int {
+    let tmp = 99
+    let y = mac_pkg.add_double!(v)
+    tmp + y
+}
+"""
+    )
+
+    let res = match ComptimeExpander.expand_modules([mod_mac, mod_user]) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "cross-pkg macro expansion failed: " ++ e.format("multi"))
+            ExpansionResult {
+                arena = syntax.AstArena.new()
+                modules = []
+                exports = ModuleExportTable.new()
+                origins = []
+            }
+        }
+    }
+
+    let user_src = ExpandFmt.format_module(res, 1, ExpandFormatOptions.default())
+    testing.assert_true(!user_src.contains("add_double!"), "macro invocation must be fully expanded:\n" ++ user_src)
+    testing.assert_true(user_src.contains("let tmp = 99"), "caller local `tmp` must stay untouched:\n" ++ user_src)
+    testing.assert_true(user_src.contains("__hyg_") && user_src.contains("_tmp"), "macro local `tmp` must be alpha-renamed for hygiene:\n" ++ user_src)
+    testing.assert_true(user_src.contains("tmp + y"), "caller reference to `tmp` must not be captured:\n" ++ user_src)
+
+    match syntax.Parser.parse_source(user_src) {
+        Ok(p) => { testing.assert_true(len(p.errors) == 0, "expanded macro user module must re-parse cleanly") }
+        Err(se) => { testing.assert_true(false, "expanded macro user module failed re-parse: " ++ se.message) }
+    }
+
+    let mod_bad_vis = ModuleSource.new(
+        "bad_pkg",
+        "bad_pkg/main.taut",
+        """
+import mac_pkg
+
+pub fn bad(v Int) Int {
+    mac_pkg.private_only!(v)
+}
+"""
+    )
+    match ComptimeExpander.expand_modules([mod_mac, mod_bad_vis]) {
+        Ok(_) => { testing.assert_true(false, "calling private cross-pkg macro must fail with E0105") }
+        Err(e) => {
+            testing.assert_true(e.kind.tag() == ComptimeErrKind.ErrPrivateSymbol.tag(), "expected E0105, got " ++ e.format("bad"))
+        }
+    }
+
+    let mod_missing = ModuleSource.new(
+        "miss_pkg",
+        "miss_pkg/main.taut",
+        """
+import mac_pkg
+
+pub fn miss(v Int) Int {
+    mac_pkg.does_not_exist!(v)
+}
+"""
+    )
+    match ComptimeExpander.expand_modules([mod_mac, mod_missing]) {
+        Ok(_) => { testing.assert_true(false, "calling missing cross-pkg macro must fail with E0904") }
+        Err(e) => {
+            testing.assert_true(e.kind.tag() == ComptimeErrKind.ErrUnresolvedMacro.tag(), "expected E0904, got " ++ e.format("miss"))
+        }
+    }
+}
+
+// =========================================================================
+// P2 #7: Strongly typed reflection records & `comptime record` erasure
+// =========================================================================
+
+@test
+fn test_t3b_p2_7_strongly_typed_reflection_and_comptime_record_erasure() {
+    let p0 = ParamInfo {
+        name = "path"
+        ty = "Text"
+        base_ty = "Text"
+        index = 0
+        is_inout = false
+        has_default = false
+        default_src = ""
+        doc = "File path."
+        span = SpanInfo.zero()
+    }
+    let a0 = AttrInfo {
+        name = "tool"
+        display_name = "tool"
+        arg = "read_file"
+        args = ["read_file"]
+        positional_args = ["read_file"]
+        named_keys = []
+        named_vals = []
+        span = SpanInfo.zero()
+    }
+    let f_meta = FnInfo {
+        name = "read_file"
+        full_name = "fs.read_file"
+        owner_type = ""
+        pkg_name = "fs"
+        attrs = [a0]
+        params = [p0]
+        ret_ty = "Text"
+        is_pub = true
+        is_pure = true
+        is_async = false
+        is_unsafe = false
+        is_ghost = false
+        is_comptime = false
+        requires_clauses = []
+        ensures_clauses = []
+        doc = "Reads file."
+        span = SpanInfo.zero()
+    }
+    testing.assert_true(f_meta.has_attr("tool"), "FnInfo.has_attr")
+    testing.assert_true(f_meta.attr_arg("tool") == "read_file", "FnInfo.attr_arg")
+    testing.assert_true(len(f_meta.non_self_params()) == 1, "FnInfo.non_self_params")
+    testing.assert_true(f_meta.params[0].doc == "File path.", "ParamInfo.doc")
+
+    let src = """
+/// Compile-time only metadata descriptor.
+comptime record ToolSpec {
+    pub name Text
+    pub arity Int
+}
+
+comptime fn describe_spec(s ToolSpec) Text {
+    f"{s.name}/{s.arity}"
+}
+
+comptime {
+    let spec = ToolSpec { name = "grep", arity = 3 }
+    let label = describe_spec(spec)
+    quote items {
+        pub const SPEC_LABEL Text = unquote(label)
+    }
+}
+"""
+
+    let res = match ComptimeExpander.expand_source(src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "comptime record expansion failed: " ++ e.format("test.taut"))
+            ExpansionResult {
+                arena = syntax.AstArena.new()
+                modules = []
+                exports = ModuleExportTable.new()
+                origins = []
+            }
+        }
+    }
+    testing.assert_true(len(res.modules[0].erased_comptime_decls) == 3, "comptime block, ToolSpec, and describe_spec must all be erased")
+    let out = ExpandFmt.format_module(res, 0, ExpandFormatOptions.default())
+    testing.assert_true(out.contains("pub const SPEC_LABEL Text = \"grep/3\""), "SPEC_LABEL missing:\n" ++ out)
+    testing.assert_true(!out.contains("record ToolSpec"), "comptime record MUST be erased from runtime output:\n" ++ out)
+    testing.assert_true(!out.contains("fn describe_spec"), "comptime fn MUST be erased from runtime output:\n" ++ out)
+}
+
+// =========================================================================
+// Comprehensive Negative Controls (Fail-Closed E0901-E0909)
+// =========================================================================
+
+@test
+fn test_t3b_negative_controls_fail_closed_diagnostics() {
+    // 1. E0902: `unquote_ident` injection attacks
+    assert_expand_err_kind(
+        """
+comptime {
+    let bad = "x; panic()"
+    quote items { pub const unquote_ident(bad) Int = 1 }
+}
+""",
+        ComptimeErrKind.ErrInvalidIdent,
+        "unquote_ident semicolon injection"
+    )
+    assert_expand_err_kind(
+        """
+comptime {
+    let kw = "fn"
+    quote items { pub const unquote_ident(kw) Int = 1 }
+}
+""",
+        ComptimeErrKind.ErrInvalidIdent,
+        "unquote_ident reserved keyword"
+    )
+    assert_expand_err_kind(
+        """
+comptime {
+    let dotted = "a.b"
+    quote items { pub const unquote_ident(dotted) Int = 1 }
+}
+""",
+        ComptimeErrKind.ErrInvalidIdent,
+        "unquote_ident dotted path"
+    )
+
+    // 2. E0903: `unquote_path` injection attacks
+    assert_expand_err_kind(
+        """
+comptime {
+    let bad = "pkg..Type"
+    quote items { pub fn f(x unquote_path(bad)) Int { 0 } }
+}
+""",
+        ComptimeErrKind.ErrInvalidPath,
+        "unquote_path empty segment"
+    )
+    assert_expand_err_kind(
+        """
+comptime {
+    let bad = "pkg.Type; evil()"
+    quote items { pub fn f(x unquote_path(bad)) Int { 0 } }
+}
+""",
+        ComptimeErrKind.ErrInvalidPath,
+        "unquote_path semicolon injection"
+    )
+    assert_expand_err_kind(
+        """
+comptime {
+    let bad = "pkg.fn"
+    quote items { pub fn f(x unquote_path(bad)) Int { 0 } }
+}
+""",
+        ComptimeErrKind.ErrInvalidPath,
+        "unquote_path keyword segment"
+    )
+
+    // 3. E0906: `unquote_args` with non-list or outside call arg position
+    assert_expand_err_kind(
+        """
+pub fn g(a Int) Int { a }
+pub fn f() Int {
+    comptime {
+        let not_a_list = 42
+        quote expr { g(unquote_args(not_a_list)) }
+    }
+}
+""",
+        ComptimeErrKind.ErrInvalidUnquoteArgs,
+        "unquote_args non-list"
+    )
+    assert_expand_err_kind(
+        """
+pub fn f() Int {
+    comptime {
+        let xs = [quote expr { 1 }]
+        quote expr { unquote_args(xs) }
+    }
+}
+""",
+        ComptimeErrKind.ErrInvalidUnquoteArgs,
+        "unquote_args outside call arg position"
+    )
+
+    // 4. E0905: Runtime use of `comptime record`
+    assert_expand_err_kind(
+        """
+comptime record MetaOnly {
+    pub tag Text
+}
+pub fn bad_sig(m MetaOnly) Int {
+    0
+}
+""",
+        ComptimeErrKind.ErrComptimeTypeAtRuntime,
+        "comptime record in runtime fn param"
+    )
+    assert_expand_err_kind(
+        """
+comptime record MetaOnly {
+    pub tag Text
+}
+pub fn bad_expr() Int {
+    let m = MetaOnly { tag = "nope" }
+    0
+}
+""",
+        ComptimeErrKind.ErrComptimeTypeAtRuntime,
+        "comptime record constructed in runtime fn"
+    )
+
+    // 5. E0901: `compile_error` in taken `comptime match` arm
+    assert_expand_err_kind(
+        """
+pub fn f() Int {
+    comptime match "unsupported" {
+        "ok" => 1
+        _ => compile_error("unsupported target")
+    }
+}
+""",
+        ComptimeErrKind.ErrCompileError,
+        "compile_error in taken comptime match arm"
+    )
+
+    // 6. E0907: Infinite macro recursion hits budget fail-closed
+    assert_expand_err_kind(
+        """
+macro loop_forever(x) {
+    loop_forever!(x)
+}
+pub fn f() Int {
+    loop_forever!(1)
+}
+""",
+        ComptimeErrKind.ErrBudgetExceeded,
+        "infinite macro recursion"
+    )
+
+    // 7. E0908: Malformed syntax inside `quote items`
+    assert_expand_err_kind(
+        """
+comptime {
+    quote items { pub fn ( }
+}
+""",
+        ComptimeErrKind.ErrParse,
+        "malformed quote items"
+    )
+
+    // 8. E0909: Post-expansion closure rejects unexpanded AST fail-closed
+    let raw_parsed = match syntax.Parser.parse_source("comptime { let x = 1 }") {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse failed")
+            dummy_parse_output()
+        }
+    }
+    match assert_post_expansion_closed(raw_parsed.arena, raw_parsed.program.decls) {
+        Ok(_) => { testing.assert_true(false, "closure check MUST reject unexpanded DkComptime") }
+        Err(e) => {
+            testing.assert_true(e.kind.tag() == ComptimeErrKind.ErrClosureViolation.tag(), "expected E0909, got " ++ e.format("test.taut"))
+        }
+    }
+}
