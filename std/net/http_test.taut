@@ -996,12 +996,66 @@ fn http_codex_r1_rfc9112_parity_and_edge_cases() {
         Some((res, _)) => { assert res.body == "hi" && res.keep_alive }
         None => { assert false }
     }
-    // - bare LF / orphan obs-fold / space-before-colon MUST NOT silently promote `chunked`
-    let te_bare_lf_val = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\n\r\n\r\n0\r\n\r\n"
-    assert !http_message_ready(Bytes.from_text(te_bare_lf_val))
-    match parse_http_response(te_bare_lf_val) {
-        Some((res, _)) => { assert res.body == "0\r\n\r\n" && !res.keep_alive }
+    // - RFC 9112 §5.2 consecutive obs-fold lines: EACH obs-fold MUST become 1 SP (`"foo;p=\"a  b\""`)
+    let te_obs_consec = "HTTP/1.1 200 OK\r\nTransfer-Encoding: foo;p=\"a\r\n \r\n b\"\r\n\r\n"
+    assert !http_message_ready(Bytes.from_text(te_obs_consec))
+    match parse_http_response(te_obs_consec) {
+        Some((res, _)) => {
+            assert !res.keep_alive && res.headers.len() == 1
+            assert res.headers[0].value == "foo;p=\"a  b\""
+        }
         None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(te_obs_consec)) {
+        Some((res, _)) => {
+            assert !res.keep_alive && res.headers.len() == 1
+            assert res.headers[0].value == "foo;p=\"a  b\""
+        }
+        None => { assert false }
+    }
+    // - Multi-line folded header (128 continuation lines) unfolds cleanly in O(N) via TextBuilder
+    var many_tb = text.TextBuilder.new()
+    var exp_tb = text.TextBuilder.new()
+    many_tb.push_str("HTTP/1.1 200 OK\r\nX-Fold: v0")
+    exp_tb.push_str("v0")
+    var fi = 1
+    while fi <= 128 {
+        many_tb.push_str("\r\n v")
+        many_tb.push_int(fi)
+        exp_tb.push_str(" v")
+        exp_tb.push_int(fi)
+        fi += 1
+    }
+    many_tb.push_str("\r\nContent-Length: 2\r\n\r\nok")
+    let many_wire = many_tb.finish()
+    let many_exp = exp_tb.finish()
+    assert http_message_ready(Bytes.from_text(many_wire))
+    match parse_http_response(many_wire) {
+        Some((res, _)) => {
+            assert res.body == "ok" && res.headers.len() == 2 && res.headers[0].value == many_exp
+        }
+        None => { assert false }
+    }
+    match parse_http_response_bytes(Bytes.from_text(many_wire)) {
+        Some((res, _)) => {
+            assert res.body == "ok" && res.headers.len() == 2 && res.headers[0].value == many_exp
+        }
+        None => { assert false }
+    }
+    // - RFC 9110 §5.5: bare LF / bare CR anywhere in header section MUST be rejected consistently
+    let bad_hdr_ctl_cases = [
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\n\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX-Foo: a\nb\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 304 Not Modified\r\nX-Foo: a\rb\r\n\r\n",
+    ]
+    var hi = 0
+    while hi < bad_hdr_ctl_cases.len() {
+        let bw = bad_hdr_ctl_cases[hi]
+        assert !http_message_ready(Bytes.from_text(bw))
+        assert parse_http_response(bw).is_none()
+        assert parse_http_response_bytes(Bytes.from_text(bw)).is_none()
+        hi += 1
     }
     let te_space_colon = "HTTP/1.1 200 OK\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n"
     assert !http_message_ready(Bytes.from_text(te_space_colon))

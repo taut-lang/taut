@@ -504,6 +504,41 @@ pure fn http_trim_ows(s Text) Text {
     s[a..b]
 }
 
+/// Unfolds an HTTP/1.1 response header field value per RFC 9112 §5.2 in strict O(N) time:
+/// - Fast path (no continuation lines): zero `TextBuilder` allocation, just `http_trim_ows`.
+/// - Folded path (1+ leading SP/HTAB continuation lines): replaces EACH `obs-fold`
+///   (`CRLF 1*( SP / HTAB )`) with a single `SP` (`" "`) via one `TextBuilder`, then
+///   trims leading/trailing OWS once on the final unfolded value.
+pure fn http_unfold_header_value(
+    hdr_text Text,
+    val_start Int,
+    lend Int,
+    hend Int
+) (Text, Int) {
+    var next_pos = lend + 2
+    if next_pos >= hend || !byte_at(hdr_text, next_pos).match(b' ' | b'\t') {
+        return (http_trim_ows(hdr_text[val_start..lend]), next_pos)
+    }
+    var tb = builder.TextBuilder.new()
+    if val_start < lend {
+        tb.push_slice(hdr_text, val_start, lend)
+    }
+    while next_pos < hend && byte_at(hdr_text, next_pos).match(b' ' | b'\t') {
+        let cnl = find_crlf(hdr_text, next_pos)
+        let clend = if cnl < 0 || cnl > hend { hend } else { cnl }
+        var cstart = next_pos
+        while cstart < clend && byte_at(hdr_text, cstart).match(b' ' | b'\t') {
+            cstart += 1
+        }
+        tb.push_byte(b' ')
+        if cstart < clend {
+            tb.push_slice(hdr_text, cstart, clend)
+        }
+        next_pos = clend + 2
+    }
+    (http_trim_ows(tb.finish()), next_pos)
+}
+
 pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Option[(HttpResponse, Int)] {
     let raw_len = raw.len()
     let hend = find_header_end_bytes(raw)
@@ -511,6 +546,10 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
         return None
     }
     let body_start = hend + 4
+    // RFC 9110 §5.5 / RFC 9112 §2.2: reject bare CR, bare LF, or NUL anywhere in header section.
+    if http_bytes_has_bare_lf_or_cr(raw, 0, body_start) {
+        return None
+    }
     let hdr_text = bytes_slice_to_text(raw, 0, body_start)
     let line0_end = find_crlf(hdr_text, 0)
     if line0_end < 0 || line0_end > hend {
@@ -549,17 +588,8 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
         var next_pos = lend + 2
         if colon > pos && colon < lend && !byte_at(hdr_text, pos).match(b' ' | b'\t') {
             let hname = hdr_text[pos..colon]
-            var hval = http_trim_ows(hdr_text[colon + 1..lend])
-            // RFC 9112 §5.2: unfold response obs-fold continuation lines (leading SP/HTAB)
-            while next_pos < hend && byte_at(hdr_text, next_pos).match(b' ' | b'\t') {
-                let cnl = find_crlf(hdr_text, next_pos)
-                let clend = if cnl < 0 || cnl > hend { hend } else { cnl }
-                let cont = http_trim_ows(hdr_text[next_pos..clend])
-                if len(cont) > 0 {
-                    hval = if len(hval) > 0 { hval ++ " " ++ cont } else { cont }
-                }
-                next_pos = clend + 2
-            }
+            let (hval, unfolded_next) = http_unfold_header_value(hdr_text, colon + 1, lend, hend)
+            next_pos = unfolded_next
             if ascii_eq_ignore_case(hname, "content-length") {
                 cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
@@ -705,6 +735,10 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
     if hend < 0 || raw_len - hend < 4 {
         return None
     }
+    // RFC 9110 §5.5 / RFC 9112 §2.2: reject bare CR, bare LF, or NUL anywhere in header section.
+    if http_has_bare_lf_or_cr(raw, 0, hend + 4) {
+        return None
+    }
     let line0_end = find_crlf(raw, 0)
     if line0_end < 0 || line0_end > hend {
         return None
@@ -743,17 +777,8 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)] {
         var next_pos = lend + 2
         if colon > pos && colon < lend && !byte_at(raw, pos).match(b' ' | b'\t') {
             let hname = raw[pos..colon]
-            var hval = http_trim_ows(raw[colon + 1..lend])
-            // RFC 9112 §5.2: unfold response obs-fold continuation lines (leading SP/HTAB)
-            while next_pos < hend && byte_at(raw, next_pos).match(b' ' | b'\t') {
-                let cnl = find_crlf(raw, next_pos)
-                let clend = if cnl < 0 || cnl > hend { hend } else { cnl }
-                let cont = http_trim_ows(raw[next_pos..clend])
-                if len(cont) > 0 {
-                    hval = if len(hval) > 0 { hval ++ " " ++ cont } else { cont }
-                }
-                next_pos = clend + 2
-            }
+            let (hval, unfolded_next) = http_unfold_header_value(raw, colon + 1, lend, hend)
+            next_pos = unfolded_next
             if ascii_eq_ignore_case(hname, "content-length") {
                 cl_state = http_text_fold_content_length(hval, cl_state)
             } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
@@ -1180,6 +1205,32 @@ pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool
     http_scan_chunked_bytes_strict(b, body_start).complete
 }
 
+@verify.checkfree
+pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool
+    requires start >= 0 && end >= start && end <= b.len()
+{
+    var i = start
+    while i < end
+        invariant i >= start && i <= end
+        decreases end - i
+    {
+        let ch = b[i].as(Int)
+        if ch == b'\n' {
+            if i == start || b[i - 1] != b'\r' {
+                return true
+            }
+        } else if ch == b'\r' {
+            if end - i <= 1 || b[i + 1] != b'\n' {
+                return true
+            }
+        } else if ch == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 /// Fast check whether an accumulating HTTP/1.1 `Bytes` buffer has received `\r\n\r\n`
 /// and a complete body per RFC 9112 §5.2/§6.1/§6.3/§7.1 (1xx/204/304 bodyless precedence,
 /// response obs-fold unfolding, final `Transfer-Encoding: chunked` precedence, close-delimited
@@ -1208,6 +1259,8 @@ pub pure fn http_message_ready(b Bytes) Bool
         i += 1
     }
     if !found_hdr || n - hdr_end < 4 { return false }
+    // RFC 9110 §5.5 / RFC 9112 §2.2: reject bare CR, bare LF, or NUL anywhere in header section.
+    if http_bytes_has_bare_lf_or_cr(b, 0, hdr_end + 4) { return false }
     // Scan start line first: RFC 9112 §6.3 Rule 1 — 1xx / 204 / 304 responses have NO body!
     let line0_end = http_bytes_find_crlf(b, 0, hdr_end)
     let start_kind = http_bytes_classify_start_line(b, line0_end)
