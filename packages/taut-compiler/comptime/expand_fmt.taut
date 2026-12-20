@@ -55,27 +55,16 @@ impl ExpandFmt {
         b text.TextBuilder,
         depth Int
     ) {
-        if len(type_args) > 0 && !raw_body.contains("=") {
-            var all_some = true
-            var ci = 0
-            while ci < len(type_args) {
-                if !type_args[ci].is_some() {
-                    all_some = false
-                    break
-                }
-                ci = ct_step_inc(ci)
+        if len(type_args) > 0 {
+            b.push("[")
+            var ti = 0
+            while ti < len(type_args) {
+                if ti > 0 { b.push(", ") }
+                ExpandFmt.fmt_type(arena, type_args[ti], b, ct_step_inc(depth))
+                ti = ct_step_inc(ti)
             }
-            if all_some {
-                b.push("[")
-                var ti = 0
-                while ti < len(type_args) {
-                    if ti > 0 { b.push(", ") }
-                    ExpandFmt.fmt_type(arena, type_args[ti], b, ct_step_inc(depth))
-                    ti = ct_step_inc(ti)
-                }
-                b.push("]")
-                return
-            }
+            b.push("]")
+            return
         }
         if !raw_body.is_empty() {
             b.push(raw_body)

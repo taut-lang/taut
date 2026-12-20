@@ -491,8 +491,23 @@ impl ComptimeEvaluator {
                                     be.span
                             ))
                         }
-                        if be.kind.tag() == syntax.ExprKind.ExUnquote.tag()
-                            || be.kind.tag() == syntax.ExprKind.ExComptime.tag() {
+                        if be.kind.tag() == syntax.ExprKind.ExUnquote.tag() {
+                            let bf = self.eval_unquote_arg(arm.body, env)
+                            if !bf.is_normal() {
+                                return Err(bf.err)
+                            }
+                            let bn = self.heap.get(bf.val)
+                            if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
+                                var ai = 0
+                                while ai < len(bn.ast_arms) {
+                                    out.push(bn.ast_arms[ai])
+                                    ai = ct_step_inc(ai)
+                                }
+                            }
+                            i = ct_step_inc(i)
+                            continue
+                        }
+                        if be.kind.tag() == syntax.ExprKind.ExComptime.tag() {
                             let bf = self.eval_expr(arm.body, env)
                             if !bf.is_normal() {
                                 return Err(bf.err)
@@ -565,12 +580,7 @@ impl ComptimeEvaluator {
                 if len(e.args) != 1 {
                     return Err(ComptimeError.eval_err("`" ++ e.text ++ "` expects 1 argument", e.span))
                 }
-                let saved_unq_rt = self.runtime_locals
-                if self.in_quote {
-                    self.runtime_locals = self.quote_entry_rt
-                }
-                let vf = self.eval_expr(e.args[0], env)
-                self.runtime_locals = saved_unq_rt
+                let vf = self.eval_unquote_arg(e.args[0], env)
                 if !vf.is_normal() {
                     return Err(vf.err)
                 }
@@ -687,12 +697,7 @@ impl ComptimeEvaluator {
                 let nlhs = self.instantiate_expr(e.lhs, env, ct_step_inc(depth))?
                 // Dynamic field access inside `quote`: `self.unquote_ident(f.name)` -> `self.<field>`!
                 if e.text == "unquote_ident" && len(e.args) == 1 {
-                    let saved_unq_rt = self.runtime_locals
-                    if self.in_quote {
-                        self.runtime_locals = self.quote_entry_rt
-                    }
-                    let vf = self.eval_expr(e.args[0], env)
-                    self.runtime_locals = saved_unq_rt
+                    let vf = self.eval_unquote_arg(e.args[0], env)
                     if !vf.is_normal() {
                         return Err(vf.err)
                     }
@@ -742,12 +747,7 @@ impl ComptimeEvaluator {
                     if len(ue.args) != 1 {
                         return Err(ComptimeError.invalid_path("`unquote_path` expects 1 argument", e.span))
                     }
-                    let saved_unq_rt = self.runtime_locals
-                    if self.in_quote {
-                        self.runtime_locals = self.quote_entry_rt
-                    }
-                    let vf = self.eval_expr(ue.args[0], env)
-                    self.runtime_locals = saved_unq_rt
+                    let vf = self.eval_unquote_arg(ue.args[0], env)
                     if !vf.is_normal() {
                         return Err(vf.err)
                     }
@@ -1300,12 +1300,7 @@ impl ComptimeEvaluator {
                     }
                     // Item-level `unquote(items)` inside `quote items`
                     if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() && d.name == "unquote" && d.expr.is_some() {
-                        let saved_unq_rt = self.runtime_locals
-                        if self.in_quote {
-                            self.runtime_locals = self.quote_entry_rt
-                        }
-                        let uf = self.eval_expr(d.expr, env)
-                        self.runtime_locals = saved_unq_rt
+                        let uf = self.eval_unquote_arg(d.expr, env)
                         if !uf.is_normal() {
                             return Err(uf.err)
                         }

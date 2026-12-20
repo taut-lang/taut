@@ -451,3 +451,109 @@ fn test_codex_r5_5_fail_closed_type_info_cycles_defining_layout_and_variant_attr
         Err(err) => { testing.assert_true(false, err.format("r5_vattrs")) }
     }
 }
+
+@test
+fn test_codex_r6_1_nested_index_and_mixed_const_generic_args() {
+    // R6-1a: Nested indexing `a[i[j]].len()` and `a[CONST].len()` MUST NOT be misparsed as generic type args!
+    let idx_out = r4_assert_ok_contains(
+        "const IDX Int = 1\nfn f() Int {\n    comptime {\n        let a = [\"a\", \"hello\"]\n        let i = [1]\n        let j = 0\n        a[i[j]].len()\n    }\n}\nfn g() Int {\n    comptime {\n        let a = [\"a\", \"hello\"]\n        a[IDX].len()\n    }\n}",
+        "5"
+    )
+    assert !idx_out.contains("2")
+
+    // R6-1b: Mixed type + const generic args (`g[Int, 3]()`, `g[Int, two!()]()`, `g[T = [Int; two!()], N = two!()]()`)
+    // expand and format live (NEVER falling back to stale unexpanded `raw_body`)!
+    let gen_out = r4_assert_ok_contains(
+        "macro two() { 2 }\nfn f() Int {\n    let a = g[Int, 3]()\n    let b = g[Int, two!()]()\n    let c = g[T = [Int; two!()], N = two!()]()\n    a + b + c\n}",
+        "g[Int, 3]()"
+    )
+    assert gen_out.contains("g[Int, 2]()")
+    assert gen_out.contains("g[T = [Int; 2], N = 2]()")
+    r4_assert_err_code("fn f() Int {\n    g[Int, missing!()]()\n}", "E0904")
+    r4_assert_err_code("comptime record T {\n    n Int\n}\nfn f() Int {\n    g[T = T]()\n}", "E0905")
+    // Uppercase generic static method call still parses & formats cleanly!
+    discard r4_assert_ok_contains("fn f() Int {\n    Box[Int].new()\n}", "Box[Int].new()")
+}
+
+@test
+fn test_codex_r6_2_and_3_nominal_newtype_reflection_and_min_isize() {
+    // R6-2: Nominal `type Small = UInt8` reflection preserves `.name == "Small"`, `.is_distinct == true`, `.size == 1`!
+    let nt_out = r4_assert_ok_contains(
+        "type Small = UInt8\nrecord R {\n    x Small\n}\nconst NM Text = comptime { Small.type.name }\nconst SZ Int = comptime { Small.type.size }\nconst AL Int = comptime { Small.type.align }\nconst DIST Bool = comptime { Small.type.is_distinct }\nconst RSZ Int = comptime { R.type.size }",
+        "const NM Text = \"Small\""
+    )
+    assert nt_out.contains("const SZ Int = 1")
+    assert nt_out.contains("const AL Int = 1")
+    assert nt_out.contains("const DIST Bool = true")
+    assert nt_out.contains("const RSZ Int = 1")
+
+    // Cross-package nominal newtype resolves underlying alias in its defining file scope!
+    let m_nt = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "alias LocalBase = UInt8\npub type Small = LocalBase"),
+            ModuleSource.new(
+                "b",
+                "b.taut",
+                "import a\nalias LocalBase = UInt32\nconst NM Text = comptime { a.Small.type.name }\nconst SZ Int = comptime { a.Small.type.size }"
+            ),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m_nt {
+        Ok(mods) => {
+            assert mods[1].source.contains("const NM Text = \"Small\"")
+            assert mods[1].source.contains("const SZ Int = 1")
+        }
+        Err(err) => { testing.assert_true(false, err.format("r6_newtype")) }
+    }
+    // Cyclic nominal newtype fails closed `E0900`!
+    r4_assert_err_code("type Loop = Loop\nconst SZ Int = comptime { Loop.type.size }", "E0900")
+
+    // R6-3: `-9223372036854775808isize` preserves the `isize` suffix!
+    let min_out = r4_assert_ok_contains(
+        "const MIN_I ISize = comptime { -9223372036854775808isize }\nconst MIN_I64 Int = comptime { -9223372036854775808 }",
+        "const MIN_I ISize = -9223372036854775808isize"
+    )
+    assert min_out.contains("const MIN_I64 Int = -9223372036854775808")
+}
+
+@test
+fn test_codex_r6_4_and_5_quote_comptime_if_shadowing_pat_unquote_and_field_hygiene() {
+    // R6-4a: `comptime if`/`comptime match`/`comptime for` inside generated fn MUST NOT read shadowed quoter local!
+    r4_assert_err_code(
+        "comptime {\n    let x = true\n    quote items {\n        pub fn f(x Bool) Int\n            requires comptime if x { true } else { false }\n        {\n            1\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "comptime {\n    let x = 1\n    quote items {\n        pub fn f(x Int) Int\n            requires comptime match x { 1 => true, _ => false }\n        {\n            1\n        }\n    }\n}",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "comptime {\n    let xs = [1]\n    quote items {\n        pub fn f(xs Int) Int {\n            comptime for v in xs { 1 }\n            0\n        }\n    }\n}",
+        "E0900"
+    )
+    // Non-shadowed quoter flag in generated fn contract `comptime if` still succeeds!
+    discard r4_assert_ok_contains(
+        "comptime {\n    let flag = true\n    quote items {\n        pub fn f(x Bool) Int\n            requires comptime if flag { true } else { false }\n        {\n            1\n        }\n    }\n}",
+        "requires true"
+    )
+
+    // R6-4b: `PatUnquote` (`unquote(x)`) inside generated match pattern evaluates in enclosing quoter scope!
+    discard r4_assert_ok_contains(
+        "const x Int = 7\ncomptime {\n    quote items {\n        pub fn f(x Int) Int {\n            match x {\n                unquote(x) => 1\n                _ => 0\n            }\n        }\n    }\n}",
+        "7 => 1"
+    )
+
+    // R6-5: Macro-generated record field splices (`comptime if` / `comptime for`) hygienize `where forall` binders!
+    let fh1 = r4_assert_ok_contains(
+        "macro gen_rec(x) {\n    quote items {\n        pub record R {\n            comptime if true {\n                v Int where forall i Int => unquote(x) == i\n            }\n        }\n    }\n}\ngen_rec!(i)",
+        "forall __hyg_1_i Int => (i == __hyg_1_i)"
+    )
+    assert !fh1.contains("(i == i)")
+
+    let fh2 = r4_assert_ok_contains(
+        "macro gen_rec2(x) {\n    let ks = [\"a\"]\n    quote items {\n        pub record R2 {\n            comptime for k in ks {\n                unquote_ident(k) Int where forall i Int => unquote(x) == i\n            }\n        }\n    }\n}\ngen_rec2!(i)",
+        "a Int where forall __hyg_1_i Int => (i == __hyg_1_i)"
+    )
+    assert !fh2.contains("(i == i)")
+}

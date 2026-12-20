@@ -215,8 +215,43 @@ impl Hygienizer {
         }
     }
 
-    /// Hygienizes a macro-generated declaration's contracts (`requires`/`ensures`/`where`), body,
-    /// initializer expr, and nested methods BEFORE caller `unquote(...)` substitution (R5-4).
+    pure fn hygienize_attrs(inout self, inout arena syntax.AstArena, attrs List[syntax.AttrNode], depth Int) {
+        var ai = 0
+        while ai < len(attrs) {
+            var aj = 0
+            while aj < len(attrs[ai].args) {
+                self.hygienize_expr(arena, attrs[ai].args[aj], ct_step_inc(depth))
+                aj = ct_step_inc(aj)
+            }
+            ai = ct_step_inc(ai)
+        }
+    }
+
+    pure fn hygienize_comptime_if_branches(
+        inout self,
+        inout arena syntax.AstArena,
+        if_eid syntax.ExprId,
+        depth Int
+    ) {
+        if !if_eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = if_eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let ie = arena.exprs[idx]
+        if ie.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+            self.hygienize_stmts(arena, ie.stmts, ct_step_inc(depth))
+        } else if ie.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            self.hygienize_stmts(arena, ie.stmts, ct_step_inc(depth))
+            self.hygienize_comptime_if_branches(arena, ie.rhs, ct_step_inc(depth))
+        }
+    }
+
+    /// Hygienizes a macro-generated declaration's contracts (`requires`/`ensures`/`where`), field/variant/param
+    /// splices (`comptime_expr`, `pred`, `def_expr`, `attrs`), body, initializer expr, and nested methods
+    /// BEFORE caller `unquote(...)` substitution (R5-4, R6-5).
     pub pure fn hygienize_decl(inout self, inout arena syntax.AstArena, did syntax.DeclId, depth Int) {
         if !did.is_some() || depth > MAX_AST_DEPTH {
             return
@@ -226,16 +261,38 @@ impl Hygienizer {
             return
         }
         let d = arena.decls[idx]
+        self.hygienize_attrs(arena, d.attrs, ct_step_inc(depth))
         var pi = 0
         while pi < len(d.params) {
             self.hygienize_expr(arena, d.params[pi].def_expr, ct_step_inc(depth))
+            self.hygienize_expr(arena, d.params[pi].comptime_expr, ct_step_inc(depth))
             pi = ct_step_inc(pi)
         }
         var fi = 0
         while fi < len(d.fields) {
-            self.hygienize_expr(arena, d.fields[fi].pred, ct_step_inc(depth))
-            self.hygienize_expr(arena, d.fields[fi].def_expr, ct_step_inc(depth))
+            let f = d.fields[fi]
+            self.hygienize_attrs(arena, f.attrs, ct_step_inc(depth))
+            self.hygienize_expr(arena, f.pred, ct_step_inc(depth))
+            self.hygienize_expr(arena, f.def_expr, ct_step_inc(depth))
+            self.hygienize_expr(arena, f.comptime_expr, ct_step_inc(depth))
             fi = ct_step_inc(fi)
+        }
+        var vi = 0
+        while vi < len(d.variants) {
+            let v = d.variants[vi]
+            self.hygienize_attrs(arena, v.attrs, ct_step_inc(depth))
+            self.hygienize_expr(arena, v.discr, ct_step_inc(depth))
+            self.hygienize_expr(arena, v.comptime_expr, ct_step_inc(depth))
+            var vfi = 0
+            while vfi < len(v.fields) {
+                let vf = v.fields[vfi]
+                self.hygienize_attrs(arena, vf.attrs, ct_step_inc(depth))
+                self.hygienize_expr(arena, vf.pred, ct_step_inc(depth))
+                self.hygienize_expr(arena, vf.def_expr, ct_step_inc(depth))
+                self.hygienize_expr(arena, vf.comptime_expr, ct_step_inc(depth))
+                vfi = ct_step_inc(vfi)
+            }
+            vi = ct_step_inc(vi)
         }
         var ci = 0
         while ci < len(d.clauses) {
@@ -465,9 +522,35 @@ impl Hygienizer {
                     mi = ct_step_inc(mi)
                 }
             }
-            ExBlock | ExUnsafe | ExWrapping | ExComptime => {
+            ExBlock | ExUnsafe | ExWrapping => {
                 self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
                 self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+            }
+            ExComptime => {
+                // For `comptime for`/`if`/`match` splices inside macro quotes, hygienize ONLY their
+                // generated branch/loop bodies — NEVER rename the comptime loop/match control variables (`R6-5`)!
+                if e.text.starts_with("comptime_for") && len(e.stmts) == 1 {
+                    let sidx = e.stmts[0].raw() - 1
+                    if sidx >= 0 && sidx < len(arena.stmts) {
+                        let fbody = arena.stmts[sidx].body
+                        self.hygienize_stmts(arena, fbody, ct_step_inc(depth))
+                    }
+                } else if e.text.starts_with("comptime_if") {
+                    self.hygienize_comptime_if_branches(arena, e.lhs, ct_step_inc(depth))
+                } else if e.text.starts_with("comptime_match") && e.lhs.is_some() {
+                    let midx = e.lhs.raw() - 1
+                    if midx >= 0 && midx < len(arena.exprs) {
+                        let me = arena.exprs[midx]
+                        var mi = 0
+                        while mi < len(me.arms) {
+                            self.hygienize_expr(arena, me.arms[mi].body, ct_step_inc(depth))
+                            mi = ct_step_inc(mi)
+                        }
+                    }
+                } else {
+                    self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                    self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                }
             }
             ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExQuote | ExContinue => {}
         }

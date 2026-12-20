@@ -279,12 +279,17 @@ impl ComptimeEvaluator {
             Some(x) => x
             None => { return Err(ComptimeError.eval_err("missing iterator expression", sp)) }
         }
+        var iter_env = if self.in_quote && len(self.runtime_locals) > 0 {
+            env.without_names(self.runtime_locals)
+        } else {
+            env
+        }
         if ie.kind.tag() == syntax.ExprKind.ExRange.tag() {
-            let lf = self.eval_expr(ie.lhs, env)
+            let lf = self.eval_expr(ie.lhs, iter_env)
             if !lf.is_normal() {
                 return Err(lf.err)
             }
-            let rf = self.eval_expr(ie.rhs, env)
+            let rf = self.eval_expr(ie.rhs, iter_env)
             if !rf.is_normal() {
                 return Err(rf.err)
             }
@@ -300,7 +305,7 @@ impl ComptimeEvaluator {
             }
             return Ok(out)
         }
-        let vf = self.eval_expr(iter_eid, env)
+        let vf = self.eval_expr(iter_eid, iter_env)
         if !vf.is_normal() {
             return Err(vf.err)
         }
@@ -712,12 +717,14 @@ impl ComptimeEvaluator {
                 self.eval_binary_vals(e.bin_op, lf.val, rf.val, e.span)
             }
             ExUnary => {
-                // Exact `-9223372036854775808` (`Int.MIN`) literal handling (R2 `probe3: min`)
+                // Exact `-9223372036854775808` (`Int.MIN`) literal handling (R2 `probe3: min`, R6-3 `isize`)
                 if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
                     match self.ctx.get_expr(e.lhs) {
                         Some(le) => {
-                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() && is_min_i64_literal_text(le.text) {
-                                return CtFlow.ok(self.heap.alloc_int(MIN_COMPTIME_INT))
+                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() && is_min_i64_literal_text(le.text)
+                                && !int_lit_is_unsigned(le.text) && int_lit_bit_width(le.text) == 64 {
+                                let is_ptr = int_lit_is_ptr_width(le.text)
+                                return CtFlow.ok(self.heap.alloc_int_typed(MIN_COMPTIME_INT, 64, false, is_ptr))
                             }
                         }
                         None => {}

@@ -702,7 +702,7 @@ impl Parser {
             return false
         }
         let first_tok = self.peek()
-        // Avoid misparsing `arr[i].len()` where `i` is a single lowercase local variable!
+        // Avoid misparsing `arr[i].len()`, `arr[i[j]].len()`, or `arr[CONST].len()` as generic type args (R6-1)!
         var parsed_types List[TypeId] = []
         var count = 0
         var saw_type_shape = first_tok.is_kind(TokKind.KwFn) || first_tok.is_kind(TokKind.KwDyn)
@@ -710,25 +710,62 @@ impl Parser {
             || (first_tok.is_kind(TokKind.Ident) && is_upper_ident(first_tok.text))
         var ok = true
         while !self.at(TokKind.RBracket) && !self.at_eof() {
+            var arg_label = ""
             if self.peek().is_kind(TokKind.Ident) && self.peek_ahead_non_nl(1).is_kind(TokKind.Eq) {
                 saw_type_shape = true
-                discard self.bump()
+                arg_label = self.bump().text
                 self.skip_newlines()
                 discard self.bump()
                 self.skip_newlines()
             }
             if self.at(TokKind.IntLit) || (self.at(TokKind.Minus) && self.peek_offset(1).is_kind(TokKind.IntLit)) {
-                discard self.eat(TokKind.Minus)
-                discard self.bump()
-                parsed_types.push(TypeId.none())
+                let ce_sp = self.peek().span
+                match self.parse_unary() {
+                    Ok(ce) => {
+                        let nid = self.arena.alloc_node_id()
+                        let tnm = if arg_label.is_empty() {
+                            "__const_expr"
+                        } else {
+                            "__named_const:" ++ arg_label
+                        }
+                        var tn = TypeNode.make(nid, TypeKind.TyNamed, tnm, ce_sp)
+                        tn.arr_len = ce
+                        parsed_types.push(self.arena.alloc_type(tn))
+                    }
+                    Err(_) => {
+                        ok = false
+                        break
+                    }
+                }
+            } else if self.at_macro_call_start() {
+                let ce_sp = self.peek().span
+                match self.parse_postfix() {
+                    Ok(ce) => {
+                        let nid = self.arena.alloc_node_id()
+                        let tnm = if arg_label.is_empty() {
+                            "__const_expr"
+                        } else {
+                            "__named_const:" ++ arg_label
+                        }
+                        var tn = TypeNode.make(nid, TypeKind.TyNamed, tnm, ce_sp)
+                        tn.arr_len = ce
+                        parsed_types.push(self.arena.alloc_type(tn))
+                    }
+                    Err(_) => {
+                        ok = false
+                        break
+                    }
+                }
             } else {
                 match self.parse_type_expr() {
                     Ok(tid) => {
-                        parsed_types.push(tid)
                         let tidx = tid.raw() - 1
                         if tidx >= 0 && tidx < len(self.arena.types) {
                             let tn = self.arena.types[tidx]
-                            if len(tn.args) > 0 || tn.kind.tag() != TypeKind.TyNamed.tag() {
+                            if tn.kind.tag() != TypeKind.TyNamed.tag() {
+                                saw_type_shape = true
+                            } else if is_upper_ident(tn.name) || tn.name == "unquote_path"
+                                || tn.name == "unquote_ident" {
                                 saw_type_shape = true
                             } else {
                                 match tn.name.rfind(".") {
@@ -740,6 +777,14 @@ impl Parser {
                                     None => {}
                                 }
                             }
+                        }
+                        if !arg_label.is_empty() {
+                            let nid = self.arena.alloc_node_id()
+                            var wn = TypeNode.make(nid, TypeKind.TyNamed, "__named_type:" ++ arg_label, first_tok.span)
+                            wn.args = [tid]
+                            parsed_types.push(self.arena.alloc_type(wn))
+                        } else {
+                            parsed_types.push(tid)
                         }
                     }
                     Err(_) => {
@@ -764,8 +809,10 @@ impl Parser {
         }
         self.paren_depth = saved_paren
         let after = self.peek()
-        let valid_follow = after.is_kind(TokKind.LParen) || after.is_kind(TokKind.Dot)
-            || (recv_is_upper && !self.no_struct_lit && after.is_kind(TokKind.LBrace))
+        // Lowercase value receivers (`a[i[j]].len()`, `a[CONST].len()`) NEVER take `[T]` before `.`!
+        // Only uppercase type receivers (`Box[Int].new()`, `Box[Int] { ... }`) allow `.` or `{` after `[T]`.
+        let valid_follow = after.is_kind(TokKind.LParen)
+            || (recv_is_upper && (after.is_kind(TokKind.Dot) || (!self.no_struct_lit && after.is_kind(TokKind.LBrace))))
         if valid_follow && (recv_is_upper || saw_type_shape) {
             out_types = parsed_types
             return true

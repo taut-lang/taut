@@ -986,6 +986,40 @@ impl CtEnv {
         }
         false
     }
+
+    /// Returns a copy of `self` omitting bindings whose names are shadowed by `blocked` runtime locals (R6-4).
+    pub pure fn without_names(self, blocked List[Text]) CtEnv {
+        if len(blocked) == 0 {
+            return self
+        }
+        var kept List[CtBinding] = []
+        var i = 0
+        while i < len(self.bindings) {
+            let b = self.bindings[i]
+            if !list_contains_name(blocked, b.name) {
+                kept.push(b)
+            }
+            i = ct_step_inc(i)
+        }
+        CtEnv { bindings = kept, depth = self.depth }
+    }
+
+    /// Like `without_names`, but preserves fresh bindings at `depth >= keep_depth` (e.g. `comptime match` arm vars).
+    pub pure fn without_names_below_depth(self, blocked List[Text], keep_depth Int) CtEnv {
+        if len(blocked) == 0 {
+            return self
+        }
+        var kept List[CtBinding] = []
+        var i = 0
+        while i < len(self.bindings) {
+            let b = self.bindings[i]
+            if b.depth >= keep_depth || !list_contains_name(blocked, b.name) {
+                kept.push(b)
+            }
+            i = ct_step_inc(i)
+        }
+        CtEnv { bindings = kept, depth = self.depth }
+    }
 }
 
 @ffi.repr(UInt8)

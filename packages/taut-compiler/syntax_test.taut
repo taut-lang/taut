@@ -852,4 +852,29 @@ union Tagged {
             }
         }
     }
+
+    // Codex R6-6: `SyntaxFmt` formats `ExIf`, `ExLambda`, and mixed type+const generic args verbatim (zero `ExIf`!)
+    let r6_src = """
+union AttrExprs {
+    @tag(if c { 1 } else { 2 })
+    @tag(g[Int, 3]())
+    @tag(|z Int| z + 1)
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r6_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag(if c { 1 } else { 2 })")
+            assert fmted.contains("@tag(g[Int, 3]())")
+            assert fmted.contains("@tag(|z Int| (z + 1))")
+            assert !fmted.contains("ExIf")
+            assert !fmted.contains("ExLambda")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
 }

@@ -205,7 +205,7 @@ impl ComptimeContext {
         while i < len(fields) {
             let f = fields[i]
             let ty_s = self.type_to_str(f.ty)
-            let chain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, ty_s, false, f.span)?
+            let chain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, ty_s, true, f.span)?
             let bty = chain.base_name
             let (sz, al) = scalar_size_align(bty)
             if al > 1 && offset % al != 0 {
@@ -432,9 +432,12 @@ impl ComptimeContext {
         None
     }
 
-    pub pure fn build_type_info_checked(self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
-        // Unwrap transparent type aliases in their defining file scope & fail closed on cycles / >64 hops (`R4`/`R5-5`)!
-        let chain = self.resolve_alias_chain_checked(raw_name, false, sp)?
+    pure fn build_resolved_chain_type_info(
+        self,
+        chain ResolvedAliasChain,
+        raw_name Text,
+        sp syntax.Span
+    ) Result[TypeInfo, ComptimeError] {
         let name = chain.base_name
         var target_pkg = chain.owner_pkg
         var leaf_name = name
@@ -513,5 +516,56 @@ impl ComptimeContext {
                 doc = ""
                 span = SpanInfo.zero()
         })
+    }
+
+    pub pure fn build_type_info_checked(self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
+        // Unwrap transparent type aliases in their defining file scope & fail closed on cycles / >64 hops (`R4`/`R5-5`)!
+        let chain = self.resolve_alias_chain_checked(raw_name, false, sp)?
+        // Handle nominal `type Name = Base` declarations (`is_distinct == true`), preserving nominal `.name`
+        // while resolving `.size`/`.align` from its underlying `Base` in defining-file scope (`R6-2`)!
+        match self.lookup_alias_entry_in_file(chain.owner_pkg, chain.owner_file, chain.base_name) {
+            Some(ae) => {
+                match self.get_decl(ae.decl_id) {
+                    Some(ad) => {
+                        if ad.is_distinct {
+                            let base_chain = self.resolve_alias_chain_in_file_checked(
+                                ae.pkg_name,
+                                ae.file_path,
+                                ad.name,
+                                true,
+                                sp
+                            )?
+                            let base_ti = self.build_resolved_chain_type_info(base_chain, raw_name, sp)?
+                            var wcs List[Text] = []
+                            var wi = 0
+                            while wi < len(ad.clauses) {
+                                wcs.push(self.expr_to_str(ad.clauses[wi]))
+                                wi = ct_step_inc(wi)
+                            }
+                            return Ok(TypeInfo {
+                                    name = ad.name
+                                    kind = base_ti.kind
+                                    is_distinct = true
+                                    is_comptime = ad.is_comptime
+                                    is_unit_enum = base_ti.is_unit_enum
+                                    repr_ty = base_ti.repr_ty
+                                    type_params = ad.type_params
+                                    fields = base_ti.fields
+                                    variants = base_ti.variants
+                                    attrs = self.build_attr_infos_in_file(ad.attrs, ae.pkg_name, ae.file_path)
+                                    where_clauses = wcs
+                                    size = base_ti.size
+                                    align = base_ti.align
+                                    doc = ad.doc
+                                    span = SpanInfo.from_span(0, ad.span)
+                            })
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        self.build_resolved_chain_type_info(chain, raw_name, sp)
     }
 }

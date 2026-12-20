@@ -143,6 +143,22 @@ impl ExpandFmt {
         let t = arena.types[idx]
         match t.kind {
             TyNamed => {
+                if t.name == "__const_expr" && t.arr_len.is_some() {
+                    ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
+                    return
+                }
+                if t.name.starts_with("__named_const:") && t.arr_len.is_some() {
+                    b.push(t.name[14..t.name.len()])
+                    b.push(" = ")
+                    ExpandFmt.fmt_expr(arena, t.arr_len, b, 0, ct_step_inc(depth))
+                    return
+                }
+                if t.name.starts_with("__named_type:") && len(t.args) == 1 {
+                    b.push(t.name[13..t.name.len()])
+                    b.push(" = ")
+                    ExpandFmt.fmt_type(arena, t.args[0], b, ct_step_inc(depth))
+                    return
+                }
                 b.push(t.name)
                 if len(t.args) > 0 {
                     b.push("[")
