@@ -111,9 +111,10 @@ pub record Parser {
     pub arena             AstArena
     pub no_struct_lit     Bool
     pub paren_depth       Int
-    pub recursion_depth   Int
-    pub quote_items_depth Int
-    pub recover           Bool
+    pub recursion_depth        Int
+    pub quote_items_depth      Int
+    pub in_record_lit_comptime Bool
+    pub recover                Bool
     pub errors            List[SyntaxError]
 }
 
@@ -129,6 +130,7 @@ impl Parser {
             paren_depth = 0
             recursion_depth = 0
             quote_items_depth = 0
+            in_record_lit_comptime = false
             recover = recover
             errors = []
         }
@@ -145,6 +147,7 @@ impl Parser {
             paren_depth = 0
             recursion_depth = 0
             quote_items_depth = 0
+            in_record_lit_comptime = false
             recover = recover
             errors = []
         }

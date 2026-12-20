@@ -89,6 +89,7 @@ impl ComptimeExpander {
                     return Err(ComptimeError.parse_err("parse error in `" ++ ms.file_path ++ "`: " ++ se.message, se.span))
                 }
             }
+            discard AstCloner.check_program_depth(parsed.arena, parsed.program.decls, MAX_AST_DEPTH)?
             let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, ctx.arena)
             var imps List[ImportBinding] = []
             var di = 0
@@ -118,14 +119,18 @@ impl ComptimeExpander {
 
         // Index initial declarations across all modules so attr scopes and local items are visible
         ComptimeExpander.rebuild_index(ctx, modules, false)
-        // Populate each module's exact attribute scope from its own `attr` decls + `imports`
+        // Populate each module's exact per-file import & attribute scope (R2 `pkgattr`/`callee`)
         var asi = 0
         while asi < len(modules) {
             let ascope = ComptimeExpander.compute_module_attr_scope(ctx, modules[asi])
             modules[asi].attr_scope = ascope
-            ctx.set_pkg_attr_scope(modules[asi].pkg_name, ascope)
+            ctx.set_file_scope(modules[asi].pkg_name, modules[asi].file_path, modules[asi].imports, ascope)
             asi = ct_step_inc(asi)
         }
+
+        // Pre-Stage-1: expand record/enum comptime splices whose inputs are already available (`reflect`/`separate`)
+        discard ComptimeExpander.expand_record_enum_splices(ctx, modules)
+        ComptimeExpander.rebuild_index(ctx, modules, false)
 
         // ====================================================================
         // STAGE 1: Package-local expansion (defers whole-program reflection!)
@@ -227,92 +232,22 @@ impl ComptimeExpander {
             m1 = ct_step_inc(m1)
         }
 
-        // Re-index all Stage-1 outputs + collect Stage-1 ModuleExportTable
+        // Re-index all Stage-1 outputs + expand record/enum splices before Stage-2
         ComptimeExpander.rebuild_index(ctx, modules, false)
-
-        // Pre-Stage-2: expand `comptime for`/`if`/`match` splices inside `record` fields &
-        // `enum` variants so Stage-2 reflection (`R.type.fields`) sees real fields (P0-5 Case 24)!
-        var mr = 0
-        while mr < len(modules) {
-            ctx.active_pkg = modules[mr].pkg_name
-            ctx.active_file = modules[mr].file_path
-            ctx.active_imports = modules[mr].imports
-            ctx.active_attr_scope = modules[mr].attr_scope
-            var di = 0
-            while di < len(modules[mr].decls) {
-                let did = modules[mr].decls[di]
-                match ctx.get_decl(did) {
-                    Some(d) => {
-                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_comptime {
-                            var has_splice = false
-                            var fi = 0
-                            while fi < len(d.fields) {
-                                if d.fields[fi].comptime_expr.is_some() {
-                                    has_splice = true
-                                    break
-                                }
-                                fi = ct_step_inc(fi)
-                            }
-                            if has_splice {
-                                var ev = ComptimeEvaluator.new(ctx)
-                                var env = CtEnv.new()
-                                match ev.instantiate_fields(d.fields, env, 0) {
-                                    Ok(nf) => {
-                                        ctx = ev.ctx
-                                        let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
-                                            var nd = ctx.arena.decls[idx]
-                                            nd.fields = nf
-                                            ctx.arena.decls[idx] = nd
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
-                            var has_vsplice = false
-                            var vi = 0
-                            while vi < len(d.variants) {
-                                if d.variants[vi].comptime_expr.is_some() {
-                                    has_vsplice = true
-                                    break
-                                }
-                                vi = ct_step_inc(vi)
-                            }
-                            if has_vsplice {
-                                var ev = ComptimeEvaluator.new(ctx)
-                                var env = CtEnv.new()
-                                match ev.instantiate_variants(d.variants, env, 0) {
-                                    Ok(nv) => {
-                                        ctx = ev.ctx
-                                        let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
-                                            var nd = ctx.arena.decls[idx]
-                                            nd.variants = nv
-                                            ctx.arena.decls[idx] = nd
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        }
-                    }
-                    None => {}
-                }
-                di = ct_step_inc(di)
-            }
-            mr = ct_step_inc(mr)
-        }
+        discard ComptimeExpander.expand_record_enum_splices(ctx, modules)
         ComptimeExpander.rebuild_index(ctx, modules, false)
 
         // ====================================================================
         // STAGE 2: Whole-program reflection & cross-package macro expansion (P0 #2, P0-5, P1 #6)
-        // Iterative fixed-point rounds (up to 8): forward-dependent deferred blocks wait for
-        // sibling Stage-2 items to expand in the same round and retry in the next round!
+        // Iterative fixed-point rounds (up to 64, R2 `chain`/`reflect2`): forward-dependent deferred
+        // blocks and record/enum field splices retry until convergence or fail closed on stall!
         // ====================================================================
         var round = 0
-        while round < 8 {
-            var expanded_any = false
+        while round < 64 {
+            var expanded_any = ComptimeExpander.expand_record_enum_splices(ctx, modules)
+            if expanded_any {
+                ComptimeExpander.rebuild_index(ctx, modules, true)
+            }
             var pending_count = 0
             var first_pending_err Option[ComptimeError] = None
             var m2 = 0
@@ -1007,10 +942,40 @@ impl ComptimeExpander {
             if fld.def_expr.is_some() {
                 fld.def_expr = ComptimeExpander.expand_in_expr(ev, m, fld.def_expr, ct_step_inc(depth))?
             }
+            if fld.pred.is_some() {
+                fld.pred = ComptimeExpander.expand_in_expr(ev, m, fld.pred, ct_step_inc(depth))?
+            }
+            fld.attrs = ComptimeExpander.expand_in_attrs(ev, m, fld.attrs, ct_step_inc(depth))?
             nfields.push(fld)
             fi = ct_step_inc(fi)
         }
-        let nvars = ev.instantiate_variants(d.variants, env, 0)?
+        let raw_vars = ev.instantiate_variants(d.variants, env, 0)?
+        var nvars List[syntax.VariantNode] = []
+        var vi = 0
+        while vi < len(raw_vars) {
+            var v = raw_vars[vi]
+            if v.discr.is_some() {
+                v.discr = ComptimeExpander.expand_in_expr(ev, m, v.discr, ct_step_inc(depth))?
+            }
+            v.attrs = ComptimeExpander.expand_in_attrs(ev, m, v.attrs, ct_step_inc(depth))?
+            var nvfields List[syntax.FieldNode] = []
+            var vfi = 0
+            while vfi < len(v.fields) {
+                var vfld = v.fields[vfi]
+                if vfld.def_expr.is_some() {
+                    vfld.def_expr = ComptimeExpander.expand_in_expr(ev, m, vfld.def_expr, ct_step_inc(depth))?
+                }
+                if vfld.pred.is_some() {
+                    vfld.pred = ComptimeExpander.expand_in_expr(ev, m, vfld.pred, ct_step_inc(depth))?
+                }
+                vfld.attrs = ComptimeExpander.expand_in_attrs(ev, m, vfld.attrs, ct_step_inc(depth))?
+                nvfields.push(vfld)
+                vfi = ct_step_inc(vfi)
+            }
+            v.fields = nvfields
+            nvars.push(v)
+            vi = ct_step_inc(vi)
+        }
         // Expand contracts (`requires`/`ensures`/`where`, Cases 33-34) & attribute args (Case 35)!
         var nclauses List[syntax.ExprId] = []
         var ci = 0
@@ -1018,26 +983,19 @@ impl ComptimeExpander {
             nclauses.push(ComptimeExpander.expand_in_expr(ev, m, d.clauses[ci], ct_step_inc(depth))?)
             ci = ct_step_inc(ci)
         }
-        var nattrs List[syntax.AttrNode] = []
-        var ai = 0
-        while ai < len(d.attrs) {
-            let a = d.attrs[ai]
-            var a_args List[syntax.ExprId] = []
-            var aj = 0
-            while aj < len(a.args) {
-                a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
-                aj = ct_step_inc(aj)
+        let nattrs = ComptimeExpander.expand_in_attrs(ev, m, d.attrs, ct_step_inc(depth))?
+        // Track enclosing function parameters as runtime locals so `comptime { param + 1 }`
+        // fails closed even if `param` shadows a module/builtin name (`R2 badident`)!
+        let prev_rt = ev.runtime_locals
+        var rpi = 0
+        while rpi < len(nparams) {
+            if !nparams[rpi].name.is_empty() {
+                ev.runtime_locals.push(nparams[rpi].name)
             }
-            nattrs.push(syntax.AttrNode {
-                    id = a.id
-                    path = a.path
-                    args = a_args
-                    arg_names = a.arg_names
-                    span = a.span
-            })
-            ai = ct_step_inc(ai)
+            rpi = ct_step_inc(rpi)
         }
         let nbody = ComptimeExpander.expand_in_stmts(ev, m, d.body, ct_step_inc(depth))?
+        ev.runtime_locals = prev_rt
         let nexpr = ComptimeExpander.expand_in_expr(ev, m, d.expr, ct_step_inc(depth))?
         var nmeths List[syntax.DeclId] = []
         var mi = 0
@@ -1100,6 +1058,7 @@ impl ComptimeExpander {
         }
         var env = CtEnv.new()
         let inst = ev.instantiate_stmts(stmts, env, 0)?
+        let saved_rt = ev.runtime_locals
         var out List[syntax.StmtId] = []
         var i = 0
         while i < len(inst) {
@@ -1119,12 +1078,17 @@ impl ComptimeExpander {
                         ns.else_body = nelse
                         ev.ctx.arena.stmts[idx] = ns
                     }
+                    if (s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag())
+                        && !s.name.is_empty() {
+                        ev.runtime_locals.push(s.name)
+                    }
                     out.push(sid)
                 }
                 None => {}
             }
             i = ct_step_inc(i)
         }
+        ev.runtime_locals = saved_rt
         Ok(out)
     }
 
@@ -1225,7 +1189,11 @@ impl ComptimeExpander {
             nargs.push(ComptimeExpander.expand_in_expr(ev, m, e.args[ai], ct_step_inc(depth))?)
             ai = ct_step_inc(ai)
         }
-        let nstmts = ComptimeExpander.expand_in_stmts(ev, m, e.stmts, ct_step_inc(depth))?
+        let nstmts = if len(e.stmts) > 0 {
+            ComptimeExpander.expand_in_stmts(ev, m, e.stmts, ct_step_inc(depth))?
+        } else {
+            e.stmts
+        }
         var narms List[syntax.MatchArmNode] = []
         var mi = 0
         while mi < len(e.arms) {
@@ -1247,5 +1215,116 @@ impl ComptimeExpander {
             ev.ctx.arena.exprs[idx] = ne
         }
         Ok(eid)
+    }
+
+    pure fn expand_in_attrs(
+        inout ev ComptimeEvaluator,
+        m ExpandedModule,
+        attrs List[syntax.AttrNode],
+        depth Int
+    ) Result[List[syntax.AttrNode], ComptimeError] {
+        var out List[syntax.AttrNode] = []
+        var ai = 0
+        while ai < len(attrs) {
+            let a = attrs[ai]
+            var a_args List[syntax.ExprId] = []
+            var aj = 0
+            while aj < len(a.args) {
+                a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
+                aj = ct_step_inc(aj)
+            }
+            out.push(syntax.AttrNode {
+                    id = a.id
+                    path = a.path
+                    args = a_args
+                    arg_names = a.arg_names
+                    span = a.span
+            })
+            ai = ct_step_inc(ai)
+        }
+        Ok(out)
+    }
+
+    /// Expands `comptime for`/`if`/`match` splices inside ALL `record` (including `comptime record`!)
+    /// fields and `enum` variants whose inputs are ready. Returns true iff any declaration changed.
+    pure fn expand_record_enum_splices(
+        inout ctx ComptimeContext,
+        modules List[ExpandedModule]
+    ) Bool {
+        var changed = false
+        var mr = 0
+        while mr < len(modules) {
+            ctx.active_pkg = modules[mr].pkg_name
+            ctx.active_file = modules[mr].file_path
+            ctx.active_imports = modules[mr].imports
+            ctx.active_attr_scope = modules[mr].attr_scope
+            var di = 0
+            while di < len(modules[mr].decls) {
+                let did = modules[mr].decls[di]
+                match ctx.get_decl(did) {
+                    Some(d) => {
+                        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                            var has_splice = false
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                if d.fields[fi].comptime_expr.is_some() {
+                                    has_splice = true
+                                    break
+                                }
+                                fi = ct_step_inc(fi)
+                            }
+                            if has_splice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_fields(d.fields, env, 0) {
+                                    Ok(nf) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.fields = nf
+                                            ctx.arena.decls[idx] = nd
+                                            changed = true
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                            var has_vsplice = false
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                if d.variants[vi].comptime_expr.is_some() {
+                                    has_vsplice = true
+                                    break
+                                }
+                                vi = ct_step_inc(vi)
+                            }
+                            if has_vsplice {
+                                var ev = ComptimeEvaluator.new(ctx)
+                                var env = CtEnv.new()
+                                match ev.instantiate_variants(d.variants, env, 0) {
+                                    Ok(nv) => {
+                                        ctx = ev.ctx
+                                        let idx = did.raw() - 1
+                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                            var nd = ctx.arena.decls[idx]
+                                            nd.variants = nv
+                                            ctx.arena.decls[idx] = nd
+                                            changed = true
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                di = ct_step_inc(di)
+            }
+            mr = ct_step_inc(mr)
+        }
+        changed
     }
 }

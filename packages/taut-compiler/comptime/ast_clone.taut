@@ -117,7 +117,7 @@ impl AstCloner {
         eid syntax.ExprId,
         depth Int
     ) syntax.ExprId {
-        if !eid.is_some() || depth > MAX_AST_DEPTH {
+        if !eid.is_some() || depth > MAX_AST_DEPTH + 16 {
             return syntax.ExprId.none()
         }
         let idx = eid.raw() - 1
@@ -377,5 +377,138 @@ impl AstCloner {
             i = ct_step_inc(i)
         }
         out
+    }
+
+    /// Fail-closed pre-clone AST depth guard (`E0907`): rejects over-deep trees BEFORE
+    /// `AstCloner` or recursive walkers can truncate or exhaust stack space (R2 `deep`/`recdepth`).
+    pub pure fn check_program_depth(
+        arena syntax.AstArena,
+        decls List[syntax.DeclId],
+        max_depth Int
+    ) Result[Bool, ComptimeError] {
+        var i = 0
+        while i < len(decls) {
+            AstCloner.check_decl_depth(arena, decls[i], 0, max_depth)?
+            i = ct_step_inc(i)
+        }
+        Ok(true)
+    }
+
+    pure fn check_decl_depth(
+        arena syntax.AstArena,
+        did syntax.DeclId,
+        depth Int,
+        max_depth Int
+    ) Result[Bool, ComptimeError] {
+        if !did.is_some() {
+            return Ok(true)
+        }
+        if depth > max_depth {
+            return Err(ComptimeError.budget_exceeded("AST declaration nesting depth exceeded", syntax.Span.zero()))
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(arena.decls) {
+            return Ok(true)
+        }
+        let d = arena.decls[idx]
+        AstCloner.check_expr_depth(arena, d.expr, ct_step_inc(depth), max_depth)?
+        var si = 0
+        while si < len(d.body) {
+            AstCloner.check_stmt_depth(arena, d.body[si], ct_step_inc(depth), max_depth)?
+            si = ct_step_inc(si)
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            AstCloner.check_expr_depth(arena, d.clauses[ci], ct_step_inc(depth), max_depth)?
+            ci = ct_step_inc(ci)
+        }
+        var mi = 0
+        while mi < len(d.methods) {
+            AstCloner.check_decl_depth(arena, d.methods[mi], ct_step_inc(depth), max_depth)?
+            mi = ct_step_inc(mi)
+        }
+        Ok(true)
+    }
+
+    pure fn check_stmt_depth(
+        arena syntax.AstArena,
+        sid syntax.StmtId,
+        depth Int,
+        max_depth Int
+    ) Result[Bool, ComptimeError] {
+        if !sid.is_some() {
+            return Ok(true)
+        }
+        if depth > max_depth {
+            return Err(ComptimeError.budget_exceeded("AST statement nesting depth exceeded", syntax.Span.zero()))
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(arena.stmts) {
+            return Ok(true)
+        }
+        let s = arena.stmts[idx]
+        AstCloner.check_expr_depth(arena, s.lhs, ct_step_inc(depth), max_depth)?
+        AstCloner.check_expr_depth(arena, s.expr, ct_step_inc(depth), max_depth)?
+        var bi = 0
+        while bi < len(s.body) {
+            AstCloner.check_stmt_depth(arena, s.body[bi], ct_step_inc(depth), max_depth)?
+            bi = ct_step_inc(bi)
+        }
+        var ei = 0
+        while ei < len(s.else_body) {
+            AstCloner.check_stmt_depth(arena, s.else_body[ei], ct_step_inc(depth), max_depth)?
+            ei = ct_step_inc(ei)
+        }
+        if s.decl_id.is_some() {
+            AstCloner.check_decl_depth(arena, s.decl_id, ct_step_inc(depth), max_depth)?
+        }
+        Ok(true)
+    }
+
+    pure fn check_expr_depth(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        depth Int,
+        max_depth Int
+    ) Result[Bool, ComptimeError] {
+        if !eid.is_some() {
+            return Ok(true)
+        }
+        if depth > max_depth {
+            return Err(ComptimeError.budget_exceeded("AST expression nesting depth exceeded", syntax.Span.zero()))
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return Ok(true)
+        }
+        let e = arena.exprs[idx]
+        if e.lhs.is_some() {
+            AstCloner.check_expr_depth(arena, e.lhs, ct_step_inc(depth), max_depth)?
+        }
+        if e.rhs.is_some() {
+            AstCloner.check_expr_depth(arena, e.rhs, ct_step_inc(depth), max_depth)?
+        }
+        if e.cond.is_some() {
+            AstCloner.check_expr_depth(arena, e.cond, ct_step_inc(depth), max_depth)?
+        }
+        var ai = 0
+        while ai < len(e.args) {
+            AstCloner.check_expr_depth(arena, e.args[ai], ct_step_inc(depth), max_depth)?
+            ai = ct_step_inc(ai)
+        }
+        var si = 0
+        while si < len(e.stmts) {
+            AstCloner.check_stmt_depth(arena, e.stmts[si], ct_step_inc(depth), max_depth)?
+            si = ct_step_inc(si)
+        }
+        var mi = 0
+        while mi < len(e.arms) {
+            if e.arms[mi].guard.is_some() {
+                AstCloner.check_expr_depth(arena, e.arms[mi].guard, ct_step_inc(depth), max_depth)?
+            }
+            AstCloner.check_expr_depth(arena, e.arms[mi].body, ct_step_inc(depth), max_depth)?
+            mi = ct_step_inc(mi)
+        }
+        Ok(true)
     }
 }

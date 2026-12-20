@@ -661,3 +661,351 @@ fn g(x Int) Int {
                                                                     assert out90.contains("by {")
                                                                     assert out90.contains("forall i in 0..x")
                                                                 }
+
+                                                                // ============================================================================
+                                                                // Codex R2 Regressions (All 7 Groups: Text Index/Single-Eval, Unsigned/Casts,
+                                                                // Lambda/Arm Hygiene, Cross-Pkg Callee Switching & Visibility, Leak Coverage &
+                                                                // Pre-Reflection Splicing, Comptime Match & Formatter, Docs After Attrs)
+                                                                // ============================================================================
+
+                                                                @test
+                                                                fn test_codex_r2_1_text_index_and_method_arg_single_eval() {
+                                                                    let out1 = assert_expand_ok("fn id(x Int) Int { x }\nfn f() Int { comptime { let s = \"ABC\"\nid(s[1]) } }")
+                                                                    assert out1.contains("fn f() Int {\n    66\n}")
+
+                                                                    let out2 = assert_expand_ok(
+                                                                        "const MSG Text = \"abc\"\nfn next(inout i Int) Text { i += 1\n\"a\" }\nfn f() Int { comptime { var i = 0\nlet ok = MSG.contains(next(i))\ndiscard ok\ni } }"
+                                                                    )
+                                                                    assert out2.contains("fn f() Int {\n    1\n}")
+                                                                }
+
+                                                                @test
+                                                                fn test_codex_r2_2_unsigned_mul_narrow_casts_and_unbound_idents() {
+                                                                    let out_ok = assert_expand_ok(
+                                                                        "fn mul_u64() UInt64 { comptime { 4611686018427387904u64 * 2u64 } }\n"
+                                                                        ++ "fn wrap_opt() Bool { comptime { wrapping { 256.as?(UInt8).is_some() } } }\n"
+                                                                        ++ "alias Small = Int where self < 10\n"
+                                                                        ++ "fn alias_opt() Bool { comptime { let n = 256\nn.as?(Small).is_some() } }\n"
+                                                                        ++ "fn min_i64() Int { comptime { -9223372036854775808 } }\n"
+                                                                        ++ "fn simd_div_inf() Bool { comptime { let a = simd_f32x4_splat(1.0f32)\nlet b = simd_f32x4_splat(0.0f32)\nsimd_f32x4_lane(simd_f32x4_binop(a, b, 3), 0) > 1.0f32 } }"
+                                                                    )
+                                                                    assert out_ok.contains("9223372036854775808u64")
+                                                                    assert out_ok.contains("fn wrap_opt() Bool {\n    false\n}")
+                                                                    assert out_ok.contains("fn alias_opt() Bool {\n    false\n}")
+                                                                    assert out_ok.contains("fn min_i64() Int {\n    -9223372036854775808\n}")
+                                                                    assert out_ok.contains("fn simd_div_inf() Bool {\n    true\n}")
+
+                                                                    assert_expand_err_code("fn f() Bool { comptime { let m = 18446744073709551615u64\nm * 2u64 == 0u64 } }", "E0900")
+                                                                    assert_expand_err_code("fn f() Bool { comptime { let n = 255u8\nn + 1u8 > n } }", "E0900")
+                                                                    assert_expand_err_code("fn f() Int { comptime { let x = 2147483647i32\n(x + 1i32).as(Int) } }", "E0900")
+                                                                    assert_expand_err_code("fn f() Int { comptime { missing.type.size } }", "E0900")
+                                                                    assert_expand_err_code("fn f(json Int) Int { comptime { json + 1 } }", "E0900")
+                                                                    assert_expand_err_code("fn g(x Int = missing) Int { x + 1 }\nfn f() Int { comptime { g() } }", "E0900")
+                                                                    assert_expand_err_code("fn f() Bool { comptime { let n = 256\nn.as?(NotAType).is_some() } }", "E0900")
+                                                                    assert_expand_err_code("fn f() Int { comptime { let n = 256\nwrapping { n.as!(UInt8).as(Int) } } }", "E0900")
+                                                                }
+
+                                                                @test
+                                                                fn test_codex_r2_3_macro_hygiene_lambda_and_match_arms() {
+                                                                    let out_lam = assert_expand_ok("macro m(x) { let g = |x Int| x + 1\ng(4) }\nfn f() Int { m!(9) }")
+                                                                    assert out_lam.contains("|__hyg_1_x Int| (__hyg_1_x + 1)")
+                                                                    assert !out_lam.contains("(9 + 1)")
+
+                                                                    let out_qlam = assert_expand_ok(
+                                                                        "macro m(x) { quote expr { let g = |tmp Int| unquote(x) + tmp\ng(4) } }\nfn f(tmp Int) Int { m!(tmp) }"
+                                                                    )
+                                                                    assert out_qlam.contains("|__hyg_1_tmp Int| (tmp + __hyg_1_tmp)")
+
+                                                                    let m_qarm = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new("a", "a0.taut", "pub macro ar(x) { quote match_arms { k => unquote(x) + k } }"),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a\nfn f(k Int) Int { match 3 { a.ar!(k) } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_qarm {
+                                                                        Ok(mods) => {
+                                                                            assert_reparse_ok(mods[1].source)
+                                                                            assert mods[1].source.contains("__hyg_1_k => (k + __hyg_1_k)")
+                                                                        }
+                                                                        Err(_) => { assert false }
+                                                                    }
+                                                                }
+
+                                                                @test
+                                                                fn test_codex_r2_4_cross_pkg_callee_switching_visibility_and_per_file_attrs() {
+                                                                    let m_callee = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "fn inner() Int { 1 }\npub fn outer() Int { inner() }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a\nfn inner() Int { 2 }\nfn f() Int { comptime { a.outer() } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_callee {
+                                                                        Ok(mods) => { assert mods[1].source.contains("fn f() Int {\n    1\n}") }
+                                                                        Err(_) => { assert false }
+                                                                    }
+
+                                                                    let m_meth = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub record R { pub n Int }\nimpl R { pub fn k() Int { 7 } }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "pub record R { pub n Int }\nimpl R { pub fn k() Int { 5 } }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "c",
+                                                                                "c2.taut",
+                                                                                "import a\nfn f() Int { comptime { a.R.k() } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_meth {
+                                                                        Ok(mods) => { assert mods[2].source.contains("fn f() Int {\n    7\n}") }
+                                                                        Err(_) => { assert false }
+                                                                    }
+
+                                                                    let m_calias = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub const K Int = 1"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "p.a",
+                                                                                "p.a1.taut",
+                                                                                "pub const K Int = 2"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b2.taut",
+                                                                                "import a as z\nfn f() Int { comptime { z.K } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_calias {
+                                                                        Ok(mods) => { assert mods[2].source.contains("fn f() Int {\n    1\n}") }
+                                                                        Err(_) => { assert false }
+                                                                    }
+
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "const K Int = 42"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a.*\nfn f() Int { comptime { K } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0105"
+                                                                    )
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "const PRIVATE Int = 42"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "fn f() Int { comptime { PRIVATE } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0900"
+                                                                    )
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub fn get() Int { 4 }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "fn f() Int { comptime { get() } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0900"
+                                                                    )
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a.x",
+                                                                                "a.x0.taut",
+                                                                                "pub(pkg) const SECRET Int = 99"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b.y",
+                                                                                "b.y1.taut",
+                                                                                "import a.x.*\nfn f() Int { comptime { SECRET } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0105"
+                                                                    )
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub record R { n Int }\nimpl R { fn secret() Int { 42 } }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a\nfn f() Int { comptime { a.R.secret() } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0105"
+                                                                    )
+                                                                    assert_modules_err_code(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub record R { pub n Int }\nimpl R { fn priv(self) Int { self.n } }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a\nfn f() Int { comptime { let r = a.R { n = 3 }\nr.priv() } }"
+                                                                            ),
+                                                                        ],
+                                                                        "E0105"
+                                                                    )
+
+                                                                    let m_attr = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub attr tool(name Text)\n@tool(\"x\")\npub fn f() Int { 1 }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "import a as z\ncomptime { let n = len(fns_with_attr(attr_id(z.tool)))\nquote items { const N Int = unquote(n) } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_attr {
+                                                                        Ok(mods) => { assert mods[1].source.contains("const N Int = 1") }
+                                                                        Err(_) => { assert false }
+                                                                    }
+
+                                                                    let m_pkgattr = expand_modules_to_sources(
+                                                                        [
+                                                                            ModuleSource.new(
+                                                                                "a",
+                                                                                "a0.taut",
+                                                                                "pub attr tool(name Text)"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "b",
+                                                                                "b1.taut",
+                                                                                "pub attr tool(name Text)"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "c",
+                                                                                "c2.taut",
+                                                                                "import a\n@tool(\"one\")\npub fn f() Int { 1 }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "c",
+                                                                                "c3.taut",
+                                                                                "import b\n@tool(\"two\")\npub fn g() Int { 2 }"
+                                                                            ),
+                                                                            ModuleSource.new(
+                                                                                "d",
+                                                                                "d4.taut",
+                                                                                "import a\ncomptime { let n = len(fns_with_attr(attr_id(tool)))\nquote items { const N Int = unquote(n) } }"
+                                                                            ),
+                                                                        ],
+                                                                        ExpandFormatOptions.default()
+                                                                    )
+                                                                    match m_pkgattr {
+                                                                        Ok(mods) => { assert mods[4].source.contains("const N Int = 1") }
+                                                                        Err(_) => { assert false }
+                                                                    }
+                                                                }
+
+                                                                @test
+                                                                fn test_codex_r2_5_and_6_leaks_reflection_splices_match_and_fmt() {
+                                                                    assert_expand_err_code("comptime record T { n Int }\nfn f() Int { g[T](1) }", "E0905")
+                                                                    assert_expand_err_code("comptime record T { n Int }\nfn f() Int { let k = |x T| x.n\n1 }", "E0905")
+                                                                    assert_expand_err_code("comptime record T { n Int }\nimpl T { fn value() Int { 1 } }\nrecord R { n Int where T.value() > 0 }", "E0905")
+                                                                    assert_expand_err_code("comptime record T { n Int }\nimpl T { fn value() Int { 1 } }\nrecord R { @tag(T.value()) x Int }", "E0905")
+                                                                    assert_expand_err_code("comptime record T { n Int }\nimpl T { fn value() Int { 1 } }\nenum E { A { x Int = T.value() } }", "E0905")
+                                                                    assert_expand_err_code("comptime record T { n Int }\nimpl T { fn value() Int { 1 } }\nenum E { A = T.value() }", "E0905")
+                                                                    assert_expand_err_code("record R { @tag(m!()) n Int }", "E0904")
+                                                                    assert_expand_err_code("enum V { @tag(m!()) A }", "E0904")
+                                                                    assert_expand_err_code("record R { n Int where m!() }", "E0904")
+                                                                    assert_expand_err_code("enum E { A { n Int = m!() } }", "E0904")
+
+                                                                    let out_r1 = assert_expand_ok(
+                                                                        "record R { comptime for n in [\"a\", \"b\"] { unquote_ident(n) Int } }\n"
+                                                                        ++ "comptime { let n = len(R.type.fields)\nquote items { const N Int = unquote(n) } }"
+                                                                    )
+                                                                    assert out_r1.contains("const N Int = 2")
+
+                                                                    let out_r2 = assert_expand_ok(
+                                                                        "record R { comptime for n in names() { unquote_ident(n) Int } }\n"
+                                                                        ++ "comptime { let x = len(all_fns())\nquote items { pub fn names() List[Text] { [\"a\", \"b\"] } } }\n"
+                                                                        ++ "comptime { let x = len(all_fns())\nlet n = len(R.type.fields)\nquote items { const N Int = unquote(n) } }"
+                                                                    )
+                                                                    assert out_r2.contains("const N Int = 2")
+
+                                                                    let out_sep = assert_expand_ok(
+                                                                        "comptime record R { comptime for k in [\"a\", \"b\"] { unquote_ident(k) Int } }\n"
+                                                                        ++ "comptime { let x = len(all_fns())\nlet n = len(R.type.fields)\nquote items { const N Int = unquote(n) } }"
+                                                                    )
+                                                                    assert out_sep.contains("const N Int = 2")
+
+                                                                    let out_pat = assert_expand_ok(
+                                                                        "fn f(x Int) Int { match x { comptime for i in [1, 2] { quote match_arms { unquote(i + 1) => unquote(i) } }\nunquote(2 + 3) => 9\n_ => 0 } }\n"
+                                                                        ++ "comptime match 7 { k => { let p = k + 1\nquote items { const X1 Int = unquote(p) } } }\n"
+                                                                        ++ "comptime match 7 { k => quote items { const X2 Int = unquote(k) } }\n"
+                                                                        ++ "fn mf(k Int) Int { comptime match 7 { k => k + 1 } }\n"
+                                                                        ++ "record R { a Int, b Int }\n"
+                                                                        ++ "fn recif() R { R { comptime if false { a = 1 } else { a = 2, b = 3 } } }\n"
+                                                                        ++ "fn fmt_check(x R, n Int) Int { assert forall i Int => i == i\nassert forall i in 0..n => i < n\nassert forall i Int @verify.trigger(g(i)) { i == i }\nx.get[Int](1) }"
+                                                                    )
+                                                                    assert out_pat.contains("2 => 1")
+                                                                    assert out_pat.contains("3 => 2")
+                                                                    assert out_pat.contains("5 => 9")
+                                                                    assert !out_pat.contains("_ => 5 => 9")
+                                                                    assert out_pat.contains("const X1 Int = 8")
+                                                                    assert out_pat.contains("const X2 Int = 7")
+                                                                    assert out_pat.contains("fn mf(k Int) Int {\n    8\n}")
+                                                                    assert out_pat.contains("R { a = 2, b = 3 }")
+                                                                    assert out_pat.contains("x.get[Int](1)")
+                                                                    assert out_pat.contains("forall i Int => (i == i)")
+                                                                    assert out_pat.contains("@verify.trigger(g(i))")
+                                                                    assert_expand_err_code("fn f() Int { comptime match 7 { k => { let err = \"bad\"\ncompile_error(err) } } }", "E0901")
+                                                                }

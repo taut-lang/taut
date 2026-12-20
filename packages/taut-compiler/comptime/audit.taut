@@ -90,6 +90,45 @@ impl ComptimeExpander {
     // Pass 5: Package-Scoped `comptime record` Runtime-Leak Checker (`E0905`)
     // ========================================================================
 
+    pure fn check_no_comptime_record_in_raw_type_text(
+        ctx ComptimeContext,
+        m ExpandedModule,
+        raw Text,
+        sp syntax.Span
+    ) Result[Bool, ComptimeError] {
+        // Tokenize qualified/bare type identifiers in `[T, a.U]` or lambda param specs `T; inout U`
+        let n = raw.len()
+        var i = 0
+        while i < n {
+            let ch = raw.byte_at(i)
+            let is_start = (ch >= b'A' && ch <= b'Z') || (ch >= b'a' && ch <= b'z') || ch == b'_'
+            if !is_start {
+                i = ct_step_inc(i)
+                continue
+            }
+            var j = ct_step_inc(i)
+            while j < n {
+                let c = raw.byte_at(j)
+                let ok = (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9')
+                    || c == b'_' || c == b'.'
+                if !ok {
+                    break
+                }
+                j = ct_step_inc(j)
+            }
+            let seg = raw[i..j]
+            if seg != "inout" && seg != "dyn" && seg != "fn"
+                && ctx.is_comptime_record_in_scope(m.pkg_name, m.imports, seg) {
+                return Err(ComptimeError.comptime_only_runtime(
+                        "`comptime record` type `" ++ seg ++ "` cannot appear in runtime code",
+                        sp
+                ))
+            }
+            i = j
+        }
+        Ok(true)
+    }
+
     pub pure fn check_no_comptime_record_in_type(
         ctx ComptimeContext,
         m ExpandedModule,
@@ -168,6 +207,12 @@ impl ComptimeExpander {
             }
         }
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, e.ty, ct_step_inc(depth))?
+        // Check explicit generic type args (`g[T](1)`, `x.get[T](1)`, R2 `gen`) and lambda param types (`|x T|`, R2 `lamty`)!
+        if !e.raw_body.is_empty()
+            && (e.kind.tag() == syntax.ExprKind.ExIdent.tag() || e.kind.tag() == syntax.ExprKind.ExField.tag()
+            || e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || e.kind.tag() == syntax.ExprKind.ExLambda.tag()) {
+            ComptimeExpander.check_no_comptime_record_in_raw_type_text(ctx, m, e.raw_body, e.span)?
+        }
         var inner_locals = locals
         if e.kind.tag() == syntax.ExprKind.ExLambda.tag() {
             var li = 0
@@ -285,20 +330,48 @@ impl ComptimeExpander {
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.ret_ty, ct_step_inc(depth))?
         var fi = 0
         while fi < len(d.fields) {
-            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.fields[fi].ty, ct_step_inc(depth))?
-            ComptimeExpander.check_no_comptime_record_in_expr(
-                ctx,
-                m,
-                d.fields[fi].def_expr,
-                locals,
-                ct_step_inc(depth)
-            )?
+            let f = d.fields[fi]
+            ComptimeExpander.check_no_comptime_record_in_type(ctx, m, f.ty, ct_step_inc(depth))?
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, f.def_expr, locals, ct_step_inc(depth))?
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, f.pred, locals, ct_step_inc(depth))?
+            var fai = 0
+            while fai < len(f.attrs) {
+                var faj = 0
+                while faj < len(f.attrs[fai].args) {
+                    ComptimeExpander.check_no_comptime_record_in_expr(
+                        ctx,
+                        m,
+                        f.attrs[fai].args[faj],
+                        locals,
+                        ct_step_inc(depth)
+                    )?
+                    faj = ct_step_inc(faj)
+                }
+                fai = ct_step_inc(fai)
+            }
             fi = ct_step_inc(fi)
         }
-        // Check enum variant tuple payloads (`enum E { A(T) }`) AND named struct fields (`Shown { v Tmp }`, Cases 25-26)!
+        // Check enum variant tuple payloads (`enum E { A(T) }`), named struct fields (`Shown { v Tmp }`),
+        // discriminants (`A = T.value()`), variant field defaults/where/attrs (Cases 25-26, R2 `stat`/`enumdisc`)!
         var vi = 0
         while vi < len(d.variants) {
             let v = d.variants[vi]
+            ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, v.discr, locals, ct_step_inc(depth))?
+            var vai = 0
+            while vai < len(v.attrs) {
+                var vaj = 0
+                while vaj < len(v.attrs[vai].args) {
+                    ComptimeExpander.check_no_comptime_record_in_expr(
+                        ctx,
+                        m,
+                        v.attrs[vai].args[vaj],
+                        locals,
+                        ct_step_inc(depth)
+                    )?
+                    vaj = ct_step_inc(vaj)
+                }
+                vai = ct_step_inc(vai)
+            }
             var vpi = 0
             while vpi < len(v.payload) {
                 ComptimeExpander.check_no_comptime_record_in_type(ctx, m, v.payload[vpi], ct_step_inc(depth))?
@@ -306,7 +379,25 @@ impl ComptimeExpander {
             }
             var vfi = 0
             while vfi < len(v.fields) {
-                ComptimeExpander.check_no_comptime_record_in_type(ctx, m, v.fields[vfi].ty, ct_step_inc(depth))?
+                let vf = v.fields[vfi]
+                ComptimeExpander.check_no_comptime_record_in_type(ctx, m, vf.ty, ct_step_inc(depth))?
+                ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, vf.def_expr, locals, ct_step_inc(depth))?
+                ComptimeExpander.check_no_comptime_record_in_expr(ctx, m, vf.pred, locals, ct_step_inc(depth))?
+                var vfai = 0
+                while vfai < len(vf.attrs) {
+                    var vfaj = 0
+                    while vfaj < len(vf.attrs[vfai].args) {
+                        ComptimeExpander.check_no_comptime_record_in_expr(
+                            ctx,
+                            m,
+                            vf.attrs[vfai].args[vfaj],
+                            locals,
+                            ct_step_inc(depth)
+                        )?
+                        vfaj = ct_step_inc(vfaj)
+                    }
+                    vfai = ct_step_inc(vfai)
+                }
                 vfi = ct_step_inc(vfi)
             }
             vi = ct_step_inc(vi)
@@ -611,22 +702,42 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         pi = ct_step_inc(pi)
     }
     check_type_closed(arena, d.ret_ty, ct_step_inc(depth))?
-    // Audit fields + default expressions
+    // Audit fields + defaults + `where` predicates + field attributes (R2 `attrfield`/`condfield`)
     var fi = 0
     while fi < len(d.fields) {
-        if d.fields[fi].comptime_expr.is_some() || d.fields[fi].name.starts_with("__unquote_ident__(") {
-            return Err(ComptimeError.closure_err("unexpanded comptime field in `" ++ d.name ++ "`", d.fields[fi].span))
+        let f = d.fields[fi]
+        if f.comptime_expr.is_some() || f.name.starts_with("__unquote_ident__(") {
+            return Err(ComptimeError.closure_err("unexpanded comptime field in `" ++ d.name ++ "`", f.span))
         }
-        check_type_closed(arena, d.fields[fi].ty, ct_step_inc(depth))?
-        check_expr_closed(arena, d.fields[fi].def_expr, ct_step_inc(depth))?
+        check_type_closed(arena, f.ty, ct_step_inc(depth))?
+        check_expr_closed(arena, f.def_expr, ct_step_inc(depth))?
+        check_expr_closed(arena, f.pred, ct_step_inc(depth))?
+        var fai = 0
+        while fai < len(f.attrs) {
+            var faj = 0
+            while faj < len(f.attrs[fai].args) {
+                check_expr_closed(arena, f.attrs[fai].args[faj], ct_step_inc(depth))?
+                faj = ct_step_inc(faj)
+            }
+            fai = ct_step_inc(fai)
+        }
         fi = ct_step_inc(fi)
     }
-    // Audit enum variants + payload types + named fields
+    // Audit enum variants + payload types + named fields (defaults, preds, attrs) + variant attrs/discr (R2 `attrvariant`/`enumdef`)
     var vi = 0
     while vi < len(d.variants) {
         let v = d.variants[vi]
         if v.comptime_expr.is_some() || v.name.starts_with("__unquote_ident__(") {
             return Err(ComptimeError.closure_err("unexpanded comptime variant in `" ++ d.name ++ "`", v.span))
+        }
+        var vai = 0
+        while vai < len(v.attrs) {
+            var vaj = 0
+            while vaj < len(v.attrs[vai].args) {
+                check_expr_closed(arena, v.attrs[vai].args[vaj], ct_step_inc(depth))?
+                vaj = ct_step_inc(vaj)
+            }
+            vai = ct_step_inc(vai)
         }
         var vpi = 0
         while vpi < len(v.payload) {
@@ -635,7 +746,19 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         }
         var vfi = 0
         while vfi < len(v.fields) {
-            check_type_closed(arena, v.fields[vfi].ty, ct_step_inc(depth))?
+            let vf = v.fields[vfi]
+            check_type_closed(arena, vf.ty, ct_step_inc(depth))?
+            check_expr_closed(arena, vf.def_expr, ct_step_inc(depth))?
+            check_expr_closed(arena, vf.pred, ct_step_inc(depth))?
+            var vfai = 0
+            while vfai < len(vf.attrs) {
+                var vfaj = 0
+                while vfaj < len(vf.attrs[vfai].args) {
+                    check_expr_closed(arena, vf.attrs[vfai].args[vfaj], ct_step_inc(depth))?
+                    vfaj = ct_step_inc(vfaj)
+                }
+                vfai = ct_step_inc(vfai)
+            }
             vfi = ct_step_inc(vfi)
         }
         check_expr_closed(arena, v.discr, ct_step_inc(depth))?

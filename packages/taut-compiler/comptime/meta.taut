@@ -11,13 +11,97 @@ pub const MAX_COMPTIME_INT Int = 9223372036854775807
 pub const MAX_EVAL_STEPS Int = 200000
 pub const MAX_CALL_DEPTH Int = 64
 pub const MAX_MACRO_DEPTH Int = 32
-pub const MAX_AST_DEPTH Int = 512
+pub const MAX_AST_DEPTH Int = 256
 
 /// Returns the root package segment of a dotted package path (`"foo.bar.baz"` -> `"foo"`).
 pub pure fn pkg_root_name(pkg Text) Text {
     match pkg.find(".") {
         Some(dot) => pkg[0..dot]
         None => pkg
+    }
+}
+
+pub pure fn scalar_size_align(ty_name Text) (Int, Int) {
+    match ty_name {
+        "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
+        "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
+        "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
+        _ => (8, 8)
+    }
+}
+
+pub pure fn arena_type_to_str(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() {
+        return "Unit"
+    }
+    let b = text.TextBuilder.new()
+    arena_write_type_str(arena, tid, b, 0)
+    b.finish()
+}
+
+pub pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+    if !tid.is_some() || depth > 32 {
+        return
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return
+    }
+    let t = arena.types[idx]
+    match t.kind {
+        TyNamed => {
+            b.push(t.name)
+            if len(t.args) > 0 {
+                b.push("[")
+                var i = 0
+                while i < len(t.args) {
+                    if i > 0 { b.push(", ") }
+                    arena_write_type_str(arena, t.args[i], b, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+                b.push("]")
+            }
+        }
+        TyDyn => {
+            b.push("dyn ")
+            b.push(t.name)
+        }
+        TyTuple => {
+            b.push("(")
+            var i = 0
+            while i < len(t.args) {
+                if i > 0 { b.push(", ") }
+                arena_write_type_str(arena, t.args[i], b, ct_step_inc(depth))
+                i = ct_step_inc(i)
+            }
+            b.push(")")
+        }
+        TyArray => {
+            b.push("[")
+            if len(t.args) > 0 {
+                arena_write_type_str(arena, t.args[0], b, ct_step_inc(depth))
+            }
+            b.push("; ")
+            syntax.SyntaxFmt.fmt_expr(arena, t.arr_len, b, 0)
+            b.push("]")
+        }
+        TyFn => {
+            b.push("fn(")
+            var i = 0
+            while i < len(t.args) {
+                if i > 0 { b.push(", ") }
+                arena_write_type_str(arena, t.args[i], b, ct_step_inc(depth))
+                i = ct_step_inc(i)
+            }
+            b.push(")")
+            if t.ret_ty.is_some() {
+                b.push(" ")
+                arena_write_type_str(arena, t.ret_ty, b, ct_step_inc(depth))
+            }
+        }
+        TyInferred => {
+            b.push("_")
+        }
     }
 }
 

@@ -27,9 +27,11 @@ pub record ComptimeRecordKey {
     pub name     Text
 }
 
-pub record PkgAttrScope {
-    pub pkg_name Text
-    pub entries  List[AttrScopeEntry]
+pub record FileScopeEntry {
+    pub pkg_name   Text
+    pub file_path  Text
+    pub imports    List[ImportBinding]
+    pub attr_scope List[AttrScopeEntry]
 }
 
 pub record ComptimeContext {
@@ -45,7 +47,7 @@ pub record ComptimeContext {
     pub attr_decls        List[AttrScopeEntry]
     pub derive_impls      List[DeriveImplEntry]
     pub comptime_records  List[ComptimeRecordKey]
-    pub pkg_attr_scopes   List[PkgAttrScope]
+    pub file_scopes       List[FileScopeEntry]
     pub exports           ModuleExportTable
     pub origins           List[ExpansionOrigin]
     pub active_pkg        Text
@@ -70,7 +72,7 @@ impl ComptimeContext {
             attr_decls = []
             derive_impls = []
             comptime_records = []
-            pkg_attr_scopes = []
+            file_scopes = []
             exports = ModuleExportTable.new()
             origins = []
             active_pkg = "main"
@@ -258,27 +260,43 @@ impl ComptimeContext {
         }
     }
 
-    /// Returns true if `name` is a known built-in type, declared type, or imported package/alias.
-    /// Used by `ComptimeEvaluator` to reject unbound/runtime identifiers fail-closed (P0-3)!
-    pub pure fn is_known_type_or_pkg(self, name Text) Bool {
+    /// Returns true strictly if `name` is a known built-in primitive or declared record/enum/alias
+    /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
+    pub pure fn is_known_type_strict(self, name Text) Bool {
         if name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
             | "USize" | "Byte" | "Float" | "Float32" | "Float64" | "Bool" | "Text" | "Bytes" | "Unit" | "List"
             | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
             | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
-            | "text" | "builder" | "types" | "core" | "json" | "math" | "simd"
         ) {
             return true
         }
-        if self.lookup_record(name).is_some() || self.lookup_enum(name).is_some() {
+        if self.lookup_record(name).is_some() || self.lookup_enum(name).is_some()
+            || self.lookup_alias_decl(name).is_some() {
             return true
         }
-        var ai = 0
-        while ai < len(self.alias_decls) {
+        false
+    }
+
+    pub pure fn lookup_alias_decl(self, name Text) Option[syntax.DeclNode] {
+        var ai = len(self.alias_decls)
+        while ai > 0 {
+            ai = ct_step_dec(ai)
             if self.alias_decls[ai].name == name {
-                return true
+                return self.get_decl(self.alias_decls[ai].decl_id)
             }
-            ai = ct_step_inc(ai)
+        }
+        None
+    }
+
+    /// Returns true if `name` is a known built-in type, declared type, or imported package/alias.
+    /// Used by `ComptimeEvaluator` to reject unbound/runtime identifiers fail-closed (P0-3)!
+    pub pure fn is_known_type_or_pkg(self, name Text) Bool {
+        if self.is_known_type_strict(name) {
+            return true
+        }
+        if name.match("text" | "builder" | "types" | "core" | "json" | "math" | "simd") {
+            return true
         }
         var ii = 0
         while ii < len(self.active_imports) {
@@ -290,38 +308,72 @@ impl ComptimeContext {
         false
     }
 
-    pub pure fn set_pkg_attr_scope(inout self, pkg_name Text, entries List[AttrScopeEntry]) {
+    pub pure fn set_file_scope(
+        inout self,
+        pkg_name Text,
+        file_path Text,
+        imports List[ImportBinding],
+        entries List[AttrScopeEntry]
+    ) {
         var i = 0
-        while i < len(self.pkg_attr_scopes) {
-            if self.pkg_attr_scopes[i].pkg_name == pkg_name {
-                self.pkg_attr_scopes[i] = PkgAttrScope { pkg_name = pkg_name, entries = entries }
+        while i < len(self.file_scopes) {
+            if self.file_scopes[i].pkg_name == pkg_name && self.file_scopes[i].file_path == file_path {
+                self.file_scopes[i] = FileScopeEntry {
+                    pkg_name = pkg_name
+                    file_path = file_path
+                    imports = imports
+                    attr_scope = entries
+                }
                 return
             }
             i = ct_step_inc(i)
         }
-        self.pkg_attr_scopes.push(PkgAttrScope { pkg_name = pkg_name, entries = entries })
+        self.file_scopes.push(FileScopeEntry {
+                pkg_name = pkg_name
+                file_path = file_path
+                imports = imports
+                attr_scope = entries
+        })
     }
 
-    pub pure fn resolve_attr_in_pkg(self, pkg_name Text, raw_path Text) Text {
+    pub pure fn activate_file_scope(inout self, pkg_name Text, file_path Text) {
+        self.active_pkg = pkg_name
+        self.active_file = file_path
+        var i = 0
+        while i < len(self.file_scopes) {
+            let fs = self.file_scopes[i]
+            if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
+                self.active_imports = fs.imports
+                self.active_attr_scope = fs.attr_scope
+                return
+            }
+            i = ct_step_inc(i)
+        }
+        self.active_imports = []
+        self.active_attr_scope = []
+    }
+
+    pub pure fn resolve_attr_in_file(self, pkg_name Text, file_path Text, raw_path Text) Text {
         if raw_path.contains(".") {
             return raw_path
         }
         var pi = 0
-        while pi < len(self.pkg_attr_scopes) {
-            if self.pkg_attr_scopes[pi].pkg_name == pkg_name {
-                let entries = self.pkg_attr_scopes[pi].entries
+        while pi < len(self.file_scopes) {
+            let fs = self.file_scopes[pi]
+            if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
                 var ei = 0
-                while ei < len(entries) {
-                    if entries[ei].short_name == raw_path {
-                        return entries[ei].canonical_name
+                while ei < len(fs.attr_scope) {
+                    if fs.attr_scope[ei].short_name == raw_path {
+                        return fs.attr_scope[ei].canonical_name
                     }
                     ei = ct_step_inc(ei)
                 }
-                break
+                if !file_path.is_empty() && fs.file_path == file_path {
+                    break
+                }
             }
             pi = ct_step_inc(pi)
         }
-        // Fallback: check attr declared directly in `pkg_name`
         var ai = 0
         while ai < len(self.attr_decls) {
             if self.attr_decls[ai].pkg_name == pkg_name && self.attr_decls[ai].short_name == raw_path {
@@ -446,83 +498,7 @@ impl ComptimeContext {
 
     /// Formats a `TypeId` in `self.arena` to its canonical display string.
     pub pure fn type_to_str(self, tid syntax.TypeId) Text {
-        if !tid.is_some() {
-            return "Unit"
-        }
-        let b = text.TextBuilder.new()
-        self.write_type_str(tid, b, 0)
-        b.finish()
-    }
-
-    pure fn write_type_str(self, tid syntax.TypeId, b text.TextBuilder, depth Int) {
-        if !tid.is_some() || depth > 32 {
-            return
-        }
-        let t = match self.get_type(tid) {
-            Some(x) => x
-            None => { return }
-        }
-        match t.kind {
-            TyNamed => {
-                b.push(t.name)
-                if len(t.args) > 0 {
-                    b.push("[")
-                    var i = 0
-                    while i < len(t.args) {
-                        if i > 0 {
-                            b.push(", ")
-                        }
-                        self.write_type_str(t.args[i], b, ct_step_inc(depth))
-                        i = ct_step_inc(i)
-                    }
-                    b.push("]")
-                }
-            }
-            TyDyn => {
-                b.push("dyn ")
-                b.push(t.name)
-            }
-            TyTuple => {
-                b.push("(")
-                var i = 0
-                while i < len(t.args) {
-                    if i > 0 {
-                        b.push(", ")
-                    }
-                    self.write_type_str(t.args[i], b, ct_step_inc(depth))
-                    i = ct_step_inc(i)
-                }
-                b.push(")")
-            }
-            TyArray => {
-                b.push("[")
-                if len(t.args) > 0 {
-                    self.write_type_str(t.args[0], b, ct_step_inc(depth))
-                }
-                b.push("; ")
-                b.push(self.expr_to_str(t.arr_len))
-                b.push("]")
-            }
-            TyFn => {
-                b.push("fn(")
-                var i = 0
-                while i < len(t.args) {
-                    if i > 0 {
-                        b.push(", ")
-                    }
-                    self.write_type_str(t.args[i], b, ct_step_inc(depth))
-                    i = ct_step_inc(i)
-                }
-                b.push(")")
-                if t.ret_ty.is_some() {
-                    b.push(" ")
-                    self.write_type_str(t.ret_ty, b, ct_step_inc(depth))
-                }
-            }
-            TyInferred => {
-                b.push("_")
-            }
-        }
+        arena_type_to_str(self.arena, tid)
     }
 
     pub pure fn expr_to_str(self, eid syntax.ExprId) Text {
@@ -572,7 +548,7 @@ impl ComptimeContext {
         cur
     }
 
-    pub pure fn build_attr_info_in_pkg(self, a syntax.AttrNode, owner_pkg Text) AttrInfo {
+    pub pure fn build_attr_info_in_file(self, a syntax.AttrNode, owner_pkg Text, owner_file Text) AttrInfo {
         var all_args List[Text] = []
         var pos_args List[Text] = []
         var named_keys List[Text] = []
@@ -591,7 +567,7 @@ impl ComptimeContext {
             i = ct_step_inc(i)
         }
         let arg0 = if len(all_args) > 0 { all_args[0] } else { "" }
-        let canon = self.resolve_attr_in_pkg(owner_pkg, a.path)
+        let canon = self.resolve_attr_in_file(owner_pkg, owner_file, a.path)
         AttrInfo {
             name = canon
             display_name = a.path
@@ -605,21 +581,26 @@ impl ComptimeContext {
     }
 
     pub pure fn build_attr_info(self, a syntax.AttrNode) AttrInfo {
-        self.build_attr_info_in_pkg(a, self.active_pkg)
+        self.build_attr_info_in_file(a, self.active_pkg, self.active_file)
     }
 
-    pub pure fn build_attr_infos_in_pkg(self, attrs List[syntax.AttrNode], owner_pkg Text) List[AttrInfo] {
+    pub pure fn build_attr_infos_in_file(
+        self,
+        attrs List[syntax.AttrNode],
+        owner_pkg Text,
+        owner_file Text
+    ) List[AttrInfo] {
         var out List[AttrInfo] = []
         var i = 0
         while i < len(attrs) {
-            out.push(self.build_attr_info_in_pkg(attrs[i], owner_pkg))
+            out.push(self.build_attr_info_in_file(attrs[i], owner_pkg, owner_file))
             i = ct_step_inc(i)
         }
         out
     }
 
     pub pure fn build_attr_infos(self, attrs List[syntax.AttrNode]) List[AttrInfo] {
-        self.build_attr_infos_in_pkg(attrs, self.active_pkg)
+        self.build_attr_infos_in_file(attrs, self.active_pkg, self.active_file)
     }
 
     pub pure fn build_fn_info(self, entry IndexedDecl) FnInfo {
@@ -691,7 +672,7 @@ impl ComptimeContext {
             full_name = full
             owner_type = entry.owner_type
             pkg_name = entry.pkg_name
-            attrs = self.build_attr_infos_in_pkg(d.attrs, entry.pkg_name)
+            attrs = self.build_attr_infos_in_file(d.attrs, entry.pkg_name, entry.file_path)
             params = pinfos
             ret_ty = if d.ret_ty.is_some() { self.type_to_str(d.ret_ty) } else { "Unit" }
             is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
@@ -707,15 +688,6 @@ impl ComptimeContext {
         }
     }
 
-    pub pure fn scalar_size_align(ty_name Text) (Int, Int) {
-        match ty_name {
-            "Bool" | "Int8" | "UInt8" | "Byte" => (1, 1)
-            "Int16" | "UInt16" | "Float16" | "BFloat16" => (2, 2)
-            "Int32" | "UInt32" | "Float32" | "CInt" | "CUInt" => (4, 4)
-            _ => (8, 8)
-        }
-    }
-
     pub pure fn build_field_infos(self, fields List[syntax.FieldNode]) List[FieldInfo] {
         var out List[FieldInfo] = []
         var offset = 0
@@ -724,7 +696,7 @@ impl ComptimeContext {
             let f = fields[i]
             let ty_s = self.type_to_str(f.ty)
             let bty = self.resolve_base_ty_name(ty_s)
-            let (sz, al) = ComptimeContext.scalar_size_align(bty)
+            let (sz, al) = scalar_size_align(bty)
             if al > 1 && offset % al != 0 {
                 let pad = al - (offset % al)
                 if offset <= MAX_COMPTIME_INT - pad {
@@ -800,7 +772,7 @@ impl ComptimeContext {
                             type_params = d.type_params
                             fields = finfos
                             variants = []
-                            attrs = self.build_attr_infos_in_pkg(d.attrs, re.pkg_name)
+                            attrs = self.build_attr_infos_in_file(d.attrs, re.pkg_name, re.file_path)
                             where_clauses = wcs
                             size = sz
                             align = max_al
@@ -857,10 +829,10 @@ impl ComptimeContext {
                             })
                             vi = ct_step_inc(vi)
                         }
-                        let ainfos = self.build_attr_infos_in_pkg(d.attrs, ee.pkg_name)
+                        let ainfos = self.build_attr_infos_in_file(d.attrs, ee.pkg_name, ee.file_path)
                         let repr = attr_list_arg(ainfos, "ffi.repr")
                         let (sz, al) = if !repr.is_empty() {
-                            ComptimeContext.scalar_size_align(repr)
+                            scalar_size_align(repr)
                         } else if is_unit {
                             (1, 1)
                         } else {
@@ -890,7 +862,7 @@ impl ComptimeContext {
             ei = ct_step_inc(ei)
         }
         // 3. Primitive / Unknown fallback
-        let (sz, al) = ComptimeContext.scalar_size_align(name)
+        let (sz, al) = scalar_size_align(name)
         TypeInfo {
             name = name
             kind = match name {
@@ -918,6 +890,15 @@ impl ComptimeContext {
     }
 
     pub pure fn resolve_attr_target(self, target Text) Text {
+        match target.rfind(".") {
+            Some(dot) => {
+                let q = target[0..dot]
+                let leaf = target[ct_step_inc(dot)..target.len()]
+                let resolved_pkg = self.resolve_import_alias(q)
+                return resolved_pkg ++ "." ++ leaf
+            }
+            None => {}
+        }
         var i = 0
         while i < len(self.active_attr_scope) {
             if self.active_attr_scope[i].short_name == target {
@@ -1026,7 +1007,7 @@ impl ComptimeContext {
             }
             None => {}
         }
-        // 2. Unqualified call: prefer active package first, then selectively/glob imported
+        // 2. Unqualified call: active package first, then explicit glob/selective imports ONLY!
         var i = len(self.fn_decls)
         while i > 0 {
             i = ct_step_dec(i)
@@ -1035,53 +1016,82 @@ impl ComptimeContext {
                 return Some(f)
             }
         }
-        var j = len(self.fn_decls)
-        while j > 0 {
-            j = ct_step_dec(j)
-            let f = self.fn_decls[j]
-            if f.name == name {
-                return Some(f)
+        var ii = 0
+        while ii < len(self.active_imports) {
+            let imp = self.active_imports[ii]
+            var allowed = imp.is_glob
+            if !allowed {
+                var si = 0
+                while si < len(imp.selective_names) {
+                    if imp.selective_names[si] == name {
+                        allowed = true
+                        break
+                    }
+                    si = ct_step_inc(si)
+                }
             }
+            if allowed {
+                var j = len(self.fn_decls)
+                while j > 0 {
+                    j = ct_step_dec(j)
+                    let f = self.fn_decls[j]
+                    if f.name == name && f.pkg_name == imp.pkg_path {
+                        return Some(f)
+                    }
+                }
+            }
+            ii = ct_step_inc(ii)
         }
         None
     }
 
-    /// Visibility-checked function lookup for comptime evaluation (P0-5 Case 15 & Case 18):
-    /// Calling a private or cross-root `pub(pkg)` function across packages fails closed (`E0105`).
-    pub pure fn lookup_fn_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
-        match self.lookup_fn(name) {
-            None => Ok(None)
-            Some(f) => {
-                if f.pkg_name == self.active_pkg {
-                    return Ok(Some(f))
-                }
-                match self.get_decl(f.decl_id) {
-                    Some(fd) => {
-                        match fd.vis {
-                            VisPub => Ok(Some(f))
-                            VisPubPkg => {
-                                if pkg_root_name(self.active_pkg) == pkg_root_name(f.pkg_name) {
-                                    Ok(Some(f))
-                                } else {
-                                    Err(ComptimeError.private_sym(
-                                            "function `" ++ f.name ++ "` in package `" ++ f.pkg_name ++ "` is `pub(pkg)` and not visible from `" ++ self.active_pkg ++ "`",
-                                            sp
-                                    ))
-                                }
-                            }
-                            VisPrivate => Err(ComptimeError.private_sym(
-                                    "function `" ++ f.name ++ "` in package `" ++ f.pkg_name ++ "` is private",
+    pure fn check_decl_visibility(
+        self,
+        decl_pkg Text,
+        kind_label Text,
+        sym_name Text,
+        did syntax.DeclId,
+        sp syntax.Span
+    ) Result[Bool, ComptimeError] {
+        if decl_pkg == self.active_pkg {
+            return Ok(true)
+        }
+        match self.get_decl(did) {
+            Some(d) => {
+                match d.vis {
+                    VisPub => Ok(true)
+                    VisPubPkg => {
+                        if pkg_root_name(self.active_pkg) == pkg_root_name(decl_pkg) {
+                            Ok(true)
+                        } else {
+                            Err(ComptimeError.private_sym(
+                                    kind_label ++ " `" ++ sym_name ++ "` in package `" ++ decl_pkg ++ "` is `pub(pkg)` and not visible from `" ++ self.active_pkg ++ "`",
                                     sp
                             ))
                         }
                     }
-                    None => Ok(Some(f))
+                    VisPrivate => Err(ComptimeError.private_sym(
+                            kind_label ++ " `" ++ sym_name ++ "` in package `" ++ decl_pkg ++ "` is private",
+                            sp
+                    ))
                 }
+            }
+            None => Ok(true)
+        }
+    }
+
+    /// Visibility-checked function lookup for comptime evaluation (P0-5 & R2).
+    pub pure fn lookup_fn_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
+        match self.lookup_fn(name) {
+            None => Ok(None)
+            Some(f) => {
+                discard self.check_decl_visibility(f.pkg_name, "function", f.name, f.decl_id, sp)?
+                Ok(Some(f))
             }
         }
     }
 
-    /// Visibility-checked const lookup for comptime evaluation (P0-5).
+    /// Visibility-checked & exact-package const lookup for comptime evaluation (P0-5 & R2).
     pub pure fn lookup_const_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError] {
         match name.rfind(".") {
             Some(dot) => {
@@ -1092,32 +1102,19 @@ impl ComptimeContext {
                 while k > 0 {
                     k = ct_step_dec(k)
                     let c = self.const_decls[k]
-                    if c.name == leaf && (c.pkg_name == resolved_pkg || c.pkg_name.ends_with("." ++ resolved_pkg)) {
-                        if c.pkg_name == self.active_pkg {
+                    if c.name == leaf && c.pkg_name == resolved_pkg {
+                        discard self.check_decl_visibility(c.pkg_name, "constant", c.name, c.decl_id, sp)?
+                        return Ok(Some(c))
+                    }
+                }
+                if resolved_pkg == qpkg {
+                    var k2 = len(self.const_decls)
+                    while k2 > 0 {
+                        k2 = ct_step_dec(k2)
+                        let c = self.const_decls[k2]
+                        if c.name == leaf && c.pkg_name.ends_with("." ++ qpkg) {
+                            discard self.check_decl_visibility(c.pkg_name, "constant", c.name, c.decl_id, sp)?
                             return Ok(Some(c))
-                        }
-                        match self.get_decl(c.decl_id) {
-                            Some(cd) => {
-                                match cd.vis {
-                                    VisPub => { return Ok(Some(c)) }
-                                    VisPubPkg => {
-                                        if pkg_root_name(self.active_pkg) == pkg_root_name(c.pkg_name) {
-                                            return Ok(Some(c))
-                                        }
-                                        return Err(ComptimeError.private_sym(
-                                                "constant `" ++ c.name ++ "` in package `" ++ c.pkg_name ++ "` is `pub(pkg)`",
-                                                sp
-                                        ))
-                                    }
-                                    VisPrivate => {
-                                        return Err(ComptimeError.private_sym(
-                                                "constant `" ++ c.name ++ "` in package `" ++ c.pkg_name ++ "` is private",
-                                                sp
-                                        ))
-                                    }
-                                }
-                            }
-                            None => { return Ok(Some(c)) }
                         }
                     }
                 }
@@ -1125,25 +1122,54 @@ impl ComptimeContext {
             }
             None => {}
         }
-        match self.lookup_const(name) {
-            Some(c) => Ok(Some(c))
-            None => Ok(None)
-        }
-    }
-
-    pub pure fn resolve_import_alias(self, alias_name Text) Text {
-        var i = 0
-        while i < len(self.active_imports) {
-            let imp = self.active_imports[i]
-            if imp.alias_name == alias_name || imp.pkg_path == alias_name {
-                return imp.pkg_path
+        // Unqualified const: active package first, then explicit glob/selective imports ONLY!
+        var i = len(self.const_decls)
+        while i > 0 {
+            i = ct_step_dec(i)
+            let c = self.const_decls[i]
+            if c.name == name && c.pkg_name == self.active_pkg {
+                return Ok(Some(c))
             }
-            i = ct_step_inc(i)
         }
-        alias_name
+        var ii = 0
+        while ii < len(self.active_imports) {
+            let imp = self.active_imports[ii]
+            var allowed = imp.is_glob
+            if !allowed {
+                var si = 0
+                while si < len(imp.selective_names) {
+                    if imp.selective_names[si] == name {
+                        allowed = true
+                        break
+                    }
+                    si = ct_step_inc(si)
+                }
+            }
+            if allowed {
+                var j = len(self.const_decls)
+                while j > 0 {
+                    j = ct_step_dec(j)
+                    let c = self.const_decls[j]
+                    if c.name == name && c.pkg_name == imp.pkg_path {
+                        discard self.check_decl_visibility(c.pkg_name, "constant", c.name, c.decl_id, sp)?
+                        return Ok(Some(c))
+                    }
+                }
+            }
+            ii = ct_step_inc(ii)
+        }
+        Ok(None)
     }
 
-    pub pure fn lookup_method(self, type_name Text, method_name Text, expects_self Bool) Option[IndexedDecl] {
+    /// Visibility- and package-checked method lookup (`a.R.secret()`, `a.R.k()`, `r.priv()`, R2).
+    pub pure fn lookup_method_checked(
+        self,
+        owner_pkg Text,
+        type_name Text,
+        method_name Text,
+        expects_self Bool,
+        sp syntax.Span
+    ) Result[Option[IndexedDecl], ComptimeError] {
         let leaf = match type_name.rfind(".") {
             Some(dot) => type_name[ct_step_inc(dot)..type_name.len()]
             None => type_name
@@ -1153,6 +1179,9 @@ impl ComptimeContext {
             i = ct_step_dec(i)
             let m = self.method_decls[i]
             if m.name != method_name {
+                continue
+            }
+            if !owner_pkg.is_empty() && m.pkg_name != owner_pkg {
                 continue
             }
             let mleaf = match m.owner_type.rfind(".") {
@@ -1166,13 +1195,32 @@ impl ComptimeContext {
                 Some(md) => {
                     let has_self = len(md.params) > 0 && md.params[0].name == "self"
                     if has_self == expects_self {
-                        return Some(m)
+                        discard self.check_decl_visibility(
+                            m.pkg_name,
+                            "method",
+                            type_name ++ "." ++ method_name,
+                            m.decl_id,
+                            sp
+                        )?
+                        return Ok(Some(m))
                     }
                 }
                 None => {}
             }
         }
-        None
+        Ok(None)
+    }
+
+    pub pure fn resolve_import_alias(self, alias_name Text) Text {
+        var i = 0
+        while i < len(self.active_imports) {
+            let imp = self.active_imports[i]
+            if imp.alias_name == alias_name || imp.pkg_path == alias_name {
+                return imp.pkg_path
+            }
+            i = ct_step_inc(i)
+        }
+        alias_name
     }
 
     pub pure fn lookup_enum(self, name Text) Option[IndexedDecl] {
@@ -1223,18 +1271,6 @@ impl ComptimeContext {
             let r = self.record_decls[i]
             if r.name == name || r.name == leaf {
                 return Some(r)
-            }
-        }
-        None
-    }
-
-    pub pure fn lookup_const(self, name Text) Option[IndexedDecl] {
-        var i = len(self.const_decls)
-        while i > 0 {
-            i = ct_step_dec(i)
-            let c = self.const_decls[i]
-            if c.name == name || (c.pkg_name ++ "." ++ c.name) == name {
-                return Some(c)
             }
         }
         None

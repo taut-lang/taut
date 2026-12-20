@@ -18,7 +18,8 @@ impl Parser {
         var stmts List[StmtId] = []
         self.skip_newlines()
         while !self.at(TokKind.RBrace) && !self.at_eof() {
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                || (self.in_record_lit_comptime && self.eat(TokKind.Comma)) {}
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
@@ -38,7 +39,8 @@ impl Parser {
                     }
                 }
             }
-            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment) {}
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                || (self.in_record_lit_comptime && self.eat(TokKind.Comma)) {}
         }
         let close_res = self.expect(TokKind.RBrace, "`}`")
         self.exit_recursion()

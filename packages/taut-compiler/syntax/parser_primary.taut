@@ -380,19 +380,21 @@ impl Parser {
             self.skip_newlines()
             while !self.at(TokKind.Pipe) && !self.at_eof() {
                 if !first_p {
-                    pb.push(", ")
+                    pb.push(";")
                 }
                 first_p = false
-                if self.eat(TokKind.KwInout) {
-                    pb.push("inout ")
-                }
+                let has_inout = self.eat(TokKind.KwInout)
                 let ptok = self.expect_ident()?
                 param_names.push(ptok.text)
-                pb.push(ptok.text)
+                if has_inout {
+                    pb.push("inout")
+                }
                 if !self.at(TokKind.Comma) && !self.at(TokKind.Pipe) && !self.at(TokKind.Newline) {
                     discard self.eat(TokKind.Colon)
                     let pty = self.parse_type_expr()?
-                    pb.push(" ")
+                    if has_inout {
+                        pb.push(" ")
+                    }
                     SyntaxFmt.fmt_type(self.arena, pty, pb, 0)
                 }
                 self.skip_newlines()
@@ -544,18 +546,22 @@ impl Parser {
                 self.skip_newlines()
                 continue
             }
-            if self.at_ident("unquote") && self.peek_offset(1).is_kind(TokKind.LParen)
-                && !self.peek_ahead_non_nl(4).is_kind(TokKind.FatArrow) {
+            if self.at_ident("unquote") && self.peek_offset(1).is_kind(TokKind.LParen) {
                 let saved = self.pos
-                match self.parse_expr() {
-                    Ok(ue) => {
-                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) {
+                let utok = self.bump()
+                match self.parse_call_args() {
+                    Ok(uargs) => {
+                        if !self.at(TokKind.FatArrow) && !self.at(TokKind.KwIf) && !self.at(TokKind.LParen) {
+                            let unid = self.arena.alloc_node_id()
+                            var unode = ExprNode.make(unid, ExprKind.ExUnquote, utok.text, utok.span)
+                            unode.args = uargs
                             arms.push(MatchArmNode {
                                     pat = PatId.none()
                                     guard = ExprId.none()
-                                    body = ue
+                                    body = self.arena.alloc_expr(unode)
                                     span = arm_sp
                             })
+                            discard self.eat(TokKind.Comma)
                             self.skip_newlines()
                             continue
                         }
@@ -832,7 +838,7 @@ impl Parser {
             if self.eat(TokKind.KwIn) {
                 let prev_nsl = self.no_struct_lit
                 self.no_struct_lit = true
-                let dom_res = self.parse_expr()
+                let dom_res = self.parse_range()
                 self.no_struct_lit = prev_nsl
                 let d = dom_res?
                 binder_names.push(var_tok.text ++ " in")
@@ -852,12 +858,24 @@ impl Parser {
                 break
             }
         }
-        // Optional `@verify.trigger(...)` annotations before body
+        // Optional `@verify.trigger(...)` annotations before body (preserve raw slice for `expand_fmt`)
+        let trig_start = self.peek().span.start.raw()
+        var trig_end = trig_start
         while self.at(TokKind.At) {
             match self.parse_attr() {
-                Ok(_) => {}
+                Ok(_) => {
+                    let prev_i = step_dec(self.pos.raw())
+                    if prev_i >= 0 && prev_i < len(self.tokens) {
+                        trig_end = self.tokens[prev_i].span.end.raw()
+                    }
+                }
                 Err(e) => { return Err(e) }
             }
+        }
+        let trig_raw = if trig_end > trig_start && trig_start >= 0 && trig_end <= self.src.len() {
+            self.src[trig_start..trig_end].trim()
+        } else {
+            ""
         }
         // Body: `: expr`, `=> expr`, or `{ expr }`
         var body = ExprId.none()
@@ -887,6 +905,7 @@ impl Parser {
         node.lhs = body
         node.args = binders
         node.arg_names = binder_names
+        node.raw_body = trig_raw
         Ok(self.arena.alloc_expr(node))
     }
 }

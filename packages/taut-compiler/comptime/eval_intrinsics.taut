@@ -345,6 +345,42 @@ pub pure fn int_lit_is_unsigned(raw Text) Bool {
         || s.ends_with("U64") || s.ends_with("USize")
 }
 
+/// Returns the bit width of a suffixed integer literal (`8`/`16`/`32`/`64`).
+pub pure fn int_lit_bit_width(raw Text) Int {
+    let s = raw.trim()
+    if s.ends_with("u8") || s.ends_with("i8") || s.ends_with("U8") || s.ends_with("I8") {
+        8
+    } else if s.ends_with("u16") || s.ends_with("i16") || s.ends_with("U16") || s.ends_with("I16") {
+        16
+    } else if s.ends_with("u32") || s.ends_with("i32") || s.ends_with("U32") || s.ends_with("I32") {
+        32
+    } else {
+        64
+    }
+}
+
+/// Returns true iff an integer literal token is the exact magnitude `9223372036854775808`.
+pub pure fn is_min_i64_literal_text(raw Text) Bool {
+    let s = raw.trim()
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch == b'_' {
+            i = ct_step_inc(i)
+            continue
+        }
+        if ch.match(b'i' | b'u' | b'I' | b'U') {
+            break
+        }
+        if ch >= 0 && ch <= 255 {
+            tb.push_byte(ch)
+        }
+        i = ct_step_inc(i)
+    }
+    tb.finish() == "9223372036854775808"
+}
+
 /// Scalar lane-wise float SIMD binary op (`op`: 0=add, 1=sub, 2=mul, 3=div, 4=min, 5=max).
 pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bool) List[Float] {
     var out List[Float] = []
@@ -359,7 +395,7 @@ pure fn scalar_float_binop_lanes(a List[Float], b List[Float], op Int, is_f32 Bo
         } else if op == 2 {
             x * y
         } else if op == 3 {
-            if y == 0.0 { 0.0 } else { x / y }
+            x / y
         } else if op == 4 {
             if x < y { x } else { y }
         } else {

@@ -467,6 +467,9 @@ impl ExpandFmt {
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 b.push(if e.flag { "??." } else { "." })
                 b.push(e.text)
+                if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                }
                 b.push("(")
                 var i = 0
                 while i < len(e.args) {
@@ -692,7 +695,35 @@ impl ExpandFmt {
             }
             ExLambda => {
                 b.push("|")
-                b.push(e.raw_body)
+                if len(e.arg_names) > 0 {
+                    // Format from live `e.arg_names` (updated by `Hygienizer`!) + `";"`-delimited `e.raw_body` param specs
+                    let specs = e.raw_body.split(";")
+                    var pi = 0
+                    while pi < len(e.arg_names) {
+                        if pi > 0 {
+                            b.push(", ")
+                        }
+                        let spec = if pi < len(specs) { specs[pi].trim() } else { "" }
+                        if spec == "inout" {
+                            b.push("inout ")
+                            b.push(e.arg_names[pi])
+                        } else if spec.starts_with("inout ") {
+                            b.push("inout ")
+                            b.push(e.arg_names[pi])
+                            b.push(" ")
+                            b.push(spec[6..spec.len()].trim())
+                        } else {
+                            b.push(e.arg_names[pi])
+                            if !spec.is_empty() {
+                                b.push(" ")
+                                b.push(spec)
+                            }
+                        }
+                        pi = ct_step_inc(pi)
+                    }
+                } else if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                }
                 b.push("| ")
                 if e.ty.is_some() {
                     ExpandFmt.fmt_type(arena, e.ty, b, ct_step_inc(depth))
@@ -720,8 +751,22 @@ impl ExpandFmt {
                     }
                     bi = ct_step_inc(bi)
                 }
-                if len(e.args) > 0 {
+                if !e.raw_body.is_empty() {
                     b.push(" ")
+                    b.push(e.raw_body)
+                }
+                // If body is `{ ... }` block, separate with space; otherwise emit ` => ` so output re-parses cleanly!
+                var body_is_block = false
+                if e.lhs.is_some() {
+                    let bidx = e.lhs.raw() - 1
+                    if bidx >= 0 && bidx < len(arena.exprs) {
+                        body_is_block = arena.exprs[bidx].kind.tag() == syntax.ExprKind.ExBlock.tag()
+                    }
+                }
+                if body_is_block {
+                    b.push(" ")
+                } else {
+                    b.push(" => ")
                 }
                 ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
             }
@@ -1165,10 +1210,19 @@ impl ExpandFmt {
                         var fi = 0
                         while fi < len(v.fields) {
                             if fi > 0 { b.push(", ") }
-                            b.push(ExpandFmt.vis_str(v.fields[fi].vis))
-                            b.push(v.fields[fi].name)
+                            let vf = v.fields[fi]
+                            b.push(ExpandFmt.vis_str(vf.vis))
+                            b.push(vf.name)
                             b.push(" ")
-                            ExpandFmt.fmt_type(arena, v.fields[fi].ty, b, 0)
+                            ExpandFmt.fmt_type(arena, vf.ty, b, 0)
+                            if vf.has_pred && vf.pred.is_some() {
+                                b.push(" where ")
+                                ExpandFmt.fmt_expr(arena, vf.pred, b, ct_step_inc(indent), 0)
+                            }
+                            if vf.def_expr.is_some() {
+                                b.push(" = ")
+                                ExpandFmt.fmt_expr(arena, vf.def_expr, b, ct_step_inc(indent), 0)
+                            }
                             fi = ct_step_inc(fi)
                         }
                         b.push(" }")

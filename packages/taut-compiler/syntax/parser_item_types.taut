@@ -72,12 +72,8 @@ impl Parser {
                 }
             }
             let f_start = self.peek().span
-            let fattrs = match self.parse_attrs() {
-                Ok(a) => a
-                Err(e) => { return Err(e) }
-            }
-            let fdoc_post = self.take_leading_doc()
-            let fdoc = Parser.merge_docs(fdoc_pre, fdoc_post)
+            var fdoc = fdoc_pre
+            let fattrs = self.parse_attrs_with_doc(fdoc)?
             match self.check_retired_attrs(fattrs) {
                 Ok(_) => {}
                 Err(e) => { return Err(e) }
@@ -397,12 +393,8 @@ impl Parser {
                 }
             }
             let v_start = self.peek().span
-            let vattrs = match self.parse_attrs() {
-                Ok(a) => a
-                Err(e) => { return Err(e) }
-            }
-            let vdoc_post = self.take_leading_doc()
-            let vdoc = Parser.merge_docs(vdoc_pre, vdoc_post)
+            var vdoc = vdoc_pre
+            let vattrs = self.parse_attrs_with_doc(vdoc)?
             let vname = self.expect_name_or_unquote(false)?
             var discr = ExprId.none()
             var payload List[TypeId] = []
@@ -690,13 +682,14 @@ impl Parser {
         }
         var fields List[FieldNode] = []
         while !self.at_eof() {
-            let fdoc = self.take_leading_doc()
+            var fdoc = self.take_leading_doc()
             if self.eat(TokKind.Semi) {
                 continue
             }
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
             }
+            let fattrs = self.parse_attrs_with_doc(fdoc)?
             let fvis = match self.parse_visibility() {
                 Ok(v) => v
                 Err(e) => { return Err(e) }
@@ -710,7 +703,7 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
             fields.push(FieldNode {
-                    attrs = []
+                    attrs = fattrs
                     vis = fvis
                     is_ghost = false
                     name = fname.text

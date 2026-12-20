@@ -25,6 +25,7 @@ pub record ComptimeEvaluator {
     pub in_wrapping                   Bool
     pub active_macro_hyg_id           HygieneId
     pub active_macro_avoid            List[Text]
+    pub runtime_locals                List[Text]
 }
 
 impl ComptimeEvaluator {
@@ -39,6 +40,7 @@ impl ComptimeEvaluator {
             in_wrapping = false
             active_macro_hyg_id = HygieneId.none()
             active_macro_avoid = []
+            runtime_locals = []
         }
     }
 
@@ -604,11 +606,9 @@ impl ComptimeEvaluator {
         match e.kind {
             ExInt => {
                 let iv = parse_int_lit_text(e.text)
-                if int_lit_is_unsigned(e.text) {
-                    CtFlow.ok(self.heap.alloc_uint(iv))
-                } else {
-                    CtFlow.ok(self.heap.alloc_int(iv))
-                }
+                let bits = int_lit_bit_width(e.text)
+                let is_uns = int_lit_is_unsigned(e.text)
+                CtFlow.ok(self.heap.alloc_int_bits(iv, bits, is_uns))
             }
             ExFloat => CtFlow.ok(self.heap.alloc_float(parse_float_lit_text(e.text)))
             ExBool => CtFlow.ok(self.heap.alloc_bool(e.text == "true"))
@@ -622,26 +622,33 @@ impl ComptimeEvaluator {
                 match env.lookup(e.text) {
                     Some(v) => CtFlow.ok(v)
                     None => {
+                        // Runtime parameter / local shadowing a builtin/module name fails closed (R2 `badident`)!
+                        if list_contains_name(self.runtime_locals, e.text) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "cannot evaluate runtime identifier `" ++ e.text ++ "` at comptime",
+                                    e.span
+                            ))
+                        }
                         // Unit enum variant (e.g. `JNull` or `.JNull`)
                         let vname = if e.text.starts_with(".") { e.text[1..e.text.len()] } else { e.text }
                         match self.ctx.lookup_enum_by_variant(vname) {
                             Some(ed) => {
-                                return CtFlow.ok(self.heap.alloc_enum(ed.name, vname, []))
+                                return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, vname, []))
                             }
                             None => {}
                         }
-                        // Named `const`
-                        match self.ctx.lookup_const(e.text) {
-                            Some(cd_ref) => {
+                        // Named `const` (strict visibility + callee-file scope switching, R2 `privconst`/`privbare`/`privpkg`)
+                        match self.ctx.lookup_const_checked(e.text, e.span) {
+                            Err(err) => { return CtFlow.fail(err) }
+                            Ok(Some(cd_ref)) => {
                                 match self.ctx.get_decl(cd_ref.decl_id) {
                                     Some(cd) => {
-                                        var cenv = CtEnv.new()
-                                        return self.eval_expr(cd.expr, cenv)
+                                        return self.eval_const_in_scope(cd_ref, cd.expr)
                                     }
                                     None => {}
                                 }
                             }
-                            None => {}
+                            Ok(None) => {}
                         }
                         // ONLY synthesize `CvType` when `e.text` is a KNOWN type or imported package/alias (P0-3)!
                         // Never silently fabricate `0` for runtime/unbound identifiers!
@@ -687,6 +694,17 @@ impl ComptimeEvaluator {
                 self.eval_binary_vals(e.bin_op, lf.val, rf.val, e.span)
             }
             ExUnary => {
+                // Exact `-9223372036854775808` (`Int.MIN`) literal handling (R2 `probe3: min`)
+                if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    match self.ctx.get_expr(e.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExInt.tag() && is_min_i64_literal_text(le.text) {
+                                return CtFlow.ok(self.heap.alloc_int(MIN_COMPTIME_INT))
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 let sf = self.eval_expr(e.lhs, env)
                 if !sf.is_normal() {
                     return sf
@@ -941,7 +959,19 @@ impl ComptimeEvaluator {
                     }
                     i = ct_step_inc(i)
                 }
-                CtFlow.ok(self.heap.alloc_record(e.text, fnames, fvals))
+                var rec_pkg = self.ctx.active_pkg
+                if e.lhs.is_some() {
+                    let qstr = self.ctx.expr_to_str(e.lhs)
+                    if !qstr.is_empty() {
+                        rec_pkg = self.ctx.resolve_import_alias(qstr)
+                    }
+                } else {
+                    match self.ctx.lookup_record(e.text) {
+                        Some(rd) => { rec_pkg = rd.pkg_name }
+                        None => {}
+                    }
+                }
+                CtFlow.ok(self.heap.alloc_record_in_pkg(rec_pkg, e.text, fnames, fvals))
             }
             ExCall => self.eval_call_expr(e, env)
             ExMethodCall => self.eval_method_call_expr(e, env)
@@ -986,12 +1016,125 @@ impl ComptimeEvaluator {
         }
     }
 
+    pure fn ensure_type_splices_expanded(inout self, tname Text, sp syntax.Span) Result[Bool, ComptimeError] {
+        match self.ctx.lookup_record(tname) {
+            Some(rd) => {
+                match self.ctx.get_decl(rd.decl_id) {
+                    Some(d) => {
+                        var has_sp = false
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            if d.fields[fi].comptime_expr.is_some() {
+                                has_sp = true
+                                break
+                            }
+                            fi = ct_step_inc(fi)
+                        }
+                        if has_sp {
+                            let prev_pkg = self.ctx.active_pkg
+                            let prev_file = self.ctx.active_file
+                            let prev_imps = self.ctx.active_imports
+                            let prev_attrs = self.ctx.active_attr_scope
+                            self.ctx.activate_file_scope(rd.pkg_name, rd.file_path)
+                            var fenv = CtEnv.new()
+                            let res = self.instantiate_fields(d.fields, fenv, 0)
+                            self.ctx.active_pkg = prev_pkg
+                            self.ctx.active_file = prev_file
+                            self.ctx.active_imports = prev_imps
+                            self.ctx.active_attr_scope = prev_attrs
+                            let nf = res?
+                            let idx = rd.decl_id.raw() - 1
+                            if idx >= 0 && idx < len(self.ctx.arena.decls) {
+                                var nd = self.ctx.arena.decls[idx]
+                                nd.fields = nf
+                                self.ctx.arena.decls[idx] = nd
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match self.ctx.lookup_enum(tname) {
+            Some(ed) => {
+                match self.ctx.get_decl(ed.decl_id) {
+                    Some(d) => {
+                        var has_sp = false
+                        var vi = 0
+                        while vi < len(d.variants) {
+                            if d.variants[vi].comptime_expr.is_some() {
+                                has_sp = true
+                                break
+                            }
+                            vi = ct_step_inc(vi)
+                        }
+                        if has_sp {
+                            let prev_pkg = self.ctx.active_pkg
+                            let prev_file = self.ctx.active_file
+                            let prev_imps = self.ctx.active_imports
+                            let prev_attrs = self.ctx.active_attr_scope
+                            self.ctx.activate_file_scope(ed.pkg_name, ed.file_path)
+                            var venv = CtEnv.new()
+                            let res = self.instantiate_variants(d.variants, venv, 0)
+                            self.ctx.active_pkg = prev_pkg
+                            self.ctx.active_file = prev_file
+                            self.ctx.active_imports = prev_imps
+                            self.ctx.active_attr_scope = prev_attrs
+                            let nv = res?
+                            let idx = ed.decl_id.raw() - 1
+                            if idx >= 0 && idx < len(self.ctx.arena.decls) {
+                                var nd = self.ctx.arena.decls[idx]
+                                nd.variants = nv
+                                self.ctx.arena.decls[idx] = nd
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        discard sp
+        Ok(true)
+    }
+
+    pure fn eval_const_in_scope(inout self, cd_ref IndexedDecl, expr syntax.ExprId) CtFlow {
+        let prev_pkg = self.ctx.active_pkg
+        let prev_file = self.ctx.active_file
+        let prev_imps = self.ctx.active_imports
+        let prev_attrs = self.ctx.active_attr_scope
+        let prev_rt = self.runtime_locals
+        self.ctx.activate_file_scope(cd_ref.pkg_name, cd_ref.file_path)
+        self.runtime_locals = []
+        var cenv = CtEnv.new()
+        let res = self.eval_expr(expr, cenv)
+        self.ctx.active_pkg = prev_pkg
+        self.ctx.active_file = prev_file
+        self.ctx.active_imports = prev_imps
+        self.ctx.active_attr_scope = prev_attrs
+        self.runtime_locals = prev_rt
+        res
+    }
+
     pure fn eval_field_access(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
-        // `T.type` reflection projection (D-76)
+        // `T.type` reflection projection (D-76): fail closed on unknown types (`badtype`: `missing.type.size`)!
         if e.text == "type" {
             match self.ctx.get_expr(e.lhs) {
                 Some(le) => {
                     if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        if !self.ctx.is_known_type_strict(le.text) {
+                            return CtFlow.fail(ComptimeError.eval_err(
+                                    "unknown type `" ++ le.text ++ "` in `.type` reflection",
+                                    e.span
+                            ))
+                        }
+                        // Ensure any `comptime for`/`if`/`match` field or variant splices on `le.text`
+                        // are expanded BEFORE constructing `TypeInfo` (R2 `reflect`/`reflect2`/`separate`)!
+                        match self.ensure_type_splices_expanded(le.text, e.span) {
+                            Err(err) => { return CtFlow.fail(err) }
+                            Ok(_) => {}
+                        }
                         let ti = self.ctx.build_type_info(le.text)
                         return CtFlow.ok(self.heap.box_type_info(ti))
                     }
@@ -1003,9 +1146,15 @@ impl ComptimeEvaluator {
         match self.ctx.get_expr(e.lhs) {
             Some(le) => {
                 if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(le.text).is_none() {
+                    if list_contains_name(self.runtime_locals, le.text) {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot evaluate runtime identifier `" ++ le.text ++ "` at comptime",
+                                e.span
+                        ))
+                    }
                     match self.ctx.lookup_enum(le.text) {
                         Some(ed) => {
-                            return CtFlow.ok(self.heap.alloc_enum(ed.name, e.text, []))
+                            return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
                         }
                         None => {}
                     }
@@ -1015,8 +1164,7 @@ impl ComptimeEvaluator {
                         Ok(Some(cd_ref)) => {
                             match self.ctx.get_decl(cd_ref.decl_id) {
                                 Some(cd) => {
-                                    var cenv = CtEnv.new()
-                                    return self.eval_expr(cd.expr, cenv)
+                                    return self.eval_const_in_scope(cd_ref, cd.expr)
                                 }
                                 None => {}
                             }

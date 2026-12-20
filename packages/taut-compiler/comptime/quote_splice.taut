@@ -460,7 +460,19 @@ impl ComptimeEvaluator {
                                 menv.define(mdecl.params[pi].name, aval)
                                 pi = ct_step_inc(pi)
                             }
+                            var avoid List[Text] = []
+                            var ai_av = 0
+                            while ai_av < len(be.args) {
+                                Hygienizer.collect_names_expr(self.ctx.arena, be.args[ai_av], avoid, 0)
+                                ai_av = ct_step_inc(ai_av)
+                            }
+                            let prev_hyg = self.active_macro_hyg_id
+                            let prev_avoid = self.active_macro_avoid
+                            self.active_macro_hyg_id = self.ctx.fresh_hygiene_id()
+                            self.active_macro_avoid = avoid
                             let bf = self.eval_stmts(mdecl.body, menv)
+                            self.active_macro_hyg_id = prev_hyg
+                            self.active_macro_avoid = prev_avoid
                             if !bf.is_normal() && bf.kind.tag() != CtFlowKind.FlowReturn.tag() {
                                 return Err(bf.err)
                             }
@@ -1271,5 +1283,154 @@ impl ComptimeEvaluator {
             i = ct_step_inc(i)
         }
         Ok(out)
+    }
+
+    /// Evaluates a matched `{ ... }` arm of `comptime match` while pattern bindings (`k`) are in `env`
+    /// (handles `m1` `{ let p = k + 1; quote items { ... } }`, `m5` `{ let err = "bad"; compile_error(err) }`,
+    /// `match2` `{ let m = k + 1; unquote(m) }`, `m3` `{ let n = unquote(k); n }`, and `StDecl` blocks!).
+    pub pure fn eval_comptime_match_block_arm(
+        inout self,
+        arm_stmts List[syntax.StmtId],
+        sp syntax.Span,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        var cloned List[syntax.StmtId] = []
+        var si = 0
+        while si < len(arm_stmts) {
+            let src_copy = self.ctx.arena
+            cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, arm_stmts[si], 0))
+            si = ct_step_inc(si)
+        }
+        var is_comptime_eval_block = false
+        if len(cloned) > 0 {
+            var has_decl = false
+            var ci = 0
+            while ci < len(cloned) {
+                match self.ctx.get_stmt(cloned[ci]) {
+                    Some(st) => {
+                        if st.kind.tag() == syntax.StmtKind.StDecl.tag() {
+                            has_decl = true
+                        }
+                    }
+                    None => {}
+                }
+                ci = ct_step_inc(ci)
+            }
+            if !has_decl {
+                match self.ctx.get_stmt(cloned[len(cloned) - 1]) {
+                    Some(last_st) => {
+                        if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() && last_st.expr.is_some() {
+                            if self.is_direct_compile_error_call(last_st.expr) {
+                                is_comptime_eval_block = true
+                            } else {
+                                match self.ctx.get_expr(last_st.expr) {
+                                    Some(le) => {
+                                        if le.kind.tag() == syntax.ExprKind.ExQuote.tag()
+                                            || le.kind.tag() == syntax.ExprKind.ExUnquote.tag() {
+                                            is_comptime_eval_block = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if is_comptime_eval_block {
+            let bf = self.eval_stmts(cloned, env)
+            if !bf.is_normal() {
+                return Err(bf.err)
+            }
+            let bn = self.heap.get(bf.val)
+            if bn.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                var out List[syntax.StmtId] = []
+                var qi = 0
+                while qi < len(bn.ast_decls) {
+                    let snid = self.ctx.arena.alloc_node_id()
+                    var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StDecl, "", sp)
+                    sn.decl_id = bn.ast_decls[qi]
+                    out.push(self.ctx.arena.alloc_stmt(sn))
+                    qi = ct_step_inc(qi)
+                }
+                return Ok(out)
+            }
+            let eid = self.ctval_to_ast_expr(bf.val, sp, 0)?
+            let snid = self.ctx.arena.alloc_node_id()
+            var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+            sn.expr = eid
+            return Ok([self.ctx.arena.alloc_stmt(sn)])
+        }
+        self.instantiate_stmts(cloned, env, depth)
+    }
+
+    /// Evaluates a matched non-block expression arm of `comptime match` while pattern bindings (`k`)
+    /// are in `env` (handles `m2` `k => quote items { ... }`, `match`/`match5`/`m4` `k => k + 1`, and `compile_error`).
+    pub pure fn eval_comptime_match_expr_arm(
+        inout self,
+        body_eid syntax.ExprId,
+        sp syntax.Span,
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.StmtId], ComptimeError] {
+        let src_copy = self.ctx.arena
+        let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, body_eid, 0)
+        if self.is_direct_compile_error_call(cbe) {
+            let ef = self.eval_expr(cbe, env)
+            if !ef.is_normal() {
+                return Err(ef.err)
+            }
+            return Ok([])
+        }
+        match self.ctx.get_expr(cbe) {
+            Some(be) => {
+                if be.kind.tag() == syntax.ExprKind.ExQuote.tag() && be.text == "items" {
+                    let qf = self.eval_quote_expr_node(be, env)
+                    if !qf.is_normal() {
+                        return Err(qf.err)
+                    }
+                    let qn = self.heap.get(qf.val)
+                    var out List[syntax.StmtId] = []
+                    if qn.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                        var qi = 0
+                        while qi < len(qn.ast_decls) {
+                            let snid = self.ctx.arena.alloc_node_id()
+                            var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StDecl, "", sp)
+                            sn.decl_id = qn.ast_decls[qi]
+                            out.push(self.ctx.arena.alloc_stmt(sn))
+                            qi = ct_step_inc(qi)
+                        }
+                    }
+                    return Ok(out)
+                }
+            }
+            None => {}
+        }
+        // If arm expr has no `quote`/`unquote`, try evaluating directly with the comptime match bindings!
+        if !Hygienizer.expr_has_quote_or_comptime(self.ctx.arena, cbe, 0) {
+            let saved_steps = self.steps
+            let ef = self.eval_expr(cbe, env)
+            if ef.is_normal() {
+                match self.ctval_to_ast_expr(ef.val, sp, 0) {
+                    Ok(lit_eid) => {
+                        let snid = self.ctx.arena.alloc_node_id()
+                        var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+                        sn.expr = lit_eid
+                        return Ok([self.ctx.arena.alloc_stmt(sn)])
+                    }
+                    Err(_) => {}
+                }
+            } else {
+                self.steps = saved_steps
+            }
+        }
+        let inst_be = self.instantiate_expr(cbe, env, depth)?
+        let snid = self.ctx.arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", sp)
+        sn.expr = inst_be
+        Ok([self.ctx.arena.alloc_stmt(sn)])
     }
 }

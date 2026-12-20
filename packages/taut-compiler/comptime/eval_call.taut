@@ -31,7 +31,11 @@ impl ComptimeEvaluator {
                 arg_vals[pi]
             } else if pm.has_def {
                 let df = self.eval_expr(pm.def_expr, callee_env)
-                if df.is_normal() { df.val } else { self.heap.alloc_unit() }
+                if !df.is_normal() {
+                    self.call_depth = ct_step_dec(self.call_depth)
+                    return CallOutcome { flow = df, writebacks = [] }
+                }
+                df.val
             } else {
                 self.heap.alloc_unit()
             }
@@ -118,6 +122,8 @@ impl ComptimeEvaluator {
 
     pure fn invoke_with_resolved_args(
         inout self,
+        callee_pkg Text,
+        callee_file Text,
         fd syntax.DeclNode,
         has_self Bool,
         recv_place ResolvedPlace,
@@ -131,6 +137,16 @@ impl ComptimeEvaluator {
         var ordered_vals List[CtValId] = []
         var ordered_places List[ResolvedPlace] = []
         self.map_named_call_args(fd.params, offset, arg_names, raw_vals, raw_places, ordered_vals, ordered_places)
+        // Switch active context to callee's defining module/file for defaults & body (R2 `callee`/`privcallee`)!
+        let prev_pkg = self.ctx.active_pkg
+        let prev_file = self.ctx.active_file
+        let prev_imps = self.ctx.active_imports
+        let prev_attrs = self.ctx.active_attr_scope
+        let prev_rt = self.runtime_locals
+        if !callee_pkg.is_empty() {
+            self.ctx.activate_file_scope(callee_pkg, callee_file)
+        }
+        self.runtime_locals = []
         var full_args List[CtValId] = []
         if has_self {
             full_args.push(recv_place.val)
@@ -145,6 +161,11 @@ impl ComptimeEvaluator {
                 if df.is_normal() {
                     full_args.push(df.val)
                 } else {
+                    self.ctx.active_pkg = prev_pkg
+                    self.ctx.active_file = prev_file
+                    self.ctx.active_imports = prev_imps
+                    self.ctx.active_attr_scope = prev_attrs
+                    self.runtime_locals = prev_rt
                     return df
                 }
             } else {
@@ -153,6 +174,11 @@ impl ComptimeEvaluator {
             vi = ct_step_inc(vi)
         }
         let outcome = self.invoke_fn_with_writebacks(fd, full_args, sp)
+        self.ctx.active_pkg = prev_pkg
+        self.ctx.active_file = prev_file
+        self.ctx.active_imports = prev_imps
+        self.ctx.active_attr_scope = prev_attrs
+        self.runtime_locals = prev_rt
         if has_self && len(fd.params) > 0 && fd.params[0].is_inout && len(outcome.writebacks) > 0 {
             discard self.writeback_resolved(recv_place, outcome.writebacks[0], env)
         }
@@ -370,13 +396,6 @@ impl ComptimeEvaluator {
             Some(x) => x
             None => { return CtFlow.fail(ComptimeError.eval_err("missing callee in comptime call", e.span)) }
         }
-        // Special-case `attr_id(sym)` before evaluating args
-        if callee.kind.tag() == syntax.ExprKind.ExIdent.tag() && callee.text == "attr_id" && len(e.args) == 1 {
-            let raw = self.ctx.expr_to_str(e.args[0])
-            return CtFlow.ok(self.heap.alloc_text(self.ctx.resolve_attr_target(raw)))
-        }
-        // Evaluate arguments
-        var vals List[CtValId] = []
         let fname = if callee.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             callee.text
         } else if callee.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -384,7 +403,7 @@ impl ComptimeEvaluator {
         } else {
             return CtFlow.fail(ComptimeError.eval_err("unsupported callee expression in comptime", e.span))
         }
-        // `attr_id(tool)` / `attr_id(pkg.tool)` resolves against `active_attr_scope` BEFORE evaluating operand (P0-5 Case 20)!
+        // `attr_id(tool)` / `attr_id(z.tool)` resolves against `active_attr_scope` & `active_imports` (P0-5 & R2 `attr`)!
         if fname == "attr_id" && len(e.args) == 1 {
             let raw_attr = self.ctx.expr_to_str(e.args[0])
             let resolved_attr = self.ctx.resolve_attr_target(raw_attr)
@@ -422,6 +441,8 @@ impl ComptimeEvaluator {
                 match self.ctx.get_decl(fn_ref.decl_id) {
                     Some(fd) => {
                         return self.invoke_with_resolved_args(
+                            fn_ref.pkg_name,
+                            fn_ref.file_path,
                             fd,
                             false,
                             ResolvedPlace.invalid(CtValId.none()),
@@ -454,35 +475,53 @@ impl ComptimeEvaluator {
     pure fn eval_method_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
         let method = e.text
         // Check static type / module calls FIRST (`TextBuilder.new()`, `Text.from_int(x)`, `JsonValue.object()`, `pkg.fn(...)`)
+        // Never treat a `const` (e.g. `MSG.contains(next(i))`) as a static receiver — prevents double arg eval (R2 `double`)!
         let recv_node_opt = self.ctx.get_expr(e.lhs)
         var is_static_recv = false
         var static_tname = ""
+        var static_owner_pkg = ""
         match recv_node_opt {
             Some(rn) => {
-                let is_unbound_ident = rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none()
-                let is_mod_type = rn.kind.tag() == syntax.ExprKind.ExField.tag()
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.lookup(rn.text).is_none() {
+                    let is_const = match self.ctx.lookup_const_checked(rn.text, e.span) {
+                        Ok(Some(_)) => true
+                        Ok(None) => false
+                        Err(err) => { return CtFlow.fail(err) }
+                    }
+                    if !is_const {
+                        is_static_recv = true
+                        static_tname = rn.text
+                    }
+                } else if rn.kind.tag() == syntax.ExprKind.ExField.tag()
                     && (rn.text == "TextBuilder" || self.ctx.lookup_enum(rn.text).is_some()
-                    || self.ctx.lookup_record(rn.text).is_some())
-                if is_unbound_ident || is_mod_type {
-                    is_static_recv = true
-                    static_tname = rn.text
+                    || self.ctx.lookup_record(rn.text).is_some()) {
+                    let qbase = self.ctx.expr_to_str(rn.lhs)
+                    if !qbase.is_empty() && env.lookup(qbase).is_none() {
+                        is_static_recv = true
+                        static_tname = rn.text
+                        static_owner_pkg = self.ctx.resolve_import_alias(qbase)
+                    }
                 }
             }
             None => {}
         }
+        var pre_eval_done = false
+        var pre_vals List[CtValId] = []
+        var pre_places List[ResolvedPlace] = []
         if is_static_recv {
-            var vals List[CtValId] = []
-            var arg_places List[ResolvedPlace] = []
             var ai = 0
             while ai < len(e.args) {
                 let rp = match self.resolve_place(e.args[ai], env) {
                     Ok(p) => p
                     Err(err) => { return CtFlow.fail(err) }
                 }
-                vals.push(rp.val)
-                arg_places.push(rp)
+                pre_vals.push(rp.val)
+                pre_places.push(rp)
                 ai = ct_step_inc(ai)
             }
+            pre_eval_done = true
+            let vals = pre_vals
+            let arg_places = pre_places
             let tname = static_tname
             if tname == "TextBuilder" && method == "new" && len(vals) == 0 {
                 return CtFlow.ok(self.heap.make_text_builder_val())
@@ -546,6 +585,8 @@ impl ComptimeEvaluator {
                     match self.ctx.get_decl(fn_ref.decl_id) {
                         Some(fd) => {
                             return self.invoke_with_resolved_args(
+                                fn_ref.pkg_name,
+                                fn_ref.file_path,
                                 fd,
                                 false,
                                 ResolvedPlace.invalid(CtValId.none()),
@@ -591,12 +632,16 @@ impl ComptimeEvaluator {
                 }
                 None => {}
             }
-            // Static associated method on Record/Enum (`JsonValue.object()`, `JsonValue.array()`, ...)
-            match self.ctx.lookup_method(tname, method, false) {
-                Some(mref) => {
+            // Static associated method on Record/Enum (`a.R.secret()`, `a.R.k()`, `JsonValue.object()`, ...)
+            // Enforces exact package scoping & visibility (`E0105`, R2 `privmethod`/`methods`)!
+            match self.ctx.lookup_method_checked(static_owner_pkg, tname, method, false, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(mref)) => {
                     match self.ctx.get_decl(mref.decl_id) {
                         Some(md) => {
                             return self.invoke_with_resolved_args(
+                                mref.pkg_name,
+                                mref.file_path,
                                 md,
                                 false,
                                 ResolvedPlace.invalid(CtValId.none()),
@@ -610,26 +655,29 @@ impl ComptimeEvaluator {
                         None => {}
                     }
                 }
-                None => {}
+                Ok(None) => {}
             }
         }
 
         // Instance method call: resolve receiver place ONCE BEFORE arguments (P0-1)!
+        // Never re-evaluate arguments if `is_static_recv` already evaluated them (R2 `double`)!
         let recv_place = match self.resolve_place(e.lhs, env) {
             Ok(p) => p
             Err(err) => { return CtFlow.fail(err) }
         }
-        var vals List[CtValId] = []
-        var arg_places List[ResolvedPlace] = []
-        var ai = 0
-        while ai < len(e.args) {
-            let rp = match self.resolve_place(e.args[ai], env) {
-                Ok(p) => p
-                Err(err) => { return CtFlow.fail(err) }
+        var vals List[CtValId] = pre_vals
+        var arg_places List[ResolvedPlace] = pre_places
+        if !pre_eval_done {
+            var ai = 0
+            while ai < len(e.args) {
+                let rp = match self.resolve_place(e.args[ai], env) {
+                    Ok(p) => p
+                    Err(err) => { return CtFlow.fail(err) }
+                }
+                vals.push(rp.val)
+                arg_places.push(rp)
+                ai = ct_step_inc(ai)
             }
-            vals.push(rp.val)
-            arg_places.push(rp)
-            ai = ct_step_inc(ai)
         }
         let recv_id = recv_place.val
         let recv = self.heap.get(recv_id)
@@ -1051,13 +1099,17 @@ impl ComptimeEvaluator {
                 | CvSimdU8x16 => {}
         }
 
-        // User / stdlib instance method dispatch on `Record` or `Enum` WITH FULL single-eval `inout self` WRITEBACK (P0-1 & P0 #3)!
+        // User / stdlib instance method dispatch on `Record` or `Enum` WITH FULL single-eval `inout self` WRITEBACK
+        // AND package-scoped visibility enforcement (`E0105`, R2 `checkparam`)!
         if recv.kind.tag() == CtValKind.CvRecord.tag() || recv.kind.tag() == CtValKind.CvEnum.tag() {
-            match self.ctx.lookup_method(recv.type_name, method, true) {
-                Some(mref) => {
+            match self.ctx.lookup_method_checked(recv.pkg_name, recv.type_name, method, true, e.span) {
+                Err(err) => { return CtFlow.fail(err) }
+                Ok(Some(mref)) => {
                     match self.ctx.get_decl(mref.decl_id) {
                         Some(md) => {
                             return self.invoke_with_resolved_args(
+                                mref.pkg_name,
+                                mref.file_path,
                                 md,
                                 true,
                                 recv_place,
@@ -1071,7 +1123,7 @@ impl ComptimeEvaluator {
                         None => {}
                     }
                 }
-                None => {}
+                Ok(None) => {}
             }
             if recv.kind.tag() == CtValKind.CvEnum.tag() && (method == "name" || method == "display")
                 && len(vals) == 0 {

@@ -312,9 +312,29 @@ impl Hygienizer {
                     None => {}
                 }
             }
+            ExLambda => {
+                // Hygienize lambda parameter binders BEFORE body (R2 `lambda`/`qlambda`)!
+                let saved_len = len(self.renames)
+                var new_pnames List[Text] = []
+                var pi = 0
+                while pi < len(e.arg_names) {
+                    new_pnames.push(self.rename_binder(e.arg_names[pi]))
+                    pi = ct_step_inc(pi)
+                }
+                e.arg_names = new_pnames
+                arena.exprs[idx] = e
+                self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
+                var kept List[NameRename] = []
+                var k = 0
+                while k < saved_len && k < len(self.renames) {
+                    kept.push(self.renames[k])
+                    k = ct_step_inc(k)
+                }
+                self.renames = kept
+            }
             ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField
                 | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
-                | ExRecordLit | ExLambda | ExPackBits | ExOld | ExBreak => {
+                | ExRecordLit | ExPackBits | ExOld | ExBreak => {
                 self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
                 self.hygienize_expr(arena, e.rhs, ct_step_inc(depth))
                 self.hygienize_expr(arena, e.cond, ct_step_inc(depth))
@@ -483,22 +503,37 @@ impl Hygienizer {
             }
             return eid
         }
-        let nlhs = Hygienizer.subst_params_expr(arena, e.lhs, pnames, pargs, ct_step_inc(depth))
-        let nrhs = Hygienizer.subst_params_expr(arena, e.rhs, pnames, pargs, ct_step_inc(depth))
-        let ncond = Hygienizer.subst_params_expr(arena, e.cond, pnames, pargs, ct_step_inc(depth))
+        // Respect lambda parameter shadowing when substituting macro params (R2 `lambda`)!
+        var eff_pnames = pnames
+        var eff_pargs = pargs
+        if e.kind.tag() == syntax.ExprKind.ExLambda.tag() && len(e.arg_names) > 0 {
+            eff_pnames = []
+            eff_pargs = []
+            var pi = 0
+            while pi < len(pnames) && pi < len(pargs) {
+                if !list_contains_name(e.arg_names, pnames[pi]) {
+                    eff_pnames.push(pnames[pi])
+                    eff_pargs.push(pargs[pi])
+                }
+                pi = ct_step_inc(pi)
+            }
+        }
+        let nlhs = Hygienizer.subst_params_expr(arena, e.lhs, eff_pnames, eff_pargs, ct_step_inc(depth))
+        let nrhs = Hygienizer.subst_params_expr(arena, e.rhs, eff_pnames, eff_pargs, ct_step_inc(depth))
+        let ncond = Hygienizer.subst_params_expr(arena, e.cond, eff_pnames, eff_pargs, ct_step_inc(depth))
         var nargs List[syntax.ExprId] = []
         var ai = 0
         while ai < len(e.args) {
-            nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], pnames, pargs, ct_step_inc(depth)))
+            nargs.push(Hygienizer.subst_params_expr(arena, e.args[ai], eff_pnames, eff_pargs, ct_step_inc(depth)))
             ai = ct_step_inc(ai)
         }
-        Hygienizer.subst_params_stmts(arena, e.stmts, pnames, pargs, ct_step_inc(depth))
+        Hygienizer.subst_params_stmts(arena, e.stmts, eff_pnames, eff_pargs, ct_step_inc(depth))
         var narms List[syntax.MatchArmNode] = []
         var mi = 0
         while mi < len(e.arms) {
             let a = e.arms[mi]
-            let ng = Hygienizer.subst_params_expr(arena, a.guard, pnames, pargs, ct_step_inc(depth))
-            let nb = Hygienizer.subst_params_expr(arena, a.body, pnames, pargs, ct_step_inc(depth))
+            let ng = Hygienizer.subst_params_expr(arena, a.guard, eff_pnames, eff_pargs, ct_step_inc(depth))
+            let nb = Hygienizer.subst_params_expr(arena, a.body, eff_pnames, eff_pargs, ct_step_inc(depth))
             narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
             mi = ct_step_inc(mi)
         }
@@ -744,7 +779,17 @@ impl ComptimeEvaluator {
                                 Some(st) => {
                                     match self.ctx.get_expr(st.expr) {
                                         Some(me) => {
-                                            match self.instantiate_match_arms(me.arms, env, 0) {
+                                            // Hygienize match-arm pattern binders BEFORE `unquote(...)` (R2 `qarm`)!
+                                            if self.active_macro_hyg_id.raw() > 0 {
+                                                var hyg = Hygienizer.new_with_avoid(
+                                                    self.active_macro_hyg_id,
+                                                    [],
+                                                    self.active_macro_avoid
+                                                )
+                                                hyg.hygienize_expr(self.ctx.arena, st.expr, 0)
+                                            }
+                                            let me_after = self.ctx.get_expr(st.expr) ?? me
+                                            match self.instantiate_match_arms(me_after.arms, env, 0) {
                                                 Err(err) => { return CtFlow.fail(err) }
                                                 Ok(arms) => { return CtFlow.ok(self.heap.alloc_quote_arms(arms)) }
                                             }
@@ -1288,36 +1333,18 @@ impl ComptimeEvaluator {
                         match self.ctx.get_expr(arm.body) {
                             Some(be) => {
                                 if be.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-                                    var cloned List[syntax.StmtId] = []
-                                    var si = 0
-                                    while si < len(be.stmts) {
-                                        let src_copy = self.ctx.arena
-                                        cloned.push(AstCloner.clone_stmt(src_copy, self.ctx.arena, be.stmts[si], 0))
-                                        si = ct_step_inc(si)
-                                    }
-                                    // Keep bindings in scope only if needed via inline instantiation
-                                    let inst_stmts = self.instantiate_stmts(cloned, env, ct_step_inc(depth))?
+                                    let res = self.eval_comptime_match_block_arm(
+                                        be.stmts,
+                                        arm.span,
+                                        env,
+                                        ct_step_inc(depth)
+                                    )
                                     env.pop_scope()
-                                    return Ok(inst_stmts)
+                                    return res
                                 }
-                                let src_copy = self.ctx.arena
-                                let cbe = AstCloner.clone_expr(src_copy, self.ctx.arena, arm.body, 0)
-                                // If arm body is a direct call to `compile_error(...)`, evaluate it so it fails closed!
-                                if self.is_direct_compile_error_call(cbe) {
-                                    let ef = self.eval_expr(cbe, env)
-                                    env.pop_scope()
-                                    if !ef.is_normal() {
-                                        return Err(ef.err)
-                                    }
-                                    return Ok([])
-                                }
-                                // If arm body is `quote expr { ... }` or `quote items { ... }`, evaluate and splice!
-                                let inst_be = self.instantiate_expr(cbe, env, ct_step_inc(depth))?
+                                let res = self.eval_comptime_match_expr_arm(arm.body, arm.span, env, ct_step_inc(depth))
                                 env.pop_scope()
-                                let snid = self.ctx.arena.alloc_node_id()
-                                var sn = syntax.StmtNode.make(snid, syntax.StmtKind.StExpr, "", arm.span)
-                                sn.expr = inst_be
-                                return Ok([self.ctx.arena.alloc_stmt(sn)])
+                                return res
                             }
                             None => {
                                 env.pop_scope()

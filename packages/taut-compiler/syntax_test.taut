@@ -755,4 +755,44 @@ fn attr_doc(
             assert formatted.contains("/// param doc")
         }
     }
+
+    // Codex R2 Group 7: `///` doc comments placed AFTER an attribute on record fields & enum variants
+    let doc_after_attr = """
+record Foo {
+    /// Good
+    a Int
+    @tag
+    /// after attr
+    b Int
+    /// before attr
+    @tag
+    c Int
+}
+enum E {
+    /// simple
+    A
+    @tag
+    /// after variant attr
+    B(Int)
+    /// named
+    C {
+        /// payload
+        n Int
+    }
+}
+"""
+    match syntax.Parser.parse_source(doc_after_attr) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let rd = p.arena.decls[p.program.decls[0].raw() - 1]
+            let ed = p.arena.decls[p.program.decls[1].raw() - 1]
+            assert rd.fields[1].doc == "after attr"
+            assert rd.fields[2].doc == "before attr"
+            assert ed.variants[1].doc == "after variant attr"
+            assert ed.variants[2].fields[0].doc == "payload"
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("/// after attr")
+            assert fmted.contains("/// after variant attr")
+        }
+    }
 }

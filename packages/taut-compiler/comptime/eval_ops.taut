@@ -102,6 +102,38 @@ pure fn checked_i64_mul(a Int, b Int, sp syntax.Span) Result[Int, ComptimeError]
     Ok(prod)
 }
 
+pure fn checked_u64_mul(a Int, b Int, sp syntax.Span) Result[Int, ComptimeError] {
+    let ua = a.wrapping_as(UInt64)
+    let ub = b.wrapping_as(UInt64)
+    if ua == 0u64 || ub == 0u64 {
+        return Ok(0)
+    }
+    let prod = wrapping { ua * ub }
+    if (prod / ua) != ub {
+        return Err(ComptimeError.eval_err("comptime unsigned multiplication overflow", sp))
+    }
+    Ok(prod.wrapping_as(Int))
+}
+
+pure fn check_narrow_int_range(v Int, bits Int, is_uns Bool, sp syntax.Span) Result[Int, ComptimeError] {
+    if bits <= 0 || bits >= 64 {
+        return Ok(v)
+    }
+    if is_uns {
+        let hi = if bits == 8 { 255 } else if bits == 16 { 65535 } else { 4294967295 }
+        if v < 0 || v > hi {
+            return Err(ComptimeError.eval_err("comptime unsigned integer overflow", sp))
+        }
+        return Ok(v)
+    }
+    let lo = if bits == 8 { -128 } else if bits == 16 { -32768 } else { -2147483648 }
+    let hi = if bits == 8 { 127 } else if bits == 16 { 32767 } else { 2147483647 }
+    if v < lo || v > hi {
+        return Err(ComptimeError.eval_err("comptime signed integer overflow", sp))
+    }
+    Ok(v)
+}
+
 pure fn wrap_signed_bits(v Int, bits Int) Int {
     if bits == 8 {
         let u = v & 255
@@ -215,6 +247,13 @@ impl ComptimeEvaluator {
                     base.val = bv
                     return Ok(base)
                 }
+                if bn.kind.tag() == CtValKind.CvText.tag() {
+                    if idx < 0 || idx >= bn.text_val.len() {
+                        return Err(ComptimeError.eval_err("comptime text index out of bounds", pe.span))
+                    }
+                    let bv = self.heap.alloc_int(bn.text_val.byte_at(idx))
+                    return Ok(ResolvedPlace.invalid(bv))
+                }
                 Err(ComptimeError.eval_err("cannot index non-list value at comptime", pe.span))
             }
             ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExBinary | ExUnary | ExImplies
@@ -293,16 +332,29 @@ impl ComptimeEvaluator {
         let a = self.heap.get(lv)
         let b = self.heap.get(rv)
         let is_uns = a.is_unsigned || b.is_unsigned
+        let res_bits = if a.int_bits > 0 && a.int_bits < 64 {
+            a.int_bits
+        } else if b.int_bits > 0 && b.int_bits < 64 {
+            b.int_bits
+        } else {
+            64
+        }
+        let a_is_num = a.kind.tag() == CtValKind.CvInt.tag() || a.kind.tag() == CtValKind.CvFloat.tag()
+        let b_is_num = b.kind.tag() == CtValKind.CvInt.tag() || b.kind.tag() == CtValKind.CvFloat.tag()
         match op {
             BinAdd => {
+                if !a_is_num || !b_is_num {
+                    return CtFlow.fail(ComptimeError.eval_err("cannot add non-numeric comptime values", sp))
+                }
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
                     return CtFlow.ok(self.heap.alloc_float(fa + fb))
                 }
                 if self.in_wrapping {
-                    let sum = wrapping { a.int_val + b.int_val }
-                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(sum) } else { self.heap.alloc_int(sum) })
+                    let raw_sum = wrapping { a.int_val + b.int_val }
+                    let sum = if is_uns { wrap_unsigned_bits(raw_sum, res_bits) } else { wrap_signed_bits(raw_sum, res_bits) }
+                    return CtFlow.ok(self.heap.alloc_int_bits(sum, res_bits, is_uns))
                 }
                 if is_uns {
                     let ua = a.int_val.wrapping_as(UInt64)
@@ -311,22 +363,35 @@ impl ComptimeEvaluator {
                     if usum < ua {
                         return CtFlow.fail(ComptimeError.eval_err("comptime unsigned addition overflow", sp))
                     }
-                    return CtFlow.ok(self.heap.alloc_uint(usum.wrapping_as(Int)))
+                    let sv = usum.wrapping_as(Int)
+                    match check_narrow_int_range(sv, res_bits, true, sp) {
+                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                        Err(e) => { return CtFlow.fail(e) }
+                    }
                 }
                 match checked_i64_add(a.int_val, b.int_val, sp) {
-                    Ok(v) => CtFlow.ok(self.heap.alloc_int(v))
+                    Ok(v) => {
+                        match check_narrow_int_range(v, res_bits, false, sp) {
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Err(e) => CtFlow.fail(e)
+                        }
+                    }
                     Err(e) => CtFlow.fail(e)
                 }
             }
             BinSub => {
+                if !a_is_num || !b_is_num {
+                    return CtFlow.fail(ComptimeError.eval_err("cannot subtract non-numeric comptime values", sp))
+                }
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
                     return CtFlow.ok(self.heap.alloc_float(fa - fb))
                 }
                 if self.in_wrapping {
-                    let diff = wrapping { a.int_val - b.int_val }
-                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(diff) } else { self.heap.alloc_int(diff) })
+                    let raw_diff = wrapping { a.int_val - b.int_val }
+                    let diff = if is_uns { wrap_unsigned_bits(raw_diff, res_bits) } else { wrap_signed_bits(raw_diff, res_bits) }
+                    return CtFlow.ok(self.heap.alloc_int_bits(diff, res_bits, is_uns))
                 }
                 if is_uns {
                     let ua = a.int_val.wrapping_as(UInt64)
@@ -335,25 +400,54 @@ impl ComptimeEvaluator {
                         return CtFlow.fail(ComptimeError.eval_err("comptime unsigned subtraction underflow", sp))
                     }
                     let udiff = wrapping { ua - ub }
-                    return CtFlow.ok(self.heap.alloc_uint(udiff.wrapping_as(Int)))
+                    let dv = udiff.wrapping_as(Int)
+                    match check_narrow_int_range(dv, res_bits, true, sp) {
+                        Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                        Err(e) => { return CtFlow.fail(e) }
+                    }
                 }
                 match checked_i64_sub(a.int_val, b.int_val, sp) {
-                    Ok(v) => CtFlow.ok(self.heap.alloc_int(v))
+                    Ok(v) => {
+                        match check_narrow_int_range(v, res_bits, false, sp) {
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Err(e) => CtFlow.fail(e)
+                        }
+                    }
                     Err(e) => CtFlow.fail(e)
                 }
             }
             BinMul => {
+                if !a_is_num || !b_is_num {
+                    return CtFlow.fail(ComptimeError.eval_err("cannot multiply non-numeric comptime values", sp))
+                }
                 if a.kind.tag() == CtValKind.CvFloat.tag() || b.kind.tag() == CtValKind.CvFloat.tag() {
                     let fa = if a.kind.tag() == CtValKind.CvFloat.tag() { a.float_val } else { a.int_val.as(Float) }
                     let fb = if b.kind.tag() == CtValKind.CvFloat.tag() { b.float_val } else { b.int_val.as(Float) }
                     return CtFlow.ok(self.heap.alloc_float(fa * fb))
                 }
                 if self.in_wrapping {
-                    let prod = wrapping { a.int_val * b.int_val }
-                    return CtFlow.ok(if is_uns { self.heap.alloc_uint(prod) } else { self.heap.alloc_int(prod) })
+                    let raw_prod = wrapping { a.int_val * b.int_val }
+                    let prod = if is_uns { wrap_unsigned_bits(raw_prod, res_bits) } else { wrap_signed_bits(raw_prod, res_bits) }
+                    return CtFlow.ok(self.heap.alloc_int_bits(prod, res_bits, is_uns))
+                }
+                if is_uns {
+                    match checked_u64_mul(a.int_val, b.int_val, sp) {
+                        Ok(v) => {
+                            match check_narrow_int_range(v, res_bits, true, sp) {
+                                Ok(ok_v) => { return CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, true)) }
+                                Err(e) => { return CtFlow.fail(e) }
+                            }
+                        }
+                        Err(e) => { return CtFlow.fail(e) }
+                    }
                 }
                 match checked_i64_mul(a.int_val, b.int_val, sp) {
-                    Ok(v) => CtFlow.ok(if is_uns { self.heap.alloc_uint(v) } else { self.heap.alloc_int(v) })
+                    Ok(v) => {
+                        match check_narrow_int_range(v, res_bits, false, sp) {
+                            Ok(ok_v) => CtFlow.ok(self.heap.alloc_int_bits(ok_v, res_bits, false))
+                            Err(e) => CtFlow.fail(e)
+                        }
+                    }
                     Err(e) => CtFlow.fail(e)
                 }
             }
@@ -493,18 +587,37 @@ impl ComptimeEvaluator {
             return sf
         }
         let sn = self.heap.get(sf.val)
-        let tname = self.ctx.type_to_str(e.ty)
+        let orig_tname = self.ctx.type_to_str(e.ty)
         let is_checked_opt = e.flag || e.text == ".as?"
-        let is_wrap = self.in_wrapping || e.text == ".wrapping_as"
+        // `.as?(T)` and `.as!(T)` are ALWAYS checked conversions; only `.wrapping_as(T)` wraps (R2 `wrapcast`/`wrapbang`)!
+        let is_wrap = e.text == ".wrapping_as"
+        // Resolve type alias / nominal `type` + collect any `where` refinement clauses (`aliascast`)
+        var tname = orig_tname
+        var refine_clauses List[syntax.ExprId] = []
+        var alias_steps = 0
+        while alias_steps < 8 {
+            match self.ctx.lookup_alias_decl(tname) {
+                Some(ad) => {
+                    var ci = 0
+                    while ci < len(ad.clauses) {
+                        refine_clauses.push(ad.clauses[ci])
+                        ci = ct_step_inc(ci)
+                    }
+                    if ad.ret_ty.is_some() {
+                        tname = self.ctx.type_to_str(ad.ret_ty)
+                    } else {
+                        break
+                    }
+                }
+                None => { break }
+            }
+            alias_steps = ct_step_inc(alias_steps)
+        }
         if tname.match("Float" | "Float32" | "Float64") {
             let raw_f = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val } else { sn.int_val.as(Float) }
             let fv = if tname == "Float32" { scalar_f32_round(raw_f) } else { raw_f }
             let out_v = self.heap.alloc_float(fv)
-            return if is_checked_opt {
-                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
-            } else {
-                CtFlow.ok(out_v)
-            }
+            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
         let iv = if sn.kind.tag() == CtValKind.CvFloat.tag() { sn.float_val.as!(Int) } else { sn.int_val }
         let src_is_uns = sn.is_unsigned
@@ -554,20 +667,16 @@ impl ComptimeEvaluator {
             target_known = false
         }
         if !target_known {
-            return if is_checked_opt {
-                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [sf.val]))
-            } else {
-                CtFlow.ok(sf.val)
+            // Fail closed on unknown cast target type (`badcast`: `n.as?(NotAType)`)!
+            if !self.ctx.is_known_type_strict(tname) {
+                return CtFlow.fail(ComptimeError.eval_err("unknown cast target type `" ++ orig_tname ++ "` in comptime", e.span))
             }
+            return self.finish_cast_with_refinements(sf.val, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
         if is_wrap {
             let wrapped = if target_uns { wrap_unsigned_bits(iv, bits) } else { wrap_signed_bits(iv, bits) }
-            let out_v = if target_uns { self.heap.alloc_uint(wrapped) } else { self.heap.alloc_int(wrapped) }
-            return if is_checked_opt {
-                CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
-            } else {
-                CtFlow.ok(out_v)
-            }
+            let out_v = self.heap.alloc_int_bits(wrapped, bits, target_uns)
+            return self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
         }
         // Exact range check
         let in_range = if target_uns && bits == 64 {
@@ -583,9 +692,42 @@ impl ComptimeEvaluator {
             if is_checked_opt {
                 return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
             }
-            return CtFlow.fail(ComptimeError.eval_err("comptime cast value out of range for `" ++ tname ++ "`", e.span))
+            return CtFlow.fail(ComptimeError.eval_err("comptime cast value out of range for `" ++ orig_tname ++ "`", e.span))
         }
-        let out_v = if target_uns { self.heap.alloc_uint(iv) } else { self.heap.alloc_int(iv) }
+        let out_v = self.heap.alloc_int_bits(iv, bits, target_uns)
+        self.finish_cast_with_refinements(out_v, refine_clauses, orig_tname, is_checked_opt, e.span)
+    }
+
+    pure fn finish_cast_with_refinements(
+        inout self,
+        out_v CtValId,
+        clauses List[syntax.ExprId],
+        orig_tname Text,
+        is_checked_opt Bool,
+        sp syntax.Span
+    ) CtFlow {
+        var ci = 0
+        while ci < len(clauses) {
+            var renv = CtEnv.new()
+            renv.define("self", out_v)
+            let rf = self.eval_expr(clauses[ci], renv)
+            if !rf.is_normal() {
+                if is_checked_opt {
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                return rf
+            }
+            if !self.heap.get(rf.val).bool_val {
+                if is_checked_opt {
+                    return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                return CtFlow.fail(ComptimeError.eval_err(
+                        "comptime cast failed `where` refinement for `" ++ orig_tname ++ "`",
+                        sp
+                ))
+            }
+            ci = ct_step_inc(ci)
+        }
         if is_checked_opt {
             CtFlow.ok(self.heap.alloc_enum("Option", "Some", [out_v]))
         } else {

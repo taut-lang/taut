@@ -243,10 +243,12 @@ impl Parser {
                 }
             }
         }
-        // Optional version tag: `Record@v1`
-        if self.at(TokKind.At) {
+        // Optional tight version tag: `Record@v1` (must have no whitespace before `@` and not be `@attr.sub` / `@attr(...)`)
+        if self.at(TokKind.At) && self.peek().span.start.raw() == end_sp.end.raw() {
             let next_tok = self.peek_offset(1)
-            if next_tok.is_kind(TokKind.Ident) {
+            let after_tok = self.peek_offset(2)
+            if next_tok.is_kind(TokKind.Ident) && !after_tok.is_kind(TokKind.Dot)
+                && !after_tok.is_kind(TokKind.LParen) {
                 discard self.bump()
                 let ver = self.bump()
                 b.push("@")

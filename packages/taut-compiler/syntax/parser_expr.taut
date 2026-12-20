@@ -528,7 +528,18 @@ impl Parser {
                 }
                 // Generic method call or generic associated type: `x.foo[T](args)` or `mod.Type[T].new()`
                 if self.at(TokKind.LBracket) {
+                    let gen_start = self.peek().span.start.raw()
                     let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
+                    var gen_raw = ""
+                    if generic_ok {
+                        let prev_idx = step_dec(self.pos.raw())
+                        if prev_idx >= 0 && prev_idx < len(self.tokens) {
+                            let gen_end = self.tokens[prev_idx].span.end.raw()
+                            if gen_start >= 0 && gen_end >= gen_start && gen_end <= self.src.len() {
+                                gen_raw = self.src[gen_start..gen_end]
+                            }
+                        }
+                    }
                     if generic_ok && self.at(TokKind.LParen) {
                         let ca = self.parse_call_args_named()?
                         let nid = self.arena.alloc_node_id()
@@ -541,6 +552,7 @@ impl Parser {
                         node.lhs = expr_id
                         node.args = ca.args
                         node.arg_names = ca.arg_names
+                        node.raw_body = gen_raw
                         expr_id = self.arena.alloc_expr(node)
                         continue
                     }
@@ -556,6 +568,7 @@ impl Parser {
                         let nid = self.arena.alloc_node_id()
                         var node = ExprNode.make(nid, ExprKind.ExField, field_tok.text, dot.span.merge(field_tok.span))
                         node.lhs = expr_id
+                        node.raw_body = gen_raw
                         expr_id = self.arena.alloc_expr(node)
                         continue
                     }
@@ -890,7 +903,11 @@ impl Parser {
             if self.at(TokKind.KwComptime) {
                 let ct_sp = self.peek().span
                 discard self.bump()
-                match self.parse_comptime_after_kw(ct_sp) {
+                let prev_rlc = self.in_record_lit_comptime
+                self.in_record_lit_comptime = true
+                let ct_res = self.parse_comptime_after_kw(ct_sp)
+                self.in_record_lit_comptime = prev_rlc
+                match ct_res {
                     Ok(ce) => {
                         field_names.push("__comptime_splice")
                         field_exprs.push(ce)

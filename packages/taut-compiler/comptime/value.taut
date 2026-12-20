@@ -38,10 +38,12 @@ pub enum CtValKind {
 pub record CtValNode {
     pub kind          CtValKind
     pub int_val       Int
+    pub int_bits      Int
     pub is_unsigned   Bool
     pub float_val     Float
     pub bool_val      Bool
     pub text_val      Text
+    pub pkg_name      Text
     pub type_name     Text
     pub variant_name  Text
     pub field_names   List[Text]
@@ -64,10 +66,12 @@ impl CtValNode {
         CtValNode {
             kind = kind
             int_val = 0
+            int_bits = 64
             is_unsigned = false
             float_val = 0.0
             bool_val = false
             text_val = ""
+            pkg_name = ""
             type_name = ""
             variant_name = ""
             field_names = []
@@ -124,13 +128,23 @@ impl CtHeap {
     pub pure fn alloc_int(inout self, v Int) CtValId {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
+        n.int_bits = 64
         self.alloc_node(n)
     }
 
     pub pure fn alloc_uint(inout self, v Int) CtValId {
         var n = CtValNode.empty(CtValKind.CvInt)
         n.int_val = v
+        n.int_bits = 64
         n.is_unsigned = true
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_int_bits(inout self, v Int, bits Int, is_uns Bool) CtValId {
+        var n = CtValNode.empty(CtValKind.CvInt)
+        n.int_val = v
+        n.int_bits = if bits > 0 { bits } else { 64 }
+        n.is_unsigned = is_uns
         self.alloc_node(n)
     }
 
@@ -178,8 +192,38 @@ impl CtHeap {
         self.alloc_node(n)
     }
 
+    pub pure fn alloc_record_in_pkg(
+        inout self,
+        pkg Text,
+        tname Text,
+        fnames List[Text],
+        fvals List[CtValId]
+    ) CtValId {
+        var n = CtValNode.empty(CtValKind.CvRecord)
+        n.pkg_name = pkg
+        n.type_name = tname
+        n.field_names = fnames
+        n.items = fvals
+        self.alloc_node(n)
+    }
+
     pub pure fn alloc_enum(inout self, ename Text, vname Text, payload List[CtValId]) CtValId {
         var n = CtValNode.empty(CtValKind.CvEnum)
+        n.type_name = ename
+        n.variant_name = vname
+        n.items = payload
+        self.alloc_node(n)
+    }
+
+    pub pure fn alloc_enum_in_pkg(
+        inout self,
+        pkg Text,
+        ename Text,
+        vname Text,
+        payload List[CtValId]
+    ) CtValId {
+        var n = CtValNode.empty(CtValKind.CvEnum)
+        n.pkg_name = pkg
         n.type_name = ename
         n.variant_name = vname
         n.items = payload
@@ -368,7 +412,7 @@ impl CtHeap {
             fnames.push(fname)
             fvals.push(val)
         }
-        self.alloc_record(n.type_name, fnames, fvals)
+        self.alloc_record_in_pkg(n.pkg_name, n.type_name, fnames, fvals)
     }
 
     pub pure fn list_set_elem(inout self, id CtValId, idx Int, val CtValId) CtValId {
