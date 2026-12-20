@@ -274,6 +274,7 @@ pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicC
 pure fn is_definitely_reflexive_param_type(
     arena syntax.AstArena,
     tid syntax.TypeId,
+    type_params List[Text],
     types TypeTable,
     depth Int
 ) Bool {
@@ -288,8 +289,12 @@ pure fn is_definitely_reflexive_param_type(
     if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() {
         return false
     }
+    // Generic type parameter of the predicate function shadows any global type/alias of the same name!
+    if list_has_text(type_params, tn.name) {
+        return false
+    }
     if tn.name.match("NonNegative" | "Positive" | "NonZero") && len(tn.args) >= 1 {
-        return is_definitely_reflexive_param_type(arena, tn.args[0], types, v_inc(depth))
+        return is_definitely_reflexive_param_type(arena, tn.args[0], type_params, types, v_inc(depth))
     }
     if tn.name == "Finite" {
         return false
@@ -319,7 +324,10 @@ pure fn is_definitely_reflexive_param_type(
             while di < len(arena.decls) {
                 let d = arena.decls[di]
                 if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == tn.name && d.ret_ty.is_some() {
-                    return is_definitely_reflexive_param_type(arena, d.ret_ty, types, v_inc(depth))
+                    if len(d.type_params) > 0 {
+                        return false
+                    }
+                    return is_definitely_reflexive_param_type(arena, d.ret_ty, [], types, v_inc(depth))
                 }
                 di = v_inc(di)
             }
@@ -513,6 +521,7 @@ impl L0Verifier {
                                                 let p0_is_refl = is_definitely_reflexive_param_type(
                                                     arena,
                                                     pd.params[0].ty,
+                                                    pd.type_params,
                                                     types,
                                                     0
                                                 )

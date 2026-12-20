@@ -1008,6 +1008,40 @@ pub pure fn diverging_bool_opt_in_if(flag Int, opt Option[Bool]) Int {
     lbl.len()
 }
 
+pub enum BoolPair {
+    BPair(Bool, Bool)
+    BEmpty
+}
+
+pub pure fn diverging_tuple_bool_in_if(flag Int, a Bool, b Bool) Int {
+    let lbl = if flag == 0 {
+        match (a, b) {
+            (true, true) => { return 1 }
+            (true, false) => { return 2 }
+            (false, true) => { return 3 }
+            (false, false) => { return 4 }
+        }
+    } else {
+        "tupleok"
+    }
+    lbl.len()
+}
+
+pub pure fn diverging_enum_pair_in_if(flag Int, bp BoolPair) Int {
+    let lbl = if flag == 0 {
+        match bp {
+            BPair(true, true) => { return 10 }
+            BPair(true, false) => { return 20 }
+            BPair(false, true) => { return 30 }
+            BPair(false, false) => { return 40 }
+            BEmpty => { return 50 }
+        }
+    } else {
+        "epairok"
+    }
+    lbl.len()
+}
+
 pub pure fn nested_merge_len(flag Int) Int {
     let nested = if flag == 1 {
         Some(Ok(1))
@@ -1035,6 +1069,12 @@ pub fn main() Int {
     let db2 = diverging_bool_opt_in_if(0, Some(false))
     let db3 = diverging_bool_opt_in_if(0, None)
     let db4 = diverging_bool_opt_in_if(1, None)
+    let dt1 = diverging_tuple_bool_in_if(0, true, false)
+    let dt2 = diverging_tuple_bool_in_if(0, false, true)
+    let dt3 = diverging_tuple_bool_in_if(1, false, false)
+    let de1 = diverging_enum_pair_in_if(0, BPair(false, true))
+    let de2 = diverging_enum_pair_in_if(0, BEmpty)
+    let de3 = diverging_enum_pair_in_if(1, BEmpty)
     let g1 = nested_merge_len(1)
     let g2 = nested_merge_len(0)
     let met = Metric { base = 4, bonus = 2 }
@@ -1045,8 +1085,10 @@ pub fn main() Int {
     let f4 = Text.from_float(1.5 + 2.75)
     let f5 = Text.from_float(Float.from_bits(0x4009000000000000))
     let f6 = Text.from_f32(Float32.from_bits(0x3FC00000))
+    let f7 = Text.from_f32(1.5f32 + 2.25f32)
     let f32_b = Float32.from_bits(0x3FC00000).to_bits()
     let f32_nb = Float32.from_bits(0xBFC00000).to_bits()
+    let f32_snan = Float32.from_bits(0x7F800001).to_bits()
     let f64_b = Float.from_bits(0x4009000000000000).to_bits()
     let fs1 = Text.from_float(Float.parse_lossy("0.0000001"))
     let fs2 = Text.from_float(Float.parse_lossy("-0.00000025"))
@@ -1055,9 +1097,10 @@ pub fn main() Int {
     println("MULTI=" ++ Text.from_int(m1) ++ "," ++ Text.from_int(m2) ++ "," ++ Text.from_int(m3))
     println("DIV=" ++ Text.from_int(d1) ++ "," ++ Text.from_int(d2) ++ "," ++ Text.from_int(d3))
     println("DIVB=" ++ Text.from_int(db1) ++ "," ++ Text.from_int(db2) ++ "," ++ Text.from_int(db3) ++ "," ++ Text.from_int(db4))
+    println("DIVM=" ++ Text.from_int(dt1) ++ "," ++ Text.from_int(dt2) ++ "," ++ Text.from_int(dt3) ++ "," ++ Text.from_int(de1) ++ "," ++ Text.from_int(de2) ++ "," ++ Text.from_int(de3))
     println("MERGE=" ++ Text.from_int(g1) ++ "," ++ Text.from_int(g2) ++ " TRAIT=" ++ Text.from_int(tr))
-    println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6)
-    println("F32=" ++ Text.from_int(f32_b) ++ "," ++ Text.from_int(f32_nb) ++ "," ++ Text.from_int(f64_b))
+    println("FLT=" ++ f1 ++ "," ++ f2 ++ "," ++ f3 ++ "," ++ f4 ++ "," ++ f5 ++ "," ++ f6 ++ "," ++ f7)
+    println("F32=" ++ Text.from_int(f32_b) ++ "," ++ Text.from_int(f32_nb) ++ "," ++ Text.from_int(f32_snan) ++ "," ++ Text.from_int(f64_b))
     println("SMALL=" ++ fs1 ++ "," ++ fs2 ++ "," ++ fs3)
     0
 }
@@ -1089,7 +1132,7 @@ pub fn main() Int {
     }
     let (rc, out) = run_kbc_native_for_test("mir_codex_exec", kbc)
     assert rc == 0
-    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5\nF32=1069547520,3217031168,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
+    let expected = "OR=5,7,-1\nMULTI=100,14,42\nDIV=13,77,5\nDIVB=11,22,33,5\nDIVM=2,3,7,30,50,7\nMERGE=1,5 TRAIT=42\nFLT=42.0,3.25,-0.125,4.25,3.125,1.5,3.75\nF32=1069547520,3217031168,2139095041,4614219293217783808\nSMALL=1.0e-7,-2.5e-7,0.0\n"
     if out != expected {
         io.println("EXPECTED:\n" ++ expected ++ "ACTUAL:\n" ++ out)
     }

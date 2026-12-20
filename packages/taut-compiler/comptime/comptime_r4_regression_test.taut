@@ -760,6 +760,20 @@ fn test_wave_t4_codex_comptime_fixes_18_to_25() {
     )
     assert m23_bad.is_err()
 
+    // #23c (R3 #1): Selective `import a.{foo}` resolving to a non-macro `pub fn foo` MUST fail closed (never fall through to `b.*`)!
+    let m23_non_macro = expand_modules_to_sources(
+        [
+            ModuleSource.new("a", "a.taut", "pub fn foo() Int { 1 }"),
+            ModuleSource.new("b", "b.taut", "pub macro foo() { quote expr { 42 } }"),
+            ModuleSource.new("app", "app.taut", "import a.{foo}\nimport b.*\npub fn main() Int { foo!() }"),
+        ],
+        ExpandFormatOptions.default()
+    )
+    match m23_non_macro {
+        Ok(_) => { assert false }
+        Err(err) => { assert err.code == "E0904" }
+    }
+
     // #24: Match-arm `comptime fn` fails closed when argument cannot be evaluated at comptime (no silent fallback)!
     r4_assert_err_code(
         "comptime fn make_arm(k Int) {\n    quote match_arms { unquote(k) => 1 }\n}\npub fn f(x Int, rt_val Int) Int {\n    match x {\n        make_arm!(rt_val)\n        _ => 0\n    }\n}",

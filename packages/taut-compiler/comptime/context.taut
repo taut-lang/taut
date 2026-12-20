@@ -1326,7 +1326,12 @@ impl ComptimeContext {
                                 if !imp.is_glob {
                                     match self.find_imported_comptime_fn(imp.pkg_path, raw_path, sp)? {
                                         Some(cf) => { return Ok(cf) }
-                                        None => {}
+                                        None => {
+                                            return Err(ComptimeError.unresolved_macro(
+                                                    "imported `" ++ imp.pkg_path ++ "." ++ raw_path ++ "` is not a macro",
+                                                    sp
+                                            ))
+                                        }
                                     }
                                 }
                             }

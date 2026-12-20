@@ -3155,4 +3155,29 @@ pub fn bad_shadow_recv(ArenaOff AllocMaker, x Int) Int {
 """
     let r_snom = PureVerifier.check_source(bad_shadow_nom, false)
     testing.assert_true(!r_snom.ok && r_snom.has_code(DiagCode.E0701), "R2 #9 local parameter shadowing nominal type ArenaOff MUST fail @mem.no_heap with E0701")
+
+    // R3 #2: Generic predicate parameter `[T]` shadows global `alias T = Int` -> MUST NOT inherit reflexivity!
+    let bad_tp_shadow_alias = """
+pub alias T = Int
+pub pure fn refl_tp_shadow[T](v T) Bool { v == v }
+pub pure fn use_tp_shadow[T](x T) T
+    ensures refl_tp_shadow(result)
+{
+    x
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(bad_tp_shadow_alias, false).ok, "R3 #2 generic [T] shadowing global `alias T = Int` MUST fail closed on reflexivity")
+
+    // R3 #3: Generic alias `alias Id[T] = T` with global `alias T = Int` -> `type Bad = Id[List[Int]]` MUST NOT fold to non-heap `Int`!
+    let bad_gen_alias_nom = """
+pub alias T = Int
+pub alias Id[T] = T
+pub type BadGenNom = Id[List[Int]]
+@mem.no_heap
+pub fn bad_gen_alias(xs List[Int]) BadGenNom {
+    BadGenNom.from(xs)
+}
+"""
+    let r_gan = PureVerifier.check_source(bad_gen_alias_nom, false)
+    testing.assert_true(!r_gan.ok && r_gan.has_code(DiagCode.E0701), "R3 #3 generic alias Id[List[Int]] MUST NOT fold to global alias T = Int under @mem.no_heap")
 }

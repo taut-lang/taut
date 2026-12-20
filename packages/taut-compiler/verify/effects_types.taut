@@ -1401,6 +1401,9 @@ pure fn effect_is_no_heap_prim_type_id(
     var ai = 0
     while ai < len(aliases) {
         if aliases[ai].alias_name == tn.name {
+            if len(aliases[ai].type_params) > 0 {
+                return false
+            }
             return effect_is_no_heap_prim_type_id(aliases, arena, aliases[ai].target_ty, v_inc(depth))
         }
         ai = v_inc(ai)

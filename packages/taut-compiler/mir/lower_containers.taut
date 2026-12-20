@@ -744,6 +744,7 @@ impl AstLowerer {
             let dst = self.fresh_val(tty)
             var ins = MirInst.make(dst, MirOpKind.OpTextFromFloat, tty)
             ins.a0 = arg_vals[0]
+            ins.imm_int = if method_name == "from_f32" || self.val_type(arg_vals[0]).name == "Float32" { 1 } else { 0 }
             self.emit_inst(ins)
             return Ok(dst)
         }

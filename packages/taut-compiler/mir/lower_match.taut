@@ -113,7 +113,13 @@ impl AstLowerer {
             self.cur_bb = next_bb
             ai = mir_inc(ai)
         }
-        let saw_exhaustive = self.patterns_cover_type(unguarded_pats, sty, 32)?
+        var init_rows List[List[syntax.PatId]] = []
+        var ui = 0
+        while ui < len(unguarded_pats) {
+            init_rows.push([unguarded_pats[ui]])
+            ui = mir_inc(ui)
+        }
+        let saw_exhaustive = self.matrix_covers_types(init_rows, [sty], 32)?
         // Fallthrough default
         if saw_exhaustive {
             self.emit_term(MirTerm.unreachable_term())
@@ -182,201 +188,257 @@ impl AstLowerer {
         }
     }
 
-    /// Recursively checks whether `pats` exhaustively cover `sty`, including nested boolean,
-    /// enum-payload (`Some(true)` / `Some(false)` / `None`), and tuple-column coverage.
-    pure fn patterns_cover_type(
+    pure fn pid_is_col_wildcard(self, pid syntax.PatId) Bool {
+        if !pid.is_some() {
+            return true
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.pats) {
+            return true
+        }
+        match self.arena.pats[idx].kind {
+            syntax.PatKind.PatWild | syntax.PatKind.PatIdent | syntax.PatKind.PatRecord
+                | syntax.PatKind.PatUnquote => true
+            syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
+                | syntax.PatKind.PatVariant | syntax.PatKind.PatTuple | syntax.PatKind.PatOr
+                | syntax.PatKind.PatBind => false
+        }
+    }
+
+    pure fn build_specialized_row(prefix List[syntax.PatId], row List[syntax.PatId]) List[syntax.PatId] {
+        var out List[syntax.PatId] = []
+        var pi = 0
+        while pi < len(prefix) {
+            out.push(prefix[pi])
+            pi = mir_inc(pi)
+        }
+        var ri = 1
+        while ri < len(row) {
+            out.push(row[ri])
+            ri = mir_inc(ri)
+        }
+        out
+    }
+
+    /// Standard multi-column pattern-matrix exhaustiveness (Maranget specialization):
+    /// specializes column 0 across tuples (`MtTuple`), booleans (`MtBool`), enums (`MtEnum`),
+    /// and wildcard defaults, recursively checking all remaining columns!
+    pure fn matrix_covers_types(
         self,
-        pats List[syntax.PatId],
-        sty MirType,
+        rows List[List[syntax.PatId]],
+        col_tys List[MirType],
         depth Int
     ) Result[Bool, Text] {
         if depth <= 0 {
             return Err("pattern recursion depth limit exceeded")
         }
-        var flat List[syntax.PatId] = []
-        var pi = 0
-        while pi < len(pats) {
-            discard self.flatten_coverage_pat(pats[pi], depth - 1, flat)?
-            pi = mir_inc(pi)
+        if len(rows) == 0 {
+            return Ok(false)
         }
-        var fi = 0
-        while fi < len(flat) {
-            let ir = self.pat_is_irrefutable(flat[fi], depth - 1)?
-            if ir {
-                return Ok(true)
-            }
-            fi = mir_inc(fi)
+        if len(col_tys) == 0 {
+            return Ok(true)
         }
-        if sty.kind.tag() == MirTypeKind.MtBool.tag() {
-            var saw_t = false
-            var saw_f = false
-            var bi = 0
-            while bi < len(flat) {
-                let pid = flat[bi]
-                if pid.is_some() {
-                    let idx = pid.raw() - 1
-                    if idx >= 0 && idx < len(self.arena.pats) {
-                        let p = self.arena.pats[idx]
-                        if p.kind.tag() == syntax.PatKind.PatBool.tag() {
-                            if p.name == "true" {
-                                saw_t = true
-                            } else if p.name == "false" {
-                                saw_f = true
-                            }
-                        }
-                    }
+        let n_cols = len(col_tys)
+        // Normalize column 0: split top-level `PatOr` and unwrap `PatBind`
+        var norm_rows List[List[syntax.PatId]] = []
+        var ri = 0
+        while ri < len(rows) {
+            let r = rows[ri]
+            if len(r) == n_cols && len(r) > 0 {
+                var alts List[syntax.PatId] = []
+                discard self.flatten_coverage_pat(r[0], depth - 1, alts)?
+                var ai = 0
+                while ai < len(alts) {
+                    norm_rows.push(AstLowerer.build_specialized_row([alts[ai]], r))
+                    ai = mir_inc(ai)
                 }
-                bi = mir_inc(bi)
             }
-            return Ok(saw_t && saw_f)
+            ri = mir_inc(ri)
         }
-        if sty.kind.tag() == MirTypeKind.MtEnum.tag() {
-            let eidx = self.module.find_enum(sty.name)
-            if eidx < 0 || eidx >= len(self.module.enums) || len(self.module.enums[eidx].variant_tags) == 0 {
-                return Ok(false)
+        if len(norm_rows) == 0 {
+            return Ok(false)
+        }
+        let ty0 = col_tys[0]
+        var rest_tys List[MirType] = []
+        var ti = 1
+        while ti < len(col_tys) {
+            rest_tys.push(col_tys[ti])
+            ti = mir_inc(ti)
+        }
+        // Case 1: Tuple column (single constructor of arity `word_len`)
+        if ty0.kind.tag() == MirTypeKind.MtTuple.tag() && ty0.word_len > 0 {
+            let w = ty0.word_len
+            var sub_tys List[MirType] = []
+            var ci = 0
+            while ci < w {
+                sub_tys.push(self.tuple_elem_type(ty0, ci))
+                ci = mir_inc(ci)
             }
-            let ed = self.module.enums[eidx]
-            var vi = 0
-            while vi < len(ed.variant_tags) {
-                let target_tag = ed.variant_tags[vi]
-                var matching List[syntax.PatId] = []
-                var var_direct = false
-                var max_sub = 0
-                var mi = 0
-                while mi < len(flat) {
-                    let pid = flat[mi]
-                    if pid.is_some() {
+            var rti = 0
+            while rti < len(rest_tys) {
+                sub_tys.push(rest_tys[rti])
+                rti = mir_inc(rti)
+            }
+            var wild_pfx List[syntax.PatId] = []
+            var wi = 0
+            while wi < w {
+                wild_pfx.push(syntax.PatId.none())
+                wi = mir_inc(wi)
+            }
+            var spec_rows List[List[syntax.PatId]] = []
+            var mi = 0
+            while mi < len(norm_rows) {
+                let r = norm_rows[mi]
+                if len(r) > 0 {
+                    let pid = r[0]
+                    if self.pid_is_col_wildcard(pid) {
+                        spec_rows.push(AstLowerer.build_specialized_row(wild_pfx, r))
+                    } else if pid.is_some() {
                         let idx = pid.raw() - 1
                         if idx >= 0 && idx < len(self.arena.pats) {
                             let p = self.arena.pats[idx]
-                            if p.kind.tag() == syntax.PatKind.PatVariant.tag() {
-                                let vname = AstLowerer.pat_leaf_name(p.name)
-                                let (ei, vidx) = self.find_enum_variant(sty.name, vname)
-                                if ei == eidx && vidx >= 0 && vidx < len(ed.variant_tags)
-                                    && ed.variant_tags[vidx] == target_tag {
-                                    matching.push(pid)
-                                    if len(p.sub_pats) > max_sub {
-                                        max_sub = len(p.sub_pats)
-                                    }
-                                    var subs_irref = true
-                                    var si = 0
-                                    while si < len(p.sub_pats) {
-                                        let sir = self.pat_is_irrefutable(p.sub_pats[si], depth - 1)?
-                                        if !sir {
-                                            subs_irref = false
-                                            break
-                                        }
-                                        si = mir_inc(si)
-                                    }
-                                    if subs_irref {
-                                        var_direct = true
-                                    }
-                                }
+                            if p.kind.tag() == syntax.PatKind.PatTuple.tag() && len(p.sub_pats) == w {
+                                spec_rows.push(AstLowerer.build_specialized_row(p.sub_pats, r))
                             }
                         }
-                    }
-                    mi = mir_inc(mi)
-                }
-                if !var_direct {
-                    if len(matching) == 0 || max_sub == 0 {
-                        return Ok(false)
-                    }
-                    var col_covered = false
-                    var col = 0
-                    while col < max_sub {
-                        var col_pats List[syntax.PatId] = []
-                        var sample_pid = syntax.PatId.none()
-                        var k = 0
-                        while k < len(matching) {
-                            let mpid = matching[k]
-                            let midx = mpid.raw() - 1
-                            if midx >= 0 && midx < len(self.arena.pats) {
-                                let mp = self.arena.pats[midx]
-                                if col < len(mp.sub_pats) {
-                                    var others_irref = true
-                                    var oj = 0
-                                    while oj < len(mp.sub_pats) {
-                                        if oj != col {
-                                            let oir = self.pat_is_irrefutable(mp.sub_pats[oj], depth - 1)?
-                                            if !oir {
-                                                others_irref = false
-                                                break
-                                            }
-                                        }
-                                        oj = mir_inc(oj)
-                                    }
-                                    if others_irref {
-                                        col_pats.push(mp.sub_pats[col])
-                                        if !sample_pid.is_some() {
-                                            sample_pid = mpid
-                                        }
-                                    }
-                                }
-                            }
-                            k = mir_inc(k)
-                        }
-                        if len(col_pats) > 0 && sample_pid.is_some() {
-                            let pay_ty = self.resolve_variant_payload_ty_at(sty, sample_pid, col)
-                            let cov = self.patterns_cover_type(col_pats, pay_ty, depth - 1)?
-                            if cov {
-                                col_covered = true
-                                break
-                            }
-                        }
-                        col = mir_inc(col)
-                    }
-                    if !col_covered {
-                        return Ok(false)
                     }
                 }
-                vi = mir_inc(vi)
+                mi = mir_inc(mi)
             }
-            return Ok(true)
+            return self.matrix_covers_types(spec_rows, sub_tys, depth - 1)
         }
-        if sty.kind.tag() == MirTypeKind.MtTuple.tag() && sty.word_len > 0 {
-            var col = 0
-            while col < sty.word_len {
-                var col_pats List[syntax.PatId] = []
-                var k = 0
-                while k < len(flat) {
-                    let pid = flat[k]
-                    if pid.is_some() {
+        // Case 2: Boolean column (constructors `true` and `false`, arity 0)
+        if ty0.kind.tag() == MirTypeKind.MtBool.tag() {
+            var true_rows List[List[syntax.PatId]] = []
+            var false_rows List[List[syntax.PatId]] = []
+            var mi = 0
+            while mi < len(norm_rows) {
+                let r = norm_rows[mi]
+                if len(r) > 0 {
+                    let pid = r[0]
+                    let tail = AstLowerer.build_specialized_row([], r)
+                    if self.pid_is_col_wildcard(pid) {
+                        true_rows.push(tail)
+                        false_rows.push(AstLowerer.build_specialized_row([], r))
+                    } else if pid.is_some() {
                         let idx = pid.raw() - 1
                         if idx >= 0 && idx < len(self.arena.pats) {
-                            let tp = self.arena.pats[idx]
-                            if tp.kind.tag() == syntax.PatKind.PatTuple.tag() && len(tp.sub_pats) == sty.word_len
-                                && col < len(tp.sub_pats) {
-                                var others_irref = true
-                                var oj = 0
-                                while oj < len(tp.sub_pats) {
-                                    if oj != col {
-                                        let oir = self.pat_is_irrefutable(tp.sub_pats[oj], depth - 1)?
-                                        if !oir {
-                                            others_irref = false
-                                            break
-                                        }
-                                    }
-                                    oj = mir_inc(oj)
-                                }
-                                if others_irref {
-                                    col_pats.push(tp.sub_pats[col])
+                            let p = self.arena.pats[idx]
+                            if p.kind.tag() == syntax.PatKind.PatBool.tag() {
+                                if p.name == "true" {
+                                    true_rows.push(tail)
+                                } else if p.name == "false" {
+                                    false_rows.push(tail)
                                 }
                             }
                         }
                     }
-                    k = mir_inc(k)
                 }
-                if len(col_pats) > 0 {
-                    let ety = self.tuple_elem_type(sty, col)
-                    let cov = self.patterns_cover_type(col_pats, ety, depth - 1)?
-                    if cov {
-                        return Ok(true)
+                mi = mir_inc(mi)
+            }
+            let cov_t = self.matrix_covers_types(true_rows, rest_tys, depth - 1)?
+            if !cov_t {
+                return Ok(false)
+            }
+            return self.matrix_covers_types(false_rows, rest_tys, depth - 1)
+        }
+        // Case 3: Enum column (specialize every variant constructor and its payload columns)
+        if ty0.kind.tag() == MirTypeKind.MtEnum.tag() {
+            let eidx = self.module.find_enum(ty0.name)
+            if eidx >= 0 && eidx < len(self.module.enums) && len(self.module.enums[eidx].variant_tags) > 0 {
+                let ed = self.module.enums[eidx]
+                var vi = 0
+                while vi < len(ed.variant_tags) {
+                    let target_tag = ed.variant_tags[vi]
+                    var v_arity = 0
+                    var sample_pid = syntax.PatId.none()
+                    var si = 0
+                    while si < len(norm_rows) {
+                        let r = norm_rows[si]
+                        if len(r) > 0 && r[0].is_some() {
+                            let pid = r[0]
+                            let idx = pid.raw() - 1
+                            if idx >= 0 && idx < len(self.arena.pats) {
+                                let p = self.arena.pats[idx]
+                                if p.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                                    let vname = AstLowerer.pat_leaf_name(p.name)
+                                    let (ei, vidx) = self.find_enum_variant(ty0.name, vname)
+                                    if ei == eidx && vidx >= 0 && vidx < len(ed.variant_tags)
+                                        && ed.variant_tags[vidx] == target_tag {
+                                        if len(p.sub_pats) > v_arity {
+                                            v_arity = len(p.sub_pats)
+                                        }
+                                        if !sample_pid.is_some() {
+                                            sample_pid = pid
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        si = mir_inc(si)
                     }
+                    var v_tys List[MirType] = []
+                    var pc = 0
+                    while pc < v_arity {
+                        v_tys.push(self.resolve_variant_payload_ty_at(ty0, sample_pid, pc))
+                        pc = mir_inc(pc)
+                    }
+                    var rti = 0
+                    while rti < len(rest_tys) {
+                        v_tys.push(rest_tys[rti])
+                        rti = mir_inc(rti)
+                    }
+                    var wild_pfx List[syntax.PatId] = []
+                    var wi = 0
+                    while wi < v_arity {
+                        wild_pfx.push(syntax.PatId.none())
+                        wi = mir_inc(wi)
+                    }
+                    var spec_rows List[List[syntax.PatId]] = []
+                    var mi = 0
+                    while mi < len(norm_rows) {
+                        let r = norm_rows[mi]
+                        if len(r) > 0 {
+                            let pid = r[0]
+                            if self.pid_is_col_wildcard(pid) {
+                                spec_rows.push(AstLowerer.build_specialized_row(wild_pfx, r))
+                            } else if pid.is_some() {
+                                let idx = pid.raw() - 1
+                                if idx >= 0 && idx < len(self.arena.pats) {
+                                    let p = self.arena.pats[idx]
+                                    if p.kind.tag() == syntax.PatKind.PatVariant.tag() {
+                                        let vname = AstLowerer.pat_leaf_name(p.name)
+                                        let (ei, vidx) = self.find_enum_variant(ty0.name, vname)
+                                        if ei == eidx && vidx >= 0 && vidx < len(ed.variant_tags)
+                                            && ed.variant_tags[vidx] == target_tag && len(p.sub_pats) == v_arity {
+                                            spec_rows.push(AstLowerer.build_specialized_row(p.sub_pats, r))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        mi = mir_inc(mi)
+                    }
+                    let vcov = self.matrix_covers_types(spec_rows, v_tys, depth - 1)?
+                    if !vcov {
+                        return Ok(false)
+                    }
+                    vi = mir_inc(vi)
                 }
-                col = mir_inc(col)
+                return Ok(true)
             }
         }
-        Ok(false)
+        // Case 4: Infinite / unknown domain -> only wildcard rows cover all unseen constructors
+        var def_rows List[List[syntax.PatId]] = []
+        var mi = 0
+        while mi < len(norm_rows) {
+            let r = norm_rows[mi]
+            if len(r) > 0 && self.pid_is_col_wildcard(r[0]) {
+                def_rows.push(AstLowerer.build_specialized_row([], r))
+            }
+            mi = mir_inc(mi)
+        }
+        self.matrix_covers_types(def_rows, rest_tys, depth - 1)
     }
 
     pub pure fn pat_leaf_name(raw Text) Text {
