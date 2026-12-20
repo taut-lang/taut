@@ -423,27 +423,17 @@ fn drop_wl_pop(wl VirtAddr) VirtAddr {
 }
 
 fn rc_dec_in_drain(cache VirtAddr, wl VirtAddr, child VirtAddr) {
+    discard cache
     if child.is_null() {
         return
     }
     let rc_p = child.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
     let r = unsafe { atomic_load_raw(rc_p, 0) }
-    let my_tid = cache.add_offset(TautMtCacheHdr.type.offset_of(owner_tid)).read_u32()
-    var hit_zero = false
-    if rc_biased_owner(r) == my_tid {
-        if rc_biased_count(r) <= 1u32 {
-            hit_zero = true
-        } else {
-            unsafe { discard atomic_store_raw(rc_p, r.wrapping_sub(1), 0) }
-            return
-        }
-    } else if r > 0 {
-        let prev = unsafe { atomic_fetch_sub_raw(rc_p, 1, 3) }
-        if rc_biased_count(prev) <= 1u32 {
-            hit_zero = true
-        }
+    if r <= 0 {
+        return
     }
-    if hit_zero {
+    let prev = unsafe { atomic_fetch_sub_raw(rc_p, 1, 3) }
+    if prev > 0 && rc_biased_count(prev) <= 1u32 {
         drop_wl_push(wl, child)
     }
 }
@@ -695,34 +685,28 @@ fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
 }
 
 fn cache_rc_is_unique(cache VirtAddr, ptr ObjPtr) Bool {
+    discard cache
     let obj = VirtAddr.from_mut_cvoid(ptr.raw())
     if obj.is_null() {
         return false
     }
     let rc_p = obj.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
-    let r = unsafe { atomic_load_raw(rc_p, 0) }
-    let my_tid = cache_owner_tid(cache)
-    if my_tid != 0u32 && rc_biased_owner(r) == my_tid {
-        return rc_biased_count(r) == 1u32
-    }
     let ra = unsafe { atomic_load_raw(rc_p, 1) }
     ra > 0 && rc_biased_count(ra) == 1u32
 }
 
 fn cache_rc_inc(cache VirtAddr, ptr ObjPtr) ObjPtr {
+    discard cache
     let obj = VirtAddr.from_mut_cvoid(ptr.raw())
     if obj.is_null() {
         return ptr
     }
     let rc_p = obj.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
     let r = unsafe { atomic_load_raw(rc_p, 0) }
-    let my_tid = cache_owner_tid(cache)
-    if my_tid != 0u32 && rc_biased_owner(r) == my_tid {
-        unsafe { discard atomic_store_raw(rc_p, r.wrapping_add(1), 0) }
-        return ptr
-    }
     if r > 0 {
-        unsafe { discard atomic_fetch_add_raw(rc_p, 1, 3) }
+        // Atomic RMW preserves upper 32-bit `owner_tid` while preventing lost updates even
+        // when a C/FFI caller shares an object across threads without `taut_zc_rc_mark_shared`.
+        unsafe { discard atomic_fetch_add_raw(rc_p, 1, 0) }
     }
     ptr
 }
@@ -734,19 +718,65 @@ fn cache_rc_dec(cache VirtAddr, ptr ObjPtr) {
     }
     let rc_p = obj.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
     let r = unsafe { atomic_load_raw(rc_p, 0) }
-    let my_tid = cache_owner_tid(cache)
-    if my_tid != 0u32 && rc_biased_owner(r) == my_tid {
-        if rc_biased_count(r) <= 1u32 {
-            rc_free_object_iterative(cache, obj)
-        } else {
-            unsafe { discard atomic_store_raw(rc_p, r.wrapping_sub(1), 0) }
-        }
+    if r <= 0 {
         return
     }
-    if r > 0 {
-        let prev = unsafe { atomic_fetch_sub_raw(rc_p, 1, 3) }
-        if rc_biased_count(prev) <= 1u32 {
-            rc_free_object_iterative(cache, obj)
+    // Atomic `AcqRel` fetch-sub on the low 32-bit refcount guarantees linearizable ownership
+    // handoff, zero lost decrements, and zero double-free even under concurrent owner + non-owner drops.
+    let prev = unsafe { atomic_fetch_sub_raw(rc_p, 1, 3) }
+    if prev > 0 && rc_biased_count(prev) <= 1u32 {
+        rc_free_object_iterative(cache, obj)
+    }
+}
+
+fn rc_clear_owner_word(obj VirtAddr) {
+    let rc_p = obj.add_offset(TautObjHdr.type.offset_of(rc)).as_mut_i64()
+    var r = unsafe { atomic_load_raw(rc_p, 1) }
+    while r > 0 && rc_biased_owner(r) != 0u32 && rc_biased_count(r) > 0u32 {
+        let desired = rc_biased_count(r).as(Int)
+        let prev = unsafe { atomic_cas_val_raw(rc_p, r, desired, 2, 0) }
+        if prev == r {
+            break
+        }
+        r = prev
+    }
+}
+
+/// Promotes a biased-RC object (and its direct RC-managed children) to shared mode (`owner_tid = 0`).
+/// Matches `taut_rc_mark_shared` (`packages/taut-rt/core/perceus_core.taut:635`, `D-11`).
+fn cache_rc_mark_shared(ptr ObjPtr) {
+    let obj = VirtAddr.from_mut_cvoid(ptr.raw())
+    if obj.is_null() {
+        return
+    }
+    rc_clear_owner_word(obj)
+    let mask = obj.add_offset(TautObjHdr.type.offset_of(rc_mask)).read_u64()
+    let olen = obj.add_offset(TautObjHdr.type.offset_of(len)).read_i64()
+    let fields = obj.add_offset(OBJ_HDR_BYTES)
+    if mask == 0xFFFFFFFFFFFFFFFFu64 {
+        var i = 0
+        while i < olen && i < 16777216
+            invariant 0 <= i && i <= 16777216
+        {
+            let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
+            if !ch.is_null() {
+                rc_clear_owner_word(ch)
+            }
+            i += 1
+        }
+    } else if mask != 0u64 && mask != 0xFFFFFFFFFFFFFFFEu64 {
+        let limit = if olen < 64 { olen } else { 64 }
+        var i = 0
+        while i < limit && i < 64
+            invariant 0 <= i && i <= 64
+        {
+            if ((mask >> i.wrapping_as(UInt64)) & 1u64) != 0u64 {
+                let ch = VirtAddr.from(fields.add_offset(i * 8).read_i64().wrapping_as(USize))
+                if !ch.is_null() {
+                    rc_clear_owner_word(ch)
+                }
+            }
+            i += 1
         }
     }
 }
@@ -899,6 +929,11 @@ impl PerceusTlsBridge {
         cache_rc_free_obj(self.cache, ptr)
     }
 
+    pub fn rc_mark_shared(self, ptr ObjPtr) {
+        discard self.cache
+        cache_rc_mark_shared(ptr)
+    }
+
     pub fn live_objects(self) Int {
         discard self.cache
         global_live_objects()
@@ -961,6 +996,11 @@ pub fn zc_rc_dec(ptr ObjPtr) {
 @ffi.export("taut_zc_rc_free_obj")
 pub fn zc_rc_free_obj(ptr ObjPtr) {
     cache_rc_free_obj(current_mt_cache(), ptr)
+}
+
+@ffi.export("taut_zc_rc_mark_shared")
+pub fn zc_rc_mark_shared(ptr ObjPtr) {
+    cache_rc_mark_shared(ptr)
 }
 
 @ffi.export("taut_zc_drops_lock_abi")

@@ -96,13 +96,13 @@ extern "C" fn HeapReAlloc(heap WinHandle, flags UInt32, mem MutPtr[CVoid], bytes
 extern "C" fn HeapFree(heap WinHandle, flags UInt32, mem MutPtr[CVoid]) CInt
 
 @target(os = "windows")
-extern "C" fn TlsAlloc() UInt32
+extern "C" fn FlsAlloc(callback Ptr[CVoid]) UInt32
 
 @target(os = "windows")
-extern "C" fn TlsGetValue(tls_idx UInt32) MutPtr[CVoid]
+extern "C" fn FlsGetValue(fls_idx UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
-extern "C" fn TlsSetValue(tls_idx UInt32, val MutPtr[CVoid]) CInt
+extern "C" fn FlsSetValue(fls_idx UInt32, val MutPtr[CVoid]) CInt
 
 @target(os = "windows")
 extern "C" fn InitializeSRWLock(lock MutPtr[CVoid])
@@ -389,8 +389,9 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 
 @target(os = "windows")
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
-    discard dtor
-    let idx = unsafe { TlsAlloc() }
+    // Win32 Fiber-Local Storage (`FlsAlloc`) invokes `dtor(val)` automatically on thread/fiber exit
+    // (exact parity with POSIX `pthread_key_create` + `taut_slab.h` `ts_win_fls_dtor`, 0 UCRT).
+    let idx = unsafe { FlsAlloc(dtor) }
     if idx == 0xFFFFFFFFu32 {
         false
     } else {
@@ -401,12 +402,12 @@ fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
 
 @target(os = "windows")
 fn pal_tls_get(key OsTlsKey) MutPtr[CVoid] {
-    unsafe { TlsGetValue(key.raw().wrapping_as(UInt32)) }
+    unsafe { FlsGetValue(key.raw().wrapping_as(UInt32)) }
 }
 
 @target(os = "windows")
 fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) Bool {
-    unsafe { TlsSetValue(key.raw().wrapping_as(UInt32), val) != 0i32 }
+    unsafe { FlsSetValue(key.raw().wrapping_as(UInt32), val) != 0i32 }
 }
 
 @target(os = "windows")

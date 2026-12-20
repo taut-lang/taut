@@ -841,6 +841,123 @@ fn test_zero_c_worker_exit_slab_reclamation_and_abandoned_free() {
 }
 
 // =========================================================================
+// 6c. Concurrent Cross-Thread `taut_zc_rc_dec` Race Stress & `mark_shared`
+// =========================================================================
+
+// Lock-step barrier arg layout (24 bytes):
+//   +0  objs array ptr (2048 * 8 bytes)
+//   +8  atomic barrier counter (`ready`)
+//   +16 role flag (1 = owner allocates & inc's & drops, 0 = peer drops concurrently)
+fn zc_concurrent_drop_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    let objs = VirtAddr.from(arg.read_i64().wrapping_as(USize))
+    let ready_p = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(USize)).as_mut_i64()
+    let is_owner = arg.add_offset(16).read_i64() != 0
+    let count = 2048
+
+    if is_owner {
+        var i = 0
+        while i < count
+            invariant 0 <= i && i <= count
+        {
+            let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 0, 0)
+            discard zc_rc_inc(o)
+            objs.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            i += 1
+        }
+    }
+    discard zc_tls_owner_tid_abi()
+    unsafe { discard atomic_fetch_add_raw(ready_p, 1, 3) }
+    while unsafe { atomic_load_raw(ready_p, 1) } < 2 {}
+
+    var i = 0
+    while i < count
+        invariant 0 <= i && i <= count
+    {
+        unsafe { discard atomic_fetch_add_raw(ready_p, 1, 3) }
+        let target = 4 + 2 * i
+        while unsafe { atomic_load_raw(ready_p, 1) } < target {}
+        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        zc_rc_dec(p)
+        i += 1
+    }
+    null_cvoid()
+}
+
+@test
+fn test_zero_c_concurrent_rc_dec_and_mark_shared() {
+    let br = PerceusTlsBridge.current()
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    // 1. `taut_zc_rc_mark_shared` clears upper 32-bit `owner_tid` on parent & direct RC child
+    let child = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 0, 0)
+    let parent = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 1, 1)
+    let pv = VirtAddr.from_mut_cvoid(parent.raw())
+    let cv = VirtAddr.from_mut_cvoid(child.raw())
+    pv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
+    pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(USize).wrapping_as(Int))
+    testing.assert_true(rc_biased_owner(pv.read_i64()) != 0u32, "parent starts biased")
+    testing.assert_true(rc_biased_owner(cv.read_i64()) != 0u32, "child starts biased")
+    zc_rc_mark_shared(parent)
+    testing.assert_eq_int(rc_biased_owner(pv.read_i64()).as(Int), 0, "parent promoted to shared (owner=0)")
+    testing.assert_eq_int(rc_biased_owner(cv.read_i64()).as(Int), 0, "child promoted to shared (owner=0)")
+    testing.assert_eq_int(rc_biased_count(pv.read_i64()).as(Int), 1, "parent count preserved")
+    br.rc_dec(parent)
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "shared parent+child freed cleanly")
+
+    // 2. 2,048 lock-step concurrent owner + non-owner `taut_zc_rc_dec` pairs WITHOUT `mark_shared`
+    let objs_raw = pal_heap_calloc(2048usize, 8usize)
+    testing.assert_false((objs_raw.as(USize)) == 0usize, "alloc objs table")
+    var ready_val Int = 0
+    let ready_u = unsafe { MutPtr.of(ready_val).as(USize) }
+
+    var arg_owner = CovLineScratch48 {
+        w0 = objs_raw.as(USize).wrapping_as(UInt64),
+        w1 = ready_u.wrapping_as(UInt64),
+        w2 = 1u64,
+        w3 = 0u64,
+        w4 = 0u64,
+        w5 = 0u64,
+    }
+    var arg_peer = CovLineScratch48 {
+        w0 = objs_raw.as(USize).wrapping_as(UInt64),
+        w1 = ready_u.wrapping_as(UInt64),
+        w2 = 0u64,
+        w3 = 0u64,
+        w4 = 0u64,
+        w5 = 0u64,
+    }
+    var tid_a UInt64 = 0u64
+    var tid_b UInt64 = 0u64
+    let entry = unsafe { c_fn_ptr(zc_concurrent_drop_worker) }
+    testing.assert_eq_int(
+        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), entry, MutPtr.of(arg_owner).as(MutPtr[CVoid])) }.as(Int),
+        0,
+        "spawn concurrent owner thread",
+    )
+    testing.assert_eq_int(
+        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), entry, MutPtr.of(arg_peer).as(MutPtr[CVoid])) }.as(Int),
+        0,
+        "spawn concurrent peer thread",
+    )
+    var ret_a = null_cvoid()
+    var ret_b = null_cvoid()
+    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(Int), 0, "join owner thread")
+    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(Int), 0, "join peer thread")
+    pal_heap_free(objs_raw)
+
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO lost decrements across 2048 concurrent pairs")
+    testing.assert_eq_int(
+        zc_slab_os_pages_live_abi(),
+        pages_base,
+        "ZERO leaked slab pages after 2048 concurrent cross-thread drops",
+    )
+}
+
+// =========================================================================
 // 7. Machine-Checked 38/38 Active C11 Symbol Parity Audit
 // =========================================================================
 
