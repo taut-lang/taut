@@ -11,9 +11,9 @@ This file is automatically loaded by AI coding agents working in this repository
   1. Read [`docs/DECISIONS.md`](docs/DECISIONS.md) before designing, modifying, or reviewing any language, compiler, verification, or stdlib change. Never deviate from or silently contradict any finalized decision (`D-01`–`D-17`).
   2. Keep [`docs/DECISIONS.md`](docs/DECISIONS.md) strictly normative: it MUST contain **ONLY finalized active decisions** (zero pros/cons comparisons, zero debate prose, zero superseded/old proposals; enforced by `H14:decisions-governance` in `scripts/audit_hygiene.py`).
   3. Record engineering discussions, trade-offs, and chronological rationale exclusively in [`docs/decision-log.md`](docs/decision-log.md).
-- **Stage-0 Hard Freeze (`D-79`, `stage0-v0.6.1-frozen`)**:
-  - `crates/` (Rust Stage-0) is frozen to maintenance-only: ONLY P0 soundness or self-host-blocking bugfixes; ZERO new compiler/verifier/backend features.
-  - All new compiler, verifier, proof-receipt, spec-audit, and backend work MUST land in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `taut-lean`, `kova`, `taut-kit`), advancing cutover gates `C1` (`tautc-pure` Kova DDC fixed point) -> `C2` (ecosystem repos) -> `C3` (`taut-lean` + `taut-kernel` verifier wiring, then extract `crates/` into `taut-lang/taut-stage0`).
+- **Total `crates/` Hard Lock (`D-79`, `H23:crates-hard-lock`, `stage0-v0.6.1-frozen`)**:
+  - `crates/` (Rust Stage-0) is **completely locked**: ZERO Rust edits in agent PRs (enforced statically by `H23:crates-hard-lock` in `scripts/audit_hygiene.py`; break-glass override requires explicit human `TAUT_ALLOW_STAGE0_UNLOCK=1`).
+  - ALL compiler, verifier, proof-receipt, spec-audit, comptime/metaprogramming, enum-tag, and backend work MUST land exclusively in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `std/`, `taut-lean`, `kova`, `taut-kit`), advancing cutover gates `C1` (`tautc-pure` Kova DDC fixed point) -> `C2` (ecosystem repos) -> `C3` (`taut-lean` + `taut-kernel` verifier wiring, then extract `crates/` into `taut-lang/taut-stage0`).
 
 ---
 
@@ -79,6 +79,25 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 
 ---
 
+## 2.5. FTDD (Formal + Test Driven Development) & Ergonomic Exhaustiveness Standard
+
+> **Mandatory Reading**: Read and follow [`docs/ftdd-and-formal-engineering.md`](docs/ftdd-and-formal-engineering.md) for all compiler, verifier, runtime, stdlib, and ecosystem work.
+
+1. **FTDD 4-Step Loop (replaces plain TDD)**:
+   - **Step 1 (Red Formal)**: Encode every defect or new invariant FIRST as a failing formal artifact (Lean 4 theorem/counterexample, Z3/L0 refutation, Taut `requires`/`ensures`/`where` contract, `@comptime.check`, `--audit-specs`, or `H22` exhaustiveness check).
+   - **Step 2 (Green Formal)**: Fix the design/implementation until the formal obligation passes (`0 sorry`, standard axioms only, fail-closed).
+   - **Step 3 (Executable Regression)**: Lock runtime behavior with unit/differential parity tests (`live=0`).
+   - **Step 4 (Formal Reflection)**: Record the 3-question root-cause analysis (why prior formal layers missed it, what invariant kills the whole bug class, what roadmap gap to promote) in `docs/decision-log.md` / `docs/roadmap-tracker.md`.
+2. **Ergonomic 3-Tier Compiler Exhaustiveness (`H22:compiler-enum-exhaustiveness`)**:
+   - Put total exhaustive classification methods (0 `_ =>`) directly on closed compiler enums (`impl ExprKind`, `impl StmtKind`, `impl TyKind`, `impl BinOpKind`, `impl MirOpKind`) and use `x.match(A | B)` (`S011`) for short membership checks.
+   - Keep soundness-critical dispatchers (`verify/{effects,frame,fn_summary*,types,l0_eval_*,l0_linear}.taut`, `mir/{mir_ir,mir_verify,perceus_rc,kbc_emit,lower*}.taut`) strictly **0 `_ =>`** (no `@allow` escape hatches); other `verify/`/`mir/` closed-enum wildcards require explicit `// @allow(wildcard_match: <reason>)`. Ordinary user code keeps `_ =>` freely.
+3. **Unified Invalidation, Modularity (`<= 1,450 LOC`), & Codex CLI Formal Review**:
+   - Route all `L0Env` variable/path invalidations through canonical `L0Env.invalidate_var` / `clear_facts_for_key` (zero partial per-table desync).
+   - Keep all production `packages/taut-compiler/verify/*.taut` modules `<= 1,450 LOC`.
+   - Every compiler/verifier/formal PR MUST pass an independent Codex CLI incremental formal review (`git diff origin/main`) and unified 5-dimension (`D-84`) checks where performance/footprint are touched before merge.
+
+---
+
 ## 3. Standard Library & Language API Style Norm (OOP vs Procedural)
 
 > **Canonical Style Guide & Agent Review Gate**: Read [`docs/style-guide.md`](docs/style-guide.md) for the complete normative Taut language & ecosystem style standard (`D-01`–`D-80`, `S001`–`S048`, FFI/pointer safety hierarchy, nominal typing, `@ffi.repr` enums, `@linear` typestates, `D-80` generic refinements, and the mandatory 8-item incremental Agent Style Review Gate in [`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol)).
@@ -128,7 +147,7 @@ All `.taut` source code across `taut` and downstream ecosystem repositories MUST
 Run these checks locally before pushing:
 
 ```bash
-# 1. Static hygiene gate (H1–H21: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm/.ll, stdlib OOP API, decisions, modularity, TCB, hot-paths, ghost attrs)
+# 1. Static hygiene gate (H1–H23: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm/.ll, stdlib OOP API, decisions, modularity, TCB, hot-paths, ghost attrs, H22 compiler enum exhaustiveness, H23 total crates/ hard lock)
 python3 scripts/audit_hygiene.py
 
 # 2. Incremental formatting & style lint gate on touched `.taut` files (zero new S001–S048 violations)
@@ -150,6 +169,6 @@ cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_
 cargo test -p taut-cli --bins --test execution_backends_parity
 ```
 
-**Mandatory Agent Style Review Gate ([`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol))**: Before pushing or merging any PR that adds or modifies `.taut` code, the authoring or reviewing agent MUST run the **8-item Pass/Fail Agent Style Review Checklist** on `git diff origin/main -- '*.taut'` (typed FFI pointers/`CStr`/`CVoid`, no `0`/`-1` sentinels, nominal `type` + `@ffi.repr` enums, strict OOP/RAII/`@linear` with zero `S020`/`S046`, `USize`/`ISize` + `D-80` refinements + `c"..."` + `T.type.*`, idiomatic expressions with zero deprecated syntax, formal-first contracts, and module layering / `H10` firewall / clean tree). Any `FAIL` blocks push/merge until fixed.
+**Mandatory FTDD & Agent Style Review Gates ([`docs/ftdd-and-formal-engineering.md`](docs/ftdd-and-formal-engineering.md) & [`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol))**: Before pushing or merging any PR that adds or modifies `.taut` code, verify FTDD Red-Formal -> Green-Formal -> Regression evidence (including negative controls & Lean 4 / `taut-kernel` axiom hygiene where applicable) AND run the **8-item Pass/Fail Agent Style Review Checklist** on `git diff origin/main -- '*.taut'` (typed FFI pointers/`CStr`/`CVoid`, no `0`/`-1` sentinels, nominal `type` + `@ffi.repr` enums, strict OOP/RAII/`@linear` with zero `S020`/`S046`, `USize`/`ISize` + `D-80` refinements + `c"..."` + `T.type.*`, idiomatic expressions with zero deprecated syntax, formal-first contracts, and module layering / `H10` firewall / clean tree). Any `FAIL` blocks push/merge until fixed.
 
 When benchmarking execution/dev-loop latency, use `python3 scripts/bench_dev_loop.py` on a freshly built release binary (`cargo build --release -p taut-cli`).

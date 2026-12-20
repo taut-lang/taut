@@ -1,0 +1,625 @@
+// packages/taut-compiler/verify/l0_eval_stmt.taut
+// Exhaustive statement abstract evaluator (`L0Verifier.eval_stmt_list`) over all 16 `StmtKind`
+// variants (zero `_ =>`), using unified `L0Env.invalidate_var` for shadowed bindings.
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Verifier {
+    pure fn eval_stmt_list(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) Interval {
+        if depth > VERIFY_MAX_DEPTH {
+            return Interval.top()
+        }
+        var last_iv = Interval.top()
+        var ret_join = Interval.bottom()
+        var i = 0
+        while i < len(stmts) {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        StLet | StVar => {
+                            let iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            if !st.name.is_empty() {
+                                let init_lin = if !self.in_wrapping {
+                                    expr_to_lin(arena, st.expr, env, None, false, 0)
+                                } else {
+                                    None
+                                }
+                                let self_rebind = match arena_get_expr(arena, st.expr) {
+                                    Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text == st.name
+                                    None => false
+                                }
+                                if self.is_active_param(st.name) {
+                                    env.mark_mutated(st.name)
+                                } else {
+                                    if env.is_mutated(st.name) || env.has_binding(st.name) {
+                                        env.mark_mutated(st.name)
+                                    } else {
+                                        env.clear_sym_lin(st.name)
+                                    }
+                                    match init_lin {
+                                        Some(sl) => { env.set_sym_lin(st.name, sl) }
+                                        None => {}
+                                    }
+                                }
+                                let rhs_finite = self.expr_is_known_finite(arena, st.expr, env, 0)
+                                if !self_rebind {
+                                    env.clear_var_len_bounds(st.name)
+                                    env.reset_len_under(st.name)
+                                }
+                                if rhs_finite {
+                                    env.add_finite(st.name)
+                                } else {
+                                    env.remove_finite(st.name)
+                                }
+                                self.mark_shadowed_if_inout(env, st.name)
+                                env.set(st.name, iv)
+                                self.seed_binding_lengths(arena, st.name, st.expr, env)
+                                let ann_id = self.resolve_param_ty(arena, st.ty, types)
+                                let ann_ty = types.get(ann_id)
+                                let ann_elem = self.ast_type_first_arg_name(arena, st.ty)
+                                if !ann_ty.name.is_empty() && ann_ty.name != "Any" {
+                                    self.set_active_var_ty(st.name, ann_ty.name)
+                                } else if st.expr.is_some() {
+                                    let inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                                    let inf_ty = types.get(inf_tid)
+                                    if !inf_ty.name.is_empty() && inf_ty.name != "Any" {
+                                        self.set_active_var_ty(st.name, inf_ty.name)
+                                    }
+                                    if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
+                                        && inf_ty.elem.raw() > 0 {
+                                        let el_name = types.get(inf_ty.elem).name
+                                        if !el_name.is_empty() && el_name != "Any" {
+                                            self.set_active_var_elem(st.name, el_name)
+                                        }
+                                    }
+                                }
+                                if !ann_elem.is_empty() {
+                                    self.set_active_var_elem(st.name, ann_elem)
+                                }
+                                let ann_b = self.refinement_bounds_for_ty(ann_ty, types)
+                                if !ann_b.is_top() && !ann_b.empty {
+                                    self.check_interval_contract(
+                                        arena,
+                                        st.name,
+                                        iv,
+                                        ann_b.lo,
+                                        ann_b.hi,
+                                        syntax.ExprId.none(),
+                                        "",
+                                        Interval.top(),
+                                        "binding `" ++ st.name ++ "` refinement `" ++ ann_ty.display_name() ++ "`",
+                                        st.span
+                                    )
+                                }
+                            } else if st.pat.is_some() {
+                                let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
+                                var pbi = 0
+                                while pbi < len(pat_binds) {
+                                    let bn = pat_binds[pbi]
+                                    if self.is_active_param(bn) {
+                                        env.invalidate_var(bn)
+                                    } else {
+                                        env.reset_local_binding(bn)
+                                    }
+                                    self.mark_shadowed_if_inout(env, bn)
+                                    env.set(bn, Interval.top())
+                                    pbi = v_inc(pbi)
+                                }
+                            }
+                            if len(st.else_body) > 0 {
+                                var else_env = env.clone_env()
+                                discard self.eval_stmt_list(arena, st.else_body, else_env, types, v_inc(depth))
+                                if !stmt_list_diverges_all_paths(arena, st.else_body, 0) && !else_env.is_unreachable() {
+                                    let el_locals = collect_block_local_decls(arena, st.else_body)
+                                    let el_writes = collect_outer_writes_stmts(arena, st.else_body, [], 0)
+                                    var else_out = env.clone_env()
+                                    else_out.commit_block_scope(else_env, el_locals, el_writes)
+                                    env = env.join(else_out)
+                                }
+                            }
+                        }
+                        StAssign => {
+                            let rhs_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            match arena_get_expr(arena, st.lhs) {
+                                Some(ln) => {
+                                    if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                                        discard self.eval_expr(arena, st.lhs, env, types, v_inc(depth))
+                                        if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                            && !self.in_wrapping && !self.in_ghost {
+                                            self.active_may_trap = true
+                                        }
+                                        if expr_has_nonconst_index(arena, ln.lhs, env, 0) {
+                                            match expr_first_nonconst_index_base(arena, ln.lhs, env, 0) {
+                                                Some(base) => {
+                                                    env.reset_strict_nested_len_under(base)
+                                                    env.clear_strict_nested_len_bounds(base)
+                                                }
+                                                None => {}
+                                            }
+                                        } else {
+                                            match expr_arr_key_in_env(arena, ln.lhs, env) {
+                                                Some(base) => {
+                                                    let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
+                                                    env.reset_strict_nested_len_under(base)
+                                                    env.clear_strict_nested_len_bounds(base)
+                                                    if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                        match idx_c_opt {
+                                                            Some(c) => {
+                                                                let elem_key = base ++ "[" ++ text.from_int(c) ++ "]"
+                                                                self.seed_binding_lengths(arena, elem_key, st.expr, env)
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let assign_rhs_finite = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                                            && self.expr_is_known_finite(arena, st.expr, env, 0)
+                                        var next_sym_lin Option[LinExpr] = None
+                                        if !self.in_wrapping {
+                                            if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                next_sym_lin = expr_to_lin(arena, st.expr, env, None, false, 0)
+                                            } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                                match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                    Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                        Some(rl) => { next_sym_lin = cl.add(rl) }
+                                                        None => {}
+                                                    }
+                                                    None => {}
+                                                }
+                                            } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                                match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                    Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                        Some(rl) => { next_sym_lin = cl.sub(rl) }
+                                                        None => {}
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        env.mark_mutated(ln.text)
+                                        env.invalidate_dotted_under(ln.text)
+                                        if assign_rhs_finite {
+                                            env.add_finite(ln.text)
+                                        } else {
+                                            env.remove_finite(ln.text)
+                                        }
+                                        if !self.is_active_param(ln.text) {
+                                            match next_sym_lin {
+                                                Some(nl) => { env.set_sym_lin(ln.text, nl) }
+                                                None => {}
+                                            }
+                                        }
+                                        if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                            var kept_dec = false
+                                            match arena_get_expr(arena, st.expr) {
+                                                Some(re) => {
+                                                    if re.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                                        && re.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                                                        match arena_get_expr(arena, re.lhs) {
+                                                            Some(rl) => {
+                                                                if rl.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                                    && rl.text == ln.text {
+                                                                    match eval_const_int_in_env(arena, re.rhs, env, 0) {
+                                                                        Some(dk) => {
+                                                                            if dk >= 1 {
+                                                                                env.promote_le_to_lt_on_dec(ln.text)
+                                                                                kept_dec = true
+                                                                            }
+                                                                        }
+                                                                        None => {}
+                                                                    }
+                                                                }
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                            if !kept_dec {
+                                                let assign_self_rebind = match arena_get_expr(arena, st.expr) {
+                                                    Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                        && ie.text == ln.text
+                                                    None => false
+                                                }
+                                                if !assign_self_rebind {
+                                                    env.clear_var_len_bounds(ln.text)
+                                                    env.reset_len_under(ln.text)
+                                                }
+                                            }
+                                            env.set(ln.text, rhs_iv)
+                                            self.seed_binding_lengths(arena, ln.text, st.expr, env)
+                                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                            let cur_iv = env.get(ln.text)
+                                            let r = cur_iv.add(rhs_iv)
+                                            if !self.in_wrapping && !r.overflow_ok {
+                                                if !self.in_ghost {
+                                                    self.active_may_trap = true
+                                                }
+                                                if self.strict_overflow && !self.defer_helper_ovf {
+                                                    self.add_diag(
+                                                        DiagCode.E0412,
+                                                        "potential 64-bit signed overflow in `+=`",
+                                                        "bound operands or use `wrapping { ... }`",
+                                                        st.span
+                                                    )
+                                                }
+                                            }
+                                            let next_iv = if !self.in_wrapping && !r.overflow_ok && !cur_iv.empty
+                                                && !rhs_iv.empty && cur_iv.lo >= 0 && rhs_iv.lo >= 0 {
+                                                let sat_lo = v_checked_add(cur_iv.lo, rhs_iv.lo) ?? cur_iv.lo
+                                                Interval.range(sat_lo, VERIFY_I64_MAX)
+                                            } else {
+                                                r.iv
+                                            }
+                                            env.set(ln.text, next_iv)
+                                            if !rhs_iv.empty && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
+                                                env.demote_lt_to_le_on_inc(ln.text)
+                                            } else if !rhs_iv.empty && rhs_iv.hi <= -1 {
+                                                env.promote_le_to_lt_on_dec(ln.text)
+                                            } else {
+                                                env.clear_var_len_bounds(ln.text)
+                                            }
+                                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                            let r = env.get(ln.text).sub(rhs_iv)
+                                            if !self.in_wrapping && !r.overflow_ok {
+                                                if !self.in_ghost {
+                                                    self.active_may_trap = true
+                                                }
+                                                if self.strict_overflow && !self.defer_helper_ovf {
+                                                    self.add_diag(
+                                                        DiagCode.E0412,
+                                                        "potential 64-bit signed overflow in `-=`",
+                                                        "bound operands or use `wrapping { ... }`",
+                                                        st.span
+                                                    )
+                                                }
+                                            }
+                                            env.set(ln.text, r.iv)
+                                            if !rhs_iv.empty && rhs_iv.lo >= 1 {
+                                                env.promote_le_to_lt_on_dec(ln.text)
+                                            } else {
+                                                env.clear_var_len_bounds(ln.text)
+                                            }
+                                        } else {
+                                            if !self.in_wrapping && !self.in_ghost {
+                                                self.active_may_trap = true
+                                            }
+                                            env.clear_var_len_bounds(ln.text)
+                                            env.set(ln.text, Interval.top())
+                                        }
+                                    } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                        if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
+                                            && !self.in_wrapping && !self.in_ghost {
+                                            self.active_may_trap = true
+                                        }
+                                        match extract_field_path_key(arena, st.lhs) {
+                                            Some(fp) => {
+                                                let fkey = fp.key
+                                                var next_sym_lin Option[LinExpr] = None
+                                                if !self.in_wrapping {
+                                                    if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                        next_sym_lin = expr_to_lin(arena, st.expr, env, None, false, 0)
+                                                    } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                                        match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                            Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                                Some(rl) => { next_sym_lin = cl.add(rl) }
+                                                                None => {}
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                                        match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                            Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                                Some(rl) => { next_sym_lin = cl.sub(rl) }
+                                                                None => {}
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    }
+                                                }
+                                                env.mark_mutated(fkey)
+                                                env.clear_var_len_bounds(fkey)
+                                                env.invalidate_dotted_under(fkey)
+                                                env.set(fkey, if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_iv } else { Interval.top() })
+                                                match next_sym_lin {
+                                                    Some(nl) => { env.set_sym_lin(fkey, nl) }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        StExpr => {
+                            last_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            match arena_get_expr(arena, st.expr) {
+                                Some(exn) => {
+                                    if exn.kind.tag() == syntax.ExprKind.ExIf.tag() && !exn.rhs.is_some()
+                                        && stmt_list_diverges_all_paths(arena, exn.stmts, 0) {
+                                        refine_env_from_cond(arena, exn.cond, false, env, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        StDiscard => {
+                            discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                        }
+                        StBreak => {
+                            if !env.is_unreachable() {
+                                if !self.has_loop_break {
+                                    self.loop_break_env = env.clone_env()
+                                    self.has_loop_break = true
+                                } else {
+                                    self.loop_break_env = self.loop_break_env.join(env)
+                                }
+                                if !st.label.is_empty() || !st.name.is_empty() {
+                                    self.has_loop_break_lbl = true
+                                }
+                            }
+                            env.unreachable = true
+                        }
+                        StContinue => {
+                            if !env.is_unreachable() {
+                                if !self.has_loop_cont {
+                                    self.loop_cont_env = env.clone_env()
+                                    self.has_loop_cont = true
+                                } else {
+                                    self.loop_cont_env = self.loop_cont_env.join(env)
+                                }
+                            }
+                            env.unreachable = true
+                        }
+                        StDefer => {
+                            env.push_defer(stmts[i])
+                        }
+                        StReturn => {
+                            let pre_ret_env = env.clone_env()
+                            let ret_is_branching = st.expr.is_some()
+                                && L0Verifier.expr_is_branching_tail(arena, st.expr)
+                            var r_iv = Interval.top()
+                            if st.expr.is_some() {
+                                r_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                                ret_join = ret_join.join(r_iv)
+                                last_iv = r_iv
+                            }
+                            if !self.suppress_diags && !self.active_fn_name.is_empty() {
+                                var ret_env = env.clone_env()
+                                self.apply_env_defers(arena, ret_env, types, true)
+                                L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
+                                self.snapshot_ret_finite(arena, st.expr, env, ret_env)
+                                let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
+                                let act_fn = self.active_fn_name
+                                let act_ret_ty = self.active_ret_ty_name
+                                let act_ret_b = self.active_ret_bounds
+                                let act_body = self.active_body
+                                let act_ens = self.active_ensures
+                                if st.expr.is_some() && !act_ret_b.is_top() {
+                                    self.check_return_refinement(
+                                        arena,
+                                        act_fn,
+                                        act_ret_ty,
+                                        act_ret_b,
+                                        r_iv,
+                                        st.expr,
+                                        ret_env,
+                                        st.span
+                                    )
+                                }
+                                var ei = 0
+                                while ei < len(act_ens) {
+                                    let ecid = act_ens[ei]
+                                    self.check_ensures_clause(
+                                        arena,
+                                        ecid,
+                                        act_fn,
+                                        act_body,
+                                        ens_ret_env,
+                                        st.expr,
+                                        r_iv,
+                                        false,
+                                        types,
+                                        st.span
+                                    )
+                                    ei = v_inc(ei)
+                                }
+                            }
+                            env.unreachable = true
+                        }
+                        StWhile => {
+                            let prev_hb = self.has_loop_break
+                            let prev_hbl = self.has_loop_break_lbl
+                            let prev_be = self.loop_break_env.clone_env()
+                            let prev_hc = self.has_loop_cont
+                            let prev_ce = self.loop_cont_env.clone_env()
+                            let body_locals = collect_block_local_decls(arena, st.body)
+                            let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
+                            let prev_sup = self.suppress_diags
+                            self.suppress_diags = true
+                            var loop_env = env.clone_env()
+                            var it = 0
+                            while it < 2 {
+                                self.has_loop_break = false
+                                self.has_loop_break_lbl = false
+                                self.loop_break_env = L0Env.new()
+                                self.has_loop_cont = false
+                                self.loop_cont_env = L0Env.new()
+                                var body_env = loop_env.clone_env()
+                                discard self.eval_expr(arena, st.expr, body_env, types, v_inc(depth))
+                                refine_env_from_cond(arena, st.expr, true, body_env, 0)
+                                discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
+                                if !body_env.is_unreachable() {
+                                    var step_out = loop_env.clone_env()
+                                    step_out.commit_block_scope(body_env, body_locals, body_writes)
+                                    loop_env = loop_env.widen(step_out)
+                                }
+                                if self.has_loop_cont {
+                                    var cont_out = loop_env.clone_env()
+                                    cont_out.commit_block_scope(self.loop_cont_env, body_locals, body_writes)
+                                    loop_env = loop_env.widen(cont_out)
+                                }
+                                it = v_inc(it)
+                            }
+                            self.suppress_diags = prev_sup
+                            self.has_loop_break = false
+                            self.has_loop_break_lbl = false
+                            self.loop_break_env = L0Env.new()
+                            self.has_loop_cont = false
+                            self.loop_cont_env = L0Env.new()
+                            var verify_env = loop_env.clone_env()
+                            discard self.eval_expr(arena, st.expr, verify_env, types, v_inc(depth))
+                            refine_env_from_cond(arena, st.expr, true, verify_env, 0)
+                            discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
+                            var post_env = loop_env.clone_env()
+                            let has_ast_brk = stmt_list_has_break(arena, st.body, 0)
+                            if !has_ast_brk {
+                                refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                            } else {
+                                refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                                if self.has_loop_break {
+                                    var brk_out = loop_env.clone_env()
+                                    brk_out.commit_block_scope(self.loop_break_env, body_locals, body_writes)
+                                    post_env = post_env.join(brk_out)
+                                } else {
+                                    post_env = loop_env.clone_env()
+                                    var wi = 0
+                                    while wi < len(body_writes) {
+                                        post_env.invalidate_var(body_writes[wi])
+                                        wi = v_inc(wi)
+                                    }
+                                }
+                            }
+                            let had_lbl_brk = self.has_loop_break && self.has_loop_break_lbl
+                            let lbl_brk_env = self.loop_break_env.clone_env()
+                            self.has_loop_break = prev_hb
+                            self.has_loop_break_lbl = prev_hbl
+                            self.loop_break_env = prev_be
+                            self.has_loop_cont = prev_hc
+                            self.loop_cont_env = prev_ce
+                            if had_lbl_brk {
+                                var lbl_out = loop_env.clone_env()
+                                lbl_out.commit_block_scope(lbl_brk_env, body_locals, body_writes)
+                                if !self.has_loop_break {
+                                    self.loop_break_env = lbl_out
+                                    self.has_loop_break = true
+                                } else {
+                                    self.loop_break_env = self.loop_break_env.join(lbl_out)
+                                }
+                                self.has_loop_break_lbl = true
+                            }
+                            env = post_env
+                        }
+                        StFor => {
+                            self.eval_for_stmt(arena, st, env, types, v_inc(depth))
+                        }
+                        StGhost | StProof => {
+                            let prev_ghost = self.in_ghost
+                            self.in_ghost = true
+                            var g_env = env.clone_env()
+                            discard self.eval_stmt_list(arena, st.body, g_env, types, v_inc(depth))
+                            self.in_ghost = prev_ghost
+                        }
+                        StPhase => {
+                            if len(st.body) > 0 {
+                                let p_locals = collect_block_local_decls(arena, st.body)
+                                let p_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
+                                var p_env = env.clone_env()
+                                last_iv = self.eval_stmt_list(arena, st.body, p_env, types, v_inc(depth))
+                                env.commit_block_scope(p_env, p_locals, p_writes)
+                            }
+                        }
+                        StDecl => {}
+                        StAssert => {
+                            if st.name == "assert_block" {
+                                if !self.active_in_test && !self.suppress_diags {
+                                    let bn = len(st.body)
+                                    if self.check_assert_block(arena, st.body, env, types, st.span) && bn > 0 {
+                                        let last_idx = v_dec(bn)
+                                        var prefix_bound List[Text] = []
+                                        if last_idx > 0 {
+                                            var prefix List[syntax.StmtId] = []
+                                            var pi = 0
+                                            while pi < last_idx && pi < len(st.body) {
+                                                prefix.push(st.body[pi])
+                                                pi = v_inc(pi)
+                                            }
+                                            prefix_bound = stmt_list_bound_names(arena, prefix, 0)
+                                        }
+                                        match arena_get_stmt(arena, st.body[last_idx]) {
+                                            Some(last_st) => {
+                                                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                                                    && !expr_mentions_any_name(arena, last_st.expr, prefix_bound, 0) {
+                                                    refine_env_from_cond(arena, last_st.expr, true, env, 0)
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                            } else {
+                                discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                                if self.in_ghost || len(st.body) > 0 {
+                                    if !self.active_in_test && !self.suppress_diags {
+                                        if self.check_assert_clause(arena, st.expr, env, types, st.span) {
+                                            refine_env_from_cond(arena, st.expr, true, env, 0)
+                                        }
+                                    }
+                                } else if !self.active_in_test {
+                                    let ares = self.verify_pred_expr(
+                                        arena,
+                                        st.expr,
+                                        true,
+                                        env,
+                                        syntax.ExprId.none(),
+                                        Interval.top(),
+                                        false,
+                                        types,
+                                        0
+                                    )
+                                    if ares.status.tag() == ClauseStatus.Proved.tag() {
+                                        refine_env_from_cond(arena, st.expr, true, env, 0)
+                                    } else {
+                                        self.active_may_trap = true
+                                        if ares.status.tag() == ClauseStatus.Refuted.tag()
+                                            && !self.suppress_diags && !env.is_unreachable() {
+                                            let afn = self.active_fn_name
+                                            self.add_diag(
+                                                DiagCode.E0414,
+                                                "statically refuted `assert` in `" ++ afn ++ "`: " ++ ares.detail,
+                                                "fix the assertion condition or remove unreachable failing `assert`",
+                                                st.span
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        if !ret_join.empty {
+            ret_join.join(last_iv)
+        } else {
+            last_iv
+        }
+    }
+}

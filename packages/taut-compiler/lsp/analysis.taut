@@ -125,8 +125,7 @@ impl DocAnalyzer {
             DkImpl | DkImport => SymbolKindTag.SkModule
             DkTypeAlias => SymbolKindTag.SkTypeParam
             DkConst => SymbolKindTag.SkConstant
-            DkStaticVar => SymbolKindTag.SkVariable
-            _ => SymbolKindTag.SkVariable
+            DkStaticVar | DkAttr | DkComptime | DkMacroCall => SymbolKindTag.SkVariable
         }
     }
 
@@ -227,7 +226,12 @@ impl DocAnalyzer {
                 }
                 b.push(")")
             }
-            _ => { b.push(e.kind.name()) }
+            ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExMethodCall | ExTupleIdx
+                | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock | ExTuple | ExList
+                | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping | ExOld | ExPackBits
+                | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => {
+                b.push(e.kind.name())
+            }
         }
         b.finish()
     }
@@ -365,7 +369,7 @@ impl DocAnalyzer {
                 b.push("const ")
                 b.push(d.name)
             }
-            _ => {
+            DkImport | DkUnion | DkImpl | DkStaticVar | DkExtern | DkMacro | DkAttr | DkComptime | DkMacroCall => {
                 b.push(d.kind.name())
                 b.push(" ")
                 b.push(d.name)

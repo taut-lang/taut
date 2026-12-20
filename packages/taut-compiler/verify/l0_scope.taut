@@ -350,35 +350,11 @@ impl L0Env {
     }
 
     /// Resets a newly-bound inner variable (e.g. `match` pattern binding) inside a child env
-    /// without marking outer variables mutated.
+    /// without marking outer variables mutated, delegating atomically to `clear_facts_for_key`.
     pub pure fn reset_local_binding(inout self, name Text) {
+        self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
-        self.clear_var_len_bounds(name)
-        self.invalidate_dotted_under(name)
-        self.reset_len_under(name)
         self.set_len(name, Interval.non_neg())
-        var kept_sym List[SymLinBinding] = []
-        var i = 0
-        while i < len(self.sym_lin) {
-            let b = self.sym_lin[i]
-            if b.name != name && !b.lin.mentions(name) {
-                kept_sym.push(b)
-            }
-            i = v_inc(i)
-        }
-        self.sym_lin = kept_sym
-        var kept_rel List[RelDiffBound] = []
-        var j = 0
-        while j < len(self.rel_le) {
-            let r = self.rel_le[j]
-            if r.lhs != name && r.rhs != name {
-                kept_rel.push(r)
-            }
-            j = v_inc(j)
-        }
-        self.rel_le = kept_rel
-        self.clear_ne_consts(name)
-        self.remove_finite(name)
     }
 
     /// Soundly commits mutations and refinements from a finished lexical block `child` back into

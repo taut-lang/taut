@@ -233,6 +233,116 @@ pub enum MirOpKind {
     OpTbFinish = 65
 }
 
+/// Centralized total classification methods on `MirOpKind` (zero `_ =>` wildcards):
+/// adding any new MIR opcode forces classification once here instead of duplicating 60+ arms.
+impl MirOpKind {
+    pub pure fn uses_local_slot(self) Bool {
+        match self {
+            MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpRcDropLocal => true
+            MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+                | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+                | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+                | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+                | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+                | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpAllocRecord
+                | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag
+                | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf
+                | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew | MirOpKind.OpListPush
+                | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesNew
+                | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen
+                | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
+                | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+                | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish => false
+        }
+    }
+
+    pub pure fn is_borrow_projection(self) Bool {
+        match self {
+            MirOpKind.OpFieldGet | MirOpKind.OpEnumPayload | MirOpKind.OpCopy | MirOpKind.OpListGet => true
+            MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+                | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul
+                | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
+                | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot
+                | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+                | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord
+                | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpCall
+                | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt
+                | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
+                | MirOpKind.OpNegOvf | MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen
+                | MirOpKind.OpListSet | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
+                | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
+                | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop
+                | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
+                | MirOpKind.OpTbFinish => false
+        }
+    }
+
+    pub pure fn is_owned_alloc(self, ty MirType) Bool {
+        match self {
+            MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
+                | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
+                | MirOpKind.OpTbFinish => true
+            MirOpKind.OpCall => ty.is_managed()
+            MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+                | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+                | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+                | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+                | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+                | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+                | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+                | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+                | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf
+                | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush | MirOpKind.OpListLen
+                | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
+                | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
+                | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTbPushStr => false
+        }
+    }
+
+    pub pure fn is_cow_mutating(self) Bool {
+        match self {
+            MirOpKind.OpFieldSet | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpListPop
+                | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr => true
+            MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+                | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+                | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+                | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+                | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+                | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+                | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpEnumNew
+                | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc
+                | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
+                | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
+                | MirOpKind.OpListNew | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpBytesNew
+                | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
+                | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled
+                | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish => false
+        }
+    }
+
+    pub pure fn is_const_imm(self) Bool {
+        match self {
+            MirOpKind.OpConstInt | MirOpKind.OpConstBool => true
+            MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam
+                | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv
+                | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl
+                | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpEq
+                | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+                | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord
+                | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag
+                | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+                | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew
+                | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
+                | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
+                | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
+                | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet
+                | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish => false
+        }
+    }
+}
+
 @ffi.repr(UInt8)
 @derive(EnumName)
 pub enum MirTermKind {
@@ -353,7 +463,8 @@ impl MirType {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple => true
-            _ => false
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt32 | MirTypeKind.MtBool | MirTypeKind.MtFloat
+                | MirTypeKind.MtPtr => false
         }
     }
 }

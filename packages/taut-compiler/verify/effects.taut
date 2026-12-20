@@ -343,30 +343,38 @@ impl EffectAnalyzer {
             let did = prog.decls[i]
             match arena_get_decl(arena, did) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        let s = self.init_fn_summary(arena, d, d.name, l0_traps)
-                        self.summaries.push(s)
-                        decl_ids.push(did)
-                        fn_names.push(d.name)
-                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let owner = effect_decl_impl_owner(arena, d)
-                        var mi = 0
-                        while mi < len(d.methods) {
-                            let mdid = d.methods[mi]
-                            match arena_get_decl(arena, mdid) {
-                                Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                        let qn = if owner.is_empty() { md.name } else { owner ++ "." ++ md.name }
-                                        let s = self.init_fn_summary(arena, md, qn, l0_traps)
-                                        self.summaries.push(s)
-                                        decl_ids.push(mdid)
-                                        fn_names.push(qn)
-                                    }
-                                }
-                                None => {}
-                            }
-                            mi = v_inc(mi)
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            let s = self.init_fn_summary(arena, d, d.name, l0_traps)
+                            self.summaries.push(s)
+                            decl_ids.push(did)
+                            fn_names.push(d.name)
                         }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = effect_decl_impl_owner(arena, d)
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                match arena_get_decl(arena, mdid) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if owner.is_empty() { md.name } else { owner ++ "." ++ md.name }
+                                            let s = self.init_fn_summary(arena, md, qn, l0_traps)
+                                            self.summaries.push(s)
+                                            decl_ids.push(mdid)
+                                            fn_names.push(qn)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
                 None => {}
@@ -610,6 +618,25 @@ impl EffectAnalyzer {
         LocalFnAlias.unknown("")
     }
 
+    pure fn analyze_branch_stmts(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        fn_idx Int,
+        has_l0 Bool,
+        in_wrapping Bool,
+        inout aliases List[LocalFnAlias],
+        depth Int
+    ) ExprEffectRes {
+        if len(stmts) == 0 {
+            return ExprEffectRes.empty()
+        }
+        var sub_al = effect_clone_aliases(aliases)
+        let sub_res = self.analyze_stmts(arena, stmts, fn_idx, has_l0, in_wrapping, sub_al, depth)
+        effect_merge_aliases(aliases, sub_al)
+        sub_res
+    }
+
     pure fn analyze_stmts(
         self,
         arena syntax.AstArena,
@@ -626,148 +653,123 @@ impl EffectAnalyzer {
             discard res.mask.union_with(EffectMask.all())
             return res
         }
+        let next_depth = v_inc(depth)
         var i = 0
         while i < len(stmts) {
-            match arena_get_stmt(arena, stmts[i]) {
-                Some(st) => {
+            let st = match arena_get_stmt(arena, stmts[i]) {
+                Some(s) => s
+                None => {
+                    i = v_inc(i)
+                    continue
+                }
+            }
+            match st.kind {
+                syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {
                     // Ghost & proof statements erase to 0 bytes at runtime -> zero runtime effects
-                    if st.kind.tag() == syntax.StmtKind.StGhost.tag()
-                        || st.kind.tag() == syntax.StmtKind.StProof.tag() {
-                        i = v_inc(i)
-                        continue
+                }
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                    if st.expr.is_some() {
+                        res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                        // Track local function alias binding (`let f = target_fn` / `let f = |x| ...` / `let g = f`)
+                        if !st.name.is_empty() && effect_expr_is_fn_like(arena, st.expr, self, fn_idx, aliases) {
+                            var cl = self.classify_callable_expr(
+                                arena,
+                                st.expr,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                aliases,
+                                next_depth
+                            )
+                            cl.var_name = st.name
+                            EffectAnalyzer.set_alias(aliases, cl)
+                        }
                     }
-                    if st.kind.tag() == syntax.StmtKind.StLet.tag()
-                        || st.kind.tag() == syntax.StmtKind.StVar.tag() {
-                        if st.expr.is_some() {
-                            res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
-                            // Track local function alias binding (`let f = target_fn` / `let f = |x| ...` / `let g = f`)
-                            if !st.name.is_empty() && effect_expr_is_fn_like(arena, st.expr, self, fn_idx, aliases) {
-                                var cl = self.classify_callable_expr(
-                                    arena,
-                                    st.expr,
-                                    fn_idx,
-                                    has_l0,
-                                    in_wrapping,
-                                    aliases,
-                                    v_inc(depth)
-                                )
-                                cl.var_name = st.name
-                                EffectAnalyzer.set_alias(aliases, cl)
-                            }
-                        }
-                    } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
-                        if st.lhs.is_some() {
-                            res.merge_with(self.analyze_expr(arena, st.lhs, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
-                        }
-                        if st.expr.is_some() {
-                            res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
-                        }
-                        if !has_l0 && !in_wrapping && st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
-                            res.mask.may_trap = true
-                        }
-                        // Reassignment to a local fn alias: preserve identical known target
-                        // (`var h = good; for ... { h = good }`), otherwise widen to `AliasUnknown` (fail-closed!).
-                        match arena_get_expr(arena, st.lhs) {
-                            Some(ln) => {
-                                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                    match EffectAnalyzer.lookup_alias(aliases, ln.text) {
-                                        Some(prev_al) => {
-                                            let rhs_al = self.classify_callable_expr(
-                                                arena,
-                                                st.expr,
-                                                fn_idx,
-                                                has_l0,
-                                                in_wrapping,
-                                                aliases,
-                                                v_inc(depth)
-                                            )
-                                            let same_known = (prev_al.kind.tag() == AliasKind.AliasFn.tag()
-                                                || prev_al.kind.tag() == AliasKind.AliasParam.tag())
-                                                && rhs_al.kind.tag() == prev_al.kind.tag()
-                                                && rhs_al.target_fn == prev_al.target_fn
-                                                && rhs_al.param_idx == prev_al.param_idx
-                                            if !same_known {
-                                                EffectAnalyzer.set_alias(aliases, LocalFnAlias.unknown(ln.text))
-                                            }
+                    res.merge_with(self.analyze_branch_stmts(arena, st.else_body, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                }
+                syntax.StmtKind.StAssign => {
+                    if st.lhs.is_some() {
+                        res.merge_with(self.analyze_expr(arena, st.lhs, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                    }
+                    if st.expr.is_some() {
+                        res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                    }
+                    if !has_l0 && !in_wrapping && st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                        res.mask.may_trap = true
+                    }
+                    // Reassignment to a local fn alias: preserve identical known target
+                    // (`var h = good; for ... { h = good }`), otherwise widen to `AliasUnknown` (fail-closed!).
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                match EffectAnalyzer.lookup_alias(aliases, ln.text) {
+                                    Some(prev_al) => {
+                                        let rhs_al = self.classify_callable_expr(
+                                            arena,
+                                            st.expr,
+                                            fn_idx,
+                                            has_l0,
+                                            in_wrapping,
+                                            aliases,
+                                            next_depth
+                                        )
+                                        let same_known = (prev_al.kind.tag() == AliasKind.AliasFn.tag()
+                                            || prev_al.kind.tag() == AliasKind.AliasParam.tag())
+                                            && rhs_al.kind.tag() == prev_al.kind.tag()
+                                            && rhs_al.target_fn == prev_al.target_fn
+                                            && rhs_al.param_idx == prev_al.param_idx
+                                        if !same_known {
+                                            EffectAnalyzer.set_alias(aliases, LocalFnAlias.unknown(ln.text))
                                         }
-                                        None => {}
                                     }
+                                    None => {}
                                 }
                             }
-                            None => {}
                         }
-                    } else if st.kind.tag() == syntax.StmtKind.StAssert.tag() {
-                        if st.expr.is_some() {
-                            res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
-                        }
-                    } else if st.kind.tag() == syntax.StmtKind.StWhile.tag()
-                        || st.kind.tag() == syntax.StmtKind.StFor.tag() {
-                        // Fixed-point loop alias convergence: iterate until back-edge reassignments
-                        // (e.g. `var h = good; while ... { y = h(y); h = bad }`) stabilize; fail closed on cap.
-                        let max_loop_passes = if len(aliases) + 2 > 8 { len(aliases) + 2 } else { 8 }
-                        var lp = 0
-                        var loop_conv = false
-                        while lp < max_loop_passes {
-                            let before_al = effect_clone_aliases(aliases)
-                            if st.expr.is_some() {
-                                res.merge_with(
-                                    self.analyze_expr(
-                                        arena,
-                                        st.expr,
-                                        fn_idx,
-                                        has_l0,
-                                        in_wrapping,
-                                        aliases,
-                                        v_inc(depth)
-                                    )
-                                )
-                            }
-                            if len(st.body) > 0 {
-                                var sub_al = effect_clone_aliases(aliases)
-                                res.merge_with(
-                                    self.analyze_stmts(
-                                        arena,
-                                        st.body,
-                                        fn_idx,
-                                        has_l0,
-                                        in_wrapping,
-                                        sub_al,
-                                        v_inc(depth)
-                                    )
-                                )
-                                effect_merge_aliases(aliases, sub_al)
-                            }
-                            if effect_aliases_equal(aliases, before_al) {
-                                loop_conv = true
-                                break
-                            }
-                            lp = v_inc(lp)
-                        }
-                        if !loop_conv {
-                            var ai = 0
-                            while ai < len(aliases) {
-                                aliases[ai] = LocalFnAlias.unknown(aliases[ai].var_name)
-                                ai = v_inc(ai)
-                            }
-                            discard res.mask.union_with(EffectMask.all())
-                        }
-                    } else {
-                        if st.expr.is_some() {
-                            res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, v_inc(depth)))
-                        }
-                        if len(st.body) > 0 {
-                            var sub_al = effect_clone_aliases(aliases)
-                            res.merge_with(self.analyze_stmts(arena, st.body, fn_idx, has_l0, in_wrapping, sub_al, v_inc(depth)))
-                            effect_merge_aliases(aliases, sub_al)
-                        }
-                        if len(st.else_body) > 0 {
-                            var else_al = effect_clone_aliases(aliases)
-                            res.merge_with(self.analyze_stmts(arena, st.else_body, fn_idx, has_l0, in_wrapping, else_al, v_inc(depth)))
-                            effect_merge_aliases(aliases, else_al)
-                        }
+                        None => {}
                     }
                 }
-                None => {}
+                syntax.StmtKind.StAssert => {
+                    if st.expr.is_some() {
+                        res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                    }
+                }
+                syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                    // Fixed-point loop alias convergence: iterate until back-edge reassignments
+                    // (e.g. `var h = good; while ... { y = h(y); h = bad }`) stabilize; fail closed on cap.
+                    let max_loop_passes = if len(aliases) + 2 > 8 { len(aliases) + 2 } else { 8 }
+                    var lp = 0
+                    var loop_conv = false
+                    while lp < max_loop_passes {
+                        let before_al = effect_clone_aliases(aliases)
+                        if st.expr.is_some() {
+                            res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                        }
+                        res.merge_with(self.analyze_branch_stmts(arena, st.body, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                        if effect_aliases_equal(aliases, before_al) {
+                            loop_conv = true
+                            break
+                        }
+                        lp = v_inc(lp)
+                    }
+                    if !loop_conv {
+                        var ai = 0
+                        while ai < len(aliases) {
+                            aliases[ai] = LocalFnAlias.unknown(aliases[ai].var_name)
+                            ai = v_inc(ai)
+                        }
+                        discard res.mask.union_with(EffectMask.all())
+                    }
+                }
+                syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard
+                    | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase | syntax.StmtKind.StBreak
+                    | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {
+                    if st.expr.is_some() {
+                        res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                    }
+                    res.merge_with(self.analyze_branch_stmts(arena, st.body, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                    res.merge_with(self.analyze_branch_stmts(arena, st.else_body, fn_idx, has_l0, in_wrapping, aliases, next_depth))
+                }
             }
             i = v_inc(i)
         }
@@ -797,44 +799,50 @@ impl EffectAnalyzer {
             Some(n) => n
             None => { return res }
         }
-        // `wrapping { ... }` suppresses integer overflow traps inside its scope
-        if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
-            var w_al = effect_clone_aliases(aliases)
-            let w_res = self.analyze_stmts(arena, en.stmts, fn_idx, has_l0, true, w_al, v_inc(depth))
-            effect_merge_aliases(aliases, w_al)
-            return w_res
-        }
-        // Lambda literal creation itself does not execute its body until invoked
-        if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
-            return res
-        }
-        // Direct heap-allocating syntactic constructs
-        if en.kind.tag() == syntax.ExprKind.ExList.tag()
-            || en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag()
-            || en.kind.tag() == syntax.ExprKind.ExFStr.tag() {
-            res.mask.heap_alloc = true
-        }
-        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-            if en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag() {
+        // Exhaustive classification of direct expression effects (zero `_ =>` wildcard)
+        match en.kind {
+            syntax.ExprKind.ExWrapping => {
+                var w_al = effect_clone_aliases(aliases)
+                let w_res = self.analyze_stmts(arena, en.stmts, fn_idx, has_l0, true, w_al, v_inc(depth))
+                effect_merge_aliases(aliases, w_al)
+                return w_res
+            }
+            syntax.ExprKind.ExLambda => {
+                // Lambda literal creation itself does not execute its body until invoked
+                return res
+            }
+            syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExFStr => {
                 res.mask.heap_alloc = true
             }
-            if !has_l0 && !in_wrapping {
-                if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinMul.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinRem.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinShl.tag()
-                    || en.bin_op.tag() == syntax.BinOpKind.BinShr.tag() {
+            syntax.ExprKind.ExBinary => {
+                if en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag() {
+                    res.mask.heap_alloc = true
+                }
+                if !has_l0 && !in_wrapping && en.bin_op.may_trap_checked_arith() {
                     res.mask.may_trap = true
                 }
             }
-        }
-        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() && !has_l0 {
-            res.mask.may_trap = true
-        }
-        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && (en.text == ".as!" || en.text == "as!") {
-            res.mask.may_trap = true
+            syntax.ExprKind.ExIndex => {
+                if !has_l0 {
+                    res.mask.may_trap = true
+                }
+            }
+            syntax.ExprKind.ExCast => {
+                if en.text == ".as!" || en.text == "as!" {
+                    res.mask.may_trap = true
+                }
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {}
         }
         // Analyze call arguments & subexpressions
         if en.lhs.is_some() && en.kind.tag() != syntax.ExprKind.ExCall.tag() {
@@ -1023,41 +1031,45 @@ impl EffectAnalyzer {
         // 1. Local function alias (`let f = ...; f(x)`) — MUST take precedence over builtins!
         match EffectAnalyzer.lookup_alias(aliases, cname) {
             Some(al) => {
-                if al.kind.tag() == AliasKind.AliasFn.tag() {
-                    let cidx = self.find_idx(al.target_fn)
-                    if cidx >= 0 && cidx < len(self.summaries) {
-                        return self.apply_call_effects(
-                            arena,
-                            cidx,
-                            en.args,
-                            en.arg_names,
-                            false,
-                            fn_idx,
-                            has_l0,
-                            in_wrapping,
-                            aliases,
-                            depth
-                        )
+                match al.kind {
+                    AliasKind.AliasFn => {
+                        let cidx = self.find_idx(al.target_fn)
+                        if cidx >= 0 && cidx < len(self.summaries) {
+                            return self.apply_call_effects(
+                                arena,
+                                cidx,
+                                en.args,
+                                en.arg_names,
+                                false,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                aliases,
+                                depth
+                            )
+                        }
+                        discard res.mask.union_with(EffectMask.all())
+                        return res
                     }
-                    discard res.mask.union_with(EffectMask.all())
-                    return res
-                }
-                if al.kind.tag() == AliasKind.AliasParam.tag() {
-                    res.add_param(al.param_idx)
-                    return res
-                }
-                if al.kind.tag() == AliasKind.AliasLambda.tag() {
-                    discard res.mask.union_with(al.lambda_effects)
-                    var ui = 0
-                    while ui < len(al.lambda_used_params) {
-                        res.add_param(al.lambda_used_params[ui])
-                        ui = v_inc(ui)
+                    AliasKind.AliasParam => {
+                        res.add_param(al.param_idx)
+                        return res
                     }
-                    return res
+                    AliasKind.AliasLambda => {
+                        discard res.mask.union_with(al.lambda_effects)
+                        var ui = 0
+                        while ui < len(al.lambda_used_params) {
+                            res.add_param(al.lambda_used_params[ui])
+                            ui = v_inc(ui)
+                        }
+                        return res
+                    }
+                    AliasKind.AliasUnknown => {
+                        // `AliasUnknown`: fail closed!
+                        discard res.mask.union_with(EffectMask.all())
+                        return res
+                    }
                 }
-                // `AliasUnknown`: fail closed!
-                discard res.mask.union_with(EffectMask.all())
-                return res
             }
             None => {}
         }
@@ -1159,26 +1171,31 @@ impl EffectAnalyzer {
                         aliases,
                         v_inc(depth)
                     )
-                    if cb.kind.tag() == AliasKind.AliasFn.tag() {
-                        let arg_fn_idx = self.find_idx(cb.target_fn)
-                        if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
-                            discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
-                        } else {
+                    match cb.kind {
+                        AliasKind.AliasFn => {
+                            let arg_fn_idx = self.find_idx(cb.target_fn)
+                            if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                                discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
+                            } else {
+                                discard res.mask.union_with(EffectMask.all())
+                            }
+                        }
+                        AliasKind.AliasParam => {
+                            // Transitive HOF forwarding (`wrap(xs, f)` calling `apply_all(xs, f)`)
+                            res.add_param(cb.param_idx)
+                        }
+                        AliasKind.AliasLambda => {
+                            discard res.mask.union_with(cb.lambda_effects)
+                            var ui = 0
+                            while ui < len(cb.lambda_used_params) {
+                                res.add_param(cb.lambda_used_params[ui])
+                                ui = v_inc(ui)
+                            }
+                        }
+                        AliasKind.AliasUnknown => {
+                            // Unknown/dynamic callback argument -> fail closed!
                             discard res.mask.union_with(EffectMask.all())
                         }
-                    } else if cb.kind.tag() == AliasKind.AliasParam.tag() {
-                        // Transitive HOF forwarding (`wrap(xs, f)` calling `apply_all(xs, f)`)
-                        res.add_param(cb.param_idx)
-                    } else if cb.kind.tag() == AliasKind.AliasLambda.tag() {
-                        discard res.mask.union_with(cb.lambda_effects)
-                        var ui = 0
-                        while ui < len(cb.lambda_used_params) {
-                            res.add_param(cb.lambda_used_params[ui])
-                            ui = v_inc(ui)
-                        }
-                    } else {
-                        // Unknown/dynamic callback argument -> fail closed!
-                        discard res.mask.union_with(EffectMask.all())
                     }
                 }
                 None => {

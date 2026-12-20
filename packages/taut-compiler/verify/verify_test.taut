@@ -2117,3 +2117,109 @@ pub fn test_codex_425_10_soundness_regressions() {
     )
     testing.assert_true(r_idx_read_ok.ok && r_idx_read_ok.clauses_proved == 1, "Codex-425 R13g: index_read_ok must pass")
 }
+
+@test
+fn test_d82_slice4b_private_helper_summary_stock_and_negatives() {
+    // 1. Canonical ergonomics benchmark (`stock.taut`): ZERO contracts on private `take`,
+    //    2/2 `ensures` proved in BOTH default and checked-overflow modes!
+    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ok = PureVerifier.check_source(stock_src, false)
+    testing.assert_true(r_ok.ok && r_ok.clauses_proved == 2 && r_ok.clauses_refuted == 0 && r_ok.clauses_unsupported == 0, "D-82 Slice 4b: canonical stock.taut must prove 2/2 ensures with 0 helper contracts")
+    let r_ok_strict = PureVerifier.check_source(stock_src, true)
+    testing.assert_true(r_ok_strict.ok && r_ok_strict.clauses_proved == 2, "D-82 Slice 4b: canonical stock.taut must also prove 2/2 under checked-overflow")
+
+    // 2. Refined field (`NonNegative[Int]`) & record `where` invariant positive + missing-requires negative control
+    let refined_ok = "pub record Stock {\n    sku Int\n    available NonNegative[Int]\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ref_ok = PureVerifier.check_source(refined_ok, false)
+    testing.assert_true(r_ref_ok.ok && r_ref_ok.clauses_proved == 2, "D-82 Slice 4b: refined Stock with requires must pass 2/2")
+
+    let refined_missing_req = "pub record Stock {\n    sku Int\n    available NonNegative[Int]\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ref_bad = PureVerifier.check_source(refined_missing_req, false)
+    testing.assert_true(!r_ref_bad.ok && r_ref_bad.has_code(DiagCode.E0411), "D-82 Slice 4b NEG: caller missing requires on refined Stock.available must be REJECTED (E0411)")
+
+    let where_missing_req = "pub record Stock {\n    sku Int\n    available Int\n} where self.available >= 0\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_where_bad = PureVerifier.check_source(where_missing_req, false)
+    testing.assert_true(!r_where_bad.ok && r_where_bad.has_code(DiagCode.E0411), "D-82 Slice 4b NEG: caller missing requires on record `where` invariant must be REJECTED (E0411)")
+
+    let strict_missing_req = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_ovf_bad = PureVerifier.check_source(strict_missing_req, true)
+    testing.assert_true(!r_ovf_bad.ok && r_ovf_bad.has_code(DiagCode.E0412), "D-82 Slice 4b NEG: caller missing requires under checked-overflow must be REJECTED (E0412)")
+
+    // 3. NEG: Wrong-sign mutation (`s.available = s.available + qty`) MUST be REFUTED (`E0414`)!
+    let wrong_sign = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available + qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_sign = PureVerifier.check_source(wrong_sign, false)
+    testing.assert_true(!r_sign.ok && r_sign.has_code(DiagCode.E0414) && r_sign.clauses_refuted >= 1, "D-82 Slice 4b NEG: wrong-sign mutation must be REFUTED (E0414)")
+
+    // 4. NEG: Accidental `s.sku = 0` mutation inside `take` MUST be REFUTED (`E0414`)!
+    let bad_sku = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n    s.sku = 0\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_sku = PureVerifier.check_source(bad_sku, false)
+    testing.assert_true(!r_sku.ok && r_sku.has_code(DiagCode.E0414) && r_sku.clauses_refuted >= 1, "D-82 Slice 4b NEG: accidental s.sku = 0 must be REFUTED (E0414)")
+
+    // 5. NEG: Recursive private helper MUST NEVER synthesize body transition (fail-closed)
+    let rec_helper = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n    take(s, qty)\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_rec = PureVerifier.check_source(rec_helper, false)
+    testing.assert_true(!r_rec.ok && r_rec.clauses_unsupported >= 1, "D-82 Slice 4b NEG: recursive private helper must fail closed")
+
+    // 6. NEG: `@verify.opaque` private helper MUST NEVER unfold body transition or frame (fail-closed)
+    let opaque_helper = "pub record Stock {\n    sku Int\n    available Int\n}\n@verify.opaque\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_op = PureVerifier.check_source(opaque_helper, false)
+    testing.assert_true(!r_op.ok && r_op.clauses_proved == 0 && r_op.clauses_unsupported == 2, "D-82 Slice 4b NEG: @verify.opaque private helper must fail closed on both ensures")
+
+    // 7. NEG: `pub fn take` MUST NEVER leak private body transition across public API boundary
+    let pub_helper = "pub record Stock {\n    sku Int\n    available Int\n}\npub fn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_pub = PureVerifier.check_source(pub_helper, false)
+    testing.assert_true(!r_pub.ok && r_pub.clauses_unsupported >= 1, "D-82 Slice 4b NEG: pub helper must not leak body transition across public API boundary")
+
+    // 8. Positive: Multi-hop private helper composition (`take_inner` -> `take` -> `reserve`)
+    let multi_hop = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take_inner(inout s Stock, n Positive[Int]) {\n    s.available = s.available - n\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    take_inner(s, qty)\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let r_mh = PureVerifier.check_source(multi_hop, true)
+    testing.assert_true(r_mh.ok && r_mh.clauses_proved == 2, "D-82 Slice 4b: multi-hop private helper composition must prove 2/2")
+}
+
+@test
+fn test_d82_slice4c_compositional_lean4_export() {
+    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    match syntax.Parser.parse_source(stock_src) {
+        Ok(parsed) => {
+            var res = Resolver.new()
+            let hir = res.resolve_program(parsed.arena, parsed.program)
+            let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+            let sums = FnSummaryAnalyzer.compute_program_summaries(
+                parsed.arena,
+                parsed.program,
+                hir.types,
+                frames,
+                stock_src
+            )
+            let lean = LeanExporter.emit_compositional_lean(
+                parsed.arena,
+                parsed.program,
+                frames,
+                sums,
+                stock_src
+            )
+            testing.assert_true(lean.contains("structure Stock where"), "Slice 4c Lean: emits Stock structure")
+            testing.assert_true(lean.contains("def take_exec"), "Slice 4c Lean: emits take_exec")
+            testing.assert_true(lean.contains("theorem take_spec"), "Slice 4c Lean: emits take_spec")
+            testing.assert_true(lean.contains("def reserve_exec"), "Slice 4c Lean: emits reserve_exec")
+            testing.assert_true(lean.contains("theorem reserve_ensures_1"), "Slice 4c Lean: emits reserve_ensures_1")
+            testing.assert_true(lean.contains("theorem reserve_ensures_2"), "Slice 4c Lean: emits reserve_ensures_2")
+            testing.assert_true(lean.contains("theorem reserve_contract"), "Slice 4c Lean: emits reserve_contract")
+            testing.assert_true(lean.contains("have h_call := take_spec s qty h_qty"), "Slice 4c Lean: reserve proves via take_spec")
+            testing.assert_true(!lean.contains("sorry"), "Slice 4c Lean: 0 sorry")
+            testing.assert_true(!lean.contains("admit"), "Slice 4c Lean: 0 admit")
+            testing.assert_true(!lean.contains("axiom "), "Slice 4c Lean: 0 custom axioms")
+        }
+        Err(_) => { testing.assert_true(false, "stock.taut must parse") }
+    }
+
+    // Regression (Gate C1 live catch): ExMethodCall on an Option-unwrapped/untyped receiver
+    // MUST still invalidate `inout` arguments via matching `*.<method>` frame summaries!
+    let method_inout_neg = "pub record Acc { pub v Int }\nimpl Acc {\n    pub pure fn bump_arg(self, inout x Int) {\n        x = x + 1\n    }\n}\npub pure fn get_acc() Option[Acc] { Some(Acc { v = 1 }) }\npub pure fn bad_stale_after_method() Int\n    ensures result == 0\n{\n    var n = 0\n    match get_acc() {\n        Some(a) => { a.bump_arg(n) }\n        None => {}\n    }\n    n\n}\n"
+    let r_neg_method = PureVerifier.check_source(method_inout_neg, false)
+    testing.assert_true(!r_neg_method.ok, "ExMethodCall on Option-unwrapped receiver must invalidate inout arg `n` (never falsely prove `n == 0`)")
+
+    let method_inout_list_ok = "pub record Collector { pub tag Int }\nimpl Collector {\n    pub pure fn push_tag(self, inout xs List[Int]) {\n        xs.push(self.tag)\n    }\n}\npub pure fn get_col() Option[Collector] { Some(Collector { tag = 7 }) }\npub pure fn read_collected() Int {\n    var out List[Int] = []\n    match get_col() {\n        Some(c) => { c.push_tag(out) }\n        None => {}\n    }\n    var sum = 0\n    var i = 0\n    while i < len(out) {\n        sum = sum + out[i]\n        i = i + 1\n    }\n    sum\n}\n"
+    let r_ok_method = PureVerifier.check_source(method_inout_list_ok, false)
+    testing.assert_true(r_ok_method.ok, "ExMethodCall on Option-unwrapped receiver must clear stale len(out)==0 so post-loop indexing verifies cleanly")
+}

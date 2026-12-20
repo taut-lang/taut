@@ -103,7 +103,11 @@ impl AstLowerer {
             syntax.ExprKind.ExMethodCall => {
                 self.lower_method_call_expr(e)
             }
-            _ => {
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
                 Ok(self.emit_const_int(0))
             }
         }
@@ -148,7 +152,10 @@ impl AstLowerer {
         let (mop, rty) = match e.un_op {
             syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
             syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, MirType.int64())
-            _ => (if self.in_wrapping { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf }, MirType.int64())
+            syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnAwait => (
+                if self.in_wrapping { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
+                MirType.int64()
+            )
         }
         let dst = self.fresh_val(rty)
         var ins = MirInst.make(dst, mop, rty)
@@ -237,7 +244,8 @@ impl AstLowerer {
             syntax.BinOpKind.BinLe => (MirOpKind.OpLe, MirType.bool_ty())
             syntax.BinOpKind.BinGt => (MirOpKind.OpGt, MirType.bool_ty())
             syntax.BinOpKind.BinGe => (MirOpKind.OpGe, MirType.bool_ty())
-            _ => (MirOpKind.OpAdd, MirType.int64())
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                | syntax.BinOpKind.BinMatMul => (MirOpKind.OpAdd, MirType.int64())
         }
         let dst = self.fresh_val(rty)
         var ins = MirInst.make(dst, mop, rty)

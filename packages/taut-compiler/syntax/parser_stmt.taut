@@ -51,7 +51,14 @@ impl Parser {
     pure fn is_assign_op(k TokKind) Bool {
         match k {
             Eq | PlusEq | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq => true
-            _ => false
+            KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
+                | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile
+                | KwBreak | KwContinue | KwDefer | KwUnsafe | KwExtern | KwUnion | KwConst | KwMatch | KwReturn
+                | KwAssert | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit
+                | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
+                | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
+                | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
+                | Shl | Shr | FatArrow | Newline | Eof => false
         }
     }
 
@@ -66,7 +73,14 @@ impl Parser {
             CaretEq => AssignOpKind.AssignBitXor
             ShlEq => AssignOpKind.AssignShl
             ShrEq => AssignOpKind.AssignShr
-            _ => AssignOpKind.AssignEq
+            Eq | KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
+                | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile
+                | KwBreak | KwContinue | KwDefer | KwUnsafe | KwExtern | KwUnion | KwConst | KwMatch | KwReturn
+                | KwAssert | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit
+                | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
+                | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | EqEq | Bang | BangEq | Lt | LtEq
+                | Gt | GtEq | Plus | PlusPlus | Minus | Star | Slash | Percent | Amp | AmpAmp | Pipe | PipePipe | Caret
+                | Shl | Shr | FatArrow | Newline | Eof => AssignOpKind.AssignEq
         }
     }
 
@@ -75,7 +89,14 @@ impl Parser {
         match k {
             Newline | Semi | RBrace | RParen | RBracket | Comma | Eof => false
             LBrace => !self.no_struct_lit
-            _ => true
+            KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
+                | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile
+                | KwBreak | KwContinue | KwDefer | KwUnsafe | KwExtern | KwUnion | KwConst | KwMatch | KwReturn
+                | KwAssert | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit
+                | Label | LParen | LBracket | Colon | Dot | DotDot | DotDotEq | DotDotDot | Tilde | Question
+                | QuestionQuestion | At | Eq | EqEq | Bang | BangEq | Lt | LtEq | Gt | GtEq | Plus | PlusPlus | PlusEq
+                | Minus | MinusEq | Star | StarEq | Slash | SlashEq | Percent | Amp | AmpAmp | AmpEq | Pipe | PipePipe
+                | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow => true
         }
     }
 

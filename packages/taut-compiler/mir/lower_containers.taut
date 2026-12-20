@@ -272,7 +272,12 @@ impl AstLowerer {
                     has_hi = true
                     hi = if kval > -9223372036854775807 { kval - 1 } else { kval }
                 }
-                _ => {}
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                    | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinShl
+                    | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub
+                    | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv
+                    | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
             }
         } else if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "self" {
             let kval = self.try_const_int_expr(ln)
@@ -293,7 +298,12 @@ impl AstLowerer {
                     has_hi = true
                     hi = if kval > -9223372036854775807 { kval - 1 } else { kval }
                 }
-                _ => {}
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                    | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinShl
+                    | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub
+                    | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv
+                    | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
             }
         }
     }
@@ -335,7 +345,12 @@ impl AstLowerer {
                     syntax.BinOpKind.BinAdd => { return wrapping { lv + rv } }
                     syntax.BinOpKind.BinSub => { return wrapping { lv - rv } }
                     syntax.BinOpKind.BinMul => { return wrapping { lv * rv } }
-                    _ => {}
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                        | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                        | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => {}
                 }
             }
         }
@@ -664,7 +679,9 @@ impl AstLowerer {
         let op = match aty.kind {
             MirTypeKind.MtBytes => MirOpKind.OpBytesLen
             MirTypeKind.MtText => MirOpKind.OpTextLen
-            _ => MirOpKind.OpListLen
+            MirTypeKind.MtList | MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt32 | MirTypeKind.MtBool
+                | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+                | MirTypeKind.MtTuple => MirOpKind.OpListLen
         }
         let dst = self.fresh_val(MirType.int64())
         var ins = MirInst.make(dst, op, MirType.int64())

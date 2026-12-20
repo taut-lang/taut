@@ -1,0 +1,983 @@
+// packages/taut-compiler/verify/l0_contracts_paths.taut
+// Path-sensitive `ensures` & return-refinement verifiers (`if`/`match`/statement-list splitting),
+// pre-defer return container/finiteness snapshotting, and exhaustive match-guard mutation checks.
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Verifier {
+    pure fn expr_is_branching_tail(arena syntax.AstArena, eid syntax.ExprId) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        match arena_get_expr(arena, eid) {
+            Some(re) => re.kind.match(syntax.ExprKind.ExIf | syntax.ExprKind.ExBlock)
+                || (re.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(re.arms) > 0)
+            None => false
+        }
+    }
+
+    /// Copies length entry `src_prefix` and all nested `src_prefix[...]` / `src_prefix.*` entries
+    /// from `src` into `dst` under `dst_prefix`.
+    pub pure fn copy_prefixed_lengths(src L0Env, src_prefix Text, dst_prefix Text, inout dst L0Env) {
+        dst.set_len(dst_prefix, src.get_len(src_prefix))
+        let br_pref = src_prefix ++ "["
+        let dot_pref = src_prefix ++ "."
+        let plen = src_prefix.len()
+        var li = 0
+        while li < len(src.len_map) {
+            let b = src.len_map[li]
+            if (b.name.starts_with(br_pref) || b.name.starts_with(dot_pref)) && b.name.len() > plen {
+                let suffix = b.name[plen..b.name.len()]
+                dst.set_len(dst_prefix ++ suffix, b.iv)
+            }
+            li = v_inc(li)
+        }
+    }
+
+    /// Snapshots return container length (and nested element/field lengths like `ys[0]` -> `$result[0]`)
+    /// from the pre-defer `src_env` into `dst_env` under the reserved non-identifier root `"$result"`.
+    pub pure fn snapshot_ret_lengths(
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        src_env L0Env,
+        inout dst_env L0Env
+    ) {
+        dst_env.reset_len_under("$result")
+        if !ret_eid.is_some() {
+            dst_env.set_len("$result", Interval.non_neg())
+            return
+        }
+        match expr_arr_key_in_env(arena, ret_eid, src_env) {
+            Some(eff_key) => {
+                L0Verifier.copy_prefixed_lengths(src_env, eff_key, "$result", dst_env)
+                return
+            }
+            None => {}
+        }
+        match arena_get_expr(arena, ret_eid) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExList.tag() {
+                    dst_env.set_len("$result", Interval.point(len(rn.args)))
+                    var ei = 0
+                    while ei < len(rn.args) {
+                        match arena_get_expr(arena, rn.args[ei]) {
+                            Some(sub) => {
+                                if sub.kind.tag() == syntax.ExprKind.ExList.tag() {
+                                    dst_env.set_len(
+                                        "$result[" ++ text.from_int(ei) ++ "]",
+                                        Interval.point(len(sub.args))
+                                    )
+                                }
+                            }
+                            None => {}
+                        }
+                        ei = v_inc(ei)
+                    }
+                } else if rn.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
+                    dst_env.set_len("$result", Interval.point(rn.text.len()))
+                } else {
+                    dst_env.set_len("$result", Interval.non_neg())
+                }
+            }
+            None => { dst_env.set_len("$result", Interval.non_neg()) }
+        }
+    }
+
+    /// Snapshots whether the return expression `ret_eid` is known finite in pre-defer `src_env`
+    /// onto `dst_env` using reserved non-identifier markers `"$has_ret_finite"` / `"$result"`.
+    pub pure fn snapshot_ret_finite(
+        self,
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        src_env L0Env,
+        inout dst_env L0Env
+    ) {
+        dst_env.add_finite("$has_ret_finite")
+        if self.expr_is_known_finite(arena, ret_eid, src_env, 0) {
+            dst_env.add_finite("$result")
+        } else {
+            dst_env.remove_finite("$result")
+        }
+    }
+
+    pure fn verify_pred_with_defers(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        types TypeTable
+    ) AtomicCheckRes {
+        if len(env.defers) == 0 {
+            return self.verify_pred_expr(arena, ecid, true, env, ret_eid, ret_iv, true, types, 0)
+        }
+        var post_env = env.clone_env()
+        self.apply_env_defers(arena, post_env, types, false)
+        L0Verifier.snapshot_ret_lengths(arena, ret_eid, env, post_env)
+        self.snapshot_ret_finite(arena, ret_eid, env, post_env)
+        self.verify_pred_expr(arena, ecid, true, post_env, ret_eid, ret_iv, true, types, 0)
+    }
+
+    /// Path-sensitively verifies an `ensures` clause over `ret_eid` (splitting `if`/`else` & unwrapping blocks).
+    pure fn verify_ensures_on_expr(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        if depth < 12 && ret_eid.is_some() {
+            match arena_get_expr(arena, ret_eid) {
+                Some(re) => {
+                    if re.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        var cond_env = env.clone_env()
+                        discard self.eval_expr_silent_mut(arena, re.cond, cond_env, types)
+                        var then_env = cond_env.clone_env()
+                        refine_env_from_cond(arena, re.cond, true, then_env, 0)
+                        let s_then = self.verify_ensures_on_branch_stmts(
+                            arena,
+                            ecid,
+                            re.stmts,
+                            then_env,
+                            types,
+                            v_inc(depth)
+                        )
+                        var else_env = cond_env.clone_env()
+                        refine_env_from_cond(arena, re.cond, false, else_env, 0)
+                        let s_else = if !re.rhs.is_some() {
+                            self.verify_pred_with_defers(
+                                arena,
+                                ecid,
+                                else_env,
+                                syntax.ExprId.none(),
+                                Interval.top(),
+                                types
+                            )
+                        } else if expr_returns_all_paths(arena, re.rhs, 0) {
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "else branch verified at explicit return",
+                                false
+                            )
+                        } else if L0Verifier.expr_is_branching_tail(arena, re.rhs) {
+                            let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
+                            self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                else_env,
+                                re.rhs,
+                                else_iv,
+                                types,
+                                v_inc(depth)
+                            )
+                        } else {
+                            let else_iv = self.eval_expr_silent_mut(arena, re.rhs, else_env, types)
+                            self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                else_env,
+                                re.rhs,
+                                else_iv,
+                                types,
+                                v_inc(depth)
+                            )
+                        }
+                        return combine_conj_status(s_then, s_else)
+                    }
+                    if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        var b_env = env.clone_env()
+                        return self.verify_ensures_on_branch_stmts(arena, ecid, re.stmts, b_env, types, v_inc(depth))
+                    }
+                    if re.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(re.arms) > 0 {
+                        let mres = self.verify_ensures_on_match(arena, ecid, env, re, types, v_inc(depth))
+                        if mres.status.tag() != ClauseStatus.Unsupported.tag() {
+                            return mres
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if ret_eid.is_some() && L0Verifier.expr_is_branching_tail(arena, ret_eid) {
+            var post_env = env.clone_env()
+            let post_iv = self.eval_expr_silent_mut(arena, ret_eid, post_env, types)
+            return self.verify_pred_with_defers(arena, ecid, post_env, ret_eid, post_iv, types)
+        }
+        self.verify_pred_with_defers(arena, ecid, env, ret_eid, ret_iv, types)
+    }
+
+    pure fn verify_ensures_on_match(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        env L0Env,
+        re syntax.ExprNode,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        var scrut_env = env.clone_env()
+        let scrut_iv = self.eval_expr_silent_mut(arena, re.lhs, scrut_env, types)
+        let scrut_name_opt = extract_ident_or_raw(arena, re.lhs)
+        var rem_env = scrut_env.clone_env()
+        var acc = AtomicCheckRes.proved(ProofTier.TierL0Interval, "match arms verified", false)
+        var seen_bool_true = false
+        var seen_bool_false = false
+        var scrut_mutated = false
+        var ai = 0
+        while ai < len(re.arms) {
+            if rem_env.is_unreachable() {
+                break
+            }
+            let arm = re.arms[ai]
+            if !arm.pat.is_some() {
+                return AtomicCheckRes.unsupported("comptime match arm in ensures")
+            }
+            var arm_env = rem_env.clone_env()
+            match arena_get_pat(arena, arm.pat) {
+                Some(pn) => {
+                    match pn.kind {
+                        PatBool => {
+                            if !arm.guard.is_some() {
+                                if pn.name == "true" { seen_bool_true = true }
+                                else if pn.name == "false" { seen_bool_false = true }
+                                if seen_bool_true && seen_bool_false {
+                                    rem_env.unreachable = true
+                                }
+                            }
+                        }
+                        PatInt => {
+                            if !scrut_mutated {
+                                let c_opt = match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
+                                    Some(v) => Some(v)
+                                    None => parse_int_lit(pn.name)
+                                }
+                                match c_opt {
+                                    Some(c) => match scrut_name_opt {
+                                        Some(sn) => {
+                                            if rem_env.excludes_const(sn, c) {
+                                                arm_env.unreachable = true
+                                            } else {
+                                                let next_iv = arm_env.get(sn).intersect(Interval.point(c))
+                                                arm_env.set(sn, next_iv)
+                                                if next_iv.empty {
+                                                    arm_env.unreachable = true
+                                                }
+                                            }
+                                            if !arm.guard.is_some() {
+                                                rem_env.add_ne_const(sn, c)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        PatRange => {
+                            if !scrut_mutated {
+                                match scrut_name_opt {
+                                    Some(sn) => {
+                                        match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
+                                            Some(lo) => match eval_const_int_in_env(arena, pn.bound_hi, rem_env, 0) {
+                                                Some(hi) => {
+                                                    let eff_hi = if pn.incl {
+                                                        hi
+                                                    } else if hi > VERIFY_I64_MIN {
+                                                        wrapping { hi - 1 }
+                                                    } else {
+                                                        VERIFY_I64_MIN
+                                                    }
+                                                    let next_iv = arm_env.get(sn).intersect(Interval.range(lo, eff_hi))
+                                                    arm_env.set(sn, next_iv)
+                                                    if next_iv.empty {
+                                                        arm_env.unreachable = true
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        PatWild => {
+                            if !arm.guard.is_some() {
+                                rem_env.unreachable = true
+                            }
+                        }
+                        PatIdent => {
+                            if pat_ident_is_var_name(pn.name) {
+                                let scrut_finite = self.expr_is_known_finite(arena, re.lhs, arm_env, 0)
+                                if self.is_active_param(pn.name) {
+                                    arm_env.invalidate_var(pn.name)
+                                } else {
+                                    arm_env.reset_local_binding(pn.name)
+                                }
+                                if scrut_finite {
+                                    arm_env.add_finite(pn.name)
+                                } else {
+                                    arm_env.remove_finite(pn.name)
+                                }
+                                self.mark_shadowed_if_inout(arm_env, pn.name)
+                                arm_env.set(pn.name, scrut_iv)
+                                match scrut_name_opt {
+                                    Some(sn) => {
+                                        if !arm_env.is_mutated(sn) && !self.is_active_param(pn.name) {
+                                            arm_env.set_sym_lin(pn.name, LinExpr.var_term(sn))
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if !arm.guard.is_some() {
+                                    rem_env.unreachable = true
+                                }
+                            }
+                        }
+                        PatStr | PatTuple | PatVariant | PatRecord | PatOr | PatBind | PatUnquote => {
+                            let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
+                            var bi = 0
+                            while bi < len(pat_binds) {
+                                if self.is_active_param(pat_binds[bi]) {
+                                    arm_env.invalidate_var(pat_binds[bi])
+                                } else {
+                                    arm_env.reset_local_binding(pat_binds[bi])
+                                }
+                                self.mark_shadowed_if_inout(arm_env, pat_binds[bi])
+                                bi = v_inc(bi)
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            if arm.guard.is_some() {
+                let pat_binds_g = collect_pat_bound_names(arena, arm.pat, 0)
+                discard self.eval_expr_silent_mut(arena, arm.guard, arm_env, types)
+                if guard_expr_may_mutate(arena, arm.guard, 0) {
+                    scrut_mutated = true
+                }
+                var guard_fail_env = arm_env.clone_env()
+                refine_env_from_cond(arena, arm.guard, false, guard_fail_env, 0)
+                if !guard_fail_env.is_unreachable() {
+                    var rem_after_guard = rem_env.clone_env()
+                    rem_after_guard.commit_block_scope(guard_fail_env, pat_binds_g, [])
+                    rem_env = rem_env.join(rem_after_guard)
+                }
+                refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
+            }
+            let arm_res = if arm_env.is_unreachable() {
+                AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable match arm", false)
+            } else if expr_returns_all_paths(arena, arm.body, 0) {
+                AtomicCheckRes.proved(ProofTier.TierL0Interval, "match arm verified at explicit return", false)
+            } else if L0Verifier.expr_is_branching_tail(arena, arm.body) {
+                let arm_iv = self.eval_expr_silent(arena, arm.body, arm_env, types)
+                self.verify_ensures_on_expr(arena, ecid, arm_env, arm.body, arm_iv, types, v_inc(depth))
+            } else {
+                let arm_iv = self.eval_expr_silent_mut(arena, arm.body, arm_env, types)
+                self.verify_ensures_on_expr(arena, ecid, arm_env, arm.body, arm_iv, types, v_inc(depth))
+            }
+            acc = combine_conj_status(acc, arm_res)
+            ai = v_inc(ai)
+        }
+        if !rem_env.is_unreachable() {
+            return AtomicCheckRes.unsupported("match arms not proved exhaustive for ensures")
+        }
+        acc
+    }
+
+    /// Bounded path-splitting verifier for statement lists containing statement-position `if` mutations.
+    pure fn verify_ensures_on_stmt_list(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        env L0Env,
+        types TypeTable,
+        split_depth Int
+    ) AtomicCheckRes {
+        if env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        if split_depth > 6 {
+            return AtomicCheckRes.unsupported("path split depth limit exceeded")
+        }
+        let n = len(stmts)
+        if n == 0 {
+            return self.verify_pred_with_defers(arena, ecid, env, syntax.ExprId.none(), Interval.top(), types)
+        }
+        var cur_env = env.clone_env()
+        var idx = 0
+        while idx < n {
+            if cur_env.is_unreachable() {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+            }
+            let sid = stmts[idx]
+            let is_last = v_inc(idx) == n
+            match arena_get_stmt(arena, sid) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                        if st.expr.is_some() {
+                            let r_iv = if L0Verifier.expr_is_branching_tail(arena, st.expr) {
+                                self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            } else {
+                                self.eval_expr_silent_mut(arena, st.expr, cur_env, types)
+                            }
+                            return self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                cur_env,
+                                st.expr,
+                                r_iv,
+                                types,
+                                v_inc(split_depth)
+                            )
+                        }
+                        return self.verify_pred_with_defers(
+                            arena,
+                            ecid,
+                            cur_env,
+                            syntax.ExprId.none(),
+                            Interval.top(),
+                            types
+                        )
+                    }
+                    if is_last {
+                        if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            let tail_iv = if L0Verifier.expr_is_branching_tail(arena, st.expr) {
+                                self.eval_expr_silent(arena, st.expr, cur_env, types)
+                            } else {
+                                self.eval_expr_silent_mut(arena, st.expr, cur_env, types)
+                            }
+                            return self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                cur_env,
+                                st.expr,
+                                tail_iv,
+                                types,
+                                v_inc(split_depth)
+                            )
+                        }
+                        let prev = self.suppress_diags
+                        self.suppress_diags = true
+                        discard self.eval_stmt_list(arena, [sid], cur_env, types, 0)
+                        self.suppress_diags = prev
+                        return self.verify_pred_with_defers(
+                            arena,
+                            ecid,
+                            cur_env,
+                            syntax.ExprId.none(),
+                            Interval.top(),
+                            types
+                        )
+                    }
+                    if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar)
+                        && !st.name.is_empty() && st.expr.is_some() && split_depth < 6 {
+                        match arena_get_expr(arena, st.expr) {
+                            Some(ie) => {
+                                if ie.kind.tag() == syntax.ExprKind.ExIf.tag() && ie.rhs.is_some()
+                                    && len(ie.stmts) == 1 {
+                                    match arena_get_stmt(arena, ie.stmts[0]) {
+                                        Some(ts) => {
+                                            if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                                let else_expr = match arena_get_expr(arena, ie.rhs) {
+                                                    Some(er) => {
+                                                        if er.kind.tag() == syntax.ExprKind.ExBlock.tag()
+                                                            && len(er.stmts) == 1 {
+                                                            match arena_get_stmt(arena, er.stmts[0]) {
+                                                                Some(es) => {
+                                                                    if es.kind.tag() == syntax.StmtKind.StExpr.tag() { es.expr } else { ie.rhs }
+                                                                }
+                                                                None => ie.rhs
+                                                            }
+                                                        } else {
+                                                            ie.rhs
+                                                        }
+                                                    }
+                                                    None => ie.rhs
+                                                }
+                                                var rest List[syntax.StmtId] = []
+                                                var ri = v_inc(idx)
+                                                while ri < n {
+                                                    rest.push(stmts[ri])
+                                                    ri = v_inc(ri)
+                                                }
+                                                var cond_env = cur_env.clone_env()
+                                                discard self.eval_expr_silent_mut(arena, ie.cond, cond_env, types)
+                                                var t_env = cond_env.clone_env()
+                                                refine_env_from_cond(arena, ie.cond, true, t_env, 0)
+                                                let t_iv = self.eval_expr_silent_mut(arena, ts.expr, t_env, types)
+                                                let t_finite = self.expr_is_known_finite(arena, ts.expr, t_env, 0)
+                                                if self.is_active_param(st.name) {
+                                                    t_env.mark_mutated(st.name)
+                                                    t_env.clear_sym_lin(st.name)
+                                                }
+                                                let t_self = match arena_get_expr(arena, ts.expr) {
+                                                    Some(te) => te.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                        && te.text == st.name
+                                                    None => false
+                                                }
+                                                if !t_self {
+                                                    t_env.clear_var_len_bounds(st.name)
+                                                    t_env.reset_len_under(st.name)
+                                                }
+                                                if t_finite {
+                                                    t_env.add_finite(st.name)
+                                                } else {
+                                                    t_env.remove_finite(st.name)
+                                                }
+                                                self.mark_shadowed_if_inout(t_env, st.name)
+                                                t_env.set(st.name, t_iv)
+                                                self.seed_binding_lengths(arena, st.name, ts.expr, t_env)
+                                                if !self.is_active_param(st.name) {
+                                                    match expr_to_lin(arena, ts.expr, t_env, None, false, 0) {
+                                                        Some(tl) => { t_env.set_sym_lin(st.name, tl) }
+                                                        None => {}
+                                                    }
+                                                }
+                                                let r_then = self.verify_ensures_on_stmt_list(
+                                                    arena,
+                                                    ecid,
+                                                    rest,
+                                                    t_env,
+                                                    types,
+                                                    v_inc(split_depth)
+                                                )
+                                                var e_env = cond_env.clone_env()
+                                                refine_env_from_cond(arena, ie.cond, false, e_env, 0)
+                                                let e_iv = self.eval_expr_silent_mut(arena, else_expr, e_env, types)
+                                                let e_finite = self.expr_is_known_finite(arena, else_expr, e_env, 0)
+                                                if self.is_active_param(st.name) {
+                                                    e_env.mark_mutated(st.name)
+                                                    e_env.clear_sym_lin(st.name)
+                                                }
+                                                let e_self = match arena_get_expr(arena, else_expr) {
+                                                    Some(ee) => ee.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                        && ee.text == st.name
+                                                    None => false
+                                                }
+                                                if !e_self {
+                                                    e_env.clear_var_len_bounds(st.name)
+                                                    e_env.reset_len_under(st.name)
+                                                }
+                                                if e_finite {
+                                                    e_env.add_finite(st.name)
+                                                } else {
+                                                    e_env.remove_finite(st.name)
+                                                }
+                                                self.mark_shadowed_if_inout(e_env, st.name)
+                                                e_env.set(st.name, e_iv)
+                                                self.seed_binding_lengths(arena, st.name, else_expr, e_env)
+                                                if !self.is_active_param(st.name) {
+                                                    match expr_to_lin(arena, else_expr, e_env, None, false, 0) {
+                                                        Some(el) => { e_env.set_sym_lin(st.name, el) }
+                                                        None => {}
+                                                    }
+                                                }
+                                                let r_else = self.verify_ensures_on_stmt_list(
+                                                    arena,
+                                                    ecid,
+                                                    rest,
+                                                    e_env,
+                                                    types,
+                                                    v_inc(split_depth)
+                                                )
+                                                return combine_conj_status(r_then, r_else)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        match arena_get_expr(arena, st.expr) {
+                            Some(exn) => {
+                                if exn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                                    var rest List[syntax.StmtId] = []
+                                    var ri = v_inc(idx)
+                                    while ri < n {
+                                        rest.push(stmts[ri])
+                                        ri = v_inc(ri)
+                                    }
+                                    return self.verify_ensures_on_if_stmt(
+                                        arena,
+                                        ecid,
+                                        exn,
+                                        rest,
+                                        cur_env,
+                                        types,
+                                        split_depth
+                                    )
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    let prev = self.suppress_diags
+                    self.suppress_diags = true
+                    discard self.eval_stmt_list(arena, [sid], cur_env, types, 0)
+                    self.suppress_diags = prev
+                }
+                None => {}
+            }
+            idx = v_inc(idx)
+        }
+        self.verify_pred_with_defers(arena, ecid, cur_env, syntax.ExprId.none(), Interval.top(), types)
+    }
+
+    pure fn verify_ensures_on_if_stmt(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        if_ex syntax.ExprNode,
+        rest List[syntax.StmtId],
+        cur_env L0Env,
+        types TypeTable,
+        split_depth Int
+    ) AtomicCheckRes {
+        if split_depth >= 6 {
+            return AtomicCheckRes.unsupported("if-statement path split depth exceeded")
+        }
+        var cond_env = cur_env.clone_env()
+        discard self.eval_expr_silent_mut(arena, if_ex.cond, cond_env, types)
+
+        var then_env = cond_env.clone_env()
+        refine_env_from_cond(arena, if_ex.cond, true, then_env, 0)
+        let s_then = if then_env.is_unreachable() {
+            AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
+        } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
+            self.verify_ensures_on_stmt_list(arena, ecid, if_ex.stmts, then_env, types, v_inc(split_depth))
+        } else {
+            let then_locals = collect_block_local_decls(arena, if_ex.stmts)
+            let then_writes = collect_outer_writes_stmts(arena, if_ex.stmts, [], 0)
+            var then_child = then_env.clone_env()
+            let prev = self.suppress_diags
+            self.suppress_diags = true
+            discard self.eval_stmt_list(arena, if_ex.stmts, then_child, types, 0)
+            self.suppress_diags = prev
+            if stmt_list_diverges_all_paths(arena, if_ex.stmts, 0) || then_child.is_unreachable() {
+                AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path diverged", false)
+            } else {
+                var then_out = then_env.clone_env()
+                then_out.commit_block_scope(then_child, then_locals, then_writes)
+                self.verify_ensures_on_stmt_list(arena, ecid, rest, then_out, types, v_inc(split_depth))
+            }
+        }
+
+        var else_env = cond_env.clone_env()
+        refine_env_from_cond(arena, if_ex.cond, false, else_env, 0)
+        let s_else = if else_env.is_unreachable() {
+            AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable else path", false)
+        } else if !if_ex.rhs.is_some() {
+            self.verify_ensures_on_stmt_list(arena, ecid, rest, else_env, types, v_inc(split_depth))
+        } else {
+            match arena_get_expr(arena, if_ex.rhs) {
+                Some(er) => {
+                    if er.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                        self.verify_ensures_on_if_stmt(arena, ecid, er, rest, else_env, types, v_inc(split_depth))
+                    } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        if stmt_list_returns_all_paths(arena, er.stmts, 0) {
+                            self.verify_ensures_on_stmt_list(arena, ecid, er.stmts, else_env, types, v_inc(split_depth))
+                        } else {
+                            let el_locals = collect_block_local_decls(arena, er.stmts)
+                            let el_writes = collect_outer_writes_stmts(arena, er.stmts, [], 0)
+                            var el_child = else_env.clone_env()
+                            let prev = self.suppress_diags
+                            self.suppress_diags = true
+                            discard self.eval_stmt_list(arena, er.stmts, el_child, types, 0)
+                            self.suppress_diags = prev
+                            if stmt_list_diverges_all_paths(arena, er.stmts, 0) || el_child.is_unreachable() {
+                                AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path diverged", false)
+                            } else {
+                                var el_out = else_env.clone_env()
+                                el_out.commit_block_scope(el_child, el_locals, el_writes)
+                                self.verify_ensures_on_stmt_list(arena, ecid, rest, el_out, types, v_inc(split_depth))
+                            }
+                        }
+                    } else {
+                        discard self.eval_expr_silent_mut(arena, if_ex.rhs, else_env, types)
+                        self.verify_ensures_on_stmt_list(arena, ecid, rest, else_env, types, v_inc(split_depth))
+                    }
+                }
+                None => self.verify_ensures_on_stmt_list(arena, ecid, rest, else_env, types, v_inc(split_depth))
+            }
+        }
+        combine_conj_status(s_then, s_else)
+    }
+
+    pure fn verify_ensures_on_branch_stmts(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        inout b_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if b_env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable branch", false)
+        }
+        let n = len(stmts)
+        if n == 0 {
+            return self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
+        }
+        if stmt_list_returns_all_paths(arena, stmts, 0) {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "branch verified at explicit return", false)
+        }
+        let last_idx = v_dec(n)
+        if last_idx > 0 {
+            var prefix List[syntax.StmtId] = []
+            var i = 0
+            while i < last_idx && i < len(stmts) {
+                prefix.push(stmts[i])
+                i = v_inc(i)
+            }
+            let prev = self.suppress_diags
+            self.suppress_diags = true
+            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
+            self.suppress_diags = prev
+        }
+        match arena_get_stmt(arena, stmts[last_idx]) {
+            Some(last_st) => {
+                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    let tail_iv = if L0Verifier.expr_is_branching_tail(arena, last_st.expr) {
+                        self.eval_expr_silent(arena, last_st.expr, b_env, types)
+                    } else {
+                        self.eval_expr_silent_mut(arena, last_st.expr, b_env, types)
+                    }
+                    return self.verify_ensures_on_expr(arena, ecid, b_env, last_st.expr, tail_iv, types, v_inc(depth))
+                }
+                let prev = self.suppress_diags
+                self.suppress_diags = true
+                discard self.eval_stmt_list(arena, [stmts[last_idx]], b_env, types, 0)
+                self.suppress_diags = prev
+            }
+            None => {}
+        }
+        self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
+    }
+
+    /// Verifies one `ensures` clause fail-closed and ALWAYS records its explicit `ClauseOutcome`.
+    pub pure fn check_ensures_clause(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        fn_name Text,
+        body List[syntax.StmtId],
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_stmt_split Bool,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        var res = self.verify_ensures_on_expr(arena, ecid, env, ret_eid, ret_iv, types, 0)
+        if allow_stmt_split && res.status.tag() == ClauseStatus.Unsupported.tag() && len(body) >= 2 {
+            let split_res = self.verify_ensures_on_stmt_list(
+                arena,
+                ecid,
+                body,
+                self.active_entry_env.clone_env(),
+                types,
+                0
+            )
+            if split_res.status.tag() != ClauseStatus.Unsupported.tag() {
+                res = split_res
+            }
+        }
+        if res.status.tag() == ClauseStatus.Proved.tag() {
+            self.add_proof(res.tier, "`ensures` postcondition on `" ++ fn_name ++ "` (" ++ res.detail ++ ")", sp)
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Proved, res.detail, sp)
+            return
+        }
+        match probe_contract_counterexample(
+            arena,
+            body,
+            ecid,
+            self.active_requires,
+            self.active_params,
+            self.active_entry_env
+        ) {
+            Some(cex) => {
+                self.add_diag(
+                    DiagCode.E0414,
+                    "concrete counterexample disproves `ensures` postcondition on `" ++ fn_name ++ "`: " ++ cex,
+                    "fix implementation or strengthen parameter `requires`",
+                    sp
+                )
+                self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Refuted, cex, sp)
+                return
+            }
+            None => {}
+        }
+        if res.status.tag() == ClauseStatus.Refuted.tag() {
+            self.add_diag(
+                DiagCode.E0414,
+                "`ensures` postcondition on `" ++ fn_name ++ "` refuted: " ++ res.detail,
+                "fix implementation to satisfy postcondition",
+                sp
+            )
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Refuted, res.detail, sp)
+            return
+        }
+        self.add_diag(
+            DiagCode.E0411,
+            "`ensures` postcondition on `" ++ fn_name ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
+            "simplify postcondition to linear/interval bounds or verify with full Stage-0 SMT",
+            sp
+        )
+        self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Unsupported, res.detail, sp)
+    }
+
+    /// Verifies a return-type `where` refinement fail-closed and ALWAYS records its `ClauseOutcome`.
+    pub pure fn check_return_refinement(
+        inout self,
+        arena syntax.AstArena,
+        fn_name Text,
+        ret_ty_name Text,
+        ret_bounds Interval,
+        actual Interval,
+        tail_eid syntax.ExprId,
+        env L0Env,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        if ret_bounds.is_top() {
+            return
+        }
+        if env.is_unreachable() || actual.empty {
+            self.add_proof(ProofTier.TierL0Interval, "return refinement `" ++ ret_ty_name ++ "` (unreachable path)", sp)
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Proved, "unreachable path", sp)
+            return
+        }
+        if ret_bounds.empty {
+            self.add_diag(
+                DiagCode.E0414,
+                "unsatisfiable return type `" ++ ret_ty_name ++ "` refinement on `" ++ fn_name ++ "`",
+                "check contradictory `where` bounds",
+                sp
+            )
+            self.record_clause_outcome(
+                fn_name,
+                ClauseKind.ClauseReturnRef,
+                ClauseStatus.Refuted,
+                "unsatisfiable refinement",
+                sp
+            )
+            return
+        }
+        if iv_subset(actual.lo, actual.hi, ret_bounds.lo, ret_bounds.hi) {
+            let farkas_ok = KernelProofBridge.certify_range_farkas(
+                "result",
+                actual.lo,
+                actual.hi,
+                ret_bounds.lo,
+                ret_bounds.hi
+            )
+            if farkas_ok {
+                self.add_proof(
+                    ProofTier.TierKernelFarkas,
+                    "return type `" ++ ret_ty_name ++ "` refinement certified via taut-kernel Farkas",
+                    sp
+                )
+            } else {
+                self.add_proof(
+                    ProofTier.TierL0Interval,
+                    "return type `" ++ ret_ty_name ++ "` refinement proved via L0 interval",
+                    sp
+                )
+            }
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Proved, ret_ty_name, sp)
+            return
+        }
+        if tail_eid.is_some() && len(self.active_params) >= 1 {
+            let p0 = self.active_params[0]
+            match probe_concrete_counterexample(
+                arena,
+                tail_eid,
+                p0,
+                self.active_entry_env.get(p0),
+                ret_bounds.lo,
+                ret_bounds.hi
+            ) {
+                Some(cex) => {
+                    self.add_diag(
+                        DiagCode.E0414,
+                        "concrete counterexample disproves return type `" ++ ret_ty_name ++ "` refinement: " ++ cex,
+                        "tighten parameter `requires` / refinement bounds",
+                        sp
+                    )
+                    self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Refuted, cex, sp)
+                    return
+                }
+                None => {}
+            }
+        }
+        let msg = "return type `" ++ ret_ty_name ++ "` refinement unproved: inferred " ++ actual.format()
+            ++ " not within " ++ ret_bounds.format()
+        self.add_diag(DiagCode.E0411, msg, "add `requires` or clamp value within refinement bounds", sp)
+        self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Unsupported, msg, sp)
+    }
+}
+
+/// Conservatively checks whether a `match` guard expression may mutate live bindings
+/// (e.g. `7 if reset(x)`): exhaustive over `ExprKind` (zero `_ =>`).
+pub pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() {
+        return false
+    }
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if len(en.stmts) > 0 || len(en.arms) > 0 {
+                return true
+            }
+            match en.kind {
+                ExCall | ExMethodCall | ExBlock | ExIf | ExMatch | ExUnsafe | ExMacroCall | ExAwait | ExTry => true
+                ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExIdent | ExBreak | ExContinue => false
+                ExFStr | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExField | ExTupleIdx
+                    | ExIndex | ExSlice | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime
+                    | ExWrapping | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists => {
+                    if en.lhs.is_some() && guard_expr_may_mutate(arena, en.lhs, v_inc(depth)) {
+                        return true
+                    }
+                    if en.rhs.is_some() && guard_expr_may_mutate(arena, en.rhs, v_inc(depth)) {
+                        return true
+                    }
+                    if en.cond.is_some() && guard_expr_may_mutate(arena, en.cond, v_inc(depth)) {
+                        return true
+                    }
+                    var i = 0
+                    while i < len(en.args) {
+                        if guard_expr_may_mutate(arena, en.args[i], v_inc(depth)) {
+                            return true
+                        }
+                        i = v_inc(i)
+                    }
+                    false
+                }
+            }
+        }
+        None => true
+    }
+}

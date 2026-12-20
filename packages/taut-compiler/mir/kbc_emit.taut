@@ -225,7 +225,7 @@ impl KbcEmitter {
                         fb.emit_ret([cv])
                     }
                 }
-                _ => {
+                MirTermKind.TermSwitch | MirTermKind.TermUnreachable | MirTermKind.TermUnset => {
                     if bi >= len(fb.blk_sealed) || !fb.blk_sealed[bi] {
                         discard fb.emit(K_OP_UNREACH, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
                     }
@@ -255,7 +255,16 @@ impl KbcEmitter {
                     if k == K_TY_VOID { K_TY_I64 } else { k }
                 }
             }
-            _ => {
+            MirOpKind.OpConstInt | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam
+                | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
+                | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
+                | MirOpKind.OpNeg | MirOpKind.OpBitNot | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+                | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumPayload
+                | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt
+                | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
+                | MirOpKind.OpNegOvf | MirOpKind.OpListPush | MirOpKind.OpListGet | MirOpKind.OpListSet
+                | MirOpKind.OpBytesPush | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+                | MirOpKind.OpTbPushStr => {
                 let k = kbc_type_of_mir(ins.ty)
                 if k == K_TY_VOID { K_TY_I64 } else { k }
             }
@@ -687,7 +696,8 @@ impl KbcEmitter {
                 discard fb.emit_call(rt.puts_idx, K_TY_I32, [sp])
                 0
             }
-            _ => 0
+            MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc | MirOpKind.OpRcInc
+                | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => 0
         }
     }
 }

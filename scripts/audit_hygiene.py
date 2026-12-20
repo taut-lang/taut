@@ -976,6 +976,195 @@ def check_no_ghost_attrs(errors: list[str]) -> None:
                 )
 
 
+def check_compiler_enum_exhaustiveness(errors: list[str]) -> None:
+    """Enforce 3-tier ergonomic exhaustiveness on closed compiler enums in verify/ and mir/ (`H22`).
+
+    Scans production `.taut` files under `packages/taut-compiler/{verify,mir}/` (excluding `*_test.taut`).
+    Any `match` whose arms dispatch on closed compiler enum variants (`ExprKind`, `StmtKind`, `TyKind`,
+    `DeclKind`, `MirOpKind`, `MirTermKind`, `MirTypeKind`, `BinOpKind`, `UnOpKind`, `AssignOpKind`,
+    `PatKind`, `TypeKind`, `AliasKind`, `CowMutMode`, `PrecondKind`, `ClauseStatus`, etc.) MUST NOT
+    contain a top-level `_ =>` wildcard catch-all arm:
+      - In soundness-critical dispatchers (`effects.taut`, `frame.taut`, `fn_summary*.taut`, `types.taut`,
+        `l0_eval_*.taut`, `l0_linear.taut`, `mir_ir.taut`, `mir_verify.taut`, `perceus_rc.taut`,
+        `kbc_emit.taut`, `lower*.taut`): strictly 0 `_ =>` (NO `@allow` escape hatches permitted).
+      - In other `verify/`/`mir/` files: `_ =>` is rejected unless immediately annotated with
+        `// @allow(wildcard_match: <reason>)` (for provably fail-closed fallbacks or safe optimization matchers).
+    """
+    strict_no_allow_files = {
+        "packages/taut-compiler/verify/effects.taut",
+        "packages/taut-compiler/verify/frame.taut",
+        "packages/taut-compiler/verify/fn_summary.taut",
+        "packages/taut-compiler/verify/fn_summary_types.taut",
+        "packages/taut-compiler/verify/types.taut",
+        "packages/taut-compiler/verify/l0_eval_stmt.taut",
+        "packages/taut-compiler/verify/l0_eval_expr.taut",
+        "packages/taut-compiler/verify/l0_linear.taut",
+        "packages/taut-compiler/mir/mir_ir.taut",
+        "packages/taut-compiler/mir/mir_verify.taut",
+        "packages/taut-compiler/mir/perceus_rc.taut",
+        "packages/taut-compiler/mir/kbc_emit.taut",
+        "packages/taut-compiler/mir/lower.taut",
+        "packages/taut-compiler/mir/lower_containers.taut",
+        "packages/taut-compiler/mir/lower_expr.taut",
+        "packages/taut-compiler/mir/lower_match.taut",
+        "packages/taut-compiler/mir/lower_stmt.taut",
+    }
+    enum_qual_rx = re.compile(
+        r"\b(?:ExprKind|StmtKind|TyKind|DeclKind|MirOpKind|MirTermKind|MirTypeKind|"
+        r"BinOpKind|UnOpKind|AssignOpKind|PatKind|TypeKind|AliasKind|CowMutMode|"
+        r"ClauseStatus|ClauseKind|FnClauseKind|PrecondKind|DiagCode|ProofTier|"
+        r"SymKind|LinearState|GatePolarity|L0BvOp)\.[A-Za-z0-9_]+"
+    )
+    enum_unqual_rx = re.compile(
+        r"(?:^|[|\s])(?:Ex|St|Ty|Dk|Op|Term|Mt|Bin|Un|Assign|Pat|Alias|Cow|Pre|Clause|Fn|Bv|Sym|Lin)[A-Z][A-Za-z0-9_]*\b"
+    )
+    allow_rx = re.compile(r"//\s*@allow\s*\(\s*wildcard_match\s*:\s*[^)\s][^)]*\)")
+
+    def _scan_taut_file(p: Path) -> None:
+        rel = p.relative_to(ROOT).as_posix()
+        raw = p.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+        n = len(raw)
+        # Strip comments & string literals preserving newlines and positions for brace matching.
+        clean_chars = list(raw)
+        i = 0
+        while i < n:
+            ch = raw[i]
+            if ch == "/" and i + 1 < n and raw[i + 1] == "/":
+                while i < n and raw[i] != "\n":
+                    clean_chars[i] = " "
+                    i += 1
+                continue
+            if ch == '"':
+                clean_chars[i] = " "
+                i += 1
+                while i < n:
+                    c2 = raw[i]
+                    if c2 == "\\" and i + 1 < n:
+                        clean_chars[i] = " "
+                        clean_chars[i + 1] = " "
+                        i += 2
+                        continue
+                    if c2 != "\n":
+                        clean_chars[i] = " "
+                    i += 1
+                    if c2 == '"':
+                        break
+                continue
+            i += 1
+        clean = "".join(clean_chars)
+
+        for m in re.finditer(r"\bmatch\b", clean):
+            # Find opening `{` of match expression (before any newline-separated non-scrutinee `{` is fine in Taut)
+            brace_open = clean.find("{", m.end())
+            if brace_open < 0:
+                continue
+            # Extract match block at depth 1 and collect top-level arm LHSs
+            depth = 0
+            pos = brace_open
+            arm_lhss: list[tuple[int, str]] = []
+            line_start = brace_open + 1
+            while pos < n:
+                ch = clean[pos]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif depth == 1 and ch == "=" and pos + 1 < n and clean[pos + 1] == ">":
+                    seg = clean[line_start:pos]
+                    # Keep only the portion after the last newline or `{`
+                    nl = max(seg.rfind("\n"), seg.rfind(";"))
+                    lhs = seg[nl + 1 :].strip() if nl >= 0 else seg.strip()
+                    ln = raw.count("\n", 0, pos) + 1
+                    arm_lhss.append((ln, lhs))
+                    line_start = pos + 2
+                pos += 1
+            if not arm_lhss:
+                continue
+            is_compiler_enum = any(
+                enum_qual_rx.search(lhs) or enum_unqual_rx.search(lhs)
+                for _, lhs in arm_lhss
+            )
+            if not is_compiler_enum:
+                continue
+            for ln, lhs in arm_lhss:
+                if lhs == "_" or re.search(r"(?:^|\|)\s*_\s*(?:\||$)", lhs):
+                    cur_line = lines[ln - 1] if 0 <= ln - 1 < len(lines) else ""
+                    prev_line = lines[ln - 2] if 0 <= ln - 2 < len(lines) else ""
+                    has_allow = bool(allow_rx.search(cur_line) or allow_rx.search(prev_line))
+                    if rel in strict_no_allow_files:
+                        errors.append(
+                            f"[H22:compiler-enum-exhaustiveness] {rel}:{ln}: forbidden `_ =>` wildcard on closed "
+                            "compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
+                        )
+                    elif not has_allow:
+                        errors.append(
+                            f"[H22:compiler-enum-exhaustiveness] {rel}:{ln}: unannotated `_ =>` wildcard on closed "
+                            "compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate "
+                            "`// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
+                        )
+
+    for sub in ("packages/taut-compiler/verify", "packages/taut-compiler/mir"):
+        sub_dir = ROOT / sub
+        if not sub_dir.exists():
+            continue
+        for p in sorted(sub_dir.rglob("*.taut")):
+            rel = p.relative_to(ROOT).as_posix()
+            if rel.endswith("_test.taut") or "/fixtures/" in rel:
+                continue
+            _scan_taut_file(p)
+
+
+def check_crates_hard_lock(errors: list[str]) -> None:
+    """Enforce Total `crates/` Hard Lock (`D-79` / `H23:crates-hard-lock`).
+
+    When running in a git repository where `origin/main` exists, fails closed if ANY file
+    under `crates/` is modified or untracked relative to `origin/main`, unless explicit
+    human break-glass env `TAUT_ALLOW_STAGE0_UNLOCK=1` is set. All new compiler, verifier,
+    receipt, comptime, and backend work MUST land exclusively in Pure Taut.
+    """
+    if os.environ.get("TAUT_ALLOW_STAGE0_UNLOCK") == "1":
+        return
+    import subprocess
+    rev = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "origin/main"],
+        text=True,
+        capture_output=True,
+    )
+    if rev.returncode != 0:
+        return
+    mb_out = subprocess.run(
+        ["git", "-C", str(ROOT), "merge-base", "origin/main", "HEAD"],
+        text=True,
+        capture_output=True,
+    )
+    base_ref = mb_out.stdout.strip() if mb_out.returncode == 0 and mb_out.stdout.strip() else "origin/main"
+    diff_out = subprocess.run(
+        ["git", "-C", str(ROOT), "diff", "--name-only", base_ref, "--", "crates/"],
+        text=True,
+        capture_output=True,
+    )
+    untracked_out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "--others", "--exclude-standard", "--", "crates/"],
+        text=True,
+        capture_output=True,
+    )
+    touched: list[str] = []
+    if diff_out.returncode == 0:
+        touched.extend(l.strip() for l in diff_out.stdout.splitlines() if l.strip())
+    if untracked_out.returncode == 0:
+        touched.extend(l.strip() for l in untracked_out.stdout.splitlines() if l.strip())
+    for rel in sorted(set(touched)):
+        errors.append(
+            f"[H23:crates-hard-lock] {rel}: `crates/` (Rust Stage-0) is strictly locked (`D-79`); "
+            "implement compiler/verifier/receipt/comptime/backend changes in Pure Taut (`packages/taut-compiler/`, "
+            "`packages/taut-kernel/`, `std/`, `kova`, `taut-lean`, `taut-kit`). "
+            "(Break-glass override requires human `TAUT_ALLOW_STAGE0_UNLOCK=1`)"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -999,6 +1188,8 @@ def main() -> int:
     check_waitfree_drop_hotpath(errors)
     check_jit_mt_cache_hotpath(errors)
     check_no_ghost_attrs(errors)
+    check_compiler_enum_exhaustiveness(errors)
+    check_crates_hard_lock(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -1020,7 +1211,9 @@ def main() -> int:
         "H15 modularity (<=2250L, <=105KiB non-test .rs) & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
         f"H17 0 checked-in generated .ll blobs, {h18_desc}, "
         "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path, "
-        "H21 0 undeclared compiler/std ghost @-attributes)"
+        "H21 0 undeclared compiler/std ghost @-attributes, "
+        "H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
+        "H23 total crates/ hard lock)"
     )
     return 0
 

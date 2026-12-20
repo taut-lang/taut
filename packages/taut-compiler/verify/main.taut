@@ -246,8 +246,68 @@ pub fn main() Int {
         io.println("taut-verify-pure: 100% Pure-Taut Semantic & Formal Verifier (D-75 Stage 2)")
         io.println("  check <file.taut> [--strict-overflow] [--json]")
         io.println("  emit-lean-frames <file.taut>")
+        io.println("  emit-lean-compositional <file.taut> [--out <file.lean>]")
         io.println("  --self-test")
         return 0
+    }
+    if cmd == "emit-lean-compositional" {
+        if len(argv) < 3 {
+            io.println("error: missing <file.taut> argument")
+            return 2
+        }
+        let in_path = argv[2]
+        var out_path = ""
+        var oi = 3
+        while oi < len(argv) {
+            if argv[oi] == "--out" && v_inc(oi) < len(argv) {
+                out_path = argv[v_inc(oi)]
+                oi = v_inc(v_inc(oi))
+            } else {
+                oi = v_inc(oi)
+            }
+        }
+        match fs.read(in_path) {
+            Err(_) => {
+                io.println("error: could not read file `" ++ in_path ++ "`")
+                return 2
+            }
+            Ok(src) => match syntax.Parser.parse_source(src) {
+                Err(se) => {
+                    io.println("error: syntax error: " ++ se.message)
+                    return 1
+                }
+                Ok(parsed) => {
+                    var resolver = Resolver.new()
+                    let hir = resolver.resolve_program(parsed.arena, parsed.program)
+                    let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+                    let sums = FnSummaryAnalyzer.compute_program_summaries(
+                        parsed.arena,
+                        parsed.program,
+                        hir.types,
+                        frames,
+                        src
+                    )
+                    let lean_out = LeanExporter.emit_compositional_lean(
+                        parsed.arena,
+                        parsed.program,
+                        frames,
+                        sums,
+                        src
+                    )
+                    if !out_path.is_empty() {
+                        match fs.write(out_path, lean_out) {
+                            Ok(_) => { return 0 }
+                            Err(_) => {
+                                io.println("error: could not write file `" ++ out_path ++ "`")
+                                return 2
+                            }
+                        }
+                    }
+                    io.println(lean_out)
+                    return 0
+                }
+            }
+        }
     }
     if cmd == "emit-lean-frames" {
         if len(argv) < 3 {

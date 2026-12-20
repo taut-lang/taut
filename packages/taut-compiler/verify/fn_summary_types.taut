@@ -1,0 +1,500 @@
+// packages/taut-compiler/verify/fn_summary_types.taut
+// Data types, safe slice helpers, and exhaustive call-graph / escape / recursion analysis
+// for D-82 Slice 4b private-helper summary synthesis (`fn_summary.taut`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Verified bounds-safe suffix slice helper (`0 <= start <= s.len()` proved in L0-fast).
+pub pure fn text_tail_from(s Text, start Int) Text {
+    let n = s.len()
+    if start >= 0 && start <= n {
+        s.slice(start, n)
+    } else {
+        ""
+    }
+}
+
+// ============================================================================
+// 1. Data Structures (`@ffi.repr` Tag + Summary Records)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum PrecondKind {
+    PreParamRange = 0
+    PreFieldRange = 1
+    PreNoOverflow = 2
+    PreDivNonZero = 3
+    PreExplicit   = 4
+}
+
+pub record HelperPrecond {
+    pub kind      PrecondKind
+    pub param_idx Int
+    pub op        syntax.BinOpKind
+    pub lhs       LinExpr
+    pub rhs       LinExpr
+    pub req_lo    Int
+    pub req_hi    Int
+    pub expr_id   syntax.ExprId
+    pub label     Text
+}
+
+/// Exact affine transition `param[param_idx].field_path' == rhs` (or scalar `param[param_idx]' == rhs`
+/// when `field_path == ""`), expressed in canonical formal entry keys (`"param:<k>"`, `"pfield:<k>:<path>"`).
+pub record FieldTransition {
+    pub param_idx  Int
+    pub param_name Text
+    pub field_path Text
+    pub rhs        LinExpr
+}
+
+pub record PrivateFnSummary {
+    pub fn_name            Text
+    pub qualified_name     Text
+    pub owner_ty           Text
+    pub is_eligible        Bool
+    pub ineligible_reason  Text
+    pub is_recursive       Bool
+    pub is_opaque          Bool
+    pub call_count         Int
+    pub escapes_as_value   Bool
+    pub param_names        List[Text]
+    pub param_inout        List[Bool]
+    pub param_type_names   List[Text]
+    pub preconds           List[HelperPrecond]
+    pub transitions        List[FieldTransition]
+    pub has_ret_transition Bool
+    pub ret_transition     LinExpr
+}
+
+impl PrivateFnSummary {
+    pub pure fn ineligible(
+        fn_name Text,
+        qualified_name Text,
+        owner_ty Text,
+        reason Text,
+        is_recursive Bool,
+        is_opaque Bool,
+        call_count Int,
+        escapes_as_value Bool
+    ) PrivateFnSummary {
+        PrivateFnSummary {
+            fn_name = fn_name
+            qualified_name = qualified_name
+            owner_ty = owner_ty
+            is_eligible = false
+            ineligible_reason = reason
+            is_recursive = is_recursive
+            is_opaque = is_opaque
+            call_count = call_count
+            escapes_as_value = escapes_as_value
+            param_names = []
+            param_inout = []
+            param_type_names = []
+            preconds = []
+            transitions = []
+            has_ret_transition = false
+            ret_transition = LinExpr.constant(0)
+        }
+    }
+
+    /// True iff this private helper's caller-dependent checked-overflow / field-refinement
+    /// preconditions may be discharged at its verified call sites (never when uncalled or escaping).
+    pub pure fn defers_preconds_to_callers(self) Bool {
+        self.is_eligible && self.call_count > 0 && !self.escapes_as_value
+    }
+
+    pub pure fn find_transition(self, param_idx Int, field_path Text) Option[FieldTransition] {
+        var i = 0
+        while i < len(self.transitions) {
+            let t = self.transitions[i]
+            if t.param_idx == param_idx && t.field_path == field_path {
+                return Some(t)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+record FnCandEntry {
+    fn_name        Text
+    qualified_name Text
+    owner_ty       Text
+    decl           syntax.DeclNode
+}
+
+record SymSlot {
+    key Text
+    lin LinExpr
+}
+
+record SymState {
+    locals  List[SymSlot]
+    params  List[SymSlot]
+    pfields List[SymSlot]
+    written List[FieldTransition]
+}
+
+impl SymState {
+    pure fn new() SymState {
+        SymState { locals = [], params = [], pfields = [], written = [] }
+    }
+
+    pure fn lookup_slot(slots List[SymSlot], key Text) Option[LinExpr] {
+        var i = len(slots)
+        while i > 0 {
+            let idx = v_dec(i)
+            if slots[idx].key == key {
+                return Some(slots[idx].lin)
+            }
+            i = idx
+        }
+        None
+    }
+
+    pure fn upsert_slot(inout slots List[SymSlot], key Text, lin LinExpr) {
+        var i = 0
+        while i < len(slots) {
+            if slots[i].key == key {
+                slots[i] = SymSlot { key = key, lin = lin }
+                return
+            }
+            i = v_inc(i)
+        }
+        slots.push(SymSlot { key = key, lin = lin })
+    }
+
+    pure fn set_transition(
+        inout self,
+        param_idx Int,
+        param_name Text,
+        field_path Text,
+        lin LinExpr
+    ) {
+        if field_path.is_empty() {
+            let pkey = "param:" ++ text.from_int(param_idx)
+            SymState.upsert_slot(self.params, pkey, lin)
+        } else {
+            let pfkey = "pfield:" ++ text.from_int(param_idx) ++ ":" ++ field_path
+            SymState.upsert_slot(self.pfields, pfkey, lin)
+        }
+        var i = 0
+        while i < len(self.written) {
+            if self.written[i].param_idx == param_idx && self.written[i].field_path == field_path {
+                self.written[i] = FieldTransition {
+                    param_idx = param_idx
+                    param_name = param_name
+                    field_path = field_path
+                    rhs = lin
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.written.push(FieldTransition {
+                param_idx = param_idx
+                param_name = param_name
+                field_path = field_path
+                rhs = lin
+        })
+    }
+}
+
+// ============================================================================
+// 2. Call-Graph, Escape & Recursion Analysis (Exhaustive over AST Enums)
+// ============================================================================
+
+record FnCallEdge {
+    caller Text
+    callee Text
+}
+
+record UsageCounts {
+    names   List[Text]
+    calls   List[Int]
+    escapes List[Bool]
+}
+
+impl UsageCounts {
+    pure fn new(cands List[FnCandEntry]) UsageCounts {
+        var nms List[Text] = []
+        var cs List[Int] = []
+        var es List[Bool] = []
+        var i = 0
+        while i < len(cands) {
+            nms.push(cands[i].qualified_name)
+            cs.push(0)
+            es.push(false)
+            i = v_inc(i)
+        }
+        UsageCounts { names = nms, calls = cs, escapes = es }
+    }
+
+    pure fn find_idx(self, name Text) Int {
+        var i = 0
+        while i < len(self.names) {
+            if self.names[i] == name {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+
+    pure fn inc_call(inout self, name Text) {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.calls) {
+            self.calls[idx] = v_inc(self.calls[idx])
+        }
+    }
+
+    pure fn mark_escape(inout self, name Text) {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.escapes) {
+            self.escapes[idx] = true
+        }
+    }
+
+    pure fn get_calls(self, name Text) Int {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.calls) { self.calls[idx] } else { 0 }
+    }
+
+    pure fn get_escapes(self, name Text) Bool {
+        let idx = self.find_idx(name)
+        if idx >= 0 && idx < len(self.escapes) { self.escapes[idx] } else { false }
+    }
+}
+
+pure fn scan_stmts_calls_and_escapes(
+    arena syntax.AstArena,
+    caller Text,
+    stmts List[syntax.StmtId],
+    inout edges List[FnCallEdge],
+    inout usage UsageCounts,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH {
+        return
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                match st.kind {
+                    StLet | StVar | StExpr | StReturn | StDiscard | StAssert => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                        if len(st.else_body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.else_body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StAssign => {
+                        if st.lhs.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.lhs, false, edges, usage, v_inc(depth))
+                        }
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StWhile | StFor => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StDefer | StPhase => {
+                        if st.expr.is_some() {
+                            scan_expr_calls_and_escapes(arena, caller, st.expr, false, edges, usage, v_inc(depth))
+                        }
+                        if len(st.body) > 0 {
+                            scan_stmts_calls_and_escapes(arena, caller, st.body, edges, usage, v_inc(depth))
+                        }
+                    }
+                    StBreak | StContinue | StGhost | StProof | StDecl => {}
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn scan_expr_calls_and_escapes(
+    arena syntax.AstArena,
+    caller Text,
+    eid syntax.ExprId,
+    is_direct_callee Bool,
+    inout edges List[FnCallEdge],
+    inout usage UsageCounts,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    match en.kind {
+        ExIdent => {
+            if !is_direct_callee {
+                usage.mark_escape(en.text)
+            }
+        }
+        ExCall => {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        usage.inc_call(cn.text)
+                        if !caller.is_empty() {
+                            edges.push(FnCallEdge { caller = caller, callee = cn.text })
+                        }
+                    } else {
+                        scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+                    }
+                }
+                None => {}
+            }
+            var ai = 0
+            while ai < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[ai], false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExMethodCall => {
+            scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            var ai = 0
+            while ai < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[ai], false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExIf => {
+            if en.cond.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.cond, false, edges, usage, v_inc(depth))
+            }
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+        }
+        ExMatch => {
+            if en.lhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            }
+            var ai = 0
+            while ai < len(en.arms) {
+                if en.arms[ai].guard.is_some() {
+                    scan_expr_calls_and_escapes(arena, caller, en.arms[ai].guard, false, edges, usage, v_inc(depth))
+                }
+                scan_expr_calls_and_escapes(arena, caller, en.arms[ai].body, false, edges, usage, v_inc(depth))
+                ai = v_inc(ai)
+            }
+        }
+        ExBlock | ExUnsafe | ExWrapping | ExComptime => {
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+        }
+        ExLambda => {
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+            if len(en.stmts) > 0 {
+                scan_stmts_calls_and_escapes(arena, caller, en.stmts, edges, usage, v_inc(depth))
+            }
+        }
+        ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => {}
+        ExFStr | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExField | ExTupleIdx
+            | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
+            | ExRecordLit | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists => {
+            if en.lhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.lhs, false, edges, usage, v_inc(depth))
+            }
+            if en.rhs.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.rhs, false, edges, usage, v_inc(depth))
+            }
+            if en.cond.is_some() {
+                scan_expr_calls_and_escapes(arena, caller, en.cond, false, edges, usage, v_inc(depth))
+            }
+            var i = 0
+            while i < len(en.args) {
+                scan_expr_calls_and_escapes(arena, caller, en.args[i], false, edges, usage, v_inc(depth))
+                i = v_inc(i)
+            }
+        }
+    }
+}
+
+pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited List[Text], depth Int) Bool {
+    if depth > 32 {
+        return true
+    }
+    var i = 0
+    while i < len(edges) {
+        if edges[i].caller == start {
+            let nxt = edges[i].callee
+            if nxt == target {
+                return true
+            }
+            if !list_has_text(visited, nxt) {
+                var next_vis List[Text] = []
+                var vi = 0
+                while vi < len(visited) {
+                    next_vis.push(visited[vi])
+                    vi = v_inc(vi)
+                }
+                next_vis.push(nxt)
+                if fn_can_reach(edges, nxt, target, next_vis, v_inc(depth)) {
+                    return true
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pub record ParsedPFieldKey {
+    pub param_idx  Int
+    pub field_path Text
+}
+
+/// Parses `"pfield:<idx>:<field_path>"` into `(idx, field_path)`.
+pub pure fn parse_pfield_key(key Text) Option[ParsedPFieldKey] {
+    let n = key.len()
+    if n <= 8 || !key.starts_with("pfield:") {
+        return None
+    }
+    var colon = -1
+    var i = 7
+    while i < n {
+        if key.byte_at(i) == b':' {
+            colon = i
+            break
+        }
+        i = v_inc(i)
+    }
+    if colon <= 7 || v_inc(colon) >= n {
+        return None
+    }
+    let idx_str = key.slice(7, colon)
+    let fpath = text_tail_from(key, v_inc(colon))
+    match parse_int_lit(idx_str) {
+        Some(idx) => if idx >= 0 { Some(ParsedPFieldKey { param_idx = idx, field_path = fpath }) } else { None }
+        None => None
+    }
+}

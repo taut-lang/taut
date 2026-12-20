@@ -657,7 +657,18 @@ if (navDrawer) {
     "Run a Taut-compiled LLM engine directly in your browser": "在浏览器内直接运行由 Taut（饕餮）编译的 LLM 推理引擎",
     "Taut Engine Setup": "Taut 引擎初始化",
     "Local Inference Chat": "本地推理对话",
-    "Under the Hood · Compiled Directly by Taut": "底层原理 · 100% 由 Taut 直接编译"
+    "Under the Hood · Compiled Directly by Taut": "底层原理 · 100% 由 Taut 直接编译",
+    // taut-lean & 5-Dim Ecosystem Scoreboard headings
+    "1. Architecture & TCB": "1. 架构与隔离 TCB",
+    "2. 11/11 Strict Parity": "2. 11/11 零公理等价",
+    "3. 5-Dim Benchmarks (D-84)": "3. 五维实测基准（D-84）",
+    "4. Replay & Certified SMT": "4. 独立内核重放与认证 SMT",
+    "5. CLI & Integration": "5. 命令行与集成",
+    "1. Zero-Trust-Drift Architecture & Isolated TCB": "1. 零信任漂移架构与隔离 TCB",
+    "4. Independent Kernel Replay & Certified SMT-LIB2": "4. 独立内核重放与认证 SMT-LIB2",
+    "5. CLI & Taut Toolchain Integration": "5. 命令行与 Taut 工具链集成",
+    "Pure-Taut Compilers & Provers vs Industry Baselines": "纯 Taut 编译器与定理证明器 vs 行业基线",
+    "Peak RSS Across 11-File Verification Corpus": "11 文件验证语料库峰值常驻内存（RSS）"
   };
 
   function getStoredLang() {

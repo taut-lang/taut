@@ -406,24 +406,33 @@ pub record Ty {
     pub ref_hi  Int
 }
 
-impl Ty {
+/// Centralized total classification methods on `TyKind` (zero `_ =>` wildcards).
+impl TyKind {
     pub pure fn is_int_scalar(self) Bool {
-        match self.kind {
-            TyInt => true
-            TyInt8 => true
-            TyInt16 => true
-            TyInt32 => true
-            TyInt64 => true
-            TyUInt8 => true
-            TyUInt16 => true
-            TyUInt32 => true
-            TyUInt64 => true
-            _ => false
+        match self {
+            TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
+            TyUnknown | TyUnit | TyBool | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption | TyResult
+                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError => false
         }
     }
 
+    pub pure fn is_float_scalar(self) Bool {
+        match self {
+            TyFloat | TyFloat32 => true
+            TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16
+                | TyUInt32 | TyUInt64 | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum
+                | TyDistinct | TyFn | TyTuple | TyError => false
+        }
+    }
+}
+
+impl Ty {
+    pub pure fn is_int_scalar(self) Bool {
+        self.kind.is_int_scalar()
+    }
+
     pub pure fn is_numeric(self) Bool {
-        self.is_int_scalar() || self.kind.tag() == TyKind.TyFloat.tag() || self.kind.tag() == TyKind.TyFloat32.tag()
+        self.kind.is_int_scalar() || self.kind.is_float_scalar()
     }
 
     pub pure fn is_distinct(self) Bool {
@@ -828,7 +837,7 @@ impl TypeTable {
                 self.intern_compound(TyKind.TyList, "Array", elem, self.ty_unknown())
             }
             TyFn => self.intern_compound(TyKind.TyFn, "Fn", self.ty_unknown(), self.ty_unknown())
-            _ => self.ty_unknown()
+            TyDyn | TyInferred => self.ty_unknown()
         }
     }
 }

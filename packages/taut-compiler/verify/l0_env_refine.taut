@@ -1,0 +1,763 @@
+// packages/taut-compiler/verify/l0_env_refine.taut
+// Branch condition refinement (`refine_env_from_cond`), constant folding in `L0Env`,
+// canonical array/field key helpers, and single-parameter concrete counterexample probe (`E0414`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Checks if an AST expression references an identifier `target`.
+pub pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Bool {
+    if depth > VERIFY_MAX_DEPTH {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == target {
+        return true
+    }
+    if en.lhs.is_some() && expr_mentions_ident(arena, en.lhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.rhs.is_some() && expr_mentions_ident(arena, en.rhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.cond.is_some() && expr_mentions_ident(arena, en.cond, target, v_inc(depth)) {
+        return true
+    }
+    var i = 0
+    while i < len(en.args) {
+        if expr_mentions_ident(arena, en.args[i], target, v_inc(depth)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Extracts simple linear bounds from a predicate expression (`x >= c`, `x <= c`, `a && b`, etc.)
+/// into an `L0Env`, supporting both `true` and negated (`false`) branch polarities.
+pub pure fn refine_env_from_cond(
+    arena syntax.AstArena,
+    cond_id syntax.ExprId,
+    polarity Bool,
+    inout env L0Env,
+    depth Int
+) {
+    if depth > VERIFY_MAX_DEPTH {
+        return
+    }
+    let cn = match arena_get_expr(arena, cond_id) {
+        Some(n) => n
+        None => { return }
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        let bv = cn.text == "true"
+        let eff = if polarity { bv } else { !bv }
+        if !eff {
+            env.unreachable = true
+        }
+        return
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExUnary.tag() && cn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        refine_env_from_cond(arena, cn.lhs, !polarity, env, v_inc(depth))
+        return
+    }
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return
+    }
+    if polarity && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        refine_env_from_cond(arena, cn.lhs, true, env, v_inc(depth))
+        refine_env_from_cond(arena, cn.rhs, true, env, v_inc(depth))
+        return
+    }
+    if !polarity && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+        refine_env_from_cond(arena, cn.lhs, false, env, v_inc(depth))
+        refine_env_from_cond(arena, cn.rhs, false, env, v_inc(depth))
+        return
+    }
+    let op_tag = if polarity {
+        cn.bin_op.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinLt.tag() {
+        syntax.BinOpKind.BinGe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinLe.tag() {
+        syntax.BinOpKind.BinGt.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinGt.tag() {
+        syntax.BinOpKind.BinLe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinGe.tag() {
+        syntax.BinOpKind.BinLt.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+        syntax.BinOpKind.BinNe.tag()
+    } else if cn.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+        syntax.BinOpKind.BinEq.tag()
+    } else {
+        syntax.BinOpKind.BinNone.tag()
+    }
+
+    // Form 1: `ident op const_int` or `ident.raw() op const_int` (including named consts / point `let`s)
+    let lhs_name_opt = extract_ident_or_raw(arena, cn.lhs)
+    match lhs_name_opt {
+        Some(lname) => {
+            let rc = eval_const_int_in_env(arena, cn.rhs, env, 0)
+            match rc {
+                Some(c) => {
+                    let cur = env.get(lname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(lname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(lname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(lname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(lname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        if env.excludes_const(lname, c) {
+                            env.unreachable = true
+                        }
+                        env.set(lname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(lname, c) }
+                    // Propagate refined bounds on `lname` to any container with `lname == len(arr)`
+                    let refined_l = env.get(lname)
+                    var eqi = 0
+                    while eqi < len(env.eq_len) {
+                        if env.eq_len[eqi].idx_var == lname {
+                            let av = env.eq_len[eqi].arr_var
+                            env.set_len(av, env.get_len(av).intersect(refined_l))
+                        }
+                        eqi = v_inc(eqi)
+                    }
+                    return
+                }
+                None => {}
+            }
+            // Form 1b: `idx < arr.len()` / `idx <= arr.len()` / `idx < len(arr)`
+            let arr_opt = extract_len_target_name(arena, cn.rhs)
+            match arr_opt {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        env.add_lt_len(lname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_lt(l_iv.hi))
+                        } else {
+                            env.set(lname, env.get(lname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.add_le_len(lname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(lname, env.get(lname).refine_le(l_iv.hi))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.add_eq_len(lname, aname)
+                    }
+                    return
+                }
+                None => {}
+            }
+            // Form 1b2: `idx < len(arr) - k` or `idx < v - k` where `v <= len(arr)` and `k >= 0`
+            if op_tag == syntax.BinOpKind.BinLt.tag() {
+                match arena_get_expr(arena, cn.rhs) {
+                    Some(rn) => {
+                        if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && rn.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                            match eval_const_int_in_env(arena, rn.rhs, env, 0) {
+                                Some(k) => {
+                                    if k >= 0 {
+                                        match extract_len_target_name(arena, rn.lhs) {
+                                            Some(aname) => {
+                                                env.add_lt_len(lname, aname)
+                                            }
+                                            None => {
+                                                match extract_ident_or_raw(arena, rn.lhs) {
+                                                    Some(vname) => {
+                                                        var arrs List[Text] = []
+                                                        var lei = 0
+                                                        while lei < len(env.le_len) {
+                                                            if env.le_len[lei].idx_var == vname {
+                                                                arrs.push(env.le_len[lei].arr_var)
+                                                            }
+                                                            lei = v_inc(lei)
+                                                        }
+                                                        var ai = 0
+                                                        while ai < len(arrs) {
+                                                            env.add_lt_len(lname, arrs[ai])
+                                                            ai = v_inc(ai)
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+
+    // Form 2: `const_int op ident` or `len(arr) > ident` / `len(arr) >= ident`
+    let rhs_name_opt = extract_ident_or_raw(arena, cn.rhs)
+    match rhs_name_opt {
+        Some(rname) => {
+            let lc = eval_const_int_in_env(arena, cn.lhs, env, 0)
+            match lc {
+                Some(c) => {
+                    let cur = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set(rname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set(rname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set(rname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set(rname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        if env.excludes_const(rname, c) {
+                            env.unreachable = true
+                        }
+                        env.set(rname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() { env.add_ne_const(rname, c) }
+                    let refined_r = env.get(rname)
+                    var eqi = 0
+                    while eqi < len(env.eq_len) {
+                        if env.eq_len[eqi].idx_var == rname {
+                            let av = env.eq_len[eqi].arr_var
+                            env.set_len(av, env.get_len(av).intersect(refined_r))
+                        }
+                        eqi = v_inc(eqi)
+                    }
+                    return
+                }
+                None => {}
+            }
+            let arr_l_opt = extract_len_target_name(arena, cn.lhs)
+            match arr_l_opt {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        env.add_lt_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_lt(l_iv.hi))
+                        } else {
+                            env.set(rname, env.get(rname).refine_lt(VERIFY_I64_MAX))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.add_le_len(rname, aname)
+                        let l_iv = env.get_len(aname)
+                        if l_iv.hi < VERIFY_I64_MAX {
+                            env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                        }
+                    }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 1c: `len(arr) op const_int` (e.g. `len(buf) >= 28`, `len(t.args) > 0`, `!(len(slots) < 1)`)
+    match extract_len_target_name(arena, cn.lhs) {
+        Some(aname) => {
+            match eval_const_int_in_env(arena, cn.rhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get_len(aname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(aname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(aname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(aname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(aname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set_len(aname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 { env.set_len(aname, cur.refine_ge(1)) }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 2c: `const_int op len(arr)` (e.g. `0 < len(t.args)`, `28 <= len(buf)`)
+    match extract_len_target_name(arena, cn.rhs) {
+        Some(aname) => {
+            match eval_const_int_in_env(arena, cn.lhs, env, 0) {
+                Some(c) => {
+                    let cur = env.get_len(aname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.set_len(aname, cur.refine_gt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.set_len(aname, cur.refine_ge(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { env.set_len(aname, cur.refine_lt(c)) }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { env.set_len(aname, cur.refine_le(c)) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        env.set_len(aname, cur.intersect(Interval.point(c)))
+                    }
+                    else if op_tag == syntax.BinOpKind.BinNe.tag() && c == 0 { env.set_len(aname, cur.refine_ge(1)) }
+                    return
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 2b: propagate known interval bounds across `lname op rname` (e.g. `end >= s` with `s >= 0` -> `end >= 0`)
+    match lhs_name_opt {
+        Some(lname) => {
+            match rhs_name_opt {
+                Some(rname) => {
+                    let liv = env.get(lname)
+                    let riv = env.get(rname)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() {
+                        if riv.hi < VERIFY_I64_MAX {
+                            env.set(lname, liv.refine_lt(riv.hi))
+                        }
+                        if liv.lo > VERIFY_I64_MIN {
+                            env.set(rname, riv.refine_gt(liv.lo))
+                        }
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == rname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_lt_len(lname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.set(lname, liv.refine_le(riv.hi))
+                        env.set(rname, riv.refine_ge(liv.lo))
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == rname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_le_len(lname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                        if riv.lo > VERIFY_I64_MIN {
+                            env.set(lname, liv.refine_gt(riv.lo))
+                        }
+                        if liv.hi < VERIFY_I64_MAX {
+                            env.set(rname, riv.refine_lt(liv.hi))
+                        }
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == lname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_lt_len(rname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.set(lname, liv.refine_ge(riv.lo))
+                        env.set(rname, riv.refine_le(liv.hi))
+                        var eqi = 0
+                        while eqi < len(env.eq_len) {
+                            if env.eq_len[eqi].idx_var == lname {
+                                let av = env.eq_len[eqi].arr_var
+                                env.add_le_len(rname, av)
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                        let both = liv.intersect(riv)
+                        env.set(lname, both)
+                        env.set(rname, both)
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+
+    // Form 3: relational difference constraint `lhs - rhs <= k` (e.g. `a <= b`, `x < lo`, `a == b + k`)
+    refine_rel_from_cmp(arena, cn.lhs, cn.rhs, op_tag, env)
+}
+
+/// Extracts the root identifier prefix from a dotted/indexed key (`"self.arena.exprs"` -> `"self"`).
+pub pure fn key_root_ident(key Text) Text {
+    var i = 0
+    while i < key.len() {
+        let ch = key.byte_at(i)
+        if ch == b'.' || ch == b'[' {
+            return key[0..i]
+        }
+        i = v_inc(i)
+    }
+    key
+}
+
+/// Extracts variable/field place name from `x`, `x.f`, `x.raw()`, or `x.f.raw()`.
+pub pure fn extract_ident_or_raw(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        return expr_arr_key(arena, eid)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+        return expr_arr_key(arena, en.lhs)
+    }
+    None
+}
+
+/// Evaluates an integer expression that reduces to an exact constant under `env`
+/// (supports integer literals, named `const` / point-interval `let` bindings, `-e`, `+`, `-`, `*`, `/`, `%`).
+pub pure fn eval_const_int_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Int] {
+    if depth > 16 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        let iv = env.get(en.text)
+        if !iv.empty && iv.is_point() {
+            return Some(iv.lo)
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && !env.has_binding_name(ln.text)
+                    && env.has_const_name(en.text) {
+                    let iv = env.get(en.text)
+                    if !iv.empty && iv.is_point() {
+                        return Some(iv.lo)
+                    }
+                }
+            }
+            None => {}
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_const_int_in_env(arena, en.lhs, env, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN {
+                    return Some(wrapping { 0 - v })
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let lv = eval_const_int_in_env(arena, en.lhs, env, v_inc(depth))
+        let rv = eval_const_int_in_env(arena, en.rhs, env, v_inc(depth))
+        match lv {
+            Some(a) => match rv {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return v_checked_add(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return v_checked_sub(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                        return v_checked_mul(a, b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Canonical key for array/field place expressions:
+/// `xs` -> `"xs"`, `self.arena.exprs` -> `"self.arena.exprs"`, `mat[row_i]` -> `"mat[row_i]"`,
+/// `self.blocks[idx].params` -> `"self.blocks[idx].params"`.
+pub pure fn expr_arr_key(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    expr_arr_key_d(arena, eid, 0)
+}
+
+/// Canonical array/field key resolving constant integer indices in `env` recursively
+/// (e.g. `xs[i][0]` with `i == 0` -> `"xs[0][0]"`), preventing aliased index keys.
+pub pure fn expr_arr_key_in_env(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[Text] {
+    expr_arr_key_env_d(arena, eid, env, 0)
+}
+
+pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
+            Some(base) => { return Some(base ++ "." ++ en.text) }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
+            Some(base) => {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => { return Some(base ++ "[" ++ text.from_int(c) ++ "]") }
+                    None => {}
+                }
+                match extract_ident_or_raw(arena, en.rhs) {
+                    Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Returns `true` if `eid` contains any `ExIndex` whose index does not evaluate to a constant integer in `env`.
+pub pure fn expr_has_nonconst_index(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
+    if depth > 8 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        return expr_has_nonconst_index(arena, en.lhs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        if !eval_const_int_in_env(arena, en.rhs, env, 0).is_some() {
+            return true
+        }
+        return expr_has_nonconst_index(arena, en.lhs, env, v_inc(depth))
+    }
+    false
+}
+
+/// Returns the canonical prefix right BEFORE the innermost non-constant `ExIndex` in `eid`
+/// (e.g. `self.blk_param_tys[bid]` -> `Some("self.blk_param_tys")`, `xs[k][0]` -> `Some("xs")`,
+/// `xs[0][k]` -> `Some("xs[0]")`), so invalidation never touches unrelated sibling fields on `self`.
+pub pure fn expr_first_nonconst_index_base(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        return expr_first_nonconst_index_base(arena, en.lhs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_first_nonconst_index_base(arena, en.lhs, env, v_inc(depth)) {
+            Some(inner) => { return Some(inner) }
+            None => {}
+        }
+        if !eval_const_int_in_env(arena, en.rhs, env, 0).is_some() {
+            return expr_arr_key_in_env(arena, en.lhs, env)
+        }
+    }
+    None
+}
+
+pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
+            Some(base) => { return Some(base ++ "." ++ en.text) }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
+            Some(base) => {
+                match extract_ident_or_raw(arena, en.rhs) {
+                    Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
+                    None => {}
+                }
+                match eval_const_int_expr(arena, en.rhs, 0) {
+                    Some(c) => { return Some(base ++ "[" ++ text.from_int(c) ++ "]") }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Extracts canonical array key from `arr.len()` or `len(arr)` (supports `xs` and `mat[row_i]`).
+pub pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+        return expr_arr_key(arena, en.lhs)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cal) => {
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "len" {
+                    return expr_arr_key(arena, en.args[0])
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Returns true iff the statement list unconditionally terminates via `break`, `continue`, or `return`.
+pub pure fn stmt_list_diverges(arena syntax.AstArena, stmts List[syntax.StmtId]) Bool {
+    let n = len(stmts)
+    if n == 0 {
+        return false
+    }
+    let last_i = v_dec(n)
+    if last_i >= len(stmts) {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[last_i]) {
+        Some(last_st) => last_st.kind.is_control_transfer()
+        None => false
+    }
+}
+
+/// Evaluates an expression concretely given a single integer valuation for one variable (for E0414 probe).
+pub pure fn eval_concrete_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    var_name Text,
+    val Int,
+    depth Int
+) Option[Int] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if en.text == var_name {
+            return Some(val)
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match eval_concrete_expr(arena, en.lhs, var_name, val, v_inc(depth)) {
+            Some(v) => {
+                if v > VERIFY_I64_MIN { return Some(wrapping { 0 - v }) }
+                return None
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = eval_concrete_expr(arena, en.lhs, var_name, val, v_inc(depth))
+        let rb = eval_concrete_expr(arena, en.rhs, var_name, val, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return v_checked_add(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return v_checked_sub(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return v_checked_mul(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Sound zero-Z3 concrete counterexample probe (`E0414`):
+/// searches admissible boundary inputs `v in param_iv` for which `body_expr(v)` concretely
+/// violates `[req_lo, req_hi]` (e.g., `remaining(used = 110) => 100 - 110 = -10` violates `Percent`!).
+pub pure fn probe_concrete_counterexample(
+    arena syntax.AstArena,
+    body_expr syntax.ExprId,
+    param_name Text,
+    param_iv Interval,
+    req_lo Int,
+    req_hi Int
+) Option[Text] {
+    if param_iv.empty {
+        return None
+    }
+    var candidates List[Int] = [0, 1, -1, 100, 101, 110, -10, param_iv.lo, param_iv.hi]
+    if param_iv.lo < VERIFY_I64_MAX { candidates.push(wrapping { param_iv.lo + 1 }) }
+    if param_iv.hi > VERIFY_I64_MIN { candidates.push(wrapping { param_iv.hi - 1 }) }
+    if req_hi < VERIFY_I64_MAX { candidates.push(wrapping { req_hi + 1 }) }
+    if req_lo > VERIFY_I64_MIN { candidates.push(wrapping { req_lo - 1 }) }
+
+    var i = 0
+    while i < len(candidates) {
+        let v = candidates[i]
+        if param_iv.contains(v) {
+            match eval_concrete_expr(arena, body_expr, param_name, v, 0) {
+                Some(out_v) => {
+                    if !iv_contains(req_lo, req_hi, out_v) {
+                        return Some(param_name ++ " = " ++ text.from_int(v) ++ " => result = " ++ text.from_int(out_v) ++ " outside [" ++ text.from_int(req_lo) ++ ", " ++ text.from_int(req_hi) ++ "]")
+                    }
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    None
+}

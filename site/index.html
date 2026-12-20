@@ -24,6 +24,7 @@
         <li><a href="./spec/">Spec</a></li>
         <li><a href="./cookbook/">Cookbook</a></li>
         <li><a href="./stdlib/">Stdlib</a></li>
+        <li><a href="./taut-lean/">taut-lean</a></li>
         <li><a href="./references/">References</a></li>
         <li><a href="./ai-demo/">AI Demo</a></li>
         <li><a class="nav-pill" href="./playground/">Playground</a></li>
@@ -39,6 +40,7 @@
         <li><a href="./spec/">Language Spec</a></li>
         <li><a href="./cookbook/">Cookbook</a></li>
         <li><a href="./stdlib/">Standard Library</a></li>
+        <li><a href="./taut-lean/">taut-lean</a></li>
         <li><a href="./references/">References</a></li>
         <li><a href="./ai-demo/">Live AI Demo</a></li>
         <li><a href="./playground/">Playground</a></li>
@@ -423,6 +425,7 @@ pub fn py_init_fast_kernels() Ptr[UInt8] {
         <div class="tabs-shell" data-tabs>
           <div class="tab-bar" role="tablist" aria-label="Benchmark categories">
             <button type="button" role="tab" aria-selected="true" aria-controls="bench-cpu">CPU &amp; Stdlib (16x)</button>
+            <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="bench-ecosystem-5d">5-Dim Ecosystem (D-84)</button>
             <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="bench-c10k">C10K+ vs Go (RSS &amp; Jitter)</button>
             <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="bench-gpu-py">GPU Tile-IR, Formal &amp; Python 3.14t</button>
             <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="bench-ai">Multimodal AI &amp; LLM Arena</button>
@@ -477,6 +480,114 @@ pub fn py_init_fast_kernels() Ptr[UInt8] {
               </div>
             </div>
 <!-- END AUTO-GENERATED:BENCH_CPU_CARDS -->
+          </div>
+
+          <div id="bench-ecosystem-5d" class="tab-panel" role="tabpanel" hidden>
+            <p style="margin-bottom:1rem;color:var(--muted);" data-zh="所有 8 个纯 Taut 生态旗舰项目均按 <code>D-84</code> 统一 5 维标准实测（冷编译+RSS、热编译+RSS、1 行增量编译+RSS、运行性能与精确等价、strip 二进制体积+RSS），仅引用已合并 <code>main</code> 分支实测数据与精确 commit SHA。">All 8 Pure-Taut ecosystem flagships measured under the unified <strong><code>D-84</code> 5-Dimension Standard</strong> (Cold compile+RSS, Warm compile+RSS, Incremental 1-line edit+RSS, Runtime performance with exact parity, Stripped artifact size+RSS) citing only verified merged <code>main</code> measurements and exact commit SHAs.</p>
+            <div class="chart-grid">
+              <div class="chart-card">
+                <h3>Pure-Taut Compilers &amp; Provers vs Industry Baselines</h3>
+                <p class="chart-sub">Runtime / verification time relative to baseline (1.00&times; = baseline · lower is faster)</p>
+                <div class="bar-list">
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>pivot@4790c6a vs Mojo 1.2.0 SIMD4</strong><span class="val">0.29&times; (1.525 ms vs 5.240 ms · 3.4&times; faster)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:29.1%;"></div></div></div>
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>taut-lean@071a7d0 vs Lean 4.36.0 (11 files)</strong><span class="val">0.53&times; (1,745 ms vs 3,284 ms · 1.88&times;&ndash;16.2&times;)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:53.1%;"></div></div></div>
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>wasmvm@c95af29 vs Go 1.27.4 JIT (CoreMark)</strong><span class="val">0.70&times; (53,377 vs 37,442 iter/s · 1.43&times;)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:70.1%;"></div></div></div>
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>carve@5236c9b vs Apple Clang 21 (sqlite3.c)</strong><span class="val">0.93&times; (7.54 ms vs 8.12 ms · 5/5 dims)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:92.9%;"></div></div></div>
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>kova@fd1e56c vs Clang 22.1.8 -O3 (6 kernels)</strong><span class="val">0.9785&times; geomean (5.58&times; faster cold)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:97.9%;"></div></div></div>
+                </div>
+              </div>
+              <div class="chart-card">
+                <h3>Footprint &amp; Peak RSS Advantages (Pure Taut + Kova <code>-O3</code>)</h3>
+                <p class="chart-sub">Stripped deployment artifact &amp; peak resident memory vs incumbent stacks</p>
+                <div class="bar-list">
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>taut-lean@071a7d0 standalone binary</strong><span class="val">3.39 MB vs 3.0 GB Lean (~885&times; smaller)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:2.0%;"></div></div></div>
+                  <div class="bar-row is-taut"><div class="bar-meta"><strong>gantry@3f9f4d9 stripped Go binary</strong><span class="val">49.3 KB vs 1,167.3 KB Go (23.7&times; smaller)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:4.2%;"></div></div></div>
+                  <div class="bar-row is-c"><div class="bar-meta"><span>wasmvm@c95af29 CoreMark peak RSS</span><span class="val">3.2 MB vs 29.6 MB Go (9.0&times; less RAM)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:10.8%;"></div></div></div>
+                  <div class="bar-row is-c"><div class="bar-meta"><span>kova@fd1e56c compile peak RSS</span><span class="val">6.4 MB vs 57.8 MB Clang (9.0&times; less RAM)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:11.1%;"></div></div></div>
+                  <div class="bar-row"><div class="bar-meta"><span>keel@64b60a9 verified bare-metal ELFs</span><span class="val">103.0 KB RV64 / 12.5 KB MCU32 (781 Lean thms)</span></div><div class="bar-track"><div class="bar-fill" style="--pct:16.0%;"></div></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Unified 5-dimension ecosystem scoreboard across 8 Pure-Taut projects" style="margin-top:1rem;">
+              <table class="data-table stack-mobile">
+                <thead>
+                  <tr>
+                    <th>Project &amp; Commit</th>
+                    <th>1. Cold + RSS</th>
+                    <th>2. Warm + RSS</th>
+                    <th>3. Incr 1-Line + RSS</th>
+                    <th>4. Runtime &amp; Parity</th>
+                    <th>5. Stripped Size + RSS &amp; Formal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="highlight-row">
+                    <td data-label="Project"><strong><a href="./taut-lean/">taut-lean</a></strong><br><code>071a7d0</code> (vs Lean 4.36.0)</td>
+                    <td data-label="Cold"><strong>13.5&ndash;879.8 ms</strong> / <strong>7.2&ndash;94.2 MB</strong> (1.88&times;&ndash;16.2&times; faster, 5.2&times;&ndash;54.8&times; less RSS)</td>
+                    <td data-label="Warm"><strong>1.7&ndash;6.8 ms</strong> on 8/11 files (<code>872.2 ms</code> total, 115.2 MB worker)</td>
+                    <td data-label="Incr"><code>max_u8</code>: <strong>106.6 ms</strong> cold / <strong>4.4 ms</strong> warm (52.8&times; vs Lean 232.1 ms)</td>
+                    <td data-label="Runtime"><strong>11/11 <code>--strict</code> 0-axiom parity</strong>; 701/701 replay <strong>2.70 s</strong> (2.24&times; vs <code>leanchecker</code>)</td>
+                    <td data-label="Size &amp; Formal"><strong>3.39 MB</strong> standalone vs 3.0 GB (<code>@embed</code>) &middot; <code>lean_kernel</code> 455/455, 0 <code>unsafe</code></td>
+                  </tr>
+                  <tr class="highlight-row">
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/kova">kova</a></strong><br><code>fd1e56c</code> (vs Clang 22.1.8 <code>-O3</code>)</td>
+                    <td data-label="Cold"><strong>12.79 ms / 6.4 MB</strong> (5.58&times; faster, 9.0&times; less RSS vs 71.40 ms / 57.8 MB)</td>
+                    <td data-label="Warm"><strong>11.31 ms / 6.4 MB</strong> (5.98&times; vs 67.68 ms / 57.6 MB)</td>
+                    <td data-label="Incr"><strong>11.39 ms / 6.4 MB</strong> (5.95&times; vs 67.80 ms / 57.6 MB)</td>
+                    <td data-label="Runtime"><strong>0.9785&times; geomean</strong> across 6 industry kernels (2.15% faster, all <code>ok=1</code>; GEMM <code>0.867&times;</code>)</td>
+                    <td data-label="Size &amp; Formal"><strong>16,976 B</strong> exe / 1.72 MB RSS (1.00&times;) &middot; <strong>2,337+ Lean 4 thms</strong> + <code>D-81</code> leaf proof</td>
+                  </tr>
+                  <tr class="highlight-row">
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/carve">carve</a></strong><br><code>5236c9b</code> / <code>74beec7</code> (vs Apple Clang 21)</td>
+                    <td data-label="Cold"><code>sqlite3.c</code> (140k LOC): <strong>3,202 ms / 243.2 MiB</strong> (1.95&times; vs 6,240 ms / 266.3 MiB)</td>
+                    <td data-label="Warm"><strong>3,214 ms / 244.9 MiB</strong> (1.97&times; vs 6,342 ms / 267.9 MiB)</td>
+                    <td data-label="Incr"><strong>96.5 ms / 39.3 MiB</strong> driver+link (vs 93.8 ms / 42.2 MiB, lower RSS)</td>
+                    <td data-label="Runtime"><code>sqlite3.c</code> <strong>7.54 ms</strong> vs 8.12 ms (<strong>0.93&times;</strong>, bit-exact); GEMM <code>0.99&times;</code>, C++ OOP <code>0.96&times;</code></td>
+                    <td data-label="Size &amp; Formal"><strong>658.3 KB</strong> vs 770.9 KB (-14.6%) / 2.55 MiB RSS &middot; 125+540 Lean 4, 117/117 pins</td>
+                  </tr>
+                  <tr class="highlight-row">
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/pivot">pivot</a></strong><br><code>4790c6a</code> (vs Mojo 1.2.0 &amp; CPython)</td>
+                    <td data-label="Cold"><strong>447.14 ms / 11.8 MB</strong> (vs Mojo 879.8 ms / 179.5 MB)</td>
+                    <td data-label="Warm"><strong>426.48 ms / 11.7 MB</strong> (vs Mojo 861.0 ms / 180.7 MB)</td>
+                    <td data-label="Incr"><strong>424.91 ms / 11.8 MB</strong> (vs Mojo 714.9 ms / 181.3 MB)</td>
+                    <td data-label="Runtime">256&times;256 f64 matmul: <strong>1.525 ms</strong> (<strong>3.4&times;</strong> Mojo SIMD4, <strong>10.9&times;</strong> scalar, <strong>352&times;</strong> CPython; <code>deopts=0</code>)</td>
+                    <td data-label="Size &amp; Formal"><strong>3.05 MiB</strong> runtime + 2,040 B JIT &middot; <strong>200 Lean 4 thms</strong> (0 <code>sorry</code>)</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/keel">keel</a></strong><br><code>64b60a9</code> (RV64 Micro &amp; MCU32)</td>
+                    <td data-label="Cold">RV64 <strong>3.51 s / 164.4 MiB</strong> &middot; MCU32 <strong>1.84 s / 127.2 MiB</strong></td>
+                    <td data-label="Warm">RV64 <strong>0.18 s / 73.9 MiB</strong> &middot; MCU32 <strong>0.35 s / 87.2 MiB</strong></td>
+                    <td data-label="Incr">RV64 <strong>0.54 s / 139.6 MiB</strong> &middot; MCU32 <strong>0.44 s / 106.1 MiB</strong></td>
+                    <td data-label="Runtime">QEMU boot <strong>72 ms</strong> RV64 (11/11 + 8/8 audit) / <strong>54 ms</strong> MCU32</td>
+                    <td data-label="Size &amp; Formal"><strong>103.0 KB</strong> RV64 / <strong>12.5 KB</strong> MCU32 ELFs &middot; <strong>781/781 Lean 4 thms</strong> + dual-arch Z3 leaf</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/gantry">gantry</a></strong><br><code>3f9f4d9</code> (vs Go 1.27.4 &amp; <code>llgo2</code>)</td>
+                    <td data-label="Cold"><code>inc_multipkg</code>: <strong>58.6 ms / 44.2 MiB</strong> (vs Go 1,058.7 ms / 311.0 MiB)</td>
+                    <td data-label="Warm"><code>inc_multipkg</code> <strong>43.9 ms</strong> &middot; 53-dir <code>wasmvm</code> <strong>58.5 ms / 65.1 MiB</strong> (vs Go 74.3 ms)</td>
+                    <td data-label="Incr"><code>inc_multipkg</code>: <strong>59.7 ms</strong> (GraphCache)</td>
+                    <td data-label="Runtime"><strong>19/19 (100%) faster than Go 1.27.4</strong> &amp; <strong>12/17 faster than <code>llgo2 -O3</code></strong> (exact checksums)</td>
+                    <td data-label="Size &amp; Formal"><strong>49.3 KB</strong> exe / 1.8 MiB RSS vs Go 1,167.3 KB (<strong>23.7&times; smaller</strong>) &middot; <code>tests/std</code> 175/179</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/wasmvm">wasmvm</a></strong><br><code>c95af29</code> (vs <code>goplus/wasmvm</code> Go)</td>
+                    <td data-label="Cold">Kova <code>-O3</code> native AOT + Tier-2 JIT</td>
+                    <td data-label="Warm"><strong>384 ms</strong> warm build</td>
+                    <td data-label="Incr"><strong>7.5 s</strong> (Kova) vs 15.8 s (LLVM)</td>
+                    <td data-label="Runtime">CoreMark Wasm <strong>53,377 / 53,269 iter/s</strong> (<strong>1.43&times;</strong> vs Go JIT 37,442); interp 2.2&times;&ndash;6.9&times; Go; <strong>82,374/82,374</strong> spec</td>
+                    <td data-label="Size &amp; Formal"><strong>2.19 MB</strong> vs 16.6 MB Go (<strong>7.6&times; smaller</strong>) / <strong>3.2&ndash;3.3 MB RSS</strong> (9&times; less) &middot; <strong>94 Lean 4 thms</strong></td>
+                  </tr>
+                  <tr>
+                    <td data-label="Project"><strong><a href="https://github.com/taut-lang/taut">taut</a></strong><br><code>455bed59</code> (Pure-Taut Compiler)</td>
+                    <td data-label="Cold">10.7k-LOC scale: <strong>608.6 ms</strong> par check (6.13&times; speedup)</td>
+                    <td data-label="Warm"><strong>122.3 ms</strong> warm check (30.5&times;) &middot; <strong>260.1 ms</strong> O2 fastbin</td>
+                    <td data-label="Incr"><strong>236.0 ms</strong> 1-fn edit (4,228 proofs)</td>
+                    <td data-label="Runtime"><strong>1.06&times; faster than C</strong> / <strong>1.07&times; Rust</strong> / <strong>1.81&times; Go</strong> (16 benches); Gate C1 <strong>53-module bit-exact DDC</strong></td>
+                    <td data-label="Size &amp; Formal"><strong>32.8&ndash;68.6 KB</strong> binaries &middot; <code>D-82</code> <code>stock.taut</code> <strong>2/2 Lean 4.36.0 0-axiom</strong> + <code>MvsCowRefinement.lean</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div id="bench-c10k" class="tab-panel" role="tabpanel" hidden>
@@ -735,11 +846,11 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             </div>
           </article>
           <article class="pillar-card">
-            <span class="language-token">Formal Proofs · SV-COMP · Lean 4</span>
-            <h3>253/253 SV-COMP &amp; Lean 4</h3>
-            <p class="pillar-lead">150 industry tasks (VerifyThis 2011&ndash;2025, CERT-C, Raft, WMM), 2,027 Official SV-COMP tasks (0 WrongTrue), and 11-theorem 0-<code>sorry</code> Lean 4 metatheory.</p>
+            <span class="language-token">Formal Proofs · taut-lean · SV-COMP</span>
+            <h3><code>taut-lean</code> &amp; 253/253 SV-COMP</h3>
+            <p class="pillar-lead">100% Pure-Taut Lean 4 prover (<strong>11/11 <code>--strict</code> 0-axiom parity</strong>, 3.39 MB vs 3.0 GB, 1.88&times;&ndash;16.2&times; faster cold, 5.2&times;&ndash;54.8&times; less RSS) + 253/253 SV-COMP &amp; 2,027 Official SV-COMP (0 WrongTrue).</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SCOREBOARD.md">Scoreboard</a>
+              <a href="./taut-lean/">taut-lean Showcase</a>
               <a href="./cookbook/#formal-proofs">Recipe &rarr;</a>
             </div>
           </article>
@@ -782,6 +893,10 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <span class="link-kind">25 Namespaces</span>
           </a>
 <!-- END AUTO-GENERATED:HOME_STDLIB_CARD -->
+          <a href="./taut-lean/">
+            <span><strong>taut-lean — Pure-Taut Lean 4 Prover &amp; Zero-Axiom Kernel</strong><span>100% Pure-Taut De Bruijn kernel (<code>455/455</code>, 0 <code>unsafe</code>, 0 <code>extern</code>): <strong>11/11 <code>--strict</code> 0-axiom parity</strong> vs Lean 4.36.0, <strong>1.88&times;&ndash;16.2&times; faster cold</strong>, <strong>5.2&times;&ndash;54.8&times; less RSS</strong>, <strong>3.39 MB</strong> standalone binary vs 3.0 GB.</span></span>
+            <span class="link-kind">taut-lean@071a7d0</span>
+          </a>
           <a href="./references/">
             <span><strong>References Hub (CLI, Error Codes, Attributes &amp; ADRs)</strong><span>Auto-generated from compiler sources: every CLI flag, active diagnostic code, domain <code>pub attr</code>, ADR, and ecosystem package.</span></span>
             <span class="link-kind">Auto-Synced</span>
@@ -812,6 +927,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
         <a href="./spec/">Spec</a>
         <a href="./cookbook/">Cookbook</a>
         <a href="./stdlib/">Stdlib</a>
+        <a href="./taut-lean/">taut-lean</a>
         <a href="./references/">References</a>
         <a href="./playground/">Playground</a>
         <a href="https://github.com/taut-lang/taut">GitHub</a>
