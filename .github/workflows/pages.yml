@@ -27,6 +27,7 @@ on:
       - "crates/taut-rt/**"
       - "crates/taut-cli/src/main.rs"
       - "scripts/sync_site.py"
+      - "scripts/stage0_input_hash.py"
       - "scripts/build_wasm_playground.sh"
       - "scripts/build_site_ai_demo.sh"
       - ".github/workflows/pages.yml"
@@ -42,25 +43,70 @@ concurrency:
 jobs:
   verify-site-and-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust stable
+
+      - name: Compute Stage-0 compile-time input hash
+        id: stage0
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --short 16)
+          echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
+          echo "Stage-0 bin_hash=${BIN_HASH}"
+
+      - name: Restore cached Stage-0 release `taut` binary (shared with ci.yml & nightly-bin.yml)
+        id: stage0_bin
+        uses: actions/cache@v4
+        with:
+          path: target/release/taut
+          key: stage0-taut-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+
+      - name: Cache `TAUT_CACHE_DIR` (verification & Wasm32 CGU cache)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}-
+            taut-cache-v2-pages-wasm-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Rust stable (on Stage-0 cache miss)
+        if: steps.stage0_bin.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.stage0_bin.outputs.cache-hit != 'true'
+        with:
+          key: release-ubuntu-latest
+
       - name: Install Z3, LLVM/Clang, LLD & Binaryen (wasm-opt)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y z3 clang llvm lld binaryen libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: pages-wasm-playground-ubuntu-latest
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld binaryen libsqlite3-dev libssl-dev libcurl4-openssl-dev
+
       - name: Verify synced site docs, stdlib, syntax, CLI, error codes, ADRs, and charts
         run: python3 scripts/sync_site.py --check
-      - name: Build release taut compiler & compile Browser AI Demo (Wasm32 + WGSL) fresh
+
+      - name: Ensure release `taut` compiler & compile Browser AI Demo (Wasm32 + WGSL) fresh
+        shell: bash
         run: |
-          cargo build --release --bin taut
+          set -euo pipefail
+          chmod +x target/release/taut 2>/dev/null || true
+          if [ -x target/release/taut ] && ./target/release/taut --version >/dev/null 2>&1; then
+            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
+          else
+            cargo build --release --bin taut
+          fi
           bash scripts/build_site_ai_demo.sh
+
       - name: Rebuild taut_playground.wasm fresh from Pure-Taut packages/taut-compiler/playground/ (taut build --target wasm32)
         run: bash scripts/build_wasm_playground.sh
+
       - name: Verify Playground WASM presets & Taut AI Demo artifacts
         run: |
           node --check site/site.js
