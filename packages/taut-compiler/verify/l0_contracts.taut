@@ -431,15 +431,15 @@ impl L0Verifier {
         if eq_struct {
             let ret_ty_non_refl = allow_result
                 && self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
-                && !self.expr_is_known_finite(arena, ret_eid)
+                && !self.expr_is_known_finite(arena, ret_eid, env, 0)
             let non_refl_chk = if lhs_is_res && rhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, ret_eid, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, ret_eid, env, 0)
             } else if lhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.rhs, env, 0)
             } else if rhs_is_res {
-                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.lhs, 0)
+                ret_ty_non_refl || self.expr_may_be_non_reflexive(arena, en.lhs, env, 0)
             } else {
-                self.expr_may_be_non_reflexive(arena, en.lhs, 0)
+                self.expr_may_be_non_reflexive(arena, en.lhs, env, 0)
             }
             if non_refl_chk {
                 if op_tag == syntax.BinOpKind.BinEq.tag() {
@@ -976,23 +976,8 @@ impl L0Verifier {
             dst_env.set_len("$result", Interval.non_neg())
             return
         }
-        match expr_arr_key(arena, ret_eid) {
-            Some(rkey) => {
-                var eff_key = rkey
-                match arena_get_expr(arena, ret_eid) {
-                    Some(rn) => {
-                        if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                            match expr_arr_key(arena, rn.lhs) {
-                                Some(base) => match eval_const_int_in_env(arena, rn.rhs, src_env, 0) {
-                                    Some(c) => { eff_key = base ++ "[" ++ text.from_int(c) ++ "]" }
-                                    None => {}
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                    None => {}
-                }
+        match expr_arr_key_in_env(arena, ret_eid, src_env) {
+            Some(eff_key) => {
                 L0Verifier.copy_prefixed_lengths(src_env, eff_key, "$result", dst_env)
                 return
             }
@@ -1240,12 +1225,18 @@ impl L0Verifier {
                             rem_env.unreachable = true
                         }
                     } else if pk == syntax.PatKind.PatIdent.tag() && pat_ident_is_var_name(pn.name) {
+                        let scrut_finite = self.expr_is_known_finite(arena, re.lhs, arm_env, 0)
                         if self.is_active_param(pn.name) {
                             arm_env.mark_mutated(pn.name)
                             arm_env.clear_var_len_bounds(pn.name)
                             arm_env.reset_len_under(pn.name)
                         } else {
                             arm_env.reset_local_binding(pn.name)
+                        }
+                        if scrut_finite {
+                            arm_env.add_finite(pn.name)
+                        } else {
+                            arm_env.remove_finite(pn.name)
                         }
                         self.mark_shadowed_if_inout(arm_env, pn.name)
                         arm_env.set(pn.name, scrut_iv)
@@ -1268,6 +1259,7 @@ impl L0Verifier {
                                 arm_env.mark_mutated(pat_binds[bi])
                                 arm_env.clear_var_len_bounds(pat_binds[bi])
                                 arm_env.reset_len_under(pat_binds[bi])
+                                arm_env.remove_finite(pat_binds[bi])
                             } else {
                                 arm_env.reset_local_binding(pat_binds[bi])
                             }
@@ -1442,6 +1434,7 @@ impl L0Verifier {
                                                 var t_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, true, t_env, 0)
                                                 let t_iv = self.eval_expr_silent_mut(arena, ts.expr, t_env, types)
+                                                let t_finite = self.expr_is_known_finite(arena, ts.expr, t_env, 0)
                                                 if self.is_active_param(st.name) {
                                                     t_env.mark_mutated(st.name)
                                                     t_env.clear_sym_lin(st.name)
@@ -1454,6 +1447,11 @@ impl L0Verifier {
                                                 if !t_self {
                                                     t_env.clear_var_len_bounds(st.name)
                                                     t_env.reset_len_under(st.name)
+                                                }
+                                                if t_finite {
+                                                    t_env.add_finite(st.name)
+                                                } else {
+                                                    t_env.remove_finite(st.name)
                                                 }
                                                 self.mark_shadowed_if_inout(t_env, st.name)
                                                 t_env.set(st.name, t_iv)
@@ -1475,6 +1473,7 @@ impl L0Verifier {
                                                 var e_env = cond_env.clone_env()
                                                 refine_env_from_cond(arena, ie.cond, false, e_env, 0)
                                                 let e_iv = self.eval_expr_silent_mut(arena, else_expr, e_env, types)
+                                                let e_finite = self.expr_is_known_finite(arena, else_expr, e_env, 0)
                                                 if self.is_active_param(st.name) {
                                                     e_env.mark_mutated(st.name)
                                                     e_env.clear_sym_lin(st.name)
@@ -1487,6 +1486,11 @@ impl L0Verifier {
                                                 if !e_self {
                                                     e_env.clear_var_len_bounds(st.name)
                                                     e_env.reset_len_under(st.name)
+                                                }
+                                                if e_finite {
+                                                    e_env.add_finite(st.name)
+                                                } else {
+                                                    e_env.remove_finite(st.name)
                                                 }
                                                 self.mark_shadowed_if_inout(e_env, st.name)
                                                 e_env.set(st.name, e_iv)

@@ -378,6 +378,7 @@ impl L0Env {
         }
         self.rel_le = kept_rel
         self.clear_ne_consts(name)
+        self.remove_finite(name)
     }
 
     /// Soundly commits mutations and refinements from a finished lexical block `child` back into
@@ -413,8 +414,19 @@ impl L0Env {
                 self.set(wv, Interval.top())
                 self.clear_var_len_bounds(wv)
                 self.set_len(wv, Interval.non_neg())
+                self.remove_finite(wv)
+            } else if !child.is_finite_var(wv) {
+                self.remove_finite(wv)
             }
             wi = v_inc(wi)
+        }
+        var fi = 0
+        while fi < len(child.finite_vars) {
+            let fv = child.finite_vars[fi]
+            if !list_has_text(local_decls, key_root_ident(fv)) {
+                self.add_finite(fv)
+            }
+            fi = v_inc(fi)
         }
         // 2. Commit updated intervals for non-shadowed outer bindings (including dotted places)
         var bi = 0

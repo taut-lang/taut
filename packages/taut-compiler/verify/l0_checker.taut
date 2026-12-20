@@ -429,6 +429,7 @@ impl L0Verifier {
                 piv = piv.intersect(Interval.range(1, VERIFY_I64_MAX))
             } else if raw_ty_name == "Finite" || raw_ty_name == "UnitInterval" {
                 self.active_finite_vars.push(p.name)
+                env.add_finite(p.name)
             } else if pty.kind.tag() == TyKind.TyFloat.tag() || pty.kind.tag() == TyKind.TyFloat32.tag() {
                 self.active_non_refl.push(p.name)
             } else if list_has_text(d.type_params, raw_ty_name) {
@@ -463,7 +464,7 @@ impl L0Verifier {
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
                 refine_env_from_cond(arena, cid, true, env, 0)
-                self.collect_finite_from_requires(arena, cid, 0)
+                self.collect_finite_from_requires(arena, cid, env, 0)
             }
             ci = v_inc(ci)
         }
@@ -643,7 +644,13 @@ impl L0Verifier {
         ""
     }
 
-    pure fn collect_finite_from_requires(inout self, arena syntax.AstArena, eid syntax.ExprId, depth Int) {
+    pure fn collect_finite_from_requires(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env L0Env,
+        depth Int
+    ) {
         if depth > 8 || !eid.is_some() {
             return
         }
@@ -651,15 +658,18 @@ impl L0Verifier {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-                    self.collect_finite_from_requires(arena, en.lhs, v_inc(depth))
-                    self.collect_finite_from_requires(arena, en.rhs, v_inc(depth))
+                    self.collect_finite_from_requires(arena, en.lhs, env, v_inc(depth))
+                    self.collect_finite_from_requires(arena, en.rhs, env, v_inc(depth))
                 } else if en.kind.tag() == syntax.ExprKind.ExCall.tag()
                     && len(en.args) == 1 {
                     match arena_get_expr(arena, en.lhs) {
                         Some(cal) => {
                             if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() && cal.text == "is_finite" {
                                 match extract_ident_or_raw(arena, en.args[0]) {
-                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    Some(vn) => {
+                                        self.active_finite_vars.push(vn)
+                                        env.add_finite(vn)
+                                    }
                                     None => {}
                                 }
                             }
@@ -669,7 +679,10 @@ impl L0Verifier {
                 } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                     && en.text == "is_finite" && len(en.args) == 0 {
                     match extract_ident_or_raw(arena, en.lhs) {
-                        Some(vn) => { self.active_finite_vars.push(vn) }
+                        Some(vn) => {
+                            self.active_finite_vars.push(vn)
+                            env.add_finite(vn)
+                        }
                         None => {}
                     }
                 } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
@@ -679,7 +692,10 @@ impl L0Verifier {
                             if inner.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                                 && inner.text == "is_nan" && len(inner.args) == 0 {
                                 match extract_ident_or_raw(arena, inner.lhs) {
-                                    Some(vn) => { self.active_finite_vars.push(vn) }
+                                    Some(vn) => {
+                                        self.active_finite_vars.push(vn)
+                                        env.add_finite(vn)
+                                    }
                                     None => {}
                                 }
                             } else if inner.kind.tag() == syntax.ExprKind.ExCall.tag()
@@ -689,7 +705,10 @@ impl L0Verifier {
                                         if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                             && (cal.text == "float_is_nan" || cal.text == "is_nan") {
                                             match extract_ident_or_raw(arena, inner.args[0]) {
-                                                Some(vn) => { self.active_finite_vars.push(vn) }
+                                                Some(vn) => {
+                                                    self.active_finite_vars.push(vn)
+                                                    env.add_finite(vn)
+                                                }
                                                 None => {}
                                             }
                                         }
@@ -858,9 +877,15 @@ impl L0Verifier {
                                     None => {}
                                 }
                             }
+                            let rhs_finite = self.expr_is_known_finite(arena, st.expr, env, 0)
                             if !self_rebind {
                                 env.clear_var_len_bounds(st.name)
                                 env.reset_len_under(st.name)
+                            }
+                            if rhs_finite {
+                                env.add_finite(st.name)
+                            } else {
+                                env.remove_finite(st.name)
                             }
                             self.mark_shadowed_if_inout(env, st.name)
                             env.set(st.name, iv)
@@ -914,6 +939,7 @@ impl L0Verifier {
                                     env.mark_mutated(bn)
                                     env.clear_var_len_bounds(bn)
                                     env.reset_len_under(bn)
+                                    env.remove_finite(bn)
                                 } else {
                                     env.reset_local_binding(bn)
                                 }
@@ -943,26 +969,38 @@ impl L0Verifier {
                                         && !self.in_wrapping && !self.in_ghost {
                                         self.active_may_trap = true
                                     }
-                                    match expr_arr_key(arena, ln.lhs) {
-                                        Some(base) => {
-                                            let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
-                                            // Element overwrite never changes `len(base)`, but invalidates
-                                            // nested element lengths (`base[...]` / `base.*`) and their bounds.
-                                            env.reset_strict_nested_len_under(base)
-                                            env.clear_strict_nested_len_bounds(base)
-                                            if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
-                                                match idx_c_opt {
-                                                    Some(c) => {
-                                                        let elem_key = base ++ "[" ++ text.from_int(c) ++ "]"
-                                                        self.seed_binding_lengths(arena, elem_key, st.expr, env)
+                                    if expr_has_nonconst_index(arena, ln.lhs, env, 0) {
+                                        match expr_first_nonconst_index_base(arena, ln.lhs, env, 0) {
+                                            Some(base) => {
+                                                env.reset_strict_nested_len_under(base)
+                                                env.clear_strict_nested_len_bounds(base)
+                                            }
+                                            None => {}
+                                        }
+                                    } else {
+                                        match expr_arr_key_in_env(arena, ln.lhs, env) {
+                                            Some(base) => {
+                                                let idx_c_opt = eval_const_int_in_env(arena, ln.rhs, env, 0)
+                                                // Element overwrite never changes `len(base)`, but invalidates
+                                                // nested element lengths (`base[...]` / `base.*`) and their bounds.
+                                                env.reset_strict_nested_len_under(base)
+                                                env.clear_strict_nested_len_bounds(base)
+                                                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                                    match idx_c_opt {
+                                                        Some(c) => {
+                                                            let elem_key = base ++ "[" ++ text.from_int(c) ++ "]"
+                                                            self.seed_binding_lengths(arena, elem_key, st.expr, env)
+                                                        }
+                                                        None => {}
                                                     }
-                                                    None => {}
                                                 }
                                             }
+                                            None => {}
                                         }
-                                        None => {}
                                     }
                                 } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                    let assign_rhs_finite = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                                        && self.expr_is_known_finite(arena, st.expr, env, 0)
                                     var next_sym_lin Option[LinExpr] = None
                                     if !self.in_wrapping {
                                         if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
@@ -987,6 +1025,11 @@ impl L0Verifier {
                                     }
                                     env.mark_mutated(ln.text)
                                     env.invalidate_dotted_under(ln.text)
+                                    if assign_rhs_finite {
+                                        env.add_finite(ln.text)
+                                    } else {
+                                        env.remove_finite(ln.text)
+                                    }
                                     if !self.is_active_param(ln.text) {
                                         match next_sym_lin {
                                             Some(nl) => { env.set_sym_lin(ln.text, nl) }
@@ -1471,6 +1514,18 @@ impl L0Verifier {
             env.commit_block_scope(b_env, b_locals, b_writes)
             return iv
         }
+        if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
+            let lhs_iv = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+            if en.rhs.is_some() {
+                var rhs_env = env.clone_env()
+                let rhs_iv = self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                if !rhs_env.is_unreachable() {
+                    env = env.join(rhs_env)
+                    return lhs_iv.join(rhs_iv)
+                }
+            }
+            return lhs_iv
+        }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
             if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
@@ -1478,6 +1533,9 @@ impl L0Verifier {
                 refine_env_from_cond(arena, en.lhs, true, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
                     discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                    if !rhs_env.is_unreachable() {
+                        env = env.join(rhs_env)
+                    }
                 }
                 return Interval.top()
             }
@@ -1487,6 +1545,9 @@ impl L0Verifier {
                 refine_env_from_cond(arena, en.lhs, false, rhs_env, 0)
                 if !rhs_env.is_unreachable() {
                     discard self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+                    if !rhs_env.is_unreachable() {
+                        env = env.join(rhs_env)
+                    }
                 }
                 return Interval.top()
             }
@@ -1764,7 +1825,7 @@ impl L0Verifier {
                 && (FrameAnalyzer.find_summary(self.frame_summaries, owner_tn ++ "." ++ en.text).is_some()
                 || types.find_method(owner_tn, en.text).is_some())
             if en.text == "len" && len(en.args) == 0 && !has_user_method {
-                match expr_arr_key(arena, en.lhs) {
+                match expr_arr_key_in_env(arena, en.lhs, env) {
                     Some(key) => { return env.get_len(key) }
                     None => {}
                 }
@@ -1776,8 +1837,8 @@ impl L0Verifier {
             if !has_user_method {
                 self.apply_mutating_method_len(arena, eid, env)
             }
-            if en.text == "from" && len(en.args) == 1 {
-                let arg_iv = self.eval_expr(arena, en.args[0], env, types, v_inc(depth))
+            if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
+                let arg_iv = arg_ivs[0]
                 match arena_get_expr(arena, en.lhs) {
                     Some(tn) => {
                         if tn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -1884,7 +1945,7 @@ impl L0Verifier {
                 Some(cn) => {
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         if cn.text == "len" && len(en.args) == 1 {
-                            match expr_arr_key(arena, en.args[0]) {
+                            match expr_arr_key_in_env(arena, en.args[0], env) {
                                 Some(key) => { return env.get_len(key) }
                                 None => {}
                             }
@@ -2142,8 +2203,8 @@ impl L0Verifier {
 
     /// Returns true if `eid` may evaluate to an IEEE-754 float (not proved finite/non-NaN)
     /// or a generic type parameter lacking an `Eq` bound (D-80 reflexivity soundness).
-    pure fn expr_is_known_finite(self, arena syntax.AstArena, eid syntax.ExprId) Bool {
-        if !eid.is_some() {
+    pure fn expr_is_known_finite(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
+        if depth > 8 || !eid.is_some() {
             return false
         }
         match arena_get_expr(arena, eid) {
@@ -2152,7 +2213,11 @@ impl L0Verifier {
                     return true
                 }
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    return list_has_text(self.active_finite_vars, en.text)
+                    return env.is_finite_var(en.text)
+                }
+                if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                    && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    return self.expr_is_known_finite(arena, en.lhs, env, v_inc(depth))
                 }
             }
             None => {}
@@ -2160,14 +2225,17 @@ impl L0Verifier {
         false
     }
 
-    pure fn expr_may_be_non_reflexive(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_may_be_non_reflexive(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
         if depth > 8 || !eid.is_some() {
             return false
         }
         match arena_get_expr(arena, eid) {
             Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+                    return false
+                }
                 if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    if list_has_text(self.active_finite_vars, en.text) {
+                    if env.is_finite_var(en.text) {
                         return false
                     }
                     if list_has_text(self.active_non_refl, en.text) {
@@ -2189,7 +2257,7 @@ impl L0Verifier {
                 }
                 if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
                     && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-                    return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
+                    return self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
                 }
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                     let op = en.bin_op.tag()
@@ -2198,8 +2266,8 @@ impl L0Verifier {
                         || op == syntax.BinOpKind.BinMul.tag()
                         || op == syntax.BinOpKind.BinDiv.tag()
                         || op == syntax.BinOpKind.BinRem.tag() {
-                        return self.expr_may_be_non_reflexive(arena, en.lhs, v_inc(depth))
-                            || self.expr_may_be_non_reflexive(arena, en.rhs, v_inc(depth))
+                        return self.expr_may_be_non_reflexive(arena, en.lhs, env, v_inc(depth))
+                            || self.expr_may_be_non_reflexive(arena, en.rhs, env, v_inc(depth))
                     }
                 }
             }

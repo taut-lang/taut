@@ -394,41 +394,31 @@ impl L0Verifier {
             | "drain"
             | "retain"
             | "split_off"
+            | "set"
         )
         if !is_mut {
             return
         }
-        // Resolve constant-index receiver (e.g. `ys[i].clear()` where `i == 0` -> `ys[0]`)
-        // or conservatively invalidate strictly-nested lengths on dynamic index `ys[k].push(...)`.
-        var arr_key = expr_arr_key(arena, en.lhs) ?? ""
-        var extra_key = ""
-        match arena_get_expr(arena, en.lhs) {
-            Some(rn) => {
-                if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                    match expr_arr_key(arena, rn.lhs) {
-                        Some(base) => match eval_const_int_in_env(arena, rn.rhs, env, 0) {
-                            Some(c) => {
-                                let ckey = base ++ "[" ++ text.from_int(c) ++ "]"
-                                if arr_key.is_empty() || arr_key == ckey {
-                                    arr_key = ckey
-                                } else {
-                                    extra_key = arr_key
-                                    arr_key = ckey
-                                }
-                            }
-                            None => {
-                                env.reset_strict_nested_len_under(base)
-                                env.clear_strict_nested_len_bounds(base)
-                                return
-                            }
-                        }
-                        None => {}
-                    }
+        // If receiver contains any non-constant index (e.g. `self.blk_param_tys[bid].push(...)`),
+        // invalidate all strictly-nested lengths under the prefix right before that index (never touching sibling fields).
+        if expr_has_nonconst_index(arena, en.lhs, env, 0) {
+            match expr_first_nonconst_index_base(arena, en.lhs, env, 0) {
+                Some(base) => {
+                    env.reset_strict_nested_len_under(base)
+                    env.clear_strict_nested_len_bounds(base)
                 }
+                None => {}
             }
-            None => {}
+            return
         }
+        let arr_key = expr_arr_key_in_env(arena, en.lhs, env) ?? ""
         if arr_key.is_empty() {
+            return
+        }
+        if en.text == "set" {
+            // Element overwrite via `.set(idx, val)` keeps `len(arr_key)` intact but invalidates nested lengths.
+            env.reset_strict_nested_len_under(arr_key)
+            env.clear_strict_nested_len_bounds(arr_key)
             return
         }
         let cur = env.get_len(arr_key)
@@ -483,10 +473,6 @@ impl L0Verifier {
             next_iv = Interval.non_neg()
         }
         env.set_len(arr_key, next_iv)
-        if !extra_key.is_empty() {
-            env.invalidate_arr_len_bounds(extra_key)
-            env.set_len(extra_key, next_iv)
-        }
     }
 
     /// Evaluates a `for` loop with sound dry widening + final verified body pass.

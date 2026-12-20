@@ -2013,4 +2013,62 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_float_local.ok && r_float_local.clauses_proved == 0, "Codex-425 R11g: float_local must be rejected")
+
+    // Codex R12a/b: short-circuit `??` and `&&` must apply RHS side-effects conditionally (joined)
+    let r_lazy_bad = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 0 { var xs = [1, 2]; discard xs.pop() ?? xs.pop() ?? 0; len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_lazy_bad.ok && r_lazy_bad.clauses_proved == 0, "Codex-425 R12a: expr_lazy_bad must be rejected")
+
+    let r_and_bad = PureVerifier.check_source(
+        "pub fn probe(b Bool) Int ensures result == 1 { var xs = [1]; discard b && xs.pop().is_some(); len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_and_bad.ok && r_and_bad.clauses_proved == 0, "Codex-425 R12b: expr_and_bad must be rejected")
+
+    // Codex R12c: nominal `N.from(...)` must evaluate argument ONCE (no double-pop)
+    let r_from_bad = PureVerifier.check_source(
+        "type N = Int\npub fn probe() Int ensures result == 0 { var xs = [1, 2]; discard N.from(xs.pop() ?? 0); len(xs) }\n",
+        false
+    )
+    testing.assert_true(!r_from_bad.ok && r_from_bad.clauses_proved == 0, "Codex-425 R12c: expr_from_bad must be rejected")
+
+    // Codex R12d/e/f: canonical constant-index aliasing & `.set(...)` element invalidation
+    let r_alias_bad = PureVerifier.check_source(
+        "pub fn probe() Int ensures result == 2 { var xs = [[1]]; let i = 0; xs[i].push(2); xs[0].clear(); len(xs[i]) }\n",
+        false
+    )
+    testing.assert_true(!r_alias_bad.ok && r_alias_bad.clauses_proved == 0, "Codex-425 R12d: expr_alias_bad must be rejected")
+
+    let r_set_bad = PureVerifier.check_source(
+        "pub fn probe() List[Int] ensures len(result) == 1 { var xs = [[1]]; discard xs.set(0, [2, 3]); xs[0] }\n",
+        false
+    )
+    testing.assert_true(!r_set_bad.ok && r_set_bad.clauses_proved == 0, "Codex-425 R12e: expr_set_bad must be rejected")
+
+    let r_write_alias_bad = PureVerifier.check_source(
+        "pub fn probe() List[Int] ensures len(result) == 1 { var xs = [[[1]]]; let i = 0; xs[i].push([1]); xs[0][0] = [1]; xs[i][0] = [2, 3]; xs[0][0] }\n",
+        false
+    )
+    testing.assert_true(!r_write_alias_bad.ok && r_write_alias_bad.clauses_proved == 0, "Codex-425 R12f: write_alias_bad must be rejected")
+
+    // Codex R12g/h/i: flow-sensitive `Float` finiteness (`-1.0`, `let y = x`, `let x = y` shadow)
+    let r_float_neg = PureVerifier.check_source(
+        "pub fn probe() Float ensures result == result { -1.0 }\n",
+        false
+    )
+    testing.assert_true(r_float_neg.ok && r_float_neg.clauses_proved == 1, "Codex-425 R12g: float_neg_ok must pass")
+
+    let r_float_copy = PureVerifier.check_source(
+        "pub fn probe(x Finite[Float]) Float ensures result == result { let y = x; y }\n",
+        false
+    )
+    testing.assert_true(r_float_copy.ok && r_float_copy.clauses_proved == 1, "Codex-425 R12h: float_copy_ok must pass")
+
+    let r_float_shadow = PureVerifier.check_source(
+        "pub fn probe(x Finite[Float], y Float) Float ensures result == result { let x = y; x }\n",
+        false
+    )
+    testing.assert_true(!r_float_shadow.ok && r_float_shadow.clauses_proved == 0, "Codex-425 R12i: float_shadow_bad must be rejected")
 }

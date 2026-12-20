@@ -41,6 +41,7 @@ pub record L0Env {
     pub mutated_vars   List[Text]
     pub const_names    List[Text]
     pub shadowed_inout List[Text]
+    pub finite_vars    List[Text]
     pub defers         List[DeferEntry]
     pub unreachable    Bool
 }
@@ -59,9 +60,32 @@ impl L0Env {
             mutated_vars = []
             const_names = []
             shadowed_inout = []
+            finite_vars = []
             defers = []
             unreachable = false
         }
+    }
+
+    pub pure fn add_finite(inout self, name Text) {
+        if !list_has_text(self.finite_vars, name) {
+            self.finite_vars.push(name)
+        }
+    }
+
+    pub pure fn remove_finite(inout self, name Text) {
+        var kept List[Text] = []
+        var i = 0
+        while i < len(self.finite_vars) {
+            if self.finite_vars[i] != name {
+                kept.push(self.finite_vars[i])
+            }
+            i = v_inc(i)
+        }
+        self.finite_vars = kept
+    }
+
+    pub pure fn is_finite_var(self, name Text) Bool {
+        list_has_text(self.finite_vars, name)
     }
 
     pub pure fn mark_shadowed_inout(inout self, name Text) {
@@ -166,6 +190,12 @@ impl L0Env {
             shs.push(self.shadowed_inout[shi])
             shi = v_inc(shi)
         }
+        var fvs List[Text] = []
+        var fvi = 0
+        while fvi < len(self.finite_vars) {
+            fvs.push(self.finite_vars[fvi])
+            fvi = v_inc(fvi)
+        }
         var dfs List[DeferEntry] = []
         var di = 0
         while di < len(self.defers) {
@@ -184,6 +214,7 @@ impl L0Env {
             mutated_vars = muts
             const_names = cns
             shadowed_inout = shs
+            finite_vars = fvs
             defers = dfs
             unreachable = self.unreachable
         }
@@ -786,6 +817,7 @@ impl L0Env {
         out.eq_len = n_eq
         out.mutated_vars = merge_mutated_vars(self.mutated_vars, other.mutated_vars)
         out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, other.shadowed_inout)
+        out.finite_vars = intersect_text_lists(self.finite_vars, other.finite_vars)
         out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(other, out.mutated_vars)
@@ -822,6 +854,7 @@ impl L0Env {
         out.eq_len = n_eq
         out.mutated_vars = merge_mutated_vars(self.mutated_vars, next.mutated_vars)
         out.shadowed_inout = merge_mutated_vars(self.shadowed_inout, next.shadowed_inout)
+        out.finite_vars = intersect_text_lists(self.finite_vars, next.finite_vars)
         out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
         out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
         out.ne_consts = self.merge_ne_consts(next, out.mutated_vars)
@@ -1373,6 +1406,112 @@ pub pure fn eval_const_int_in_env(
 /// `self.blocks[idx].params` -> `"self.blocks[idx].params"`.
 pub pure fn expr_arr_key(arena syntax.AstArena, eid syntax.ExprId) Option[Text] {
     expr_arr_key_d(arena, eid, 0)
+}
+
+/// Canonical array/field key resolving constant integer indices in `env` recursively
+/// (e.g. `xs[i][0]` with `i == 0` -> `"xs[0][0]"`), preventing aliased index keys.
+pub pure fn expr_arr_key_in_env(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[Text] {
+    expr_arr_key_env_d(arena, eid, env, 0)
+}
+
+pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
+            Some(base) => { return Some(base ++ "." ++ en.text) }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
+            Some(base) => {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => { return Some(base ++ "[" ++ text.from_int(c) ++ "]") }
+                    None => {}
+                }
+                match extract_ident_or_raw(arena, en.rhs) {
+                    Some(iv) => { return Some(base ++ "[" ++ iv ++ "]") }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Returns `true` if `eid` contains any `ExIndex` whose index does not evaluate to a constant integer in `env`.
+pub pure fn expr_has_nonconst_index(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
+    if depth > 8 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        return expr_has_nonconst_index(arena, en.lhs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        if !eval_const_int_in_env(arena, en.rhs, env, 0).is_some() {
+            return true
+        }
+        return expr_has_nonconst_index(arena, en.lhs, env, v_inc(depth))
+    }
+    false
+}
+
+/// Returns the canonical prefix right BEFORE the innermost non-constant `ExIndex` in `eid`
+/// (e.g. `self.blk_param_tys[bid]` -> `Some("self.blk_param_tys")`, `xs[k][0]` -> `Some("xs")`,
+/// `xs[0][k]` -> `Some("xs[0]")`), so invalidation never touches unrelated sibling fields on `self`.
+pub pure fn expr_first_nonconst_index_base(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Text] {
+    if depth > 8 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        return expr_first_nonconst_index_base(arena, en.lhs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match expr_first_nonconst_index_base(arena, en.lhs, env, v_inc(depth)) {
+            Some(inner) => { return Some(inner) }
+            None => {}
+        }
+        if !eval_const_int_in_env(arena, en.rhs, env, 0).is_some() {
+            return expr_arr_key_in_env(arena, en.lhs, env)
+        }
+    }
+    None
+}
+
+pure fn intersect_text_lists(a List[Text], b List[Text]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(a) {
+        let s = a[i]
+        if list_has_text(b, s) && !list_has_text(out, s) {
+            out.push(s)
+        }
+        i = v_inc(i)
+    }
+    out
 }
 
 pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Text] {
