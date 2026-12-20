@@ -665,12 +665,32 @@ impl EffectAnalyzer {
                         if !has_l0 && !in_wrapping && st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
                             res.mask.may_trap = true
                         }
-                        // Reassignment to a local fn alias conservatively joins or widens to unknown
+                        // Reassignment to a local fn alias: preserve identical known target
+                        // (`var h = good; for ... { h = good }`), otherwise widen to `AliasUnknown` (fail-closed!).
                         match arena_get_expr(arena, st.lhs) {
                             Some(ln) => {
                                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                    if EffectAnalyzer.lookup_alias(aliases, ln.text).is_some() {
-                                        EffectAnalyzer.set_alias(aliases, LocalFnAlias.unknown(ln.text))
+                                    match EffectAnalyzer.lookup_alias(aliases, ln.text) {
+                                        Some(prev_al) => {
+                                            let rhs_al = self.classify_callable_expr(
+                                                arena,
+                                                st.expr,
+                                                fn_idx,
+                                                has_l0,
+                                                in_wrapping,
+                                                aliases,
+                                                v_inc(depth)
+                                            )
+                                            let same_known = prev_al.kind.tag() != AliasKind.AliasUnknown.tag()
+                                                && rhs_al.kind.tag() == prev_al.kind.tag()
+                                                && rhs_al.target_fn == prev_al.target_fn
+                                                && rhs_al.param_idx == prev_al.param_idx
+                                                && rhs_al.lambda_effects.equals(prev_al.lambda_effects)
+                                            if !same_known {
+                                                EffectAnalyzer.set_alias(aliases, LocalFnAlias.unknown(ln.text))
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 }
                             }

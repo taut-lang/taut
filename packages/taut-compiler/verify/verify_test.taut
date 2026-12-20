@@ -1779,4 +1779,31 @@ pub fn test_codex_425_10_soundness_regressions() {
         false
     )
     testing.assert_true(!r_wr.ok && r_wr.has_code(DiagCode.E0701), "Codex-425 R2 #3: loop-carried fn alias reassignment in while must fail @mem.no_heap")
+
+    // Codex R3 #1: True LIFO stack order for nested `defer` (negative + positive control)
+    let r_nl_bad = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 0 }; defer { defer { p.x = 7 } } }\n",
+        false
+    )
+    testing.assert_true(!r_nl_bad.ok && r_nl_bad.clauses_proved == 0, "Codex-425 R3 #1a: nested defer LIFO bad (p.x=7 then p.x=0) must fail")
+
+    let r_nl_ok = PureVerifier.check_source(
+        "pub record Pair { pub x Int, pub y Int }\npub fn probe(inout p Pair) requires p.x >= 7 ensures p.x >= 7 { defer { p.x = 7 }; defer { defer { p.x = 0 } } }\n",
+        false
+    )
+    testing.assert_true(r_nl_ok.ok && r_nl_ok.clauses_proved == 1, "Codex-425 R3 #1b: nested defer LIFO ok (p.x=0 then p.x=7) must pass")
+
+    // Codex R3 #2: `match` guard mutating the matched scrutinee variable must not re-narrow live scrutinee
+    let r_sg = PureVerifier.check_source(
+        "pub fn reset(inout x Int) Bool { x = 0; false }\npub fn probe(inout x Int) requires x >= 7 ensures x >= 7 { match x { 7 if reset(x) => { x = 8 }, 7 => {}, _ => { x = 8 } } }\n",
+        false
+    )
+    testing.assert_true(!r_sg.ok && r_sg.clauses_proved == 0, "Codex-425 R3 #2: guard mutating scrutinee x must fail ensures x >= 7")
+
+    // Codex R3 #3: Reassigning the identical known alias `h = good` in a `for` loop stays precise
+    let r_fs_ok = PureVerifier.check_source(
+        "@mem.no_heap\npub fn good(x Int) Int { x }\n@mem.no_heap\npub fn probe(x Int) Int { var h = good; var y = x; for i in 0..2 { y = h(y); h = good }; y }\n",
+        false
+    )
+    testing.assert_true(r_fs_ok.ok, "Codex-425 R3 #3: reassigning identical known alias h = good in for loop must pass @mem.no_heap")
 }

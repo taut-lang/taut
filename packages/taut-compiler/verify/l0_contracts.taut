@@ -455,7 +455,7 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_mutated(pname) {
+                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
                     ens_eval_env.clear_ne_consts(pname)
                 }
@@ -613,7 +613,7 @@ impl L0Verifier {
             var pi = 0
             while pi < len(self.active_params) {
                 let pname = self.active_params[pi]
-                if env.is_mutated(pname) {
+                if env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
                 }
                 pi = v_inc(pi)
@@ -940,6 +940,7 @@ impl L0Verifier {
         var acc = AtomicCheckRes.proved(ProofTier.TierL0Interval, "match arms verified", false)
         var seen_bool_true = false
         var seen_bool_false = false
+        var scrut_mutated = false
         var ai = 0
         while ai < len(re.arms) {
             if rem_env.is_unreachable() {
@@ -962,55 +963,59 @@ impl L0Verifier {
                             }
                         }
                     } else if pk == syntax.PatKind.PatInt.tag() {
-                        let c_opt = match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
-                            Some(v) => Some(v)
-                            None => parse_int_lit(pn.name)
-                        }
-                        match c_opt {
-                            Some(c) => match scrut_name_opt {
-                                Some(sn) => {
-                                    if rem_env.excludes_const(sn, c) {
-                                        arm_env.unreachable = true
-                                    } else {
-                                        let next_iv = arm_env.get(sn).intersect(Interval.point(c))
-                                        arm_env.set(sn, next_iv)
-                                        if next_iv.empty {
-                                            arm_env.unreachable = true
-                                        }
-                                    }
-                                    if !arm.guard.is_some() {
-                                        rem_env.add_ne_const(sn, c)
-                                    }
-                                }
-                                None => {}
+                        if !scrut_mutated {
+                            let c_opt = match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
+                                Some(v) => Some(v)
+                                None => parse_int_lit(pn.name)
                             }
-                            None => {}
-                        }
-                    } else if pk == syntax.PatKind.PatRange.tag() {
-                        match scrut_name_opt {
-                            Some(sn) => {
-                                match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
-                                    Some(lo) => match eval_const_int_in_env(arena, pn.bound_hi, rem_env, 0) {
-                                        Some(hi) => {
-                                            let eff_hi = if pn.incl {
-                                                hi
-                                            } else if hi > VERIFY_I64_MIN {
-                                                wrapping { hi - 1 }
-                                            } else {
-                                                VERIFY_I64_MIN
-                                            }
-                                            let next_iv = arm_env.get(sn).intersect(Interval.range(lo, eff_hi))
+                            match c_opt {
+                                Some(c) => match scrut_name_opt {
+                                    Some(sn) => {
+                                        if rem_env.excludes_const(sn, c) {
+                                            arm_env.unreachable = true
+                                        } else {
+                                            let next_iv = arm_env.get(sn).intersect(Interval.point(c))
                                             arm_env.set(sn, next_iv)
                                             if next_iv.empty {
                                                 arm_env.unreachable = true
                                             }
                                         }
-                                        None => {}
+                                        if !arm.guard.is_some() {
+                                            rem_env.add_ne_const(sn, c)
+                                        }
                                     }
                                     None => {}
                                 }
+                                None => {}
                             }
-                            None => {}
+                        }
+                    } else if pk == syntax.PatKind.PatRange.tag() {
+                        if !scrut_mutated {
+                            match scrut_name_opt {
+                                Some(sn) => {
+                                    match eval_const_int_in_env(arena, pn.bound_lo, rem_env, 0) {
+                                        Some(lo) => match eval_const_int_in_env(arena, pn.bound_hi, rem_env, 0) {
+                                            Some(hi) => {
+                                                let eff_hi = if pn.incl {
+                                                    hi
+                                                } else if hi > VERIFY_I64_MIN {
+                                                    wrapping { hi - 1 }
+                                                } else {
+                                                    VERIFY_I64_MIN
+                                                }
+                                                let next_iv = arm_env.get(sn).intersect(Interval.range(lo, eff_hi))
+                                                arm_env.set(sn, next_iv)
+                                                if next_iv.empty {
+                                                    arm_env.unreachable = true
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                     } else if pk == syntax.PatKind.PatWild.tag() {
                         if !arm.guard.is_some() {
@@ -1052,6 +1057,12 @@ impl L0Verifier {
             if arm.guard.is_some() {
                 let pat_binds_g = collect_pat_bound_names(arena, arm.pat, 0)
                 discard self.eval_expr_silent_mut(arena, arm.guard, arm_env, types)
+                // If the guard may mutate (contains any call/method/block/assignment), the saved
+                // match scrutinee value is decoupled from the live scrutinee variable on ALL
+                // subsequent arms (`match x { 7 if reset(x) => ..., 7 => {} }`).
+                if guard_expr_may_mutate(arena, arm.guard, 0) {
+                    scrut_mutated = true
+                }
                 // If arm `i`'s pattern matched, its guard executed (potentially mutating `inout`
                 // state) and evaluated to `false`, falling through to subsequent arms `i+1..`!
                 var guard_fail_env = arm_env.clone_env()
@@ -1792,5 +1803,48 @@ impl L0Verifier {
         )
         self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
         false
+    }
+}
+
+/// Conservatively checks whether a `match` guard expression may mutate live bindings
+/// (e.g. `7 if reset(x)`): fails closed (`true`) on any call, method call, block, branch, or depth cap.
+pub pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() {
+        return false
+    }
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            let k = en.kind.tag()
+            if k == syntax.ExprKind.ExCall.tag()
+                || k == syntax.ExprKind.ExMethodCall.tag()
+                || k == syntax.ExprKind.ExBlock.tag()
+                || k == syntax.ExprKind.ExIf.tag()
+                || k == syntax.ExprKind.ExMatch.tag()
+                || len(en.stmts) > 0
+                || len(en.arms) > 0 {
+                return true
+            }
+            if en.lhs.is_some() && guard_expr_may_mutate(arena, en.lhs, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && guard_expr_may_mutate(arena, en.rhs, v_inc(depth)) {
+                return true
+            }
+            if en.cond.is_some() && guard_expr_may_mutate(arena, en.cond, v_inc(depth)) {
+                return true
+            }
+            var i = 0
+            while i < len(en.args) {
+                if guard_expr_may_mutate(arena, en.args[i], v_inc(depth)) {
+                    return true
+                }
+                i = v_inc(i)
+            }
+            false
+        }
+        None => true
     }
 }

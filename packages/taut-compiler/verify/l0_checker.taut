@@ -37,6 +37,7 @@ pub record L0Verifier {
     pub active_ensures      List[syntax.ExprId]
     pub active_requires     List[syntax.ExprId]
     pub active_params       List[Text]
+    pub active_inout_params List[Text]
     pub active_ret_bounds   Interval
     pub active_ret_ty_name  Text
     pub active_entry_env    L0Env
@@ -85,6 +86,7 @@ impl L0Verifier {
             active_ensures = []
             active_requires = []
             active_params = []
+            active_inout_params = []
             active_ret_bounds = Interval.top()
             active_ret_ty_name = ""
             active_entry_env = L0Env.new()
@@ -106,12 +108,10 @@ impl L0Verifier {
         self.frame_summaries = frames
     }
 
-    /// Applies path-scoped `env.defers` in LIFO order onto `env` before checking `ensures`
-    /// or exiting a function (`return` or fallthrough), draining nested `defer` blocks pushed
-    /// during execution (bounded at 16 rounds, failing closed if exceeded). Conditional defers
-    /// (registered only on one arm of a prior branch or loop) join `env` with the post-defer
-    /// state so they never overwrite sibling paths. When `check_diags` is true, assertions/traps/
-    /// bounds inside `defer` bodies are fully verified.
+    /// Applies path-scoped `env.defers` in TRUE LIFO stack order onto `env` before checking
+    /// `ensures` or exiting a function (`return` or fallthrough): pops ONE entry from the top of
+    /// `env.defers` at a time so nested `defer { ... }` blocks run immediately BEFORE older outer
+    /// defers (bounded at 64 total steps, failing closed with `E0411` if exceeded).
     pub pure fn apply_env_defers(
         inout self,
         arena syntax.AstArena,
@@ -119,50 +119,64 @@ impl L0Verifier {
         types TypeTable,
         check_diags Bool
     ) {
+        self.apply_env_defers_depth(arena, env, types, check_diags, 0)
+    }
+
+    pure fn apply_env_defers_depth(
+        inout self,
+        arena syntax.AstArena,
+        inout env L0Env,
+        types TypeTable,
+        check_diags Bool,
+        start_steps Int
+    ) {
         if len(env.defers) == 0 {
             return
         }
         let prev_sup = self.suppress_diags
         self.suppress_diags = !check_diags
-        var rounds = 0
-        while len(env.defers) > 0 && rounds < 16 {
-            let saved = env.defers
-            env.defers = []
-            var i = len(saved)
-            while i > 0 {
-                let idx = v_dec(i)
-                let de = saved[idx]
-                match arena_get_stmt(arena, de.stmt) {
-                    Some(dst) => {
-                        if !de.conditional {
-                            if len(dst.body) > 0 {
-                                discard self.eval_stmt_list(arena, dst.body, env, types, 0)
-                            } else if dst.expr.is_some() {
-                                discard self.eval_expr(arena, dst.expr, env, types, 0)
-                            }
-                        } else {
-                            var d_env = env.clone_env()
-                            d_env.defers = []
-                            if len(dst.body) > 0 {
-                                discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
-                            } else if dst.expr.is_some() {
-                                discard self.eval_expr(arena, dst.expr, d_env, types, 0)
-                            }
-                            let nested = d_env.defers
-                            d_env.defers = env.defers
-                            env = env.join(d_env)
-                            var ni = 0
-                            while ni < len(nested) {
-                                env.defers.push(DeferEntry { stmt = nested[ni].stmt, conditional = true })
-                                ni = v_inc(ni)
-                            }
-                        }
-                    }
-                    None => {}
-                }
-                i = idx
+        var steps = start_steps
+        while len(env.defers) > 0 && steps < 64 {
+            let n_def = len(env.defers)
+            let de = env.defers[n_def - 1]
+            let last_idx = n_def - 1
+            var rest List[DeferEntry] = []
+            var ri = 0
+            while ri < last_idx && ri < len(env.defers) {
+                rest.push(env.defers[ri])
+                ri = v_inc(ri)
             }
-            rounds = v_inc(rounds)
+            env.defers = rest
+            match arena_get_stmt(arena, de.stmt) {
+                Some(dst) => {
+                    if !de.conditional {
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, env, types, 0)
+                        }
+                    } else {
+                        var d_env = env.clone_env()
+                        d_env.defers = []
+                        if len(dst.body) > 0 {
+                            discard self.eval_stmt_list(arena, dst.body, d_env, types, 0)
+                        } else if dst.expr.is_some() {
+                            discard self.eval_expr(arena, dst.expr, d_env, types, 0)
+                        }
+                        // Drain nested defers pushed by this conditional defer in LIFO order
+                        // BEFORE joining with `env` and BEFORE running older outer defers!
+                        if len(d_env.defers) > 0 {
+                            self.apply_env_defers_depth(arena, d_env, types, check_diags, v_inc(steps))
+                        }
+                        let outer_defers = env.defers
+                        d_env.defers = outer_defers
+                        env = env.join(d_env)
+                        env.defers = outer_defers
+                    }
+                }
+                None => {}
+            }
+            steps = v_inc(steps)
         }
         if len(env.defers) > 0 {
             env.defers = []
@@ -365,10 +379,14 @@ impl L0Verifier {
         self.active_var_tys = []
         self.active_var_elems = []
         var int_params List[Text] = []
+        var inout_params List[Text] = []
         // 1. Seed parameter intervals from refined/scalar types & D-80 generic typeclass axioms
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            if p.is_inout {
+                inout_params.push(p.name)
+            }
             let raw_ty_name = self.ast_type_head_name(arena, p.ty)
             var pty_id = self.resolve_param_ty(arena, p.ty, types)
             if p.name == "self" && !self.active_self_ty.is_empty() {
@@ -466,6 +484,7 @@ impl L0Verifier {
         self.active_ensures = ens_clauses
         self.active_requires = req_clauses
         self.active_params = int_params
+        self.active_inout_params = inout_params
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
         self.active_entry_env = env.clone_env()
@@ -579,6 +598,7 @@ impl L0Verifier {
         self.active_ensures = []
         self.active_requires = []
         self.active_params = []
+        self.active_inout_params = []
         self.active_ret_bounds = Interval.top()
         self.active_ret_ty_name = ""
         self.active_entry_env = L0Env.new()
