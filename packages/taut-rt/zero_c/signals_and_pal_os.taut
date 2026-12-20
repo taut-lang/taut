@@ -1,0 +1,1019 @@
+// packages/taut-rt/zero_c/signals_and_pal_os.taut
+// Pure-Taut Zero-C11 OS Platform Abstraction Layer, Direct Per-OS Contracts & Shutdown Signals.
+//
+// Replaces:
+//   - `crates/taut-rt-src/c/taut_os.c` (12 active C11 lines: shutdown signal handler/flag/reset)
+//   - Residual OS/TLS/allocator/stderr/atexit/mutex C11 shims across Darwin & Linux
+//     (Windows zero-UCRT `kernel32.dll` & Wasm32 freestanding live in sibling `pal_win32_and_wasm.taut`)
+
+import std.ffi
+import std.verify
+
+// =========================================================================
+// 1. Zero-Cost Nominal Domain Types (`D-54`, `S045` — zero Int-backed ptrs)
+// =========================================================================
+
+/// Unsigned pointer-width virtual memory address (0 bytes runtime overhead).
+@derive(Eq, Ord, Hash)
+pub type VirtAddr = USize
+
+/// Opaque mutable C pointer (`void*`).
+@derive(Eq)
+pub type OpaquePtr = MutPtr[CVoid]
+
+/// Opaque immutable C pointer (`const void*`).
+@derive(Eq)
+pub type ConstOpaquePtr = Ptr[CVoid]
+
+/// Opaque Win32 `HANDLE` (`void*`).
+@derive(Eq)
+pub type WinHandle = MutPtr[CVoid]
+
+/// Pointer to thread-local `TautTraceTls` backtrace buffer.
+@derive(Eq)
+pub type TraceBufPtr = MutPtr[CVoid]
+
+/// Pointer to thread-local `TautArenaState` control structure.
+@derive(Eq)
+pub type ArenaStatePtr = MutPtr[CVoid]
+
+/// Pointer to a 40-byte Perceus `TautObj` header.
+@derive(Eq)
+pub type ObjPtr = MutPtr[CVoid]
+
+/// Bounded coverage site identifier (`0 <= id < 4_194_304`, 4096 chunks x 1024 slots).
+@derive(Eq, Ord, Hash)
+pub type CovSiteId = Int where self >= 0 && self < 4194304
+
+/// Bounded JIT TLS slot index (`0 <= slot < 256`).
+@derive(Eq, Ord, Hash)
+pub type TlsSlotIdx = Int where self >= 0 && self < 256
+
+/// Bounded Perceus L1 slab size-class index (`0 <= cls < 20`).
+@derive(Eq, Ord, Hash)
+pub type SlabClassIdx = Int where self >= 0 && self < 20
+
+/// Bounded POSIX file descriptor (`fd >= 0`).
+@derive(Eq, Hash)
+pub type PosixFd = Int32 where self >= 0i32
+
+/// OS thread-local key token (`pthread_key_t` on POSIX, `DWORD` TLS index on Win32, slot id on Wasm32).
+@derive(Eq, Hash)
+pub type OsTlsKey = UInt64
+
+@verify.checkfree
+pub pure fn null_cvoid() MutPtr[CVoid] {
+    let z USize = 0usize
+    z.as(MutPtr[CVoid])
+}
+
+@verify.checkfree
+pub pure fn null_const_cvoid() Ptr[CVoid] {
+    let z USize = 0usize
+    z.as(Ptr[CVoid])
+}
+
+@verify.checkfree
+pub pure fn null_virt_addr() VirtAddr {
+    VirtAddr.from(0usize)
+}
+
+@verify.checkfree
+pub pure fn null_obj_ptr() ObjPtr {
+    ObjPtr.from(null_cvoid())
+}
+
+@verify.checkfree
+pub pure fn null_arena_state_ptr() ArenaStatePtr {
+    ArenaStatePtr.from(null_cvoid())
+}
+
+@verify.checkfree
+pub pure fn null_trace_buf_ptr() TraceBufPtr {
+    TraceBufPtr.from(null_cvoid())
+}
+
+impl VirtAddr {
+    @verify.checkfree
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0usize
+    }
+
+    @verify.checkfree
+    pub pure fn from_mut_cvoid(p MutPtr[CVoid]) VirtAddr {
+        VirtAddr.from(p.as(USize))
+    }
+
+    @verify.checkfree
+    pub pure fn from_const_cvoid(p Ptr[CVoid]) VirtAddr {
+        VirtAddr.from(p.as(USize))
+    }
+
+    @verify.checkfree
+    pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
+        self.raw().as(MutPtr[CVoid])
+    }
+
+    @verify.checkfree
+    pub pure fn as_const_cvoid(self) Ptr[CVoid] {
+        self.raw().as(Ptr[CVoid])
+    }
+
+    @verify.checkfree
+    pub pure fn as_mut_i64(self) MutPtr[Int] {
+        self.raw().as(MutPtr[Int])
+    }
+
+    @verify.checkfree
+    pub pure fn as_ptr_i64(self) Ptr[Int] {
+        self.raw().as(Ptr[Int])
+    }
+
+    @verify.checkfree
+    pub pure fn as_mut_u64(self) MutPtr[UInt64] {
+        self.raw().as(MutPtr[UInt64])
+    }
+
+    @verify.checkfree
+    pub pure fn as_ptr_u64(self) Ptr[UInt64] {
+        self.raw().as(Ptr[UInt64])
+    }
+
+    @verify.checkfree
+    pub pure fn as_mut_u8(self) MutPtr[UInt8] {
+        self.raw().as(MutPtr[UInt8])
+    }
+
+    @verify.checkfree
+    pub pure fn as_ptr_u8(self) Ptr[UInt8] {
+        self.raw().as(Ptr[UInt8])
+    }
+
+    @verify.checkfree
+    pub pure fn add_bytes(self, delta USize) VirtAddr {
+        VirtAddr.from(self.raw().wrapping_add(delta))
+    }
+
+    @verify.checkfree
+    pub pure fn add_offset(self, delta Int) VirtAddr {
+        let d = delta.wrapping_as(USize)
+        VirtAddr.from(self.raw().wrapping_add(d))
+    }
+
+    pub fn read_i64(self) Int {
+        unsafe { ptr_read(self.as_ptr_i64()) }
+    }
+
+    pub fn write_i64(self, val Int) {
+        unsafe { discard ptr_write(self.as_mut_i64(), val) }
+    }
+
+    pub fn read_u64(self) UInt64 {
+        unsafe { ptr_read(self.as_ptr_u64()) }
+    }
+
+    pub fn write_u64(self, val UInt64) {
+        unsafe { discard ptr_write(self.as_mut_u64(), val) }
+    }
+
+    pub fn read_u32(self) UInt32 {
+        unsafe { ptr_read(self.raw().as(Ptr[UInt32])) }
+    }
+
+    pub fn write_u32(self, val UInt32) {
+        unsafe { discard ptr_write(self.raw().as(MutPtr[UInt32]), val) }
+    }
+
+    pub fn read_u8(self) UInt8 {
+        unsafe { ptr_read(self.as_ptr_u8()) }
+    }
+
+    pub fn write_u8(self, val UInt8) {
+        unsafe { discard ptr_write(self.as_mut_u8(), val) }
+    }
+}
+
+// =========================================================================
+// 2. `@ffi.repr` Enums for Targets, Signals & Linux Syscall Table (`D-60`)
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum TargetPlatform {
+    Darwin = 0
+    Linux = 1
+    Windows = 2
+    Wasm32Freestanding = 3
+}
+
+@ffi.repr(Int32)
+@derive(FromRepr, Name)
+pub enum PosixSignal {
+    SigInt = 2
+    SigTerm = 15
+}
+
+/// Core Linux kernel syscall contract for Kova direct-syscall (`0 libc` static) lowering.
+/// Bijection & injectivity across `x86_64` and `aarch64` proved in `ZeroCSubwordAtomic.lean`.
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum LinuxSyscallOp {
+    Read = 0
+    Write = 1
+    OpenAt = 2
+    Close = 3
+    Mmap = 4
+    Munmap = 5
+    Futex = 6
+    ClockGettime = 7
+    RtSigaction = 8
+    ExitGroup = 9
+}
+
+impl LinuxSyscallOp {
+    @verify.checkfree
+    pub pure fn nr_x86_64(self) Int
+        ensures 0 <= result && result <= 512
+    {
+        match self {
+            LinuxSyscallOp.Read => 0
+            LinuxSyscallOp.Write => 1
+            LinuxSyscallOp.OpenAt => 257
+            LinuxSyscallOp.Close => 3
+            LinuxSyscallOp.Mmap => 9
+            LinuxSyscallOp.Munmap => 11
+            LinuxSyscallOp.Futex => 202
+            LinuxSyscallOp.ClockGettime => 228
+            LinuxSyscallOp.RtSigaction => 13
+            LinuxSyscallOp.ExitGroup => 231
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn nr_aarch64(self) Int
+        ensures 0 <= result && result <= 512
+    {
+        match self {
+            LinuxSyscallOp.Read => 63
+            LinuxSyscallOp.Write => 64
+            LinuxSyscallOp.OpenAt => 56
+            LinuxSyscallOp.Close => 57
+            LinuxSyscallOp.Mmap => 222
+            LinuxSyscallOp.Munmap => 215
+            LinuxSyscallOp.Futex => 98
+            LinuxSyscallOp.ClockGettime => 113
+            LinuxSyscallOp.RtSigaction => 134
+            LinuxSyscallOp.ExitGroup => 94
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn from_x86_64(nr Int) Option[LinuxSyscallOp] {
+        match nr {
+            0 => Some(LinuxSyscallOp.Read)
+            1 => Some(LinuxSyscallOp.Write)
+            257 => Some(LinuxSyscallOp.OpenAt)
+            3 => Some(LinuxSyscallOp.Close)
+            9 => Some(LinuxSyscallOp.Mmap)
+            11 => Some(LinuxSyscallOp.Munmap)
+            202 => Some(LinuxSyscallOp.Futex)
+            228 => Some(LinuxSyscallOp.ClockGettime)
+            13 => Some(LinuxSyscallOp.RtSigaction)
+            231 => Some(LinuxSyscallOp.ExitGroup)
+            _ => None
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn from_aarch64(nr Int) Option[LinuxSyscallOp] {
+        match nr {
+            63 => Some(LinuxSyscallOp.Read)
+            64 => Some(LinuxSyscallOp.Write)
+            56 => Some(LinuxSyscallOp.OpenAt)
+            57 => Some(LinuxSyscallOp.Close)
+            222 => Some(LinuxSyscallOp.Mmap)
+            215 => Some(LinuxSyscallOp.Munmap)
+            98 => Some(LinuxSyscallOp.Futex)
+            113 => Some(LinuxSyscallOp.ClockGettime)
+            134 => Some(LinuxSyscallOp.RtSigaction)
+            94 => Some(LinuxSyscallOp.ExitGroup)
+            _ => None
+        }
+    }
+}
+
+/// Cross-OS must-consume `@linear` append-only file handle (`D-62`, `E0821`).
+@linear
+pub record AppendFile {
+    posix_fd Int32
+    win_handle WinHandle
+    is_win Bool
+}
+
+impl AppendFile {
+    pub fn open(path CStr) Option[AppendFile] {
+        var fd Int32 = -1i32
+        var wh WinHandle = WinHandle.from(null_cvoid())
+        if !pal_append_open_raw(path, unsafe { mut_ptr_of(fd) }, unsafe { mut_ptr_of(wh) }) {
+            return None
+        }
+        Some(AppendFile {
+                posix_fd = fd,
+                win_handle = wh,
+                is_win = pal_active_platform() == TargetPlatform.Windows,
+        })
+    }
+
+    pub fn write_all(inout self, buf Ptr[UInt8], n USize) Bool {
+        pal_append_write_raw(self.posix_fd, self.win_handle, buf, n)
+    }
+
+    pub fn close(self) {
+        pal_append_close_raw(self.posix_fd, self.win_handle)
+    }
+}
+
+/// Target ABI policy descriptor proving Darwin never uses raw `svc #0x80`, Windows never uses
+/// UCRT (`_write`/`_open`/`_putenv_s`), Linux supports direct kernel syscalls, and Wasm32 uses zero libc.
+pub record TargetAbiPolicy {
+    pub platform TargetPlatform
+    pub direct_syscalls_allowed Bool
+    pub uses_ucrt Bool
+    pub uses_libsystem Bool
+    pub freestanding_zero_os Bool
+}
+
+impl TargetAbiPolicy {
+    @verify.checkfree
+    pub pure fn for_platform(platform TargetPlatform) TargetAbiPolicy {
+        match platform {
+            TargetPlatform.Darwin => TargetAbiPolicy {
+                platform = TargetPlatform.Darwin,
+                direct_syscalls_allowed = false,
+                uses_ucrt = false,
+                uses_libsystem = true,
+                freestanding_zero_os = false,
+            }
+            TargetPlatform.Linux => TargetAbiPolicy {
+                platform = TargetPlatform.Linux,
+                direct_syscalls_allowed = true,
+                uses_ucrt = false,
+                uses_libsystem = false,
+                freestanding_zero_os = false,
+            }
+            TargetPlatform.Windows => TargetAbiPolicy {
+                platform = TargetPlatform.Windows,
+                direct_syscalls_allowed = false,
+                uses_ucrt = false,
+                uses_libsystem = false,
+                freestanding_zero_os = false,
+            }
+            TargetPlatform.Wasm32Freestanding => TargetAbiPolicy {
+                platform = TargetPlatform.Wasm32Freestanding,
+                direct_syscalls_allowed = false,
+                uses_ucrt = false,
+                uses_libsystem = false,
+                freestanding_zero_os = true,
+            }
+        }
+    }
+
+    @verify.checkfree
+    pub pure fn is_zero_c11_compliant(self) Bool {
+        !self.uses_ucrt
+            && (match self.platform {
+                TargetPlatform.Darwin => !self.direct_syscalls_allowed && self.uses_libsystem
+                TargetPlatform.Linux => self.direct_syscalls_allowed
+                TargetPlatform.Windows => !self.uses_ucrt && !self.uses_libsystem
+                TargetPlatform.Wasm32Freestanding => self.freestanding_zero_os
+        })
+    }
+}
+
+// =========================================================================
+// 3. Shared Shutdown Signal State (`taut_os.c` 12 active C11 lines)
+// =========================================================================
+
+@static_global var g_zc_shutdown_flag Int = 0
+
+fn zc_posix_shutdown_handler(signo CInt) {
+    discard signo
+    let p = unsafe { static_addr(g_zc_shutdown_flag) }
+    unsafe { discard atomic_store_raw(p, 1, 2) }
+}
+
+@target(os = "windows")
+fn zc_win32_ctrl_handler(ctrl_type UInt32) CInt {
+    if ctrl_type.match(0u32 | 1u32 | 2u32 | 6u32) {
+        let p = unsafe { static_addr(g_zc_shutdown_flag) }
+        unsafe { discard atomic_store_raw(p, 1, 2) }
+        return 1i32
+    }
+    0i32
+}
+
+pub record ShutdownSignals {
+    installed Bool
+}
+
+impl ShutdownSignals {
+    pub fn global() ShutdownSignals {
+        ShutdownSignals { installed = false }
+    }
+
+    pub fn install(inout self) Bool {
+        let ok = pal_install_shutdown_handlers()
+        self.installed = ok
+        ok
+    }
+
+    pub fn is_requested(self) Bool {
+        discard self.installed
+        let p = unsafe { static_addr(g_zc_shutdown_flag) }
+        unsafe { atomic_load_raw(p, 1) != 0 }
+    }
+
+    pub fn reset(self) {
+        discard self.installed
+        let p = unsafe { static_addr(g_zc_shutdown_flag) }
+        unsafe { discard atomic_store_raw(p, 0, 2) }
+    }
+}
+
+// =========================================================================
+// 4. Target 1 — macOS Direct `libSystem.B.dylib` PAL (NO raw `svc #0x80`)
+// =========================================================================
+
+@target(os = "macos")
+@ffi.repr(C)
+record DarwinSigAction {
+    pub sa_handler Ptr[CVoid]
+    pub sa_mask UInt32
+    pub sa_flags Int32
+}
+
+@target(os = "macos")
+extern "C" fn write(fd CInt, buf Ptr[CVoid], n USize) ISize
+
+@target(os = "macos")
+extern "C" fn __openat(dirfd CInt, path CStr, oflag CInt, mode CInt) CInt
+
+@target(os = "macos")
+extern "C" fn close(fd CInt) CInt
+
+@target(os = "macos")
+extern "C" fn mmap(addr MutPtr[CVoid], length USize, prot CInt, flags CInt, fd CInt, offset Int64) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn munmap(addr MutPtr[CVoid], length USize) CInt
+
+@target(os = "macos")
+extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
+
+@target(os = "macos")
+extern "C" fn calloc(count USize, size USize) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn realloc(ptr MutPtr[CVoid], size USize) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn free(ptr MutPtr[CVoid])
+
+@target(os = "macos")
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn getenv(name CStr) CStr
+
+@target(os = "macos")
+extern "C" fn atexit(cb Ptr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn sigaction(sig CInt, act Ptr[CVoid], oact MutPtr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn pthread_key_create(key MutPtr[UInt64], dtor Ptr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn pthread_getspecific(key UInt64) MutPtr[CVoid]
+
+@target(os = "macos")
+extern "C" fn pthread_setspecific(key UInt64, val Ptr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn pthread_mutex_init(mu MutPtr[CVoid], attr Ptr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn pthread_mutex_lock(mu MutPtr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn pthread_mutex_unlock(mu MutPtr[CVoid]) CInt
+
+@target(os = "macos")
+extern "C" fn exit(code CInt)
+
+@target(os = "macos")
+extern "C" fn abort()
+
+@target(os = "macos")
+pub pure fn pal_active_platform() TargetPlatform {
+    TargetPlatform.Darwin
+}
+
+@target(os = "macos")
+fn pal_install_shutdown_handlers() Bool {
+    let cb = unsafe { c_fn_ptr(zc_posix_shutdown_handler) }
+    var sa = DarwinSigAction {
+        sa_handler = cb,
+        sa_mask = 0u32,
+        sa_flags = 0i32,
+    }
+    let sa_ptr = unsafe { mut_ptr_of(sa).as(Ptr[CVoid]) }
+    let r1 = unsafe { sigaction(PosixSignal.SigInt.tag(), sa_ptr, null_cvoid()) }
+    let r2 = unsafe { sigaction(PosixSignal.SigTerm.tag(), sa_ptr, null_cvoid()) }
+    r1 == 0i32 && r2 == 0i32
+}
+
+@target(os = "macos")
+fn pal_write_stderr_bytes(buf Ptr[UInt8], n USize) ISize {
+    if n == 0usize {
+        return 0isize
+    }
+    unsafe { write(2i32, buf.as(Ptr[CVoid]), n) }
+}
+
+@target(os = "macos")
+fn pal_exit_process(code CInt) {
+    unsafe { exit(code) }
+}
+
+@target(os = "macos")
+fn pal_abort_process() {
+    unsafe { abort() }
+}
+
+@target(os = "macos")
+fn pal_getenv_raw(name CStr) CStr {
+    unsafe { getenv(name) }
+}
+
+@target(os = "macos")
+fn pal_register_atexit(cb Ptr[CVoid]) Bool {
+    unsafe { atexit(cb) == 0i32 }
+}
+
+@target(os = "macos")
+fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle]) Bool {
+    // Non-variadic Darwin `__openat` (`AT_FDCWD=-2`, `O_WRONLY|O_CREAT|O_APPEND=521`, mode `0644=420`).
+    let fd = unsafe { __openat(-2i32, path, 521i32, 420i32) }
+    if fd < 0i32 {
+        return false
+    }
+    unsafe {
+        discard ptr_write(out_fd, fd)
+        discard ptr_write(out_win, WinHandle.from(null_cvoid()))
+    }
+    true
+}
+
+@target(os = "macos")
+fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n USize) Bool {
+    discard win_handle
+    if n == 0usize {
+        return true
+    }
+    let written = unsafe { write(posix_fd, buf.as(Ptr[CVoid]), n) }
+    written >= 0isize && written.wrapping_as(USize) == n
+}
+
+@target(os = "macos")
+fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
+    discard win_handle
+    if posix_fd >= 0i32 {
+        unsafe { discard close(posix_fd) }
+    }
+}
+
+@target(os = "macos")
+fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
+    unsafe { calloc(count, elem_size) }
+}
+
+@target(os = "macos")
+fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
+    unsafe { realloc(ptr, new_size) }
+}
+
+@target(os = "macos")
+fn pal_heap_free(ptr MutPtr[CVoid]) {
+    if (ptr.as(USize)) != 0usize {
+        unsafe { free(ptr) }
+    }
+}
+
+@target(os = "macos")
+fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
+    if n > 0usize {
+        unsafe { discard memcpy(dst, src, n) }
+    }
+}
+
+@target(os = "macos")
+fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
+    if n > 0usize {
+        unsafe { discard memset(dst, 0i32, n) }
+    }
+}
+
+@target(os = "macos")
+fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
+    let req = if bytes == 0usize { 64usize } else { bytes }
+    var out = null_cvoid()
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), 64usize, req) }
+    if rc != 0i32 {
+        return null_cvoid()
+    }
+    out
+}
+
+@target(os = "macos")
+fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
+    let raw = unsafe { mmap(null_cvoid(), 131072usize, 3i32, 4098i32, -1i32, 0i64) }
+    let ru = raw.as(USize)
+    if ru == 0usize || ru == 0xFFFFFFFFFFFFFFFFusize {
+        return null_cvoid()
+    }
+    let mask = 65535usize
+    let au = ru.wrapping_add(mask) & (~mask)
+    let pre = au.wrapping_sub(ru)
+    let suf = 131072usize.wrapping_sub(pre).wrapping_sub(65536usize)
+    if pre > 0usize {
+        unsafe { discard munmap(ru.as(MutPtr[CVoid]), pre) }
+    }
+    if suf > 0usize {
+        unsafe { discard munmap(au.wrapping_add(65536usize).as(MutPtr[CVoid]), suf) }
+    }
+    au.as(MutPtr[CVoid])
+}
+
+@target(os = "macos")
+fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
+    if (page.as(USize)) != 0usize {
+        unsafe { discard munmap(page, 65536usize) }
+    }
+}
+
+@target(os = "macos")
+fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
+    var k UInt64 = 0u64
+    let rc = unsafe { pthread_key_create(mut_ptr_of(k), dtor) }
+    if rc == 0i32 {
+        unsafe { discard ptr_write(out_key, k) }
+        true
+    } else {
+        false
+    }
+}
+
+@target(os = "macos")
+fn pal_tls_get(key OsTlsKey) MutPtr[CVoid] {
+    unsafe { pthread_getspecific(key.raw()) }
+}
+
+@target(os = "macos")
+fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) Bool {
+    unsafe { pthread_setspecific(key.raw(), val.as(Ptr[CVoid])) == 0i32 }
+}
+
+@target(os = "macos")
+fn pal_mutex_alloc_init() MutPtr[CVoid] {
+    let mu = unsafe { calloc(1usize, 64usize) }
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_init(mu, null_const_cvoid()) }
+    }
+    mu
+}
+
+@target(os = "macos")
+fn pal_mutex_lock(mu MutPtr[CVoid]) {
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_lock(mu) }
+    }
+}
+
+@target(os = "macos")
+fn pal_mutex_unlock(mu MutPtr[CVoid]) {
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_unlock(mu) }
+    }
+}
+
+// =========================================================================
+// 5. Target 2 — Linux Direct `libc` + Raw Kernel Syscall Contract (`x86_64`/`aarch64`)
+// =========================================================================
+
+@target(os = "linux")
+extern "C" fn syscall(num Int, a0 USize, a1 USize, a2 USize, a3 USize, a4 USize, a5 USize) ISize
+
+@target(os = "linux")
+extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
+
+@target(os = "linux")
+extern "C" fn calloc(count USize, size USize) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn realloc(ptr MutPtr[CVoid], size USize) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn free(ptr MutPtr[CVoid])
+
+@target(os = "linux")
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn getenv(name CStr) CStr
+
+@target(os = "linux")
+extern "C" fn atexit(cb Ptr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn signal(sig CInt, handler Ptr[CVoid]) Ptr[CVoid]
+
+@target(os = "linux")
+extern "C" fn pthread_key_create(key MutPtr[UInt32], dtor Ptr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn pthread_getspecific(key UInt32) MutPtr[CVoid]
+
+@target(os = "linux")
+extern "C" fn pthread_setspecific(key UInt32, val Ptr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn pthread_mutex_init(mu MutPtr[CVoid], attr Ptr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn pthread_mutex_lock(mu MutPtr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn pthread_mutex_unlock(mu MutPtr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn exit(code CInt)
+
+@target(os = "linux")
+extern "C" fn abort()
+
+@target(os = "linux", arch = "x86_64")
+@verify.checkfree
+pure fn linux_nr(op LinuxSyscallOp) Int {
+    op.nr_x86_64()
+}
+
+@target(os = "linux", arch = "aarch64")
+@verify.checkfree
+pure fn linux_nr(op LinuxSyscallOp) Int {
+    op.nr_aarch64()
+}
+
+@target(os = "linux")
+pub pure fn pal_active_platform() TargetPlatform {
+    TargetPlatform.Linux
+}
+
+@target(os = "linux")
+fn pal_install_shutdown_handlers() Bool {
+    let cb = unsafe { c_fn_ptr(zc_posix_shutdown_handler) }
+    let r1 = unsafe { signal(PosixSignal.SigInt.tag(), cb).as(ISize) }
+    let r2 = unsafe { signal(PosixSignal.SigTerm.tag(), cb).as(ISize) }
+    r1 != -1isize && r2 != -1isize
+}
+
+@target(os = "linux")
+fn pal_write_stderr_bytes(buf Ptr[UInt8], n USize) ISize {
+    if n == 0usize {
+        return 0isize
+    }
+    unsafe { syscall(linux_nr(LinuxSyscallOp.Write), 2usize, buf.as(USize), n, 0usize, 0usize, 0usize) }
+}
+
+@target(os = "linux")
+fn pal_exit_process(code CInt) {
+    unsafe { exit(code) }
+}
+
+@target(os = "linux")
+fn pal_abort_process() {
+    unsafe { abort() }
+}
+
+@target(os = "linux")
+fn pal_getenv_raw(name CStr) CStr {
+    unsafe { getenv(name) }
+}
+
+@target(os = "linux")
+fn pal_register_atexit(cb Ptr[CVoid]) Bool {
+    unsafe { atexit(cb) == 0i32 }
+}
+
+@target(os = "linux")
+fn pal_append_open_raw(path CStr, out_fd MutPtr[Int32], out_win MutPtr[WinHandle]) Bool {
+    let dirfd = (-100).wrapping_as(USize)
+    let rc = unsafe {
+        syscall(linux_nr(LinuxSyscallOp.OpenAt), dirfd, path.as(USize), 1089usize, 420usize, 0usize, 0usize)
+    }
+    if rc < 0isize || rc > 2147483647isize {
+        return false
+    }
+    unsafe {
+        discard ptr_write(out_fd, rc.wrapping_as(Int32))
+        discard ptr_write(out_win, WinHandle.from(null_cvoid()))
+    }
+    true
+}
+
+@target(os = "linux")
+fn pal_append_write_raw(posix_fd Int32, win_handle WinHandle, buf Ptr[UInt8], n USize) Bool {
+    discard win_handle
+    if n == 0usize {
+        return true
+    }
+    let written = unsafe {
+        syscall(linux_nr(LinuxSyscallOp.Write), posix_fd.wrapping_as(USize), buf.as(USize), n, 0usize, 0usize, 0usize)
+    }
+    written >= 0isize && written.wrapping_as(USize) == n
+}
+
+@target(os = "linux")
+fn pal_append_close_raw(posix_fd Int32, win_handle WinHandle) {
+    discard win_handle
+    if posix_fd >= 0i32 {
+        unsafe {
+            discard syscall(
+                linux_nr(LinuxSyscallOp.Close),
+                posix_fd.wrapping_as(USize),
+                0usize,
+                0usize,
+                0usize,
+                0usize,
+                0usize
+            )
+        }
+    }
+}
+
+@target(os = "linux")
+fn pal_heap_calloc(count USize, elem_size USize) MutPtr[CVoid] {
+    unsafe { calloc(count, elem_size) }
+}
+
+@target(os = "linux")
+fn pal_heap_realloc(ptr MutPtr[CVoid], new_size USize) MutPtr[CVoid] {
+    unsafe { realloc(ptr, new_size) }
+}
+
+@target(os = "linux")
+fn pal_heap_free(ptr MutPtr[CVoid]) {
+    if (ptr.as(USize)) != 0usize {
+        unsafe { free(ptr) }
+    }
+}
+
+@target(os = "linux")
+fn pal_mem_copy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) {
+    if n > 0usize {
+        unsafe { discard memcpy(dst, src, n) }
+    }
+}
+
+@target(os = "linux")
+fn pal_mem_zero(dst MutPtr[CVoid], n USize) {
+    if n > 0usize {
+        unsafe { discard memset(dst, 0i32, n) }
+    }
+}
+
+@target(os = "linux")
+fn pal_alloc_aligned64(bytes USize) MutPtr[CVoid] {
+    let req = if bytes == 0usize { 64usize } else { bytes }
+    var out = null_cvoid()
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), 64usize, req) }
+    if rc != 0i32 {
+        return null_cvoid()
+    }
+    out
+}
+
+@target(os = "linux")
+fn pal_vm_alloc_page_64k() MutPtr[CVoid] {
+    let neg1 = (-1).wrapping_as(USize)
+    let raw = unsafe {
+        syscall(linux_nr(LinuxSyscallOp.Mmap), 0usize, 131072usize, 3usize, 34usize, neg1, 0usize)
+    }
+    if raw <= 0isize && raw >= -4095isize {
+        return null_cvoid()
+    }
+    let ru = raw.wrapping_as(USize)
+    let mask = 65535usize
+    let au = ru.wrapping_add(mask) & (~mask)
+    let pre = au.wrapping_sub(ru)
+    let suf = 131072usize.wrapping_sub(pre).wrapping_sub(65536usize)
+    if pre > 0usize {
+        unsafe { discard syscall(linux_nr(LinuxSyscallOp.Munmap), ru, pre, 0usize, 0usize, 0usize, 0usize) }
+    }
+    if suf > 0usize {
+        unsafe {
+            discard syscall(
+                linux_nr(LinuxSyscallOp.Munmap),
+                au.wrapping_add(65536usize),
+                suf,
+                0usize,
+                0usize,
+                0usize,
+                0usize
+            )
+        }
+    }
+    au.as(MutPtr[CVoid])
+}
+
+@target(os = "linux")
+fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
+    let addr = page.as(USize)
+    if addr != 0usize {
+        unsafe { discard syscall(linux_nr(LinuxSyscallOp.Munmap), addr, 65536usize, 0usize, 0usize, 0usize, 0usize) }
+    }
+}
+
+@target(os = "linux")
+fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
+    var k UInt32 = 0u32
+    let rc = unsafe { pthread_key_create(mut_ptr_of(k), dtor) }
+    if rc == 0i32 {
+        unsafe { discard ptr_write(out_key, k.as(UInt64)) }
+        true
+    } else {
+        false
+    }
+}
+
+@target(os = "linux")
+fn pal_tls_get(key OsTlsKey) MutPtr[CVoid] {
+    unsafe { pthread_getspecific(key.raw().wrapping_as(UInt32)) }
+}
+
+@target(os = "linux")
+fn pal_tls_set(key OsTlsKey, val MutPtr[CVoid]) Bool {
+    unsafe { pthread_setspecific(key.raw().wrapping_as(UInt32), val.as(Ptr[CVoid])) == 0i32 }
+}
+
+@target(os = "linux")
+fn pal_mutex_alloc_init() MutPtr[CVoid] {
+    let mu = unsafe { calloc(1usize, 64usize) }
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_init(mu, null_const_cvoid()) }
+    }
+    mu
+}
+
+@target(os = "linux")
+fn pal_mutex_lock(mu MutPtr[CVoid]) {
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_lock(mu) }
+    }
+}
+
+@target(os = "linux")
+fn pal_mutex_unlock(mu MutPtr[CVoid]) {
+    if (mu.as(USize)) != 0usize {
+        unsafe { discard pthread_mutex_unlock(mu) }
+    }
+}
+
+// =========================================================================
+// 6. Zero-Alloc C-ABI Exports for Shutdown Signals (`taut_os.c` 12 lines)
+// =========================================================================
+
+@ffi.export("taut_zc_sys_install_shutdown_signals")
+pub fn zc_sys_install_shutdown_signals() Int {
+    if pal_install_shutdown_handlers() { 1 } else { 0 }
+}
+
+@ffi.export("taut_zc_sys_shutdown_requested")
+pub fn zc_sys_shutdown_requested() Int {
+    let p = unsafe { static_addr(g_zc_shutdown_flag) }
+    if unsafe { atomic_load_raw(p, 1) } != 0 { 1 } else { 0 }
+}
+
+@ffi.export("taut_zc_sys_reset_shutdown_flag")
+pub fn zc_sys_reset_shutdown_flag() Int {
+    let p = unsafe { static_addr(g_zc_shutdown_flag) }
+    unsafe { discard atomic_store_raw(p, 0, 2) }
+    0
+}

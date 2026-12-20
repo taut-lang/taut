@@ -1,0 +1,313 @@
+// packages/taut-rt/zero_c/trace_and_entry.taut
+// Pure-Taut Zero-C11 Thread-Local Backtrace Stack, Stderr Trap Writer & JIT TLS Slot Table.
+//
+// Replaces:
+//   - `crates/taut-rt-src/c/taut_aot_core.c` (20 active C11 lines: `taut_trace_push`,
+//     `taut_trace_pop`, `taut_rt_trace_buf_abi`, `taut_rt_stderr_abi`)
+//   - `crates/taut-rt-src/c/taut_systems_core.c` (11 active C11 lines: `taut_jit_tls_slot_addr`)
+//
+// ZERO `_Thread_local` compiler glue: per-thread state is allocated lazily and stored in a
+// dedicated OS TLS key (`pthread_key_create`/`pthread_getspecific`/`pthread_setspecific` on
+// macOS & Linux, `TlsAlloc`/`TlsGetValue`/`TlsSetValue` on Windows, static slot on Wasm32).
+
+import std.ffi
+import std.verify
+
+/// Single frame entry inside `TautTraceTls` (`3 x 8 = 24` bytes on BOTH 64-bit & Wasm32).
+@ffi.repr(C)
+pub record TraceFrameEntry {
+    pub fn_name_ptr UInt64
+    pub file_ptr UInt64
+    pub line Int
+}
+
+/// Header of `TautTraceTls` (`+0: depth`, followed immediately by `frames[256]`).
+@ffi.repr(C)
+pub record TraceTlsHeader {
+    pub depth Int
+}
+
+pub const TRACE_MAX_FRAMES Int = 256
+pub const TRACE_HDR_BYTES Int = TraceTlsHeader.type.size
+pub const TRACE_FRAME_STRIDE Int = TraceFrameEntry.type.size
+pub const TRACE_BUF_BYTES Int = TRACE_HDR_BYTES + TRACE_MAX_FRAMES * TRACE_FRAME_STRIDE
+
+pub const JIT_TLS_SLOTS Int = 256
+pub const JIT_TLS_VALS_OFF Int = 6160
+pub const JIT_TLS_GEN_OFF Int = 8208
+pub const TLS_BLOCK_TOTAL_BYTES Int = 10256
+
+@static_global var g_zc_trace_tls_state Int = 0
+@static_global var g_zc_trace_tls_key Int = 0
+
+// =========================================================================
+// 1. Formally Verified Bounds & Layout Arithmetic (`@verify.checkfree`)
+// =========================================================================
+
+@verify.checkfree
+pub pure fn trace_depth_recordable(depth Int) Bool
+    ensures result == (0 <= depth && depth < TRACE_MAX_FRAMES)
+{
+    depth >= 0 && depth < TRACE_MAX_FRAMES
+}
+
+@verify.checkfree
+pub pure fn trace_frame_byte_offset(depth Int) Int
+    requires 0 <= depth && depth < TRACE_MAX_FRAMES
+    ensures result == 8 + depth * 24
+    ensures 8 <= result && result + 24 <= 6152
+{
+    TRACE_HDR_BYTES + depth * TRACE_FRAME_STRIDE
+}
+
+@verify.checkfree
+pub pure fn jit_tls_decode_slot(slot_and_gen Int) TlsSlotIdx
+    ensures 0 <= result.raw() && result.raw() < JIT_TLS_SLOTS
+{
+    let masked = slot_and_gen & 255
+    TlsSlotIdx.from(masked)
+}
+
+@verify.checkfree
+pub pure fn jit_tls_decode_gen(slot_and_gen Int) Int {
+    (slot_and_gen.wrapping_as(UInt64) >> 8u64).wrapping_as(Int)
+}
+
+@verify.checkfree
+pub pure fn jit_tls_val_byte_offset(slot TlsSlotIdx) Int
+    ensures JIT_TLS_VALS_OFF <= result && result + 8 <= JIT_TLS_GEN_OFF
+{
+    JIT_TLS_VALS_OFF + slot.raw() * 8
+}
+
+@verify.checkfree
+pub pure fn jit_tls_gen_byte_offset(slot TlsSlotIdx) Int
+    ensures JIT_TLS_GEN_OFF <= result && result + 8 <= TLS_BLOCK_TOTAL_BYTES
+{
+    JIT_TLS_GEN_OFF + slot.raw() * 8
+}
+
+// =========================================================================
+// 2. OS TLS Key Initialization & Per-Thread Block Lifecycle (Zero `_Thread_local`)
+// =========================================================================
+
+fn zc_trace_tls_dtor(raw MutPtr[CVoid]) {
+    pal_heap_free(raw)
+}
+
+fn ensure_trace_tls_key_raw(out_key MutPtr[UInt64]) Bool {
+    let st_p = unsafe { static_addr(g_zc_trace_tls_state) }
+    let key_p = unsafe { static_addr(g_zc_trace_tls_key) }
+    let st = unsafe { atomic_load_raw(st_p, 1) }
+    if st == 2 {
+        unsafe { discard ptr_write(out_key, atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
+        return true
+    }
+    if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
+        let dtor = unsafe { c_fn_ptr(zc_trace_tls_dtor) }
+        var created UInt64 = 0u64
+        if pal_tls_key_create_raw(dtor, unsafe { mut_ptr_of(created) }) {
+            unsafe {
+                discard atomic_store_raw(key_p, created.wrapping_as(Int), 2)
+                discard atomic_store_raw(st_p, 2, 2)
+                discard ptr_write(out_key, created)
+            }
+            return true
+        }
+        unsafe { discard atomic_store_raw(st_p, 0, 2) }
+        return false
+    }
+    while unsafe { atomic_load_raw(st_p, 1) } == 1 {}
+    if unsafe { atomic_load_raw(st_p, 1) } == 2 {
+        unsafe { discard ptr_write(out_key, atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
+        true
+    } else {
+        false
+    }
+}
+
+fn current_tls_block() VirtAddr {
+    var raw_k UInt64 = 0u64
+    if !ensure_trace_tls_key_raw(unsafe { mut_ptr_of(raw_k) }) {
+        return null_virt_addr()
+    }
+    let key = OsTlsKey.from(raw_k)
+    let existing = pal_tls_get(key)
+    let ex_addr = VirtAddr.from_mut_cvoid(existing)
+    if !ex_addr.is_null() {
+        return ex_addr
+    }
+    let fresh = pal_heap_calloc(1usize, TLS_BLOCK_TOTAL_BYTES.wrapping_as(USize))
+    let fresh_addr = VirtAddr.from_mut_cvoid(fresh)
+    if fresh_addr.is_null() {
+        return null_virt_addr()
+    }
+    if !pal_tls_set(key, fresh) {
+        pal_heap_free(fresh)
+        return null_virt_addr()
+    }
+    fresh_addr
+}
+
+fn trace_push_at(base VirtAddr, fn_name_ptr VirtAddr, file_ptr VirtAddr, line Int) {
+    if base.is_null() {
+        return
+    }
+    let d = base.read_i64()
+    if trace_depth_recordable(d) {
+        let frame_off = trace_frame_byte_offset(d)
+        let slot = base.add_offset(frame_off)
+        slot.add_offset(TraceFrameEntry.type.offset_of(fn_name_ptr)).write_i64(fn_name_ptr.raw().wrapping_as(Int))
+        slot.add_offset(TraceFrameEntry.type.offset_of(file_ptr)).write_i64(file_ptr.raw().wrapping_as(Int))
+        slot.add_offset(TraceFrameEntry.type.offset_of(line)).write_i64(line)
+    }
+    if d < 1073741824 {
+        base.write_i64(d.wrapping_add(1))
+    }
+}
+
+fn trace_pop_at(base VirtAddr) {
+    if base.is_null() {
+        return
+    }
+    let d = base.read_i64()
+    if d > 0 {
+        base.write_i64(d.wrapping_sub(1))
+    }
+}
+
+fn jit_tls_slot_at(base VirtAddr, slot_and_gen Int, init_val Int) MutPtr[Int] {
+    if base.is_null() {
+        return null_cvoid().as(MutPtr[Int])
+    }
+    let slot = jit_tls_decode_slot(slot_and_gen)
+    let gen = jit_tls_decode_gen(slot_and_gen)
+    let val_addr = base.add_offset(jit_tls_val_byte_offset(slot))
+    let gen_addr = base.add_offset(jit_tls_gen_byte_offset(slot))
+    if gen_addr.read_i64() != gen {
+        gen_addr.write_i64(gen)
+        val_addr.write_i64(init_val)
+    }
+    val_addr.as_mut_i64()
+}
+
+// =========================================================================
+// 3. Canonical OOP `ThreadTrace` & `JitTlsTable` APIs (`D-02`, `S020`)
+// =========================================================================
+
+pub record ThreadTrace {
+    base VirtAddr
+}
+
+impl ThreadTrace {
+    pub fn current() ThreadTrace {
+        ThreadTrace { base = current_tls_block() }
+    }
+
+    pub fn is_valid(self) Bool {
+        !self.base.is_null()
+    }
+
+    pub fn buf_ptr(self) TraceBufPtr {
+        TraceBufPtr.from(self.base.as_mut_cvoid())
+    }
+
+    pub fn depth(self) Int {
+        if self.base.is_null() {
+            return 0
+        }
+        self.base.read_i64()
+    }
+
+    pub fn push(self, fn_name_ptr VirtAddr, file_ptr VirtAddr, line Int) {
+        trace_push_at(self.base, fn_name_ptr, file_ptr, line)
+    }
+
+    pub fn pop(self) {
+        trace_pop_at(self.base)
+    }
+
+    pub fn frame_at(self, idx Int) Option[TraceFrameEntry] {
+        if self.base.is_null() || !trace_depth_recordable(idx) {
+            return None
+        }
+        let d = self.base.read_i64()
+        if idx >= d {
+            return None
+        }
+        let slot = self.base.add_offset(trace_frame_byte_offset(idx))
+        let fn_p = slot.add_offset(TraceFrameEntry.type.offset_of(fn_name_ptr)).read_u64()
+        let file_p = slot.add_offset(TraceFrameEntry.type.offset_of(file_ptr)).read_u64()
+        let ln = slot.add_offset(TraceFrameEntry.type.offset_of(line)).read_i64()
+        Some(TraceFrameEntry { fn_name_ptr = fn_p, file_ptr = file_p, line = ln })
+    }
+
+    pub fn reset(self) {
+        if !self.base.is_null() {
+            self.base.write_i64(0)
+        }
+    }
+}
+
+pub record JitTlsTable {
+    base VirtAddr
+}
+
+impl JitTlsTable {
+    pub fn current() JitTlsTable {
+        JitTlsTable { base = current_tls_block() }
+    }
+
+    pub fn is_valid(self) Bool {
+        !self.base.is_null()
+    }
+
+    /// Resolves per-thread JIT TLS slot with automatic generation-change initialization.
+    pub fn slot_addr(self, slot_and_gen Int, init_val Int) Option[MutPtr[Int]] {
+        let p = jit_tls_slot_at(self.base, slot_and_gen, init_val)
+        if (p.as(USize)) == 0usize {
+            None
+        } else {
+            Some(p)
+        }
+    }
+}
+
+/// Pure-OS stderr writer + optional exit (replaces `taut_rt_stderr_abi`, zero stdio/UCRT).
+pub fn zc_stderr_write(buf Ptr[UInt8], n Int, exit_mode Int) {
+    if (buf.as(USize)) != 0usize && n > 0 {
+        discard pal_write_stderr_bytes(buf, n.wrapping_as(USize))
+    }
+    if exit_mode >= 0 {
+        pal_exit_process(exit_mode.wrapping_as(CInt))
+    }
+}
+
+// =========================================================================
+// 4. Zero-Alloc C-ABI Exports (`taut_aot_core.c` 20L + `taut_systems_core.c` 11L)
+// =========================================================================
+
+@ffi.export("taut_zc_trace_push")
+pub fn zc_trace_push(fn_name_ptr VirtAddr, file_ptr VirtAddr, line Int) {
+    trace_push_at(current_tls_block(), fn_name_ptr, file_ptr, line)
+}
+
+@ffi.export("taut_zc_trace_pop")
+pub fn zc_trace_pop() {
+    trace_pop_at(current_tls_block())
+}
+
+@ffi.export("taut_zc_rt_trace_buf_abi")
+pub fn zc_rt_trace_buf_abi() TraceBufPtr {
+    TraceBufPtr.from(current_tls_block().as_mut_cvoid())
+}
+
+@ffi.export("taut_zc_rt_stderr_abi")
+pub fn zc_rt_stderr_abi(buf Ptr[UInt8], n Int, mode Int) {
+    zc_stderr_write(buf, n, mode)
+}
+
+@ffi.export("taut_zc_jit_tls_slot_addr")
+pub fn zc_jit_tls_slot_addr(slot_and_gen Int, init_val Int) MutPtr[Int] {
+    jit_tls_slot_at(current_tls_block(), slot_and_gen, init_val)
+}
