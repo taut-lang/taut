@@ -28,6 +28,7 @@ pub record ComptimeEvaluator {
     pub runtime_locals                List[Text]
     pub quote_entry_rt                List[Text]
     pub in_quote                      Bool
+    pub rt_shadow_depth               Int
 }
 
 impl ComptimeEvaluator {
@@ -45,6 +46,7 @@ impl ComptimeEvaluator {
             runtime_locals = []
             quote_entry_rt = []
             in_quote = false
+            rt_shadow_depth = -1
         }
     }
 
@@ -279,17 +281,20 @@ impl ComptimeEvaluator {
             Some(x) => x
             None => { return Err(ComptimeError.eval_err("missing iterator expression", sp)) }
         }
-        var iter_env = if self.in_quote && len(self.runtime_locals) > 0 {
-            env.without_names(self.runtime_locals)
-        } else {
-            env
+        // Evaluate against live `inout env` (NEVER a copy!) so `inout` mutations in `0..bump(x)` persist,
+        // while `rt_shadow_depth` enforces shadowing by quoted runtime params/locals (`R7-2`)!
+        let prev_sd = self.rt_shadow_depth
+        if self.in_quote && len(self.runtime_locals) > 0 {
+            self.rt_shadow_depth = ct_step_inc(env.depth)
         }
         if ie.kind.tag() == syntax.ExprKind.ExRange.tag() {
-            let lf = self.eval_expr(ie.lhs, iter_env)
+            let lf = self.eval_expr(ie.lhs, env)
             if !lf.is_normal() {
+                self.rt_shadow_depth = prev_sd
                 return Err(lf.err)
             }
-            let rf = self.eval_expr(ie.rhs, iter_env)
+            let rf = self.eval_expr(ie.rhs, env)
+            self.rt_shadow_depth = prev_sd
             if !rf.is_normal() {
                 return Err(rf.err)
             }
@@ -305,7 +310,8 @@ impl ComptimeEvaluator {
             }
             return Ok(out)
         }
-        let vf = self.eval_expr(iter_eid, iter_env)
+        let vf = self.eval_expr(iter_eid, env)
+        self.rt_shadow_depth = prev_sd
         if !vf.is_normal() {
             return Err(vf.err)
         }
@@ -505,110 +511,6 @@ impl ComptimeEvaluator {
         }
     }
 
-    pure fn eval_fstring(inout self, raw Text, inout env CtEnv, sp syntax.Span) CtFlow {
-        let tb = text.TextBuilder.new()
-        let n = raw.len()
-        var i = 0
-        while i < n {
-            let ch = raw.byte_at(i)
-            if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
-                tb.push_byte(b'{')
-                i = ct_step_inc(ct_step_inc(i))
-                continue
-            }
-            if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
-                tb.push_byte(b'}')
-                i = ct_step_inc(ct_step_inc(i))
-                continue
-            }
-            if ch == b'\\' && i + 1 < n {
-                let esc = raw.byte_at(i + 1)
-                if esc == b'n' {
-                    tb.push_byte(10)
-                } else if esc == b'r' {
-                    tb.push_byte(13)
-                } else if esc == b't' {
-                    tb.push_byte(9)
-                } else if esc == b'"' {
-                    tb.push_byte(b'"')
-                } else if esc == b'\\' {
-                    tb.push_byte(b'\\')
-                } else if esc >= 0 && esc <= 255 {
-                    tb.push_byte(esc)
-                }
-                i = ct_step_inc(ct_step_inc(i))
-                continue
-            }
-            if ch == b'{' {
-                let start = ct_step_inc(i)
-                var depth = 1
-                var j = start
-                var in_s = false
-                while j < n && depth > 0 {
-                    let b = raw.byte_at(j)
-                    if in_s {
-                        if b == b'\\' {
-                            j = ct_step_inc(ct_step_inc(j))
-                            continue
-                        }
-                        if b == b'"' {
-                            in_s = false
-                        }
-                    } else {
-                        if b == b'"' {
-                            in_s = true
-                        } else if b == b'{' {
-                            depth = ct_step_inc(depth)
-                        } else if b == b'}' {
-                            depth = ct_step_dec(depth)
-                            if depth == 0 {
-                                break
-                            }
-                        }
-                    }
-                    j = ct_step_inc(j)
-                }
-                let sub_src = raw[start..j]
-                let wrapped = "const __fstr_tmp = " ++ sub_src ++ "\n"
-                match syntax.Parser.parse_source(wrapped) {
-                    Err(se) => {
-                        discard tb.finish()
-                        return CtFlow.fail(ComptimeError.parse_err(se.message, sp))
-                    }
-                    Ok(out) => {
-                        let imported = match AstCloner.import_program_decls(out.arena, out.program, self.ctx.arena) {
-                            Ok(ds) => ds
-                            Err(err) => {
-                                discard tb.finish()
-                                return CtFlow.fail(err)
-                            }
-                        }
-                        if len(imported) == 1 {
-                            match self.ctx.get_decl(imported[0]) {
-                                Some(cd) => {
-                                    let ef = self.eval_expr(cd.expr, env)
-                                    if !ef.is_normal() {
-                                        discard tb.finish()
-                                        return ef
-                                    }
-                                    tb.push(self.heap.to_display(ef.val, 0))
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                }
-                i = ct_step_inc(j)
-                continue
-            }
-            if ch >= 0 && ch <= 255 {
-                tb.push_byte(ch)
-            }
-            i = ct_step_inc(i)
-        }
-        CtFlow.ok(self.heap.alloc_text(tb.finish()))
-    }
-
     pub pure fn eval_expr(inout self, eid syntax.ExprId, inout env CtEnv) CtFlow {
         let e = match self.ctx.get_expr(eid) {
             Some(x) => x
@@ -641,6 +543,13 @@ impl ComptimeEvaluator {
             ExIdent => {
                 if e.text == "None" {
                     return CtFlow.ok(self.heap.alloc_enum("Option", "None", []))
+                }
+                if self.rt_shadow_depth >= 0 && list_contains_name(self.runtime_locals, e.text)
+                    && env.binding_depth(e.text) < self.rt_shadow_depth {
+                    return CtFlow.fail(ComptimeError.eval_err(
+                            "cannot evaluate runtime identifier `" ++ e.text ++ "` at comptime",
+                            e.span
+                    ))
                 }
                 match env.lookup(e.text) {
                     Some(v) => CtFlow.ok(v)

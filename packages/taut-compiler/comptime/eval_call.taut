@@ -22,6 +22,10 @@ impl ComptimeEvaluator {
             }
         }
         self.call_depth = ct_step_inc(self.call_depth)
+        let prev_sd = self.rt_shadow_depth
+        let prev_rt = self.runtime_locals
+        self.rt_shadow_depth = -1
+        self.runtime_locals = []
         var callee_env = CtEnv.new()
         var param_slots List[Int] = []
         var pi = 0
@@ -32,6 +36,8 @@ impl ComptimeEvaluator {
             } else if pm.has_def {
                 let df = self.eval_expr(pm.def_expr, callee_env)
                 if !df.is_normal() {
+                    self.rt_shadow_depth = prev_sd
+                    self.runtime_locals = prev_rt
                     self.call_depth = ct_step_dec(self.call_depth)
                     return CallOutcome { flow = df, writebacks = [] }
                 }
@@ -51,6 +57,8 @@ impl ComptimeEvaluator {
             wbs.push(final_v)
             wi = ct_step_inc(wi)
         }
+        self.rt_shadow_depth = prev_sd
+        self.runtime_locals = prev_rt
         self.call_depth = ct_step_dec(self.call_depth)
         let out_flow = match body_flow.kind {
             FlowReturn => CtFlow.ok(body_flow.val)

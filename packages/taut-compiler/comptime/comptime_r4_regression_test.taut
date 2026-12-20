@@ -557,3 +557,40 @@ fn test_codex_r6_4_and_5_quote_comptime_if_shadowing_pat_unquote_and_field_hygie
     )
     assert !fh2.contains("(i == i)")
 }
+
+@test
+fn test_codex_r7_1_and_2_comptime_control_hygiene_and_live_inout_iter() {
+    // R7-1: Hygienize control exprs (`cond` / `scrutinee` / `iter`) of `comptime if`/`match`/`for` under
+    // enclosing macro-introduced binders (`forall x`) so shadowed `x` renames to `__hyg_1_x` and fails closed `E0900`!
+    r4_assert_err_code(
+        "macro make() {\n    let x = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool => comptime if x { true } else { false }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "macro make() {\n    let x = 1\n    quote items {\n        pub fn f() Int\n            requires forall x Int => comptime match x { 1 => true, _ => false }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "E0900"
+    )
+    r4_assert_err_code(
+        "macro make() {\n    let x = [1]\n    quote items {\n        pub fn f() Int {\n            assert forall x Int => {\n                comptime for y in x { 1 }\n                true\n            }\n            1\n        }\n    }\n}\nmake!()",
+        "E0900"
+    )
+    // Non-shadowed quoter flag under `forall x Bool` still expands cleanly with hygienized `x`!
+    discard r4_assert_ok_contains(
+        "macro make() {\n    let flag = true\n    quote items {\n        pub fn f() Int\n            requires forall x Bool => comptime if flag { x == x } else { false }\n        {\n            1\n        }\n    }\n}\nmake!()",
+        "requires forall __hyg_1_x Bool => (__hyg_1_x == __hyg_1_x)"
+    )
+
+    // R7-2: `inout` mutations in `comptime for` iterator (`0..bump(x)`) and `comptime if` condition (`bump(x) == 1`)
+    // mutate live `env` directly (NEVER a copied env!) so `unquote(x)` observes `1` (NOT `0`)!
+    let io_for = r4_assert_ok_contains(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(y Int) Int {\n            comptime for i in 0..bump(x) { discard unquote(i) }\n            unquote(x)\n        }\n    }\n}",
+        "discard 0"
+    )
+    assert io_for.contains("    1\n}")
+
+    let io_if = r4_assert_ok_contains(
+        "fn bump(inout n Int) Int {\n    n += 1\n    n\n}\ncomptime {\n    var x = 0\n    quote items {\n        pub fn f(y Int) Int {\n            let k = comptime if bump(x) == 1 { 10 } else { 20 }\n            k + unquote(x)\n        }\n    }\n}",
+        "let k = 10"
+    )
+    assert io_if.contains("(k + 1)")
+}

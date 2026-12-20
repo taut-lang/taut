@@ -877,4 +877,28 @@ union AttrExprs {
             }
         }
     }
+
+    // Codex R7-3: `SyntaxFmt` formats `ExComptime` (incl. empty `comptime { }`) & compound `AssignOpKind` (`+=`) verbatim!
+    let r7_src = """
+union ComptimeAttrs {
+    @tag(comptime { var x = 1; x += 2; x })
+    @tag(comptime { })
+    @tag(comptime if c { 1 } else { 2 })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(r7_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            let fmted = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            assert fmted.contains("@tag(comptime { var x = 1; x += 2; x })")
+            assert fmted.contains("@tag(comptime {  })")
+            assert fmted.contains("@tag(comptime if c { 1 } else { 2 })")
+            assert !fmted.contains("x = 2")
+            match syntax.Parser.parse_source(fmted) {
+                Ok(_) => {}
+                Err(_) => { assert false }
+            }
+        }
+    }
 }

@@ -236,14 +236,17 @@ impl ComptimeEvaluator {
     }
 
     /// Evaluates an `unquote*` operand in the enclosing quoting scope (`quote_entry_rt`), never shadowed
-    /// by quoted runtime locals or generated function params (R5-3, R6-4).
+    /// by quoted runtime locals or generated function params (R5-3, R6-4, R7-2).
     pub pure fn eval_unquote_arg(inout self, eid syntax.ExprId, inout env CtEnv) CtFlow {
         let saved_rt = self.runtime_locals
+        let saved_sd = self.rt_shadow_depth
         if self.in_quote {
             self.runtime_locals = self.quote_entry_rt
+            self.rt_shadow_depth = -1
         }
         let vf = self.eval_expr(eid, env)
         self.runtime_locals = saved_rt
+        self.rt_shadow_depth = saved_sd
         vf
     }
 
@@ -885,12 +888,12 @@ impl ComptimeEvaluator {
                 Some(x) => x
                 None => { return Ok([]) }
             }
-            var scrut_env = if self.in_quote && len(self.runtime_locals) > 0 {
-                env.without_names(self.runtime_locals)
-            } else {
-                env
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = ct_step_inc(env.depth)
             }
-            let sf = self.eval_expr(me.lhs, scrut_env)
+            let sf = self.eval_expr(me.lhs, env)
+            self.rt_shadow_depth = prev_sd
             if !sf.is_normal() {
                 return Err(sf.err)
             }
@@ -901,12 +904,12 @@ impl ComptimeEvaluator {
                 if self.match_pattern(arm.pat, sf.val, env) {
                     var guard_ok = true
                     if arm.guard.is_some() {
-                        var guard_env = if self.in_quote && len(self.runtime_locals) > 0 {
-                            env.without_names_below_depth(self.runtime_locals, env.depth)
-                        } else {
-                            env
+                        let prev_gsd = self.rt_shadow_depth
+                        if self.in_quote && len(self.runtime_locals) > 0 {
+                            self.rt_shadow_depth = env.depth
                         }
-                        let gf = self.eval_expr(arm.guard, guard_env)
+                        let gf = self.eval_expr(arm.guard, env)
+                        self.rt_shadow_depth = prev_gsd
                         if !gf.is_normal() {
                             env.pop_scope()
                             return Err(gf.err)
@@ -985,12 +988,12 @@ impl ComptimeEvaluator {
             return Ok(cloned)
         }
         if ie.kind.tag() == syntax.ExprKind.ExIf.tag() {
-            var cond_env = if self.in_quote && len(self.runtime_locals) > 0 {
-                env.without_names(self.runtime_locals)
-            } else {
-                env
+            let prev_sd = self.rt_shadow_depth
+            if self.in_quote && len(self.runtime_locals) > 0 {
+                self.rt_shadow_depth = ct_step_inc(env.depth)
             }
-            let cf = self.eval_expr(ie.cond, cond_env)
+            let cf = self.eval_expr(ie.cond, env)
+            self.rt_shadow_depth = prev_sd
             if !cf.is_normal() {
                 return Err(cf.err)
             }

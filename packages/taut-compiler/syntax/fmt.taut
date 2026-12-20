@@ -497,19 +497,19 @@ impl SyntaxFmt {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
             }
             ExComptime => {
-                if e.text == "comptime_if" || e.text == "comptime_match" {
+                if e.text.starts_with("comptime_if") || e.text.starts_with("comptime_match") {
                     b.push("comptime ")
                     SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
-                } else if e.text == "comptime_for" && len(e.stmts) == 1 {
+                } else if e.text.starts_with("comptime_for") && len(e.stmts) == 1 {
                     b.push("comptime ")
                     SyntaxFmt.fmt_stmts_inline(arena, e.stmts, b, step_inc(depth))
-                } else if len(e.stmts) > 0 {
+                } else if e.lhs.is_some() {
+                    b.push("comptime ")
+                    SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                } else {
                     b.push("comptime { ")
                     SyntaxFmt.fmt_stmts_inline(arena, e.stmts, b, step_inc(depth))
                     b.push(" }")
-                } else {
-                    b.push("comptime ")
-                    SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
                 }
             }
             ExPackBits => {
@@ -681,6 +681,21 @@ impl SyntaxFmt {
         }
     }
 
+    pure fn assign_op_str(op AssignOpKind) Text {
+        match op {
+            AssignEq => "="
+            AssignAdd => "+="
+            AssignSub => "-="
+            AssignMul => "*="
+            AssignDiv => "/="
+            AssignBitAnd => "&="
+            AssignBitOr => "|="
+            AssignBitXor => "^="
+            AssignShl => "<<="
+            AssignShr => ">>="
+        }
+    }
+
     pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
         if depth > 48 {
             return
@@ -705,10 +720,17 @@ impl SyntaxFmt {
                         }
                         b.push(" = ")
                         SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                        if len(s.else_body) > 0 {
+                            b.push(" else { ")
+                            SyntaxFmt.fmt_stmts_inline(arena, s.else_body, b, step_inc(depth))
+                            b.push(" }")
+                        }
                     }
                     StAssign => {
                         SyntaxFmt.fmt_expr(arena, s.lhs, b, step_inc(depth))
-                        b.push(" = ")
+                        b.push(" ")
+                        b.push(SyntaxFmt.assign_op_str(s.assign_op))
+                        b.push(" ")
                         SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
                     }
                     StExpr => { SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth)) }
@@ -729,6 +751,11 @@ impl SyntaxFmt {
                     StContinue => { b.push("continue") }
                     StWhile => {
                         b.push("while ")
+                        if s.pat.is_some() {
+                            b.push("let ")
+                            SyntaxFmt.fmt_pat(arena, s.pat, b, step_inc(depth))
+                            b.push(" = ")
+                        }
                         SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
                         b.push(" { ")
                         SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
@@ -748,8 +775,14 @@ impl SyntaxFmt {
                         b.push(" }")
                     }
                     StAssert => {
-                        b.push("assert ")
-                        SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                        if s.name == "assert_block" {
+                            b.push("assert { ")
+                            SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
+                            b.push(" }")
+                        } else {
+                            b.push("assert ")
+                            SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                        }
                     }
                     StDefer => {
                         b.push("defer ")

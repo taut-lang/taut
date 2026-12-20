@@ -854,4 +854,108 @@ impl ComptimeEvaluator {
             CtFlow.ok(out_v)
         }
     }
+
+    pub pure fn eval_fstring(inout self, raw Text, inout env CtEnv, sp syntax.Span) CtFlow {
+        let tb = text.TextBuilder.new()
+        let n = raw.len()
+        var i = 0
+        while i < n {
+            let ch = raw.byte_at(i)
+            if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
+                tb.push_byte(b'{')
+                i = ct_step_inc(ct_step_inc(i))
+                continue
+            }
+            if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
+                tb.push_byte(b'}')
+                i = ct_step_inc(ct_step_inc(i))
+                continue
+            }
+            if ch == b'\\' && i + 1 < n {
+                let esc = raw.byte_at(i + 1)
+                if esc == b'n' {
+                    tb.push_byte(10)
+                } else if esc == b'r' {
+                    tb.push_byte(13)
+                } else if esc == b't' {
+                    tb.push_byte(9)
+                } else if esc == b'"' {
+                    tb.push_byte(b'"')
+                } else if esc == b'\\' {
+                    tb.push_byte(b'\\')
+                } else if esc >= 0 && esc <= 255 {
+                    tb.push_byte(esc)
+                }
+                i = ct_step_inc(ct_step_inc(i))
+                continue
+            }
+            if ch == b'{' {
+                let start = ct_step_inc(i)
+                var depth = 1
+                var j = start
+                var in_s = false
+                while j < n && depth > 0 {
+                    let b = raw.byte_at(j)
+                    if in_s {
+                        if b == b'\\' {
+                            j = ct_step_inc(ct_step_inc(j))
+                            continue
+                        }
+                        if b == b'"' {
+                            in_s = false
+                        }
+                    } else {
+                        if b == b'"' {
+                            in_s = true
+                        } else if b == b'{' {
+                            depth = ct_step_inc(depth)
+                        } else if b == b'}' {
+                            depth = ct_step_dec(depth)
+                            if depth == 0 {
+                                break
+                            }
+                        }
+                    }
+                    j = ct_step_inc(j)
+                }
+                let sub_src = raw[start..j]
+                let wrapped = "const __fstr_tmp = " ++ sub_src ++ "\n"
+                match syntax.Parser.parse_source(wrapped) {
+                    Err(se) => {
+                        discard tb.finish()
+                        return CtFlow.fail(ComptimeError.parse_err(se.message, sp))
+                    }
+                    Ok(out) => {
+                        let imported = match AstCloner.import_program_decls(out.arena, out.program, self.ctx.arena) {
+                            Ok(ds) => ds
+                            Err(err) => {
+                                discard tb.finish()
+                                return CtFlow.fail(err)
+                            }
+                        }
+                        if len(imported) == 1 {
+                            match self.ctx.get_decl(imported[0]) {
+                                Some(cd) => {
+                                    let ef = self.eval_expr(cd.expr, env)
+                                    if !ef.is_normal() {
+                                        discard tb.finish()
+                                        return ef
+                                    }
+                                    tb.push(self.heap.to_display(ef.val, 0))
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                i = ct_step_inc(j)
+                continue
+            }
+            if ch >= 0 && ch <= 255 {
+                tb.push_byte(ch)
+            }
+            i = ct_step_inc(i)
+        }
+        CtFlow.ok(self.heap.alloc_text(tb.finish()))
+    }
 }

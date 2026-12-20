@@ -244,6 +244,9 @@ impl Hygienizer {
         if ie.kind.tag() == syntax.ExprKind.ExBlock.tag() {
             self.hygienize_stmts(arena, ie.stmts, ct_step_inc(depth))
         } else if ie.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            // Hygienize `cond` using enclosing hygienic map so references to macro-introduced binders
+            // (e.g. `forall x Bool => comptime if x`) rename to `__hyg_N_x` and fail closed `E0900` (`R7-1`)!
+            self.hygienize_expr(arena, ie.cond, ct_step_inc(depth))
             self.hygienize_stmts(arena, ie.stmts, ct_step_inc(depth))
             self.hygienize_comptime_if_branches(arena, ie.rhs, ct_step_inc(depth))
         }
@@ -527,13 +530,29 @@ impl Hygienizer {
                 self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
             }
             ExComptime => {
-                // For `comptime for`/`if`/`match` splices inside macro quotes, hygienize ONLY their
-                // generated branch/loop bodies — NEVER rename the comptime loop/match control variables (`R6-5`)!
+                // For `comptime for`/`if`/`match` splices inside macro quotes:
+                // 1. Hygienize control exprs (`iter` / `cond` / `scrutinee`) under enclosing hygienic renames (`R7-1`)!
+                // 2. Keep the comptime loop/match binder's own name intact (shadowing any outer rename via identity entry)
+                //    while hygienizing the generated loop/branch bodies (`R6-5`)!
                 if e.text.starts_with("comptime_for") && len(e.stmts) == 1 {
                     let sidx = e.stmts[0].raw() - 1
                     if sidx >= 0 && sidx < len(arena.stmts) {
-                        let fbody = arena.stmts[sidx].body
-                        self.hygienize_stmts(arena, fbody, ct_step_inc(depth))
+                        let fs = arena.stmts[sidx]
+                        self.hygienize_expr(arena, fs.expr, ct_step_inc(depth))
+                        let saved_len = len(self.renames)
+                        var bnames List[Text] = []
+                        if fs.pat.is_some() {
+                            collect_pat_binders(arena, fs.pat, bnames, 0)
+                        } else {
+                            collect_for_binders(fs.name, bnames)
+                        }
+                        var bi = 0
+                        while bi < len(bnames) {
+                            self.renames.push(NameRename { from_name = bnames[bi], to_name = bnames[bi] })
+                            bi = ct_step_inc(bi)
+                        }
+                        self.hygienize_stmts(arena, fs.body, ct_step_inc(depth))
+                        self.restore_renames(saved_len)
                     }
                 } else if e.text.starts_with("comptime_if") {
                     self.hygienize_comptime_if_branches(arena, e.lhs, ct_step_inc(depth))
@@ -541,9 +560,22 @@ impl Hygienizer {
                     let midx = e.lhs.raw() - 1
                     if midx >= 0 && midx < len(arena.exprs) {
                         let me = arena.exprs[midx]
+                        self.hygienize_expr(arena, me.lhs, ct_step_inc(depth))
                         var mi = 0
                         while mi < len(me.arms) {
+                            let saved_len = len(self.renames)
+                            var pnames List[Text] = []
+                            if me.arms[mi].pat.is_some() {
+                                collect_pat_binders(arena, me.arms[mi].pat, pnames, 0)
+                            }
+                            var pi = 0
+                            while pi < len(pnames) {
+                                self.renames.push(NameRename { from_name = pnames[pi], to_name = pnames[pi] })
+                                pi = ct_step_inc(pi)
+                            }
+                            self.hygienize_expr(arena, me.arms[mi].guard, ct_step_inc(depth))
                             self.hygienize_expr(arena, me.arms[mi].body, ct_step_inc(depth))
+                            self.restore_renames(saved_len)
                             mi = ct_step_inc(mi)
                         }
                     }
