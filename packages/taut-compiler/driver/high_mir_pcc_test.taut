@@ -12,8 +12,12 @@
 //      `-7 / 2 == -3` `Int.tdiv` parity across all 5 + explicit P0 injected-mismatch negative control.
 //   5. Counterexample-to-Test synthesis projected through `MirVar -> SrcVar` (buggy FAILS, fixed PASSES).
 
+import std.encoding.json
+import std.os.fs
 import std.os.io
+import std.os.process
 import std.text
+import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
 
@@ -563,4 +567,378 @@ pub pure fn clamp_non_negative(x Int) Int {
         }
     }
     assert fix_exit == 0
+}
+
+@test
+fn test_prd_cli_positive_verify_pcc_spec_mutate_diff_oracle_and_json() {
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_pos") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ok_path = loader.PathUtil.join(tmp_dir, "prd_contracted.taut")
+    let ok_src = """
+pub pure fn clamp(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+    ensures x < lo => result == lo
+    ensures x > hi => result == hi
+    ensures x >= lo && x <= hi => result == x
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn abs_i64(x Int) Int
+    requires x >= -1000000 && x <= 1000000
+    ensures result >= 0
+    ensures x < 0 => result == -x
+    ensures x >= 0 => result == x
+{
+    if x < 0 { -x } else { x }
+}
+
+pub pure fn safe_div(a Int, b Int) Int
+    requires a >= -1000000 && a <= 1000000 && b != 0
+    ensures result == a / b
+{
+    a / b
+}
+
+pub pure fn max_u8(a UInt8, b UInt8) UInt8
+    ensures result >= a && result >= b && (result == a || result == b)
+{
+    if a >= b { a } else { b }
+}
+"""
+    assert fs.write(ok_path, ok_src).is_ok()
+
+    // 1. `--verify-pcc` (default `taut-lean`) + `--pcc-solver both` + `--json`
+    var v_opts = CompileOptions.default()
+    v_opts.verify_pcc = true
+    let v_res = PccCliRunner.run_verify_pcc(ok_path, v_opts)
+    if !v_res.ok {
+        io.println("PR-D verify-pcc failed: " ++ v_res.stderr)
+    }
+    assert v_res.ok && v_res.exit_code == 0
+    assert v_res.stdout.contains("PCC VERIFY PASS")
+    assert v_res.stdout.contains("solver=taut-lean")
+    assert v_res.stdout.contains("functions=4")
+    assert v_res.stdout.contains("axioms=clean")
+    let vj = match json.JsonValue.parse(v_res.json_body) {
+        Ok(jv) => jv
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert vj.get_str("format") == Some("taut-pcc-verify-v1")
+    assert vj.get_bool("ok") == Some(true)
+    assert vj.get_bool("taut_lean_ok") == Some(true)
+    assert vj.get_bool("axioms_clean") == Some(true)
+    assert (vj.get_int("theorems_checked") ?? 0) >= 10
+    assert vj.get_int("functions_exported") == Some(4)
+
+    // Full CLI `TautcDriver.run_argv` with `--pcc-solver taut-lean`, `lean4`, `both`, and `--json`
+    assert TautcDriver.run_argv(["check", "--verify-pcc", ok_path]) == 0
+    assert TautcDriver.run_argv(["check", "--verify-pcc", "--pcc-solver", "both", "--json", ok_path]) == 0
+
+    // 2. `--spec-mutate` across all 4 contracted functions (100% effective kill, equivalent mutants distinguished!)
+    var m_opts = CompileOptions.default()
+    m_opts.spec_mutate = true
+    let m_res = PccCliRunner.run_spec_mutate(ok_path, m_opts)
+    if !m_res.ok {
+        io.println("PR-D spec-mutate failed: " ++ m_res.stderr)
+    }
+    assert m_res.ok && m_res.exit_code == 0
+    assert m_res.stdout.contains("PCC SPEC-MUTATE PASS")
+    assert m_res.stdout.contains("survived_weak_spec=0")
+    assert m_res.stdout.contains("effective_kill_pct=100%")
+    let mj = match json.JsonValue.parse(m_res.json_body) {
+        Ok(jv) => jv
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert mj.get_str("format") == Some("taut-pcc-mutate-v1")
+    assert mj.get_bool("ok") == Some(true)
+    assert mj.get_int("functions_audited") == Some(4)
+    assert mj.get_int("survived_weak_spec") == Some(0)
+    assert (mj.get_int("equivalent") ?? 0) >= 3
+    assert mj.get_int("effective_kill_pct") == Some(100)
+    assert TautcDriver.run_argv(["check", "--spec-mutate", "--spec-mutate-fn", "abs_i64", "--json", ok_path]) == 0
+
+    // 3. `--diff-oracle` across all 4 functions (Lean `#eval` vs Kova/LLVM `-O0`/`-O2`, incl. `-7 / 2 == -3`)
+    var d_opts = CompileOptions.default()
+    d_opts.diff_oracle = true
+    let d_res = PccCliRunner.run_diff_oracle(ok_path, d_opts)
+    if !d_res.ok {
+        io.println("PR-D diff-oracle failed: " ++ d_res.stderr)
+    }
+    assert d_res.ok && d_res.exit_code == 0
+    assert d_res.stdout.contains("PCC DIFF-ORACLE PASS")
+    let dj = match json.JsonValue.parse(d_res.json_body) {
+        Ok(jv) => jv
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert dj.get_str("format") == Some("taut-pcc-diff-oracle-v1")
+    assert dj.get_bool("ok") == Some(true)
+    assert dj.get_int("functions_tested") == Some(4)
+    assert (dj.get_int("cases_checked") ?? 0) >= 12
+    assert TautcDriver.run_argv(["check", "--diff-oracle", "--diff-oracle-fn", "safe_div", ok_path]) == 0
+
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_prd_neg1_source_diag_and_branch_trace() {
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_n1") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // 1a. Broken `ensures` / arithmetic bug -> 4-table source diagnostic + original user var `val`
+    let bug_ens_path = loader.PathUtil.join(tmp_dir, "bug_ensures.taut")
+    let bug_ens_src = """
+pub pure fn clamp_buggy(val Int) Int
+    ensures result >= 0
+    ensures val < 0 => result == 0
+{
+    val - 1
+}
+"""
+    assert fs.write(bug_ens_path, bug_ens_src).is_ok()
+    var v_opts = CompileOptions.default()
+    v_opts.verify_pcc = true
+    let vr1 = PccCliRunner.run_verify_pcc(bug_ens_path, v_opts)
+    assert !vr1.ok && vr1.exit_code != 0
+    assert vr1.stderr.contains("error[PCC]: `clamp_buggy` (line 2:1):")
+    assert vr1.stderr.contains("postcondition (`ensures`) #1")
+    assert vr1.stderr.contains("counterexample: val = ")
+    // Non-verbose MUST hide raw MIR SSA / raw Lean error internals!
+    assert !vr1.stderr.contains("_mir_t")
+    assert !vr1.stderr.contains("[kernel detail]")
+    assert !vr1.stderr.contains("FrontTacticError")
+    let vj1 = match json.JsonValue.parse(vr1.json_body) {
+        Ok(jv) => jv
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert vj1.get_bool("ok") == Some(false)
+    assert (vj1.get_str("source_diagnostic") ?? "").contains("clamp_buggy")
+
+    // `--verbose-pcc` surfaces `[kernel detail]:`
+    v_opts.verbose_pcc = true
+    let vr1_v = PccCliRunner.run_verify_pcc(bug_ens_path, v_opts)
+    assert !vr1_v.ok && vr1_v.stderr.contains("[kernel detail]:")
+    assert TautcDriver.run_argv(["check", "--verify-pcc", bug_ens_path]) != 0
+
+    // 1b. Branched div-by-zero -> `branch path:` + original vars `amount`, `denom`
+    let bug_div_path = loader.PathUtil.join(tmp_dir, "bug_div.taut")
+    let bug_div_src = """
+pub pure fn split_ratio(amount Int, denom Int) Int
+    ensures result >= -1000000
+{
+    if amount > 0 {
+        amount / denom
+    } else {
+        0
+    }
+}
+"""
+    assert fs.write(bug_div_path, bug_div_src).is_ok()
+    var v_div_opts = CompileOptions.default()
+    v_div_opts.verify_pcc = true
+    let vr_div = PccCliRunner.run_verify_pcc(bug_div_path, v_div_opts)
+    assert !vr_div.ok && vr_div.exit_code != 0
+    assert vr_div.stderr.contains("split_ratio")
+    assert vr_div.stderr.contains("division/remainder by zero check")
+    assert vr_div.stderr.contains("branch path:")
+    assert vr_div.stderr.contains("amount > 0 -> then")
+    assert vr_div.stderr.contains("counterexample: amount = ") && vr_div.stderr.contains("denom = 0")
+    assert !vr_div.stderr.contains("[kernel detail]")
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_prd_neg2_spec_mutate_weak_and_vacuous() {
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_n2") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let weak_path = loader.PathUtil.join(tmp_dir, "weak_spec.taut")
+    let weak_src = """
+pub pure fn clamp_weak(x Int) Int
+    ensures result >= 0
+{
+    if x < 0 { 0 } else { x }
+}
+"""
+    assert fs.write(weak_path, weak_src).is_ok()
+    var m_opts = CompileOptions.default()
+    m_opts.spec_mutate = true
+    let mr_weak = PccCliRunner.run_spec_mutate(weak_path, m_opts)
+    assert !mr_weak.ok && mr_weak.exit_code != 0
+    assert mr_weak.stderr.contains("PCC SPEC-MUTATE FAIL")
+    assert mr_weak.stderr.contains("const_0")
+    let mj_weak = match json.JsonValue.parse(mr_weak.json_body) {
+        Ok(jv) => jv
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert mj_weak.get_bool("ok") == Some(false)
+    assert (mj_weak.get_int("survived_weak_spec") ?? 0) >= 1
+    assert TautcDriver.run_argv(["check", "--spec-mutate", weak_path]) != 0
+
+    let vacuous_path = loader.PathUtil.join(tmp_dir, "vacuous.taut")
+    assert fs.write(vacuous_path, "pub pure fn bare(x Int) Int { x + 1 }\n").is_ok()
+    assert TautcDriver.run_argv(["check", "--spec-mutate", vacuous_path]) != 0
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_prd_neg3_emit_cex_test_file_and_stdout() {
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_n3") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let bug_dir = loader.PathUtil.join(tmp_dir, "bug_src")
+    let cex_dir = loader.PathUtil.join(tmp_dir, "cex_out")
+    let impl_dir = loader.PathUtil.join(tmp_dir, "impl_cex")
+    let fix_dir = loader.PathUtil.join(tmp_dir, "fix_out")
+    assert fs.mkdir_all(bug_dir) && fs.mkdir_all(cex_dir) && fs.mkdir_all(impl_dir) && fs.mkdir_all(fix_dir)
+    let bug_ens_path = loader.PathUtil.join(bug_dir, "bug_ensures.taut")
+    let bug_ens_src = """
+pub pure fn clamp_buggy(val Int) Int
+    ensures result >= 0
+    ensures val < 0 => result == 0
+{
+    val - 1
+}
+"""
+    assert fs.write(bug_ens_path, bug_ens_src).is_ok()
+    let cex_out = loader.PathUtil.join(cex_dir, "cex_repro_test.taut")
+    assert TautcDriver.run_argv(["check", "--verify-pcc", "--emit-cex-test", cex_out, bug_ens_path]) != 0
+    assert fs.is_file(cex_out)
+    let cex_src = match fs.read(cex_out) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert syntax.Parser.parse_source(cex_src).is_ok()
+    assert cex_src.contains("@test")
+    assert cex_src.contains("fn test_cex_clamp_buggy()")
+    assert cex_src.contains("let val = ")
+    assert cex_src.contains("let result = clamp_buggy(val)")
+    match cex_src.find("@test") {
+        Some(tp) => { assert !cex_src[tp..cex_src.len()].contains("=>") }
+        None => { assert false }
+    }
+
+    // Implication (`=>`) in failing `ensures` converts to runtime `(!(...) || (...))` in synthesized `@test`
+    let impl_bug_path = loader.PathUtil.join(bug_dir, "impl_bug.taut")
+    assert fs.write(
+        impl_bug_path,
+        "pub pure fn zero_neg(val Int) Int\n    ensures val < 0 => result == 0\n{\n    val + 10\n}\n"
+    ).is_ok()
+    let impl_cex_out = loader.PathUtil.join(impl_dir, "impl_cex_test.taut")
+    assert TautcDriver.run_argv(["check", "--verify-pcc", "--emit-cex-test", impl_cex_out, impl_bug_path]) != 0
+    let impl_cex_src = match fs.read(impl_cex_out) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+    }
+    assert syntax.Parser.parse_source(impl_cex_src).is_ok()
+    match impl_cex_src.find("@test") {
+        Some(tp) => {
+            let tpart = impl_cex_src[tp..impl_cex_src.len()]
+            assert tpart.contains("let val = ") && tpart.contains("||") && !tpart.contains("=>")
+        }
+        None => { assert false }
+    }
+
+    // Synthesized file MUST fail live under `taut test --backend kova` on buggy code & PASS once fixed!
+    let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+    let fail_run = process.Process.spawn_capture(taut_bin, ["test", "--backend", "kova", cex_out])
+    assert !fail_run.is_ok()
+    let fixed_cex_path = loader.PathUtil.join(fix_dir, "cex_fixed_test.taut")
+    assert fs.write(fixed_cex_path, cex_src.replace_all("    val - 1", "    if val < 0 { 0 } else { val }")).is_ok()
+    let pass_run = process.Process.spawn_capture(taut_bin, ["test", "--backend", "kova", fixed_cex_path])
+    assert pass_run.is_ok()
+
+    // Stdout mode (`--emit-cex-test -`)
+    var cex_stdout_opts = CompileOptions.default()
+    cex_stdout_opts.verify_pcc = true
+    cex_stdout_opts.emit_cex_test = true
+    cex_stdout_opts.emit_cex_test_path = "-"
+    let cex_so = PccCliRunner.run_verify_pcc(bug_ens_path, cex_stdout_opts)
+    assert !cex_so.ok && cex_so.stdout.contains("@test") && cex_so.stdout.contains("let val = ")
+    assert syntax.Parser.parse_source(cex_so.stdout).is_ok()
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_prd_neg4_invalid_solver_and_unsupported_construct() {
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_n4") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let sample_path = loader.PathUtil.join(tmp_dir, "sample.taut")
+    assert fs.write(sample_path, "pub pure fn id_x(x Int) Int\n    ensures result == x\n{\n    x\n}\n").is_ok()
+
+    assert TautcDriver.run_argv(["check", "--verify-pcc", "--pcc-solver", "bogus", sample_path]) == 2
+    assert TautcDriver.run_argv(["check", "--verify-pcc", "--pcc-solver", "z3", sample_path]) == 2
+
+    let unsup_path = loader.PathUtil.join(tmp_dir, "unsup_loop.taut")
+    assert fs.write(
+        unsup_path,
+        "pub pure fn no_inv(n Int) Int\n    requires n >= 0\n    ensures result >= 0\n{\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\n"
+    ).is_ok()
+    var v_opts = CompileOptions.default()
+    v_opts.verify_pcc = true
+    let vr_unsup = PccCliRunner.run_verify_pcc(unsup_path, v_opts)
+    assert !vr_unsup.ok && vr_unsup.exit_code != 0 && vr_unsup.stderr.contains("error[PCC]:")
+    assert TautcDriver.run_argv(["check", "--verify-pcc", unsup_path]) != 0
+    assert TautcDriver.run_argv(["check", "--spec-mutate", "--spec-mutate-fn", "nonexistent_fn", sample_path]) != 0
+    assert TautcDriver.run_argv(["check", "--diff-oracle", "--diff-oracle-fn", "nonexistent_fn", sample_path]) != 0
+
+    // Disallowed `@linear` double-consume frontend error MUST fail closed under `--verify-pcc`
+    let lin_path = loader.PathUtil.join(tmp_dir, "bad_linear.taut")
+    assert fs.write(
+        lin_path,
+        "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn bad_lin(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
+    ).is_ok()
+    assert TautcDriver.run_argv(["check", "--verify-pcc", lin_path]) != 0
+    remove_temp_dir_best_effort(tmp_dir)
 }

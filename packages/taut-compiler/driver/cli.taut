@@ -38,7 +38,7 @@ impl TautcDriver {
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage:")
-        b.push_line("  tautc-pure check [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--require-full-coverage] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure check [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--require-full-coverage] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
         b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--std <dir>] [--skip-verify]")
@@ -208,6 +208,54 @@ impl TautcDriver {
             } else if a == "--require-full-coverage" {
                 opts.proof_coverage = true
                 opts.require_full_coverage = true
+            } else if a == "--verify-pcc" {
+                opts.verify_pcc = true
+            } else if a == "--verbose-pcc" {
+                opts.verbose_pcc = true
+            } else if a == "--spec-mutate" {
+                opts.spec_mutate = true
+            } else if a == "--diff-oracle" {
+                opts.diff_oracle = true
+            } else if a == "--emit-cex-test" {
+                opts.emit_cex_test = true
+                opts.verify_pcc = true
+                let next_i = d_inc(i)
+                if next_i < len(argv) {
+                    let cand = argv[next_i]
+                    if cand.match("-" | "stdout") {
+                        opts.emit_cex_test_path = "-"
+                        i = next_i
+                    } else if !cand.starts_with("-") {
+                        var has_later_pos = !target.is_empty()
+                        var scan = d_inc(next_i)
+                        while scan < len(argv) && !has_later_pos {
+                            let sa = argv[scan]
+                            if sa.match(
+                                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
+                                | "--pcc-solver" | "--spec-mutate-fn" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
+                                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler"
+                                | "--target"
+                            ) {
+                                scan = d_inc(d_inc(scan))
+                                continue
+                            }
+                            if !sa.starts_with("-") {
+                                has_later_pos = true
+                            }
+                            scan = d_inc(scan)
+                        }
+                        if has_later_pos {
+                            opts.emit_cex_test_path = cand
+                            i = next_i
+                        } else {
+                            opts.emit_cex_test_path = "-"
+                        }
+                    } else {
+                        opts.emit_cex_test_path = "-"
+                    }
+                } else {
+                    opts.emit_cex_test_path = "-"
+                }
             } else if a == "--zero-c-rt" {
                 opts.zero_c_rt = true
             } else if a == "--skip-verify" {
@@ -225,7 +273,8 @@ impl TautcDriver {
             } else if a == "--stdio" {
                 // default mode for `lsp`
             } else if a.match(
-                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver" | "--rt-dir" | "--opt"
+                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver"
+                | "--pcc-solver" | "--spec-mutate-fn" | "--diff-oracle-fn" | "--rt-dir" | "--opt"
                 | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
             ) {
                 let next_i = d_inc(i)
@@ -254,6 +303,19 @@ impl TautcDriver {
                         io.eprintln("error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)")
                         return 2
                     }
+                } else if a == "--pcc-solver" {
+                    opts.pcc_solver = PccSolver.parse(val)
+                    opts.pcc_solver_explicit = true
+                    if opts.pcc_solver.tag() == PccSolver.PccUnknown.tag() {
+                        io.eprintln("error: unknown `--pcc-solver` value `" ++ val ++ "` (expected `taut-lean`, `lean4`, or `both`)")
+                        return 2
+                    }
+                } else if a == "--spec-mutate-fn" {
+                    opts.spec_mutate = true
+                    opts.spec_mutate_fn = val
+                } else if a == "--diff-oracle-fn" {
+                    opts.diff_oracle = true
+                    opts.diff_oracle_fn = val
                 } else if a == "--rt-dir" {
                     opts.rt_dir = val
                 } else if a == "--opt" {
@@ -308,6 +370,9 @@ impl TautcDriver {
                 if target.is_empty() {
                     io.eprintln("error: `check` requires <path>")
                     return 2
+                }
+                if opts.verify_pcc || opts.spec_mutate || opts.diff_oracle || opts.emit_cex_test {
+                    return PccCliRunner.run_check_pcc_modes(target, opts)
                 }
                 if opts.proof_coverage || opts.require_full_coverage {
                     match ProofCoverageReporter.analyze_file(target, opts) {

@@ -1,0 +1,913 @@
+// packages/taut-compiler/driver/pcc_cli.taut
+// PR-D High-MIR PCC & Proof <-> Test Cross-Verification CLI Orchestrator (`tautc-pure check`):
+//   1. `--verify-pcc [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--json]`
+//   2. `--spec-mutate [--spec-mutate-fn <name>] [--json]`
+//   3. `--diff-oracle [--diff-oracle-fn <name>] [--json]`
+//   4. `--emit-cex-test [<out.taut>|-]` (synthesizes parseable, executable `@test` via `MirVar -> SrcVar`)
+
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. Concrete Pre-RC MIR Evaluator & Source-Projected Counterexample Finder
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+enum MirEvalStatus { EvOk = 0, EvTrapDivZero = 1, EvTrapOverflow = 2, EvTrapAssert = 3, EvUnsupported = 4 }
+
+record MirEvalOutcome { status MirEvalStatus, ret_val Int }
+
+impl MirEvalOutcome {
+    pure fn ok(v Int) MirEvalOutcome { MirEvalOutcome { status = MirEvalStatus.EvOk, ret_val = v } }
+    pure fn trap(st MirEvalStatus) MirEvalOutcome { MirEvalOutcome { status = st, ret_val = 0 } }
+}
+
+pub record PccCexModel {
+    pub fn_name             Text
+    pub vc                  mir.VcOrigin
+    pub mir_bindings        List[(mir.MirValId, Int)]
+    pub param_tys           List[mir.MirType]
+    pub src_pairs           List[(Text, Text)]
+    pub ensures_assert_expr Text
+    pub test_snippet        Text
+}
+
+pub record PccCexFinder {}
+
+impl PccCexFinder {
+    pure fn lookup_val(vals List[(Text, Int)], name Text) Option[Int] {
+        var i = len(vals)
+        while i > 0 {
+            let idx = d_dec(i)
+            let (k, v) = vals[idx]
+            if k == name { return Some(v) }
+            i = idx
+        }
+        None
+    }
+
+    pure fn eval_contract_int(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, Int)], d Int) Option[Int] {
+        if d > 24 || !eid.is_some() { return None }
+        let en = tv.arena_get_expr(a, eid) ?? return None
+        let nd = d_inc(d)
+        match en.kind {
+            syntax.ExprKind.ExInt => tv.parse_int_lit(en.text)
+            syntax.ExprKind.ExIdent => PccCexFinder.lookup_val(vals, en.text)
+            syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                let v = PccCexFinder.eval_contract_int(a, en.lhs, vals, nd) ?? return None
+                tv.v_checked_sub(0, v)
+            } else { None }
+            syntax.ExprKind.ExBinary => {
+                let x = PccCexFinder.eval_contract_int(a, en.lhs, vals, nd) ?? return None
+                let y = PccCexFinder.eval_contract_int(a, en.rhs, vals, nd) ?? return None
+                match en.bin_op {
+                    syntax.BinOpKind.BinAdd => tv.v_checked_add(x, y)
+                    syntax.BinOpKind.BinSub => tv.v_checked_sub(x, y)
+                    syntax.BinOpKind.BinMul => tv.v_checked_mul(x, y)
+                    syntax.BinOpKind.BinDiv => if y == 0
+                        || (x == tv.VERIFY_I64_MIN && y == -1) { None } else { Some(tv.safe_i64_div(x, y)) }
+                    syntax.BinOpKind.BinRem => if y == 0
+                        || (x == tv.VERIFY_I64_MIN && y == -1) { None } else { Some(tv.safe_i64_rem(x, y)) }
+                    _ => None
+                }
+            }
+            syntax.ExprKind.ExBlock => if len(en.stmts) == 1 {
+                let st = tv.arena_get_stmt(a, en.stmts[0]) ?? return None
+                if st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StReturn) {
+                    PccCexFinder.eval_contract_int(a, st.expr, vals, nd)
+                } else { None }
+            } else { None }
+            syntax.ExprKind.ExIf => if len(en.stmts) == 1 && en.rhs.is_some() {
+                let c = PccCexFinder.eval_contract_bool(a, en.cond, vals, nd) ?? return None
+                if c {
+                    let st = tv.arena_get_stmt(a, en.stmts[0]) ?? return None
+                    PccCexFinder.eval_contract_int(a, st.expr, vals, nd)
+                } else { PccCexFinder.eval_contract_int(a, en.rhs, vals, nd) }
+            } else { None }
+            _ => None
+        }
+    }
+
+    pub pure fn eval_contract_bool(a syntax.AstArena, eid syntax.ExprId, vals List[(Text, Int)], d Int) Option[Bool] {
+        if d > 24 || !eid.is_some() { return None }
+        let en = tv.arena_get_expr(a, eid) ?? return None
+        let nd = d_inc(d)
+        match en.kind {
+            syntax.ExprKind.ExBool => Some(en.text == "true")
+            syntax.ExprKind.ExIdent => match PccCexFinder.lookup_val(vals, en.text) { Some(v) => Some(v != 0), None => None }
+            syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                let v = PccCexFinder.eval_contract_bool(a, en.lhs, vals, nd) ?? return None
+                Some(!v)
+            } else { None }
+            syntax.ExprKind.ExImplies => {
+                let l = PccCexFinder.eval_contract_bool(a, en.lhs, vals, nd) ?? return None
+                if !l { Some(true) } else { PccCexFinder.eval_contract_bool(a, en.rhs, vals, nd) }
+            }
+            syntax.ExprKind.ExBinary => match en.bin_op {
+                syntax.BinOpKind.BinAnd => {
+                    let l = PccCexFinder.eval_contract_bool(a, en.lhs, vals, nd) ?? return None
+                    if !l { Some(false) } else { PccCexFinder.eval_contract_bool(a, en.rhs, vals, nd) }
+                }
+                syntax.BinOpKind.BinOr => {
+                    let l = PccCexFinder.eval_contract_bool(a, en.lhs, vals, nd) ?? return None
+                    if l { Some(true) } else { PccCexFinder.eval_contract_bool(a, en.rhs, vals, nd) }
+                }
+                syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe => {
+                    let x = PccCexFinder.eval_contract_int(a, en.lhs, vals, nd) ?? return None
+                    let y = PccCexFinder.eval_contract_int(a, en.rhs, vals, nd) ?? return None
+                    match en.bin_op {
+                        syntax.BinOpKind.BinEq => Some(x == y), syntax.BinOpKind.BinNe => Some(x != y)
+                        syntax.BinOpKind.BinLt => Some(x < y), syntax.BinOpKind.BinLe => Some(x <= y)
+                        syntax.BinOpKind.BinGt => Some(x > y), syntax.BinOpKind.BinGe => Some(x >= y)
+                        _ => None
+                    }
+                }
+                _ => None
+            }
+            syntax.ExprKind.ExBlock => if len(en.stmts) == 1 {
+                let st = tv.arena_get_stmt(a, en.stmts[0]) ?? return None
+                if st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StReturn) {
+                    PccCexFinder.eval_contract_bool(a, st.expr, vals, nd)
+                } else { None }
+            } else { None }
+            _ => None
+        }
+    }
+
+    pub pure fn check_all_requires(a syntax.AstArena, reqs List[syntax.ExprId], vals List[(Text, Int)]) Bool {
+        var i = 0
+        while i < len(reqs) {
+            match PccCexFinder.eval_contract_bool(a, reqs[i], vals, 0) {
+                Some(true) => {}
+                Some(false) | None => { return false }
+            }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    pure fn wrap_narrow(v Int, im mir.MirIntMeta) Int {
+        match im.width {
+            mir.MirIntWidth.W8 => {
+                let m = ((v % 256) + 256) % 256
+                if im.sign.tag() == mir.MirIntSign.Signed.tag() && m >= 128 { m - 256 } else { m }
+            }
+            mir.MirIntWidth.W16 => {
+                let m = ((v % 65536) + 65536) % 65536
+                if im.sign.tag() == mir.MirIntSign.Signed.tag() && m >= 32768 { m - 65536 } else { m }
+            }
+            mir.MirIntWidth.W32 => {
+                let m = ((v % 4294967296) + 4294967296) % 4294967296
+                if im.sign.tag() == mir.MirIntSign.Signed.tag() && m >= 2147483648 { m - 4294967296 } else { m }
+            }
+            mir.MirIntWidth.W64 | mir.MirIntWidth.WNone => v
+        }
+    }
+
+    pure fn set_val(inout vals List[Int], vid mir.MirValId, v Int) {
+        let idx = vid.raw()
+        if idx < 0 { return }
+        while len(vals) <= idx { vals.push(0) }
+        if idx < len(vals) { vals[idx] = v }
+    }
+
+    pure fn get_val(vals List[Int], vid mir.MirValId) Int {
+        let idx = vid.raw()
+        if idx >= 0 && idx < len(vals) { vals[idx] } else { 0 }
+    }
+
+    pure fn apply_narrow(v Int, im mir.MirIntMeta, is_wrap Bool) Option[Int] {
+        if im.is_present() && im.width.match(mir.MirIntWidth.W8 | mir.MirIntWidth.W16 | mir.MirIntWidth.W32) {
+            if is_wrap { return Some(PccCexFinder.wrap_narrow(v, im)) }
+            if v < im.min_i64() || v > im.max_i64() { return None }
+        }
+        Some(v)
+    }
+
+    /// Executes a Pre-RC `MirFunc` concretely on scalar arguments with exact narrow overflow/wrapping & `tdiv`/`tmod`.
+    pub pure fn eval_mir_func(f mir.MirFunc, pvals List[Int]) MirEvalOutcome {
+        if len(f.blocks) == 0 || len(pvals) != len(f.params) { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+        var vals List[Int] = []; var locals List[Int] = []
+        var li = 0; while li < len(f.locals) {
+            locals.push(0)
+            li = d_inc(li)
+        }
+        var pi = 0; while pi < len(f.params) {
+            PccCexFinder.set_val(vals, f.params[pi].val, pvals[pi])
+            pi = d_inc(pi)
+        }
+        var cur_bb = 0; var steps = 0
+        while steps < 256 {
+            steps = d_inc(steps)
+            if cur_bb < 0 || cur_bb >= len(f.blocks) { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+            let blk = f.blocks[cur_bb]
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                match ins.op {
+                    mir.MirOpKind.OpConstInt | mir.MirOpKind.OpConstBool => PccCexFinder.set_val(vals, ins.dst, ins.imm_int)
+                    mir.MirOpKind.OpConstUnit => PccCexFinder.set_val(vals, ins.dst, 0)
+                    mir.MirOpKind.OpParam | mir.MirOpKind.OpBlockParam | mir.MirOpKind.OpLocalAlloc => {}
+                    mir.MirOpKind.OpCopy => PccCexFinder.set_val(vals, ins.dst, PccCexFinder.get_val(vals, ins.a0))
+                    mir.MirOpKind.OpLocalLoad => {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(locals) { PccCexFinder.set_val(vals, ins.dst, locals[lid]) }
+                        else { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+                    }
+                    mir.MirOpKind.OpLocalStore => {
+                        let lid = ins.local_id.raw()
+                        if lid >= 0 && lid < len(locals) { locals[lid] = PccCexFinder.get_val(vals, ins.a0) }
+                    }
+                    mir.MirOpKind.OpAdd | mir.MirOpKind.OpAddOvf | mir.MirOpKind.OpSub | mir.MirOpKind.OpSubOvf
+                        | mir.MirOpKind.OpMul | mir.MirOpKind.OpMulOvf => {
+                        let a = PccCexFinder.get_val(vals, ins.a0); let b = PccCexFinder.get_val(vals, ins.a1)
+                        let wr = ins.int_meta.mode.tag() == mir.MirArithMode.AmWrapping.tag()
+                            || ins.op.match(mir.MirOpKind.OpAdd | mir.MirOpKind.OpSub | mir.MirOpKind.OpMul)
+                        let raw_opt = if ins.op.match(mir.MirOpKind.OpAdd | mir.MirOpKind.OpAddOvf) {
+                            if wr { Some(wrapping { a + b }) } else { tv.v_checked_add(a, b) }
+                        } else if ins.op.match(mir.MirOpKind.OpSub | mir.MirOpKind.OpSubOvf) {
+                            if wr { Some(wrapping { a - b }) } else { tv.v_checked_sub(a, b) }
+                        } else {
+                            if wr { Some(wrapping { a * b }) } else { tv.v_checked_mul(a, b) }
+                        }
+                        let raw_v = raw_opt ?? return MirEvalOutcome.trap(MirEvalStatus.EvTrapOverflow)
+                        let nv = PccCexFinder.apply_narrow(
+                            raw_v,
+                            ins.int_meta,
+                            wr
+                        ) ?? return MirEvalOutcome.trap(MirEvalStatus.EvTrapOverflow)
+                        PccCexFinder.set_val(vals, ins.dst, nv)
+                    }
+                    mir.MirOpKind.OpNeg | mir.MirOpKind.OpNegOvf => {
+                        let a = PccCexFinder.get_val(vals, ins.a0)
+                        let wr = ins.int_meta.mode.tag() == mir.MirArithMode.AmWrapping.tag()
+                            || ins.op.tag() == mir.MirOpKind.OpNeg.tag()
+                        let raw_v = if wr { wrapping { 0 - a } } else { tv.v_checked_sub(0, a) ?? return MirEvalOutcome.trap(MirEvalStatus.EvTrapOverflow) }
+                        PccCexFinder.set_val(vals, ins.dst, raw_v)
+                    }
+                    mir.MirOpKind.OpDiv | mir.MirOpKind.OpRem => {
+                        let a = PccCexFinder.get_val(vals, ins.a0); let b = PccCexFinder.get_val(vals, ins.a1)
+                        if b == 0 { return MirEvalOutcome.trap(MirEvalStatus.EvTrapDivZero) }
+                        if a == tv.VERIFY_I64_MIN && b == -1 {
+                            return MirEvalOutcome.trap(MirEvalStatus.EvTrapOverflow)
+                        }
+                        PccCexFinder.set_val(
+                            vals,
+                            ins.dst,
+                            if ins.op.tag() == mir.MirOpKind.OpDiv.tag() { tv.safe_i64_div(a, b) } else { tv.safe_i64_rem(a, b) }
+                        )
+                    }
+                    mir.MirOpKind.OpEq | mir.MirOpKind.OpNe | mir.MirOpKind.OpLt | mir.MirOpKind.OpLe
+                        | mir.MirOpKind.OpGt | mir.MirOpKind.OpGe => {
+                        let a = PccCexFinder.get_val(vals, ins.a0); let b = PccCexFinder.get_val(vals, ins.a1)
+                        let c = match ins.op {
+                            mir.MirOpKind.OpEq => a == b, mir.MirOpKind.OpNe => a != b, mir.MirOpKind.OpLt => a < b
+                            mir.MirOpKind.OpLe => a <= b, mir.MirOpKind.OpGt => a > b, mir.MirOpKind.OpGe => a >= b, _ => false
+                        }
+                        PccCexFinder.set_val(vals, ins.dst, if c { 1 } else { 0 })
+                    }
+                    mir.MirOpKind.OpNot => PccCexFinder.set_val(vals, ins.dst, if PccCexFinder.get_val(vals, ins.a0) == 0 { 1 } else { 0 })
+                    mir.MirOpKind.OpIntCast | mir.MirOpKind.OpIntCastChecked => {
+                        let a = PccCexFinder.get_val(vals, ins.a0)
+                        let wr = ins.op.tag() == mir.MirOpKind.OpIntCast.tag()
+                        let nv = PccCexFinder.apply_narrow(
+                            a,
+                            ins.int_meta,
+                            wr
+                        ) ?? return MirEvalOutcome.trap(MirEvalStatus.EvTrapOverflow)
+                        PccCexFinder.set_val(vals, ins.dst, nv)
+                    }
+                    mir.MirOpKind.OpTrap => { return MirEvalOutcome.trap(MirEvalStatus.EvTrapAssert) }
+                    _ => { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+                }
+                ii = d_inc(ii)
+            }
+            let tm = blk.term
+            match tm.kind {
+                mir.MirTermKind.TermReturn => { return MirEvalOutcome.ok(PccCexFinder.get_val(vals, tm.ret_val)) }
+                mir.MirTermKind.TermJump | mir.MirTermKind.TermBranch => {
+                    let take_then = tm.kind.tag() == mir.MirTermKind.TermJump.tag()
+                        || PccCexFinder.get_val(vals, tm.cond) != 0
+                    let dst = if take_then { tm.target.raw() } else { tm.else_target.raw() }
+                    let eargs = if take_then { tm.args } else { tm.else_args }
+                    if dst < 0 || dst >= len(f.blocks) { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+                    var k = 0
+                    while k < len(f.blocks[dst].params) && k < len(eargs) {
+                        PccCexFinder.set_val(vals, f.blocks[dst].params[k].val, PccCexFinder.get_val(vals, eargs[k]))
+                        k = d_inc(k)
+                    }
+                    cur_bb = dst
+                }
+                mir.MirTermKind.TermUnreachable => { return MirEvalOutcome.trap(MirEvalStatus.EvTrapAssert) }
+                _ => { return MirEvalOutcome.trap(MirEvalStatus.EvUnsupported) }
+            }
+        }
+        MirEvalOutcome.trap(MirEvalStatus.EvUnsupported)
+    }
+
+    /// Formats an `ensures` AST expression into an executable Taut boolean expression (`a => b` -> `(!(a) || (b))`).
+    pub pure fn format_assert_expr(a syntax.AstArena, eid syntax.ExprId, b text.TextBuilder, d Int) {
+        if !eid.is_some() || d > 24 { return }
+        let en = tv.arena_get_expr(a, eid) ?? return
+        let nd = d_inc(d)
+        if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+            b.push("(!("); PccCexFinder.format_assert_expr(a, en.lhs, b, nd)
+            b.push(") || ("); PccCexFinder.format_assert_expr(a, en.rhs, b, nd); b.push("))")
+        } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.match(syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr) {
+            b.push("("); PccCexFinder.format_assert_expr(a, en.lhs, b, nd)
+            b.push(if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() { " && " } else { " || " })
+            PccCexFinder.format_assert_expr(a, en.rhs, b, nd); b.push(")")
+        } else {
+            syntax.SyntaxFmt.fmt_expr(a, eid, b, d)
+        }
+    }
+
+    pub pure fn find_fn_decl(a syntax.AstArena, prog syntax.ProgramNode, fn_name Text) Option[syntax.DeclNode] {
+        var i = 0
+        while i < len(prog.decls) {
+            match tv.arena_get_decl(a, prog.decls[i]) {
+                Some(d) => { if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name { return Some(d) } }
+                None => {}
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn push_unique(inout xs List[Int], v Int, lo Int, hi Int, cap Int) {
+        if len(xs) >= cap || v < lo || v > hi { return }
+        var i = 0; while i < len(xs) {
+            if xs[i] == v { return }
+            i = d_inc(i)
+        }
+        xs.push(v)
+    }
+
+    pub pure fn candidates_for_param(f mir.MirFunc, ty mir.MirType) List[Int] {
+        let narrow = ty.kind.is_narrow_int()
+        let lo = if narrow { ty.kind.int_min_i64() } else { -1000000 }
+        let hi = if narrow { ty.kind.int_max_i64() } else { 1000000 }
+        let seeds = if ty.kind.tag() == mir.MirTypeKind.MtUInt8.tag() { [0, 1, 2, 10, 127, 128, 200, 250, 255] }
+        else if ty.kind.tag() == mir.MirTypeKind.MtBool.tag() { [0, 1] }
+        else if narrow { [0, 1, -1, 2, 64, 127, -128, 200, 255, 32767, 65535] }
+        else { [0, 1, -1, 2, -2, 5, -5, 7, -7, 10, -10, 42] }
+        var out List[Int] = []
+        var si = 0; while si < len(seeds) {
+            PccCexFinder.push_unique(out, seeds[si], lo, hi, 14)
+            si = d_inc(si)
+        }
+        var bi = 0
+        while bi < len(f.blocks) {
+            var ii = 0
+            while ii < len(f.blocks[bi].insts) {
+                let ins = f.blocks[bi].insts[ii]
+                if ins.op.tag() == mir.MirOpKind.OpConstInt.tag() {
+                    let c = ins.imm_int
+                    PccCexFinder.push_unique(out, c, lo, hi, 16)
+                    if c > lo { PccCexFinder.push_unique(out, c - 1, lo, hi, 16) }
+                    if c < hi { PccCexFinder.push_unique(out, c + 1, lo, hi, 16) }
+                }
+                ii = d_inc(ii)
+            }
+            bi = d_inc(bi)
+        }
+        out
+    }
+
+    pub pure fn split_clauses(
+        src Text,
+        a syntax.AstArena,
+        d syntax.DeclNode
+    ) (List[syntax.ExprId], List[syntax.ExprId]) {
+        var reqs List[syntax.ExprId] = []; var enss List[syntax.ExprId] = []
+        var i = 0
+        while i < len(d.clauses) {
+            let cid = d.clauses[i]
+            match tv.classify_fn_clause(src, a, cid) {
+                tv.FnClauseKind.FnRequires => reqs.push(cid)
+                tv.FnClauseKind.FnEnsures => enss.push(cid)
+                _ => {}
+            }
+            i = d_inc(i)
+        }
+        (reqs, enss)
+    }
+
+    pure fn check_cex(
+        f mir.MirFunc,
+        a syntax.AstArena,
+        reqs List[syntax.ExprId],
+        enss List[syntax.ExprId],
+        t_idx Option[Int],
+        pvals List[Int]
+    ) Option[Text] {
+        var bds List[(Text, Int)] = []
+        var pi = 0
+        while pi < len(f.params) && pi < len(pvals) {
+            bds.push((f.params[pi].name, pvals[pi]))
+            pi = d_inc(pi)
+        }
+        if !PccCexFinder.check_all_requires(a, reqs, bds) { return None }
+        let out = PccCexFinder.eval_mir_func(f, pvals)
+        match out.status {
+            MirEvalStatus.EvTrapDivZero | MirEvalStatus.EvTrapOverflow | MirEvalStatus.EvTrapAssert => Some("result == result")
+            MirEvalStatus.EvUnsupported => None
+            MirEvalStatus.EvOk => {
+                bds.push(("result", out.ret_val))
+                var order List[Int] = []
+                match t_idx {
+                    Some(ti) => { if ti >= 0 && ti < len(enss) { order.push(ti) } }
+                    None => {}
+                }
+                var ei = 0
+                while ei < len(enss) {
+                    if t_idx != Some(ei) { order.push(ei) }
+                    ei = d_inc(ei)
+                }
+                var oi = 0
+                while oi < len(order) {
+                    let k = order[oi]
+                    if PccCexFinder.eval_contract_bool(a, enss[k], bds, 0) == Some(false) {
+                        let eb = text.TextBuilder.new()
+                        PccCexFinder.format_assert_expr(a, enss[k], eb, 0)
+                        return Some(eb.finish())
+                    }
+                    oi = d_inc(oi)
+                }
+                None
+            }
+        }
+    }
+
+    /// Searches for a verified concrete counterexample for `failed_thm`, projecting parameter
+    /// values back through `MirHighProvenance.var_map` (`MirVar -> SrcVar`)!
+    pub pure fn find_counterexample(
+        bundle mir.HighMirPccBundle,
+        a syntax.AstArena,
+        prog syntax.ProgramNode,
+        src Text,
+        failed_thm Text
+    ) Option[PccCexModel] {
+        let tm = bundle.find_theorem(failed_thm) ?? return None
+        let fidx = bundle.mir_module.find_func(tm.fn_name)
+        if fidx < 0 || fidx >= len(bundle.mir_module.funcs) { return None }
+        let f = bundle.mir_module.funcs[fidx]
+        if len(f.params) == 0 || len(f.params) > 3 { return None }
+        var ptys List[mir.MirType] = []
+        var pi = 0
+        while pi < len(f.params) {
+            let pt = f.params[pi].ty
+            if f.params[pi].is_inout || !(pt.kind.is_int() || pt.kind.tag() == mir.MirTypeKind.MtBool.tag()) {
+                return None
+            }
+            ptys.push(pt); pi = d_inc(pi)
+        }
+        let d = PccCexFinder.find_fn_decl(a, prog, tm.fn_name) ?? return None
+        let (reqs, enss) = PccCexFinder.split_clauses(src, a, d)
+        let t_ens = if tm.vc.kind.tag() == mir.VcOriginKind.VcEnsures.tag() { Some(tm.vc.index) } else { None }
+
+        let c0 = PccCexFinder.candidates_for_param(f, ptys[0])
+        let c1 = if len(f.params) >= 2 { PccCexFinder.candidates_for_param(f, ptys[1]) } else { [0] }
+        let c2 = if len(f.params) >= 3 { PccCexFinder.candidates_for_param(f, ptys[2]) } else { [0] }
+        var found_vals List[Int] = []; var found_assert = ""; var evals = 0
+        var i = 0
+        while i < len(c0) && found_assert.is_empty() && evals < 512 {
+            var j = 0
+            while j < len(c1) && found_assert.is_empty() && evals < 512 {
+                var k = 0
+                while k < len(c2) && found_assert.is_empty() && evals < 512 {
+                    evals = d_inc(evals)
+                    let cand = if len(f.params) == 1 { [c0[i]] } else if len(f.params) == 2 { [c0[i], c1[j]] } else { [c0[i], c1[j], c2[k]] }
+                    match PccCexFinder.check_cex(f, a, reqs, enss, t_ens, cand) {
+                        Some(ae) => {
+                            found_vals = cand
+                            found_assert = ae
+                        }
+                        None => {}
+                    }
+                    k = d_inc(k)
+                }
+                j = d_inc(j)
+            }
+            i = d_inc(i)
+        }
+        if found_assert.is_empty() { return None }
+        var mir_binds List[(mir.MirValId, Int)] = []
+        pi = 0; while pi < len(f.params) && pi < len(found_vals) {
+            mir_binds.push((f.params[pi].val, found_vals[pi]))
+            pi = d_inc(pi)
+        }
+        let (src_pairs, snippet) = PccCexTestSynth.synthesize_cex_test_typed(f.prov, f.name, ptys, mir_binds, found_assert)
+        Some(PccCexModel { fn_name = f.name, vc = tm.vc, mir_bindings = mir_binds, param_tys = ptys, src_pairs, ensures_assert_expr = found_assert, test_snippet = snippet })
+    }
+
+    /// Comments standalone contract lines so the generated `@test` reproducer compiles & runs live.
+    pub pure fn render_standalone_cex_test_file(target_path Text, src Text, model PccCexModel) Text {
+        let b = text.TextBuilder.new()
+        b.push("// Auto-generated by `tautc-pure check --verify-pcc --emit-cex-test` for "); b.push_line(target_path)
+        b.push("// Counterexample for `"); b.push(model.fn_name); b.push("` (line ")
+        b.push_int(model.vc.line); b.push(":"); b.push_int(model.vc.col); b.push("): "); b.push_line(model.vc.describe())
+        b.push_line("")
+        let lines = src.lines()
+        var li = 0
+        while li < len(lines) {
+            let ln = lines[li]; let tr = ln.trim()
+            if tr.starts_with("requires ") || tr.starts_with("ensures ")
+                || tr.starts_with("invariant ") || tr.starts_with("decreases ") {
+                b.push("// [pcc-contract] "); b.push_line(tr)
+            } else { b.push_line(ln) }
+            li = d_inc(li)
+        }
+        b.push_line(""); b.push(model.test_snippet)
+        b.finish()
+    }
+}
+
+// ============================================================================
+// 2. Unified PCC / Mutation / Diff-Oracle CLI Result & Runner
+// ============================================================================
+
+pub record PccCliResult { pub exit_code Int, pub ok Bool, pub stdout Text, pub stderr Text, pub json_body Text }
+
+impl PccCliResult {
+    pub pure fn pass(stdout Text, json_body Text) PccCliResult {
+        PccCliResult { exit_code = 0, ok = true, stdout, stderr = "", json_body }
+    }
+    pub pure fn fail(stderr Text, json_body Text) PccCliResult {
+        PccCliResult { exit_code = 1, ok = false, stdout = "", stderr, json_body }
+    }
+}
+
+pub record PccCliRunner {}
+
+impl PccCliRunner {
+    pure fn err_json(fmt Text, path Text, key Text, msg Text) Text {
+        json.JsonValue.object()
+        .set("format", json.JStr(fmt)).set("ok", json.JBool(false))
+        .set("target", json.JStr(path)).set(key, json.JStr(msg)).stringify()
+    }
+
+    pure fn first_non_vc_error(rep tv.VerifyReport, strict_ov Bool) Option[Text] {
+        var i = 0
+        while i < len(rep.diagnostics) {
+            let d = rep.diagnostics[i]
+            let is_vc = d.code.match(
+                tv.DiagCode.E0410 | tv.DiagCode.E0411 | tv.DiagCode.E0412
+                | tv.DiagCode.E0413 | tv.DiagCode.E0414 | tv.DiagCode.E0622
+            )
+            if !is_vc || (strict_ov && d.code.tag() == tv.DiagCode.E0412.tag()) { return Some(d.format()) }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn build_verify_json(
+        path Text, solver_lbl Text, v PccVerifyVerdict, fn_count Int,
+        cex_pairs List[(Text, Text)], cex_path Text, verbose Bool
+    ) Text {
+        var cex_arr List[json.JsonValue] = []
+        var i = 0
+        while i < len(cex_pairs) {
+            let (k, val) = cex_pairs[i]
+            cex_arr.push(json.JsonValue.object().set("var", json.JStr(k)).set("value", json.JStr(val)))
+            i = d_inc(i)
+        }
+        var obj = json.JsonValue.object()
+        .set("format", json.JStr("taut-pcc-verify-v1")).set("ok", json.JBool(v.ok))
+        .set("target", json.JStr(path)).set("solver", json.JStr(solver_lbl))
+        .set("taut_lean_ok", json.JBool(v.taut_lean_ok)).set("official_lean_ok", json.JBool(v.official_lean_ok))
+        .set("axioms_clean", json.JBool(v.axioms_clean)).set("kernel_farkas_ok", json.JBool(v.kernel_farkas_ok))
+        .set("theorems_checked", json.JInt(v.theorems_checked)).set("functions_exported", json.JInt(fn_count))
+        .set("failed_theorem", json.JStr(v.failed_theorem)).set("source_diagnostic", json.JStr(v.source_diagnostic))
+        .set("counterexample", json.JArr(cex_arr)).set("cex_test_path", json.JStr(cex_path))
+        if verbose { obj = obj.set("raw_kernel_output", json.JStr(v.raw_kernel_output)) }
+        obj.stringify()
+    }
+
+    pure fn fail_verify(path Text, solver_lbl Text, msg Text, raw Text, verbose Bool) PccCliResult {
+        PccCliResult.fail(msg, PccCliRunner.build_verify_json(path, solver_lbl, PccVerifyVerdict.failed(msg, raw), 0, [], "", verbose))
+    }
+
+    /// Runs `--verify-pcc` (and optional `--emit-cex-test`) on `path`.
+    pub fn run_verify_pcc(path Text, opts CompileOptions) PccCliResult {
+        let slbl = opts.pcc_solver.label()
+        if opts.pcc_solver.tag() == PccSolver.PccUnknown.tag() {
+            return PccCliRunner.fail_verify(
+                path,
+                "unknown",
+                "error[PCC]: invalid `--pcc-solver` (expected `taut-lean`, `lean4`, or `both`)",
+                "unknown",
+                opts.verbose_pcc
+            )
+        }
+        let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Ok(s) => s, Err(e) => { return PccCliRunner.fail_verify(path, slbl, e, e, opts.verbose_pcc) }
+        }
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+            Ok(v) => v, Err(e) => { return PccCliRunner.fail_verify(path, slbl, e, e, opts.verbose_pcc) }
+        }
+        let rep = tv.PureVerifier.check_parsed(parsed, expanded, opts.strict_overflow)
+        match PccCliRunner.first_non_vc_error(rep, opts.strict_overflow) {
+            Some(fe) => { return PccCliRunner.fail_verify(path, slbl, "error[PCC]: frontend check failed before High-MIR PCC:\n  " ++ fe, fe, opts.verbose_pcc) }
+            None => {}
+        }
+        let pre_rc = match CompilerPipeline.lower_parsed_with_hir(
+            CompilerPipeline.module_name_from_path(path),
+            parsed,
+            rep.hir,
+            64
+        ) {
+            Ok(m) => m, Err(me) => { return PccCliRunner.fail_verify(path, slbl, "error[PCC]: " ++ me, me, opts.verbose_pcc) }
+        }
+        let bundle = match mir.HighMirPccExporter.export_pre_rc_module(pre_rc, parsed.arena, parsed.program, expanded) {
+            Ok(b) => b, Err(pe) => { return PccCliRunner.fail_verify(path, slbl, pe.format_human(), pe.message, opts.verbose_pcc) }
+        }
+        let (v0, used_solver) = PccKernelGate.verify_bundle_with_solver(
+            bundle, opts.pcc_solver, opts.pcc_solver_explicit, opts.verbose_pcc
+        )
+        var v = v0
+        if v.ok {
+            let msg = "PCC VERIFY PASS (solver=" ++ used_solver ++ ", functions=" ++ text.from_int(len(bundle.functions))
+                ++ ", theorems=" ++ text.from_int(v.theorems_checked) ++ ", axioms=clean, farkas=ok)"
+            return PccCliResult.pass(msg, PccCliRunner.build_verify_json(path, used_solver, v, len(bundle.functions), [], "", opts.verbose_pcc))
+        }
+        var cex_pairs List[(Text, Text)] = []; var cex_path = ""; var cex_out = ""
+        match PccCexFinder.find_counterexample(bundle, parsed.arena, parsed.program, expanded, v.failed_theorem) {
+            Some(model) => {
+                cex_pairs = model.src_pairs
+                v.source_diagnostic = PccKernelGate.format_rejection_from_bundle(
+                    bundle, v.failed_theorem, cex_pairs, opts.verbose_pcc, v.raw_kernel_output
+                )
+                if opts.emit_cex_test {
+                    let full_test = PccCexFinder.render_standalone_cex_test_file(path, expanded, model)
+                    if opts.emit_cex_test_path.is_empty() || opts.emit_cex_test_path.match("-" | "stdout") {
+                        cex_path = "stdout"; cex_out = full_test
+                    } else {
+                        match fs.write(opts.emit_cex_test_path, full_test) {
+                            Ok(_) => { cex_path = opts.emit_cex_test_path }
+                            Err(e) => {
+                                let err_m = v.source_diagnostic ++ "\nerror[PCC]: failed to write `--emit-cex-test` `" ++ opts.emit_cex_test_path ++ "`: " ++ e.message()
+                                return PccCliResult.fail(err_m, PccCliRunner.build_verify_json(path, used_solver, v, len(bundle.functions), cex_pairs, "", opts.verbose_pcc))
+                            }
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        let jb = PccCliRunner.build_verify_json(
+            path,
+            used_solver,
+            v,
+            len(bundle.functions),
+            cex_pairs,
+            cex_path,
+            opts.verbose_pcc
+        )
+        let err_out = if !cex_path.is_empty() && cex_path != "stdout" {
+            v.source_diagnostic ++ "\n  cex regression test written: " ++ cex_path
+        } else { v.source_diagnostic }
+        PccCliResult { exit_code = 1, ok = false, stdout = cex_out, stderr = err_out, json_body = jb }
+    }
+
+    /// Runs `--spec-mutate [--spec-mutate-fn <name>]` across contracted functions in `path`.
+    pub fn run_spec_mutate(path Text, opts CompileOptions) PccCliResult {
+        let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Ok(s) => s, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+        }
+        let (expanded, _) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+            Ok(v) => v, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+        }
+        let reports = match PccMutationAuditor.audit_all_contracted(expanded, opts.spec_mutate_fn) {
+            Ok(rs) => rs, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+        }
+        var tot_all = 0; var tot_killed = 0; var tot_equiv = 0; var tot_weak = 0
+        let tb = text.TextBuilder.new()
+        tb.push_line("### PCC Spec Mutation Audit — `" ++ path ++ "`")
+        tb.push_line("| Function | Total | Killed | Equivalent | Survived (Weak Spec) | Effective Kill % |")
+        tb.push_line("|---|---:|---:|---:|---:|---:|")
+        var fn_json List[json.JsonValue] = []; var weak_notes List[Text] = []
+        var i = 0
+        while i < len(reports) {
+            let r = reports[i]
+            tot_all = d_add(tot_all, r.total); tot_killed = d_add(tot_killed, r.killed)
+            tot_equiv = d_add(tot_equiv, r.equivalent); tot_weak = d_add(tot_weak, r.survived_weak_spec)
+            tb.push("| `" ++ r.fn_name ++ "` | "); tb.push_int(r.total); tb.push(" | "); tb.push_int(r.killed)
+            tb.push(" | "); tb.push_int(r.equivalent); tb.push(" | "); tb.push_int(r.survived_weak_spec)
+            tb.push(" | "); tb.push_int(r.effective_kill_pct); tb.push_line("% |")
+            var entry_json List[json.JsonValue] = []
+            var ei = 0
+            while ei < len(r.entries) {
+                let e = r.entries[ei]
+                if e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag() {
+                    weak_notes.push("  weak-spec survivor: `" ++ r.fn_name ++ "` :: " ++ e.id ++ " (" ++ e.description ++ ")")
+                }
+                entry_json.push(
+                    json.JsonValue.object().set("id", json.JStr(e.id)).set("description", json.JStr(e.description))
+                    .set("verdict", json.JStr(e.verdict.name())).set("detail", json.JStr(e.detail))
+                )
+                ei = d_inc(ei)
+            }
+            fn_json.push(
+                json.JsonValue.object().set("fn_name", json.JStr(r.fn_name)).set("total", json.JInt(r.total))
+                .set("killed", json.JInt(r.killed)).set("equivalent", json.JInt(r.equivalent))
+                .set("survived_weak_spec", json.JInt(r.survived_weak_spec))
+                .set("effective_kill_pct", json.JInt(r.effective_kill_pct)).set("entries", json.JArr(entry_json))
+            )
+            i = d_inc(i)
+        }
+        let non_equiv = tot_all - tot_equiv
+        let eff_pct = if non_equiv <= 0 { 100 } else { (tot_killed * 100) / non_equiv }
+        let ok = tot_weak == 0 && len(reports) > 0
+        tb.push("TOTAL: "); tb.push_int(tot_all); tb.push(" mutants | killed="); tb.push_int(tot_killed)
+        tb.push(" | equivalent="); tb.push_int(tot_equiv); tb.push(" | survived_weak_spec="); tb.push_int(tot_weak)
+        tb.push(" | effective_kill_pct="); tb.push_int(eff_pct); tb.push_line("%")
+        var wi = 0; while wi < len(weak_notes) {
+            tb.push_line(weak_notes[wi])
+            wi = d_inc(wi)
+        }
+        tb.push(if ok { "PCC SPEC-MUTATE PASS (0 weak-spec survivors)" } else { "PCC SPEC-MUTATE FAIL: " ++ text.from_int(tot_weak) ++ " weak-spec mutant(s) survived" })
+        let jb = json.JsonValue.object()
+        .set("format", json.JStr("taut-pcc-mutate-v1")).set("ok", json.JBool(ok)).set("target", json.JStr(path))
+        .set("functions_audited", json.JInt(len(reports))).set("total", json.JInt(tot_all))
+        .set("killed", json.JInt(tot_killed)).set("equivalent", json.JInt(tot_equiv))
+        .set("survived_weak_spec", json.JInt(tot_weak)).set("effective_kill_pct", json.JInt(eff_pct))
+        .set("functions", json.JArr(fn_json)).stringify()
+        if ok { PccCliResult.pass(tb.finish(), jb) } else { PccCliResult.fail(tb.finish(), jb) }
+    }
+
+    pure fn strip_main_for_harness(src Text) Text {
+        match src.find("pub fn main(") {
+            Some(p) => src[0..p]
+            None => match src.find("fn main(") { Some(p2) => src[0..p2], None => src }
+        }
+    }
+
+    pure fn collect_oracle_inputs(
+        f mir.MirFunc,
+        a syntax.AstArena,
+        reqs List[syntax.ExprId],
+        ptys List[mir.MirType]
+    ) List[List[Int]] {
+        let probes List[List[Int]] = if len(ptys) == 1 {
+            [[-7], [-1], [0], [1], [7], [42], [128], [250]]
+        } else if len(ptys) == 2 {
+            [[-7, 2], [7, -2], [-7, -2], [10, 3], [250, 10], [10, 250], [0, 0], [42, 42]]
+        } else if len(ptys) == 3 {
+            [[-5, 0, 10], [5, 0, 10], [20, 0, 10], [0, -10, 10]]
+        } else { [] }
+        var cases List[List[Int]] = []
+        var pi = 0
+        while pi < len(probes) && len(cases) < 4 {
+            let row = probes[pi]
+            var bds List[(Text, Int)] = []; var in_rng = true
+            var ai = 0
+            while ai < len(row) && ai < len(ptys) {
+                let v = row[ai]
+                if ptys[ai].kind.is_narrow_int()
+                    && (v < ptys[ai].kind.int_min_i64() || v > ptys[ai].kind.int_max_i64()) {
+                    in_rng = false
+                }
+                bds.push((f.params[ai].name, v))
+                ai = d_inc(ai)
+            }
+            if in_rng && PccCexFinder.check_all_requires(a, reqs, bds)
+                && PccCexFinder.eval_mir_func(f, row).status.tag() == MirEvalStatus.EvOk.tag() {
+                cases.push(row)
+            }
+            pi = d_inc(pi)
+        }
+        cases
+    }
+
+    /// Runs `--diff-oracle [--diff-oracle-fn <name>]` comparing Lean `#eval` against Kova & LLVM (`-O0`/`-O2`).
+    pub fn run_diff_oracle(path Text, opts CompileOptions) PccCliResult {
+        let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Ok(s) => s, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e)) }
+        }
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
+            Ok(v) => v, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e)) }
+        }
+        let bundle = match mir.HighMirPccExporter.export_source(CompilerPipeline.module_name_from_path(path), expanded) {
+            Ok(b) => b, Err(pe) => { return PccCliResult.fail(pe.format_human(), PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", pe.format_human())) }
+        }
+        let taut_calls = text.TextBuilder.new(); let lean_calls = text.TextBuilder.new()
+        var tested_fns = 0; var total_cases = 0
+        var fi = 0
+        while fi < len(bundle.functions) {
+            let fm = bundle.functions[fi]
+            if (!opts.diff_oracle_fn.is_empty() && fm.fn_name != opts.diff_oracle_fn) || fm.has_loop || fm.is_inout
+                || fm.returns_unit {
+                fi = d_inc(fi); continue
+            }
+            let fidx = bundle.mir_module.find_func(fm.fn_name)
+            if fidx < 0 || fidx >= len(bundle.mir_module.funcs) {
+                fi = d_inc(fi)
+                continue
+            }
+            let f = bundle.mir_module.funcs[fidx]
+            var all_int = f.ret_ty.kind.is_int() && len(f.params) >= 1 && len(f.params) <= 3
+            var pi = 0; while pi < len(f.params) {
+                if !f.params[pi].ty.kind.is_int() { all_int = false }
+                pi = d_inc(pi)
+            }
+            if !all_int {
+                fi = d_inc(fi)
+                continue
+            }
+            let reqs = match PccCexFinder.find_fn_decl(parsed.arena, parsed.program, fm.fn_name) {
+                Some(d) => PccCexFinder.split_clauses(expanded, parsed.arena, d).0, None => []
+            }
+            let inputs = PccCliRunner.collect_oracle_inputs(f, parsed.arena, reqs, fm.param_tys)
+            if len(inputs) == 0 {
+                fi = d_inc(fi)
+                continue
+            }
+            tested_fns = d_inc(tested_fns)
+            var ci = 0
+            while ci < len(inputs) {
+                let row = inputs[ci]
+                taut_calls.push("    io.println(\"OUT:\" ++ text.from_int(" ++ fm.fn_name ++ "(")
+                lean_calls.push("#eval IO.println s!\"OUT:{" ++ fm.lean_fn_name)
+                var ai = 0
+                while ai < len(row) {
+                    if ai > 0 { taut_calls.push(", ") }
+                    taut_calls.push(PccCexTestSynth.literal_for_mir_type(row[ai], fm.param_tys[ai]))
+                    lean_calls.push(if row[ai] < 0 { " (" ++ text.from_int(row[ai]) ++ ")" } else { " " ++ text.from_int(row[ai]) })
+                    ai = d_inc(ai)
+                }
+                taut_calls.push(if f.ret_ty.kind.is_narrow_int() || f.ret_ty.kind.tag() == mir.MirTypeKind.MtUInt64.tag() { ").as(Int)))" } else { ")))" })
+                taut_calls.push_line(""); lean_calls.push_line("}\"")
+                total_cases = d_inc(total_cases); ci = d_inc(ci)
+            }
+            fi = d_inc(fi)
+        }
+        if tested_fns == 0 || total_cases == 0 {
+            let msg = if !opts.diff_oracle_fn.is_empty() {
+                "error[PCC-ORACLE]: function `" ++ opts.diff_oracle_fn ++ "` not eligible or produced 0 valid oracle cases"
+            } else { "error[PCC-ORACLE]: no eligible scalar functions with valid oracle inputs found in `" ++ path ++ "`" }
+            return PccCliResult.fail(msg, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", msg))
+        }
+        let body_src = PccCliRunner.strip_main_for_harness(expanded)
+        let hb = text.TextBuilder.new()
+        if !body_src.contains("import std.os.io") { hb.push_line("import std.os.io") }
+        if !body_src.contains("import std.text") { hb.push_line("import std.text") }
+        hb.push_line(body_src); hb.push_line("pub fn main() Int {"); hb.push(taut_calls.finish()); hb.push_line("    0\n}")
+        match PccDiffOracle.run_5way_oracle(hb.finish(), bundle.eval_lean_source ++ "\n" ++ lean_calls.finish()) {
+            Err(e) => PccCliResult.fail("PCC DIFF-ORACLE FAIL: " ++ e, PccCliRunner.err_json("taut-pcc-diff-oracle-v1", path, "p0_mismatch", e))
+            Ok(drep) => {
+                let jb = json.JsonValue.object()
+                .set("format", json.JStr("taut-pcc-diff-oracle-v1")).set("ok", json.JBool(drep.ok))
+                .set("target", json.JStr(path)).set("functions_tested", json.JInt(tested_fns))
+                .set("cases_checked", json.JInt(drep.cases_checked))
+                .set("backends", json.JArr([json.JStr("lean_eval"), json.JStr("kova_O0"), json.JStr("kova_O2"), json.JStr("llvm_O0"), json.JStr("llvm_O2")]))
+                .set("p0_mismatch", json.JStr(drep.p0_mismatch)).stringify()
+                if drep.ok {
+                    PccCliResult.pass(
+                        "PCC DIFF-ORACLE PASS (functions=" ++ text.from_int(tested_fns)
+                        ++ ", cases=" ++ text.from_int(drep.cases_checked)
+                        ++ ", backends=lean_eval/kova_O0/kova_O2/llvm_O0/llvm_O2)", jb
+                    )
+                } else { PccCliResult.fail("PCC DIFF-ORACLE FAIL: " ++ drep.p0_mismatch, jb) }
+            }
+        }
+    }
+
+    fn print_cli_result(res PccCliResult, use_json Bool) {
+        if use_json {
+            io.println(res.json_body)
+            return
+        }
+        if !res.stdout.is_empty() { io.println(res.stdout) }
+        if !res.stderr.is_empty() { io.eprintln(res.stderr) }
+    }
+
+    /// Composes `--verify-pcc`, `--spec-mutate`, and `--diff-oracle` for `tautc-pure check`.
+    pub fn run_check_pcc_modes(path Text, opts CompileOptions) Int {
+        if opts.verify_pcc || opts.emit_cex_test {
+            let vr = PccCliRunner.run_verify_pcc(path, opts)
+            PccCliRunner.print_cli_result(vr, opts.json_output)
+            if !vr.ok { return vr.exit_code }
+        }
+        if opts.spec_mutate {
+            let mr = PccCliRunner.run_spec_mutate(path, opts)
+            PccCliRunner.print_cli_result(mr, opts.json_output)
+            if !mr.ok { return mr.exit_code }
+        }
+        if opts.diff_oracle {
+            let dr = PccCliRunner.run_diff_oracle(path, opts)
+            PccCliRunner.print_cli_result(dr, opts.json_output)
+            if !dr.ok { return dr.exit_code }
+        }
+        0
+    }
+}
