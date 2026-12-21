@@ -85,25 +85,29 @@ impl StageId {
 // ============================================================================
 
 pub record CompileOptions {
-    pub out_path         Text
-    pub emit_kbc_path    Text
-    pub emit_obj_path    Text
-    pub receipt_out_path Text
-    pub export_lean4_dir Text
-    pub std_override     Text
-    pub peer_compiler    Text
-    pub s2_compiler      Text
-    pub target_override  Text
-    pub rt_dir           Text
-    pub opt_level        spec.OptLevel
-    pub proof_solver     spec.ProofSolver
-    pub strict_overflow  Bool
-    pub strict_coverage  Bool
-    pub zero_c_rt        Bool
-    pub skip_verify      Bool
-    pub json_output      Bool
-    pub fmt_check_only   Bool
-    pub no_origins       Bool
+    pub out_path              Text
+    pub emit_kbc_path         Text
+    pub emit_obj_path         Text
+    pub receipt_out_path      Text
+    pub export_lean4_dir      Text
+    pub proof_coverage_out    Text
+    pub std_override          Text
+    pub peer_compiler         Text
+    pub s2_compiler           Text
+    pub target_override       Text
+    pub rt_dir                Text
+    pub opt_level             spec.OptLevel
+    pub proof_solver          spec.ProofSolver
+    pub strict_overflow       Bool
+    pub strict_coverage       Bool
+    pub proof_coverage        Bool
+    pub proof_coverage_json   Bool
+    pub require_full_coverage Bool
+    pub zero_c_rt             Bool
+    pub skip_verify           Bool
+    pub json_output           Bool
+    pub fmt_check_only        Bool
+    pub no_origins            Bool
 }
 
 impl CompileOptions {
@@ -114,6 +118,7 @@ impl CompileOptions {
             emit_obj_path = ""
             receipt_out_path = ""
             export_lean4_dir = ""
+            proof_coverage_out = ""
             std_override = ""
             peer_compiler = ""
             s2_compiler = ""
@@ -123,6 +128,9 @@ impl CompileOptions {
             proof_solver = spec.ProofSolver.SolverKernel
             strict_overflow = false
             strict_coverage = false
+            proof_coverage = false
+            proof_coverage_json = false
+            require_full_coverage = false
             zero_c_rt = false
             skip_verify = false
             json_output = false

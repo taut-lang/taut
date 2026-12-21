@@ -14,6 +14,7 @@
 import taut_kernel
 import std.encoding.json
 import std.os.args
+import std.os.fs
 import std.os.io
 import std.text
 import taut_compiler.loader
@@ -37,7 +38,7 @@ impl TautcDriver {
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage:")
-        b.push_line("  tautc-pure check [--strict-coverage] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure check [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--require-full-coverage] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
         b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--std <dir>] [--skip-verify]")
@@ -199,6 +200,14 @@ impl TautcDriver {
                 opts.strict_overflow = true
             } else if a == "--strict-coverage" || a == "--strict" {
                 opts.strict_coverage = true
+            } else if a == "--proof-coverage" {
+                opts.proof_coverage = true
+            } else if a == "--proof-coverage-json" {
+                opts.proof_coverage = true
+                opts.proof_coverage_json = true
+            } else if a == "--require-full-coverage" {
+                opts.proof_coverage = true
+                opts.require_full_coverage = true
             } else if a == "--zero-c-rt" {
                 opts.zero_c_rt = true
             } else if a == "--skip-verify" {
@@ -212,7 +221,7 @@ impl TautcDriver {
             } else if a == "--stdio" {
                 // default mode for `lsp`
             } else if a.match(
-                "-o" | "--receipt-out" | "--export-lean4" | "--solver" | "--rt-dir" | "--opt"
+                "-o" | "--receipt-out" | "--export-lean4" | "--proof-coverage-out" | "--solver" | "--rt-dir" | "--opt"
                 | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
             ) {
                 let next_i = d_inc(i)
@@ -232,6 +241,9 @@ impl TautcDriver {
                     opts.receipt_out_path = val
                 } else if a == "--export-lean4" {
                     opts.export_lean4_dir = val
+                } else if a == "--proof-coverage-out" {
+                    opts.proof_coverage = true
+                    opts.proof_coverage_out = val
                 } else if a == "--solver" {
                     opts.proof_solver = spec.ProofSolver.parse(val)
                     if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
@@ -293,7 +305,52 @@ impl TautcDriver {
                     io.eprintln("error: `check` requires <path>")
                     return 2
                 }
-                if !opts.export_lean4_dir.is_empty() {
+                if opts.proof_coverage || opts.require_full_coverage {
+                    match ProofCoverageReporter.analyze_file(target, opts) {
+                        Ok(cov) => {
+                            let use_json = opts.proof_coverage_json || opts.json_output
+                            let out_text = if use_json { cov.to_json() } else { cov.render_markdown() }
+                            if !opts.proof_coverage_out.is_empty() {
+                                let file_text = if use_json || opts.proof_coverage_out.ends_with(".json") {
+                                    cov.to_json()
+                                } else {
+                                    cov.render_markdown()
+                                }
+                                match fs.write(opts.proof_coverage_out, file_text) {
+                                    Ok(_) => {}
+                                    Err(e) => {
+                                        io.eprintln(
+                                            "error: failed to write proof coverage `"
+                                            ++ opts.proof_coverage_out ++ "`: " ++ e.message()
+                                        )
+                                        return 1
+                                    }
+                                }
+                            }
+                            io.println(out_text)
+                            if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
+                                match CompilerPipeline.check_file_with_receipt(target, opts) {
+                                    Ok(res) => {
+                                        if !res.0.ok { return 1 }
+                                    }
+                                    Err(e) => {
+                                        io.eprintln(e)
+                                        return 1
+                                    }
+                                }
+                            }
+                            if opts.require_full_coverage {
+                                if cov.full_coverage_ok { 0 } else { 1 }
+                            } else {
+                                0
+                            }
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            1
+                        }
+                    }
+                } else if !opts.export_lean4_dir.is_empty() {
                     match CompilerPipeline.check_and_export_lean4(target, opts) {
                         Ok(res) => {
                             let summary = res.0
