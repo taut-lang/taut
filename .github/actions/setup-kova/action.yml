@@ -7,6 +7,10 @@ inputs:
     description: 'GitHub token for GitHub Releases downloads (avoids anonymous rate limits).'
     required: false
     default: ${{ github.token }}
+  export-env:
+    description: 'Export KOVA_BIN/KOVA_LIBKOVA/TAUT_LIBKOVA to GITHUB_ENV and prepend bin/ to GITHUB_PATH (set false to scope Kova to explicit steps).'
+    required: false
+    default: 'true'
 
 outputs:
   kova-sha:
@@ -91,6 +95,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
+        EXPORT_ENV: ${{ inputs.export-env }}
         KOVA_ASSET: ${{ steps.meta.outputs.asset }}
         KOVA_EXPECTED_SHA: ${{ steps.meta.outputs.expected_sha }}
         KOVA_PREFIX: ${{ steps.meta.outputs.prefix }}
@@ -169,13 +174,14 @@ runs:
         bin_str = str(kova_bin.resolve())
         bin_dir = str(kova_bin.parent.resolve())
 
-        with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as f:
-            f.write(bin_dir + "\n")
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-            f.write(f"KOVA_BIN={bin_str}\n")
-            if lib_str:
-                f.write(f"KOVA_LIBKOVA={lib_str}\n")
-                f.write(f"TAUT_LIBKOVA={lib_str}\n")
+        if os.environ.get("EXPORT_ENV", "true") == "true":
+            with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as f:
+                f.write(bin_dir + "\n")
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+                f.write(f"KOVA_BIN={bin_str}\n")
+                if lib_str:
+                    f.write(f"KOVA_LIBKOVA={lib_str}\n")
+                    f.write(f"TAUT_LIBKOVA={lib_str}\n")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
             f.write(f"kova_bin={bin_str}\n")
             f.write(f"libkova_path={lib_str}\n")

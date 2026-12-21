@@ -109,6 +109,11 @@ jobs:
           fetch-depth: 0
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         uses: ./.github/actions/setup-stage0
+      - name: Install Z3 (for `taut api check` Pure-Taut tool L1 obligations)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends z3
       - name: Verify Stage-0 downloader, site sync, static hygiene (H1–H23), frozen API & JS syntax
         shell: bash
         run: |
@@ -579,8 +584,6 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
       - name: Configure `TAUT_CACHE_DIR`
         shell: bash
         run: |
@@ -805,8 +808,11 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
+      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc-pure` steps)
+        id: kova
         uses: ./.github/actions/setup-kova
+        with:
+          export-env: 'false'
       - name: Configure `TAUT_CACHE_DIR`
         shell: bash
         run: |
@@ -824,6 +830,10 @@ jobs:
             taut-cache-v4-macos-pr-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Run macOS Pure-Taut Runtime & Standalone `tautc-pure` Self-Test
         shell: bash
+        env:
+          KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
+          KOVA_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
+          TAUT_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
         run: |
           set -euo pipefail
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
@@ -898,8 +908,11 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
+      - name: Setup Prebuilt Kova Backend (scoped to Pure-Taut runtime & `tautc-pure` steps)
+        id: kova
         uses: ./.github/actions/setup-kova
+        with:
+          export-env: 'false'
       - name: Configure `TAUT_CACHE_DIR`
         shell: bash
         run: |
@@ -923,6 +936,10 @@ jobs:
           fi
       - name: Run macOS Pure-Taut Runtime & Standalone `tautc-pure` Self-Test
         shell: bash
+        env:
+          KOVA_BIN: ${{ steps.kova.outputs.kova-bin }}
+          KOVA_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
+          TAUT_LIBKOVA: ${{ steps.kova.outputs.libkova-path }}
         run: |
           set -euo pipefail
           ./target/release/taut test --backend kova packages/taut-rt/alloc/alloc_test.taut
@@ -1057,8 +1074,6 @@ jobs:
       - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
-      - name: Setup Prebuilt Kova Backend (SHA-256 verified)
-        uses: ./.github/actions/setup-kova
       - name: Configure `TAUT_CACHE_DIR` & ensure base ref for H23 audit
         shell: bash
         run: |

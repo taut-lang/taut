@@ -161,8 +161,10 @@ jobs:
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
               TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
               echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
-              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" \
-                "${PKG_DIR}/bin/taut" build --backend kova --opt O2 \
+              # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
+              # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
+              env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+                ./target/release/taut build --backend kova --opt O2 \
                 packages/taut-compiler/driver/cli.taut \
                 -o "${PKG_DIR}/bin/tautc-pure"
               chmod +x "${PKG_DIR}/bin/tautc-pure"
