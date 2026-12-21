@@ -1443,3 +1443,97 @@ pub pure fn count_down(n Int) Int
     f_rc.blocks[0].insts.push(mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpRcInc, mir.MirType.unit()))
     assert !f_rc.is_strict_pre_rc()
 }
+
+@test
+fn test_s8_expr_density_mir_perceus_and_live_kova_native_exec() {
+    let tq = "\"\"\""
+    // 1. Live end-to-end MIR -> Perceus RC -> KBC -> Kova native execution exercising ALL 3 features
+    //    together with managed heap allocations (Text/Option[Text]/Option[Int]/Result/Record)!
+    let src = "@ffi.repr(UInt8)\npub enum Mode {\n    Fast = 10\n    Safe = 20\n    Strict = 30\n}\n"
+        ++ "pub record Pair { pub tag Int\n pub val Int }\n"
+        ++ "pub fn lookup_msg(flag Bool) Option[Text] {\n"
+        ++ "    if flag { Some(\"hello\" ++ \"_taut\") } else { None }\n"
+        ++ "}\n"
+        ++ "pub fn opt_try_len(flag Bool) Option[Int] {\n"
+        ++ "    let scratch = \"local_\" ++ \"owned\"\n"
+        ++ "    let s = lookup_msg(flag)?\n"
+        ++ "    Some(s.len() + scratch.len())\n"
+        ++ "}\n"
+        ++ "pub fn test_let_else(flag Bool, p Pair) Int {\n"
+        ++ "    let scratch = \"drop_\" ++ \"me\"\n"
+        ++ "    let Some(s) = lookup_msg(flag) else { return 100 + scratch.len() }\n"
+        ++ "    let Pair { tag = 7, val } = p else { return 200 }\n"
+        ++ "    s.len() + val\n"
+        ++ "}\n"
+        ++ "pub fn loop_let_else(n Int) Int {\n"
+        ++ "    var i = 0\n"
+        ++ "    var sum = 0\n"
+        ++ "    while i < n {\n"
+        ++ "        let opt Option[Int] = if i < 3 { Some(i + 1) } else { None }\n"
+        ++ "        let Some(v) = opt else { break }\n"
+        ++ "        sum = sum + v\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    sum\n"
+        ++ "}\n"
+        ++ "pub pure fn mode_eq_score(m Mode) Int {\n"
+        ++ "    if m == Mode.Fast && m != Mode.Safe { 1 }\n"
+        ++ "    else if m == Mode.Safe { 2 }\n"
+        ++ "    else if m == Mode.Strict { 3 }\n"
+        ++ "    else { 99 }\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let a = opt_try_len(true) ?? -1\n"
+        ++ "    let b = opt_try_len(false) ?? 55\n"
+        ++ "    let c = test_let_else(true, Pair { tag = 7, val = 10 })\n"
+        ++ "    let d = test_let_else(false, Pair { tag = 7, val = 10 })\n"
+        ++ "    let e = test_let_else(true, Pair { tag = 9, val = 10 })\n"
+        ++ "    let f = loop_let_else(10)\n"
+        ++ "    let g = mode_eq_score(Mode.Fast) * 100 + mode_eq_score(Mode.Safe) * 10 + mode_eq_score(Mode.Strict)\n"
+        ++ "    let ml = " ++ tq ++ "\n        alpha\n          beta\n        " ++ tq ++ "\n"
+        ++ "    let raw_s = r" ++ tq ++ "\n        a\\nb\n        " ++ tq ++ "\n"
+        ++ "    let ml_ok = if ml == \"alpha\\n  beta\" && raw_s == \"a\\\\nb\" { 1 } else { 0 }\n"
+        ++ "    if a == 21 && b == 55 && c == 20 && d == 107 && e == 200 && f == 6 && g == 123 && ml_ok == 1 {\n"
+        ++ "        println(\"S8_MIR_E2E_OK\")\n"
+        ++ "        return 42\n"
+        ++ "    }\n"
+        ++ "    println(\"S8_MIR_E2E_FAIL\")\n"
+        ++ "    1\n"
+        ++ "}\n"
+    var m = match mir.AstLowerer.lower_source("s8_expr_density_e2e", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("S8 MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("S8 KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("s8_expr_density_e2e", kbc)
+    assert rc == 42 && out.contains("S8_MIR_E2E_OK")
+
+    // 2. MIR fail-closed negative controls (direct lowering without verify!)
+    let bad_div = "pub fn main() Int { let opt = Some(1); let Some(x) = opt else { let y = 2 }; x }\n"
+    assert mir.AstLowerer.lower_source("bad_div", bad_div).is_err()
+
+    let bad_try_ret = "pub fn main() Int { let opt = Some(1); opt? }\n"
+    assert mir.AstLowerer.lower_source("bad_try_ret", bad_try_ret).is_err()
+
+    let bad_enum_cmp = "@ffi.repr(UInt8)\npub enum A { X = 0 }\n@ffi.repr(UInt8)\npub enum B { X = 0 }\npub fn main() Int { if A.X == B.X { 1 } else { 0 } }\n"
+    assert mir.AstLowerer.lower_source("bad_enum_cmp", bad_enum_cmp).is_err()
+
+    let bad_enum_int = "@ffi.repr(UInt8)\npub enum A { X = 0 }\npub fn main() Int { if A.X == 0 { 1 } else { 0 } }\n"
+    assert mir.AstLowerer.lower_source("bad_enum_int", bad_enum_int).is_err()
+}

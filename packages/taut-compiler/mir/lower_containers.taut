@@ -387,48 +387,6 @@ impl AstLowerer {
         })
     }
 
-    /// Lowers `?` early-return propagation on `Option[T]` (`None=0 -> return`) or `Result[T, E]` (`Err!=0 -> return`).
-    pub pure fn lower_try_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        let inner = match self.lower_expr(e.lhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
-        let sty = self.val_type(inner)
-        let tag_v = self.fresh_val(MirType.int64())
-        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
-        tg.a0 = inner
-        self.emit_inst(tg)
-
-        let zero = self.emit_const_int(0)
-        let is_opt = sty.name == "Option"
-        let cmp_op = if is_opt { MirOpKind.OpEq } else { MirOpKind.OpNe }
-        let is_err = self.fresh_val(MirType.bool_ty())
-        var cmp = MirInst.make(is_err, cmp_op, MirType.bool_ty())
-        cmp.a0 = tag_v
-        cmp.a1 = zero
-        self.emit_inst(cmp)
-
-        let err_bb = self.fresh_block("try_err")
-        let ok_bb = self.fresh_block("try_ok")
-        self.emit_term(MirTerm.branch(is_err, err_bb, [], ok_bb, []))
-
-        self.cur_bb = err_bb
-        self.emit_term(MirTerm.ret(inner))
-
-        self.cur_bb = ok_bb
-        let pay_ty = if !sty.elem_name.is_empty() {
-            self.resolve_type_name(sty.elem_name)
-        } else {
-            MirType.int64()
-        }
-        let pay = self.fresh_val(pay_ty)
-        var pl = MirInst.make(pay, MirOpKind.OpEnumPayload, pay_ty)
-        pl.a0 = inner
-        pl.imm_int = 0
-        self.emit_inst(pl)
-        Ok(pay)
-    }
-
     /// Lowers list literals `[e0, e1, ...]`, honoring `VerifiedHir` element type when present.
     pub pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         var elems List[MirValId] = []

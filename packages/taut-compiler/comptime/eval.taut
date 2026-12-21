@@ -486,7 +486,11 @@ impl ComptimeEvaluator {
                         Some(spn) => {
                             match self.heap.record_get_field(val_id, spn.name) {
                                 Some(fv) => {
-                                    if !self.match_pattern(p.sub_pats[i], fv, env) {
+                                    if spn.kind.tag() == syntax.PatKind.PatBind.tag() && spn.incl {
+                                        if len(spn.sub_pats) != 1 || !self.match_pattern(spn.sub_pats[0], fv, env) {
+                                            return false
+                                        }
+                                    } else if !self.match_pattern(p.sub_pats[i], fv, env) {
                                         return false
                                     }
                                 }
@@ -749,7 +753,7 @@ impl ComptimeEvaluator {
                         return CtFlow.ret(sf.val)
                     }
                 }
-                CtFlow.ok(sf.val)
+                CtFlow.fail(ComptimeError.eval_err("`?` operator requires `Option` or `Result` value at comptime", e.span))
             }
             ExAwait => self.eval_expr(e.lhs, env)
             ExField => self.eval_field_access(e, env)

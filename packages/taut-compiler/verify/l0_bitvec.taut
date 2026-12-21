@@ -713,6 +713,47 @@ impl L0Verifier {
             if in_ty.kind.match(TyKind.TyResult | TyKind.TyOption) && in_ty.elem.raw() > 0 {
                 return in_ty.elem
             }
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExCast.tag() && ln.text == ".as?" && ln.ty.is_some() {
+                        let tidx = ln.ty.raw() - 1
+                        if tidx >= 0 && tidx < len(arena.types) {
+                            return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
+                        }
+                    }
+                    if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "try_from" {
+                        match arena_get_expr(arena, ln.lhs) {
+                            Some(tn) => if tn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                return self.lookup_ty_id_by_name(tn.text, types)
+                            }
+                            None => {}
+                        }
+                    }
+                    if ln.kind.tag() == syntax.ExprKind.ExCall.tag() && len(ln.args) == 1 {
+                        match arena_get_expr(arena, ln.lhs) {
+                            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && (cn.text == "Some" || cn.text == "Ok") {
+                                return self.infer_l0_ty_id_binds(
+                                    arena,
+                                    ln.args[0],
+                                    types,
+                                    bind_names,
+                                    bind_tys,
+                                    v_inc(depth)
+                                )
+                            }
+                            None => {}
+                        }
+                    }
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        let el_nm = self.lookup_active_var_elem(ln.text)
+                        if !el_nm.is_empty() {
+                            return self.lookup_ty_id_by_name(el_nm, types)
+                        }
+                    }
+                }
+                None => {}
+            }
             return types.ty_unknown()
         }
         if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
@@ -1281,14 +1322,22 @@ pub pure fn expr_is_proven_int_for_lin(
                 if en.text == "result" {
                     return ret_is_int_dom
                 }
+                if resolve_repr_enum_variant_discr(arena, eid, env).is_some() {
+                    return true
+                }
                 !list_has_text(env.ext.non_int_vars, en.text)
                     && (list_has_text(env.ext.int_scalar_vars, en.text) || env.has_const_name(en.text))
             }
-            syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
-                Some(k) => !list_has_text(env.ext.non_int_vars, k)
-                    && !list_has_text(env.ext.non_int_vars, key_root_ident(k))
-                    && list_has_text(env.ext.int_scalar_vars, k)
-                None => false
+            syntax.ExprKind.ExField => {
+                if resolve_repr_enum_variant_discr(arena, eid, env).is_some() {
+                    return true
+                }
+                match expr_arr_key(arena, eid) {
+                    Some(k) => !list_has_text(env.ext.non_int_vars, k)
+                        && !list_has_text(env.ext.non_int_vars, key_root_ident(k))
+                        && list_has_text(env.ext.int_scalar_vars, k)
+                    None => false
+                }
             }
             syntax.ExprKind.ExOld => len(en.args) == 1
                 && expr_is_proven_int_for_lin(arena, en.args[0], env, false, v_inc(depth))

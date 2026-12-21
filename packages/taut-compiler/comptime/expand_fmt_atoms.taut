@@ -331,7 +331,7 @@ impl ExpandFmt {
             }
             PatBind => {
                 b.push(p.name)
-                b.push(" @ ")
+                b.push(if p.incl { " = " } else { " @ " })
                 if len(p.sub_pats) > 0 {
                     ExpandFmt.fmt_pat(arena, p.sub_pats[0], b, ct_step_inc(depth))
                 }

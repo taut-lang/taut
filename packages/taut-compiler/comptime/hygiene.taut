@@ -196,8 +196,10 @@ impl Hygienizer {
                 arena.pats[idx] = p
             }
             PatBind => {
-                p.name = self.rename_binder(p.name)
-                arena.pats[idx] = p
+                if !p.incl {
+                    p.name = self.rename_binder(p.name)
+                    arena.pats[idx] = p
+                }
                 var i = 0
                 while i < len(p.sub_pats) {
                     self.hygienize_pat(arena, p.sub_pats[i], ct_step_inc(depth))

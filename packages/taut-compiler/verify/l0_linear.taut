@@ -880,6 +880,9 @@ pub pure fn expr_to_lin(
         Some(n) => n
         None => { return None }
     }
+    if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+        match resolve_repr_enum_variant_discr(arena, eid, env) { Some((_, dv)) => { return Some(LinExpr.constant(dv)) }, None => {} }
+    }
     match en.kind {
         ExInt => match parse_int_lit(en.text) {
             Some(v) => Some(LinExpr.constant(v))

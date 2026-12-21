@@ -55,7 +55,7 @@ pub pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, dep
         return out
     }
     if pk == syntax.PatKind.PatBind.tag() {
-        if pat_ident_is_var_name(pn.name) {
+        if !pn.incl && pat_ident_is_var_name(pn.name) {
             scope_push_unique(out, pn.name)
         }
     }
@@ -322,7 +322,7 @@ pub pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth In
             syntax.PatKind.PatWild => true
             syntax.PatKind.PatIdent => pn.name == "_" || pat_ident_is_var_name(pn.name)
             syntax.PatKind.PatBind => len(pn.sub_pats) == 1 && pat_is_irrefutable(arena, pn.sub_pats[0], v_inc(depth))
-            syntax.PatKind.PatTuple => {
+            syntax.PatKind.PatTuple | syntax.PatKind.PatRecord => {
                 var i = 0
                 while i < len(pn.sub_pats) {
                     if !pat_is_irrefutable(arena, pn.sub_pats[i], v_inc(depth)) {
@@ -333,7 +333,7 @@ pub pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth In
                 true
             }
             syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
-                | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord | syntax.PatKind.PatOr
+                | syntax.PatKind.PatVariant | syntax.PatKind.PatOr
                 | syntax.PatKind.PatUnquote => false
         }
         None => false
@@ -390,6 +390,9 @@ pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, de
     }
     let ek = en.kind.tag()
     if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag() {
+        return true
+    }
+    if is_diverging_call_expr(arena, eid) {
         return true
     }
     if ek == syntax.ExprKind.ExBlock.tag()

@@ -111,7 +111,7 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
 
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
-    // Legacy DDC & 90-module self-hosting fixtures include modules transitioning toward 100% coverage.
+    // Legacy DDC & 91-module self-hosting fixtures include modules transitioning toward 100% coverage.
     opts.coverage_policy = CoveragePolicy.PartialAllowed
 
     // 3. Genuine S2 -> S3 bootstrap fixed point on `selfhost_kernel.taut`

@@ -686,6 +686,7 @@ impl L0Verifier {
                 ""
             }
             let p_is_int = pty.is_int_scalar() || is_scalar_int_type_head(p_under, types)
+                || pty.is_repr_unit_enum(types)
             let p_is_i64 = (p_under == "Int" || p_under == "Int64")
                 || (p_under.is_empty() && pty.kind.match(TyKind.TyInt | TyKind.TyInt64))
             let p_is_int_arr = pty.kind.tag() == TyKind.TyBytes.tag()

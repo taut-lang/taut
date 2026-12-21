@@ -530,6 +530,9 @@ impl CtHeap {
                 true
             }
             CvEnum => {
+                if !na.type_name.is_empty() && !nb.type_name.is_empty() && na.type_name != nb.type_name {
+                    return false
+                }
                 if na.variant_name != nb.variant_name || len(na.items) != len(nb.items) {
                     return false
                 }

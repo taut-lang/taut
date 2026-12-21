@@ -138,12 +138,17 @@ impl AstLowerer {
             Ok(v) => v
             Err(e) => { return Err(e) }
         }
-        // Pattern `let (a, b) = expr` or `let Some(x) = expr else { ... }`
+        // Pattern `let (a, b) = expr`, `let Rec { a, b } = expr`, or `let Some(x) = expr else { ... }`
         if s.pat.is_some() {
             let pidx = s.pat.raw() - 1
             if pidx >= 0 && pidx < len(self.arena.pats) {
                 let pn = self.arena.pats[pidx]
-                if pn.kind.tag() == syntax.PatKind.PatTuple.tag() && len(s.else_body) == 0 {
+                if len(s.else_body) == 0 && (pn.kind.tag() == syntax.PatKind.PatTuple.tag()
+                    || pn.kind.tag() == syntax.PatKind.PatRecord.tag()) {
+                    let is_irref = self.pat_is_irrefutable(s.pat, 32)?
+                    if !is_irref {
+                        return Err("refutable pattern in `let` binding requires a diverging `else { ... }` block")
+                    }
                     match self.lower_pat_bind(s.pat, self.val_type(rhs), rhs, is_mut, 32) {
                         Ok(_) => { return Ok(true) }
                         Err(e) => { return Err(e) }
@@ -170,7 +175,7 @@ impl AstLowerer {
                         Err(e) => { return Err(e) }
                     }
                     if !self.cur_block_terminated() {
-                        self.emit_term(MirTerm.unreachable_term())
+                        return Err("`let ... else` block must diverge")
                     }
                     self.cur_bb = ok_bb
                     match self.lower_pat_bind(s.pat, sty, rhs, is_mut, 32) {
@@ -208,6 +213,207 @@ impl AstLowerer {
         self.emit_inst(st)
         self.record_var_binding(store_rhs, s.name, SrcVarRole.SvLocal, s.span.line)
         Ok(true)
+    }
+
+    /// Lowers `?` early-return propagation on `Option[T]` (`None=0 -> return None`)
+    /// or `Result[T, E]` (`Err!=0 -> return Err(e)`), failing closed on type/return mismatch
+    /// and emitting exact return-typed `None`/`Err` values for Perceus RC `live=0` hygiene.
+    pub pure fn lower_try_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        let inner = self.lower_expr(e.lhs)?
+        let sty = self.val_type(inner)
+        if sty.kind.tag() != MirTypeKind.MtEnum.tag() || (sty.name != "Option" && sty.name != "Result") {
+            return Err("`?` operator requires `Option` or `Result`, got `" ++ sty.name ++ "`")
+        }
+        let is_opt = sty.name == "Option"
+        let fn_ret = self.cur_fn.ret_ty
+        if is_opt && fn_ret.name != "Option" {
+            return Err("`?` on `Option` requires enclosing function returning `Option`, got `" ++ fn_ret.name ++ "`")
+        }
+        if !is_opt && fn_ret.name != "Result" {
+            return Err("`?` on `Result` requires enclosing function returning `Result`, got `" ++ fn_ret.name ++ "`")
+        }
+        let tag_v = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = inner
+        self.emit_inst(tg)
+
+        let zero = self.emit_const_int(0)
+        let cmp_op = if is_opt { MirOpKind.OpEq } else { MirOpKind.OpNe }
+        let is_err = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(is_err, cmp_op, MirType.bool_ty())
+        cmp.a0 = tag_v
+        cmp.a1 = zero
+        self.emit_inst(cmp)
+
+        let err_bb = self.fresh_block("try_err")
+        let ok_bb = self.fresh_block("try_ok")
+        self.emit_term(MirTerm.branch(is_err, err_bb, [], ok_bb, []))
+
+        self.cur_bb = err_bb
+        if is_opt {
+            let none_v = self.fresh_val(fn_ret)
+            var n_ins = MirInst.make(none_v, MirOpKind.OpEnumNew, fn_ret)
+            n_ins.imm_int = 0
+            n_ins.imm_str = "Option"
+            self.emit_inst(n_ins)
+            self.emit_term(MirTerm.ret(none_v))
+        } else if fn_ret.elem_name == sty.elem_name {
+            self.emit_term(MirTerm.ret(inner))
+        } else {
+            let err_ty = if !sty.err_name.is_empty() {
+                self.resolve_type_name(sty.err_name)
+            } else if !fn_ret.err_name.is_empty() {
+                self.resolve_type_name(fn_ret.err_name)
+            } else {
+                MirType.int64()
+            }
+            let epay = self.fresh_val(err_ty)
+            var epl = MirInst.make(epay, MirOpKind.OpEnumPayload, err_ty)
+            epl.a0 = inner
+            epl.imm_int = 0
+            self.emit_inst(epl)
+            let err_v = self.fresh_val(fn_ret)
+            var e_ins = MirInst.make(err_v, MirOpKind.OpEnumNew, fn_ret)
+            e_ins.imm_int = 1
+            e_ins.imm_str = "Result"
+            e_ins.args = [epay]
+            self.emit_inst(e_ins)
+            self.emit_term(MirTerm.ret(err_v))
+        }
+
+        self.cur_bb = ok_bb
+        let pay_ty = if !sty.elem_name.is_empty() {
+            self.resolve_type_name(sty.elem_name)
+        } else {
+            let hty = self.hint_expr_type(eid)
+            if self.has_hir && hty.kind.tag() != MirTypeKind.MtUnit.tag() { hty } else { MirType.int64() }
+        }
+        let pay = self.fresh_val(pay_ty)
+        var pl = MirInst.make(pay, MirOpKind.OpEnumPayload, pay_ty)
+        pl.a0 = inner
+        pl.imm_int = 0
+        self.emit_inst(pl)
+        Ok(pay)
+    }
+
+    /// Lowers `==` / `!=` on `@ffi.repr(...)` unit enums (and `Option` tag+payload),
+    /// failing closed on different enum types, enum vs non-enum, or ordered/arithmetic ops.
+    pub pure fn lower_enum_eq_cmp(
+        inout self,
+        op syntax.BinOpKind,
+        lv MirValId,
+        rv MirValId
+    ) Result[MirValId, Text] {
+        let lt_m = self.val_type(lv)
+        let rt_m = self.val_type(rv)
+        if op.tag() != syntax.BinOpKind.BinEq.tag() && op.tag() != syntax.BinOpKind.BinNe.tag() {
+            return Err("unsupported binary operator on enum `" ++ lt_m.name ++ "`")
+        }
+        if lt_m.kind.tag() != MirTypeKind.MtEnum.tag() || rt_m.kind.tag() != MirTypeKind.MtEnum.tag() {
+            return Err("cannot compare enum `" ++ lt_m.name ++ "` with non-enum `" ++ rt_m.name ++ "`")
+        }
+        if !lt_m.name.is_empty() && !rt_m.name.is_empty() && lt_m.name != rt_m.name {
+            return Err("cannot compare different enum types `" ++ lt_m.name ++ "` and `" ++ rt_m.name ++ "`")
+        }
+        let lt = self.fresh_val(MirType.int64())
+        var lti = MirInst.make(lt, MirOpKind.OpEnumTag, MirType.int64())
+        lti.a0 = lv
+        self.emit_inst(lti)
+        let rt = self.fresh_val(MirType.int64())
+        var rti = MirInst.make(rt, MirOpKind.OpEnumTag, MirType.int64())
+        rti.a0 = rv
+        self.emit_inst(rti)
+        let is_eq = op.tag() == syntax.BinOpKind.BinEq.tag()
+        // For `Option[T]` with scalar/text/unit-enum payloads, also compare payloads when both are `Some`!
+        if lt_m.name == "Option" {
+            let eq_tag = self.fresh_val(MirType.bool_ty())
+            var t_cmp = MirInst.make_int_cmp(eq_tag, MirOpKind.OpEq, MirType.int64())
+            t_cmp.a0 = lt
+            t_cmp.a1 = rt
+            self.emit_inst(t_cmp)
+            let zero = self.emit_const_int(0)
+            let is_some = self.fresh_val(MirType.bool_ty())
+            var s_cmp = MirInst.make_int_cmp(is_some, MirOpKind.OpNe, MirType.int64())
+            s_cmp.a0 = lt
+            s_cmp.a1 = zero
+            self.emit_inst(s_cmp)
+            let check_some_bb = self.fresh_block("opt_eq_some")
+            let pay_bb = self.fresh_block("opt_eq_pay")
+            let done_bb = self.fresh_block("opt_eq_done")
+            let res_p = self.cur_fn.add_block_param(done_bb, MirType.bool_ty())
+            while len(self.val_tys) <= res_p.raw() {
+                self.val_tys.push(MirType.bool_ty())
+            }
+            self.val_tys[res_p.raw()] = MirType.bool_ty()
+            let fv = self.emit_const_bool(false)
+            self.emit_term(MirTerm.branch(eq_tag, check_some_bb, [], done_bb, [fv]))
+            self.cur_bb = check_some_bb
+            let tv = self.emit_const_bool(true)
+            self.emit_term(MirTerm.branch(is_some, pay_bb, [], done_bb, [tv]))
+            self.cur_bb = pay_bb
+            let pay_nm = if !lt_m.elem_name.is_empty() { lt_m.elem_name } else { rt_m.elem_name }
+            let pay_ty = if !pay_nm.is_empty() { self.resolve_type_name(pay_nm) } else { MirType.int64() }
+            let lp = self.fresh_val(pay_ty)
+            var lpl = MirInst.make(lp, MirOpKind.OpEnumPayload, pay_ty)
+            lpl.a0 = lv
+            lpl.imm_int = 0
+            self.emit_inst(lpl)
+            let rp = self.fresh_val(pay_ty)
+            var rpl = MirInst.make(rp, MirOpKind.OpEnumPayload, pay_ty)
+            rpl.a0 = rv
+            rpl.imm_int = 0
+            self.emit_inst(rpl)
+            let pay_eq = if pay_ty.kind.tag() == MirTypeKind.MtText.tag() {
+                let teq = self.fresh_val(MirType.bool_ty())
+                var tins = MirInst.make(teq, MirOpKind.OpTextEq, MirType.bool_ty())
+                tins.a0 = lp
+                tins.a1 = rp
+                self.emit_inst(tins)
+                teq
+            } else if pay_ty.kind.tag() == MirTypeKind.MtEnum.tag() {
+                self.lower_enum_eq_cmp(syntax.BinOpKind.BinEq, lp, rp)?
+            } else {
+                let peq = self.fresh_val(MirType.bool_ty())
+                var pins = MirInst.make_int_cmp(
+                    peq,
+                    MirOpKind.OpEq,
+                    if pay_ty.kind.is_int() { pay_ty } else { MirType.int64() }
+                )
+                pins.a0 = lp
+                pins.a1 = rp
+                self.emit_inst(pins)
+                peq
+            }
+            self.emit_term(MirTerm.jump(done_bb, [pay_eq]))
+            self.cur_bb = done_bb
+            if is_eq {
+                return Ok(res_p)
+            }
+            let ne_v = self.fresh_val(MirType.bool_ty())
+            var nins = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
+            nins.a0 = res_p
+            self.emit_inst(nins)
+            return Ok(ne_v)
+        }
+        // Reject raw tag-only `==`/`!=` on user payload enums
+        let eidx = self.module.find_enum(lt_m.name)
+        if eidx >= 0 && eidx < len(self.module.enums) {
+            let ed = self.module.enums[eidx]
+            var vi = 0
+            while vi < len(ed.has_payload) {
+                if ed.has_payload[vi] {
+                    return Err("cannot compare payload enum `" ++ lt_m.name ++ "` directly with `==`/`!=`")
+                }
+                vi = mir_inc(vi)
+            }
+        }
+        let cmp_op = if is_eq { MirOpKind.OpEq } else { MirOpKind.OpNe }
+        let dst = self.fresh_val(MirType.bool_ty())
+        var cmp_ins = MirInst.make_int_cmp(dst, cmp_op, MirType.int64())
+        cmp_ins.a0 = lt
+        cmp_ins.a1 = rt
+        self.emit_inst(cmp_ins)
+        Ok(dst)
     }
 
     /// Infers the MIR type of a mutable lvalue place (`x`, `x.f`, `x.0`, `xs[i]`) without emitting code.

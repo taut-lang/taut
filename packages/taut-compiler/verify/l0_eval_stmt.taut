@@ -160,6 +160,7 @@ impl L0Verifier {
                                 let b_under = unwrap_underlying_int_head_name(arena, types, bound_ty_name, 0)
                                 let b_unknown = b_under.is_empty() || b_under == "Any"
                                 let b_is_int = is_scalar_int_type_head(b_under, types)
+                                    || is_repr_unit_enum_name(bound_ty_name, types)
                                     || (b_unknown && st.expr.is_some()
                                     && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
                                 let b_is_i64 = b_under == "Int" || b_under == "Int64"
@@ -323,15 +324,19 @@ impl L0Verifier {
                                 }
                             }
                             if len(st.else_body) > 0 {
-                                var else_env = env.clone_env()
+                                var else_env = pre_bind_env.clone_env()
                                 discard self.eval_stmt_list(arena, st.else_body, else_env, types, v_inc(depth))
                                 if !stmt_list_diverges_all_paths(arena, st.else_body, 0) && !else_env.is_unreachable() {
                                     let el_locals = collect_block_local_decls(arena, st.else_body)
                                     let el_writes = collect_outer_writes_stmts(arena, st.else_body, [], 0)
-                                    var else_out = env.clone_env()
+                                    var else_out = pre_bind_env.clone_env()
                                     else_out.commit_block_scope(else_env, el_locals, el_writes)
                                     env = env.join(else_out)
+                                } else if st.pat.is_some() {
+                                    self.narrow_let_else_pat(arena, st.pat, st.expr, pre_bind_env, env, types)
                                 }
+                            } else if st.pat.is_some() {
+                                self.narrow_let_else_pat(arena, st.pat, st.expr, pre_bind_env, env, types)
                             }
                         }
                         StAssign => {

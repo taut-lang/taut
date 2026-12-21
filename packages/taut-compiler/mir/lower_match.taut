@@ -537,7 +537,7 @@ impl AstLowerer {
         let p = self.arena.pats[idx]
         match p.kind {
             syntax.PatKind.PatWild | syntax.PatKind.PatIdent => Ok(true)
-            syntax.PatKind.PatTuple => {
+            syntax.PatKind.PatTuple | syntax.PatKind.PatRecord => {
                 var i = 0
                 while i < len(p.sub_pats) {
                     let sub = self.pat_is_irrefutable(p.sub_pats[i], depth - 1)?
@@ -568,7 +568,7 @@ impl AstLowerer {
             }
             syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
                 | syntax.PatKind.PatVariant => Ok(false)
-            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
+            syntax.PatKind.PatUnquote => Ok(true)
         }
     }
 
@@ -586,8 +586,16 @@ impl AstLowerer {
         let p = self.arena.pats[idx]
         match p.kind {
             syntax.PatKind.PatIdent => Ok(!p.name.is_empty() && p.name != "_")
-            syntax.PatKind.PatBind => Ok(true)
-            syntax.PatKind.PatVariant | syntax.PatKind.PatTuple | syntax.PatKind.PatOr => {
+            syntax.PatKind.PatBind => {
+                if !p.incl {
+                    return Ok(true)
+                }
+                if len(p.sub_pats) > 0 {
+                    return self.pat_has_bindings(p.sub_pats[0], depth - 1)
+                }
+                Ok(false)
+            }
+            syntax.PatKind.PatVariant | syntax.PatKind.PatTuple | syntax.PatKind.PatRecord | syntax.PatKind.PatOr => {
                 var i = 0
                 while i < len(p.sub_pats) {
                     let has = self.pat_has_bindings(p.sub_pats[i], depth - 1)?
@@ -599,7 +607,7 @@ impl AstLowerer {
                 Ok(false)
             }
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
-                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(false)
+                | syntax.PatKind.PatRange | syntax.PatKind.PatUnquote => Ok(false)
         }
     }
 
@@ -638,7 +646,7 @@ impl AstLowerer {
                 Ok(true)
             }
             syntax.PatKind.PatBind => {
-                if !p.name.is_empty() && p.name != "_" {
+                if !p.incl && !p.name.is_empty() && p.name != "_" {
                     let existing = mir_list_index_text(names, p.name)
                     if existing >= 0 && existing < len(tys) {
                         tys[existing] = AstLowerer.merge_mir_types(tys[existing], sty)
@@ -724,8 +732,28 @@ impl AstLowerer {
                 }
                 Ok(true)
             }
+            syntax.PatKind.PatRecord => {
+                let rname = if !sty.name.is_empty() { sty.name } else { p.name }
+                var fi = 0
+                while fi < len(p.sub_pats) {
+                    let sp_id = p.sub_pats[fi]
+                    if sp_id.is_some() {
+                        let sidx = sp_id.raw() - 1
+                        if sidx >= 0 && sidx < len(self.arena.pats) {
+                            let sp = self.arena.pats[sidx]
+                            let foff = self.record_field_index(rname, sp.name)
+                            let fty = if foff >= 0 { self.record_field_type(rname, foff) } else { MirType.int64() }
+                            let target_p = if sp.kind.tag() == syntax.PatKind.PatBind.tag() && sp.incl
+                                && len(sp.sub_pats) == 1 { sp.sub_pats[0] } else { sp_id }
+                            discard self.collect_pat_bindings(target_p, fty, depth - 1, names, tys)?
+                        }
+                    }
+                    fi = mir_inc(fi)
+                }
+                Ok(true)
+            }
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
-                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
+                | syntax.PatKind.PatRange | syntax.PatKind.PatUnquote => Ok(true)
         }
     }
 
@@ -978,7 +1006,54 @@ impl AstLowerer {
                     Ok(self.emit_const_bool(true))
                 }
             }
-            syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(self.emit_const_bool(true))
+            syntax.PatKind.PatRecord => {
+                let all_irref = self.pat_is_irrefutable(pid, depth)?
+                if len(p.sub_pats) == 0 || all_irref {
+                    return Ok(self.emit_const_bool(true))
+                }
+                let rname = if !sty.name.is_empty() { sty.name } else { p.name }
+                let done_bb = self.fresh_block("pat_rec_done")
+                let res_p = self.cur_fn.add_block_param(done_bb, MirType.bool_ty())
+                while len(self.val_tys) <= res_p.raw() {
+                    self.val_tys.push(MirType.bool_ty())
+                }
+                self.val_tys[res_p.raw()] = MirType.bool_ty()
+                let fv = self.emit_const_bool(false)
+                var fi = 0
+                while fi < len(p.sub_pats) {
+                    let sp_id = p.sub_pats[fi]
+                    let ir = self.pat_is_irrefutable(sp_id, depth - 1)?
+                    if !ir && sp_id.is_some() {
+                        let sidx = sp_id.raw() - 1
+                        if sidx >= 0 && sidx < len(self.arena.pats) {
+                            let sp = self.arena.pats[sidx]
+                            let foff = self.record_field_index(rname, sp.name)
+                            if foff < 0 {
+                                return Err("unknown field `" ++ sp.name ++ "` in record pattern `" ++ rname ++ "`")
+                            }
+                            let fty = self.record_field_type(rname, foff)
+                            let fval = self.fresh_val(fty)
+                            var fg = MirInst.make(fval, MirOpKind.OpFieldGet, fty)
+                            fg.a0 = scrut
+                            fg.imm_int = foff
+                            fg.imm_str = sp.name
+                            self.emit_inst(fg)
+                            let sub_p = if sp.kind.tag() == syntax.PatKind.PatBind.tag() && sp.incl
+                                && len(sp.sub_pats) == 1 { sp.sub_pats[0] } else { sp_id }
+                            let sub_ok = self.lower_pat_test(sub_p, fty, fval, fval, false, depth - 1)?
+                            let next_r = self.fresh_block("pat_rec_next")
+                            self.emit_term(MirTerm.branch(sub_ok, next_r, [], done_bb, [fv]))
+                            self.cur_bb = next_r
+                        }
+                    }
+                    fi = mir_inc(fi)
+                }
+                let tv = self.emit_const_bool(true)
+                self.emit_term(MirTerm.jump(done_bb, [tv]))
+                self.cur_bb = done_bb
+                Ok(res_p)
+            }
+            syntax.PatKind.PatUnquote => Ok(self.emit_const_bool(true))
         }
     }
 
@@ -1072,7 +1147,7 @@ impl AstLowerer {
                 Ok(true)
             }
             syntax.PatKind.PatBind => {
-                if !p.name.is_empty() && p.name != "_" {
+                if !p.incl && !p.name.is_empty() && p.name != "_" {
                     var blid = MirLocalId.zero()
                     var store_ty = sty
                     if reuse_slots {
@@ -1135,8 +1210,38 @@ impl AstLowerer {
                 self.cur_bb = done_bb
                 Ok(true)
             }
+            syntax.PatKind.PatRecord => {
+                let rname = if !sty.name.is_empty() { sty.name } else { p.name }
+                var fi = 0
+                while fi < len(p.sub_pats) {
+                    let sp_id = p.sub_pats[fi]
+                    let has = self.pat_has_bindings(sp_id, depth - 1)?
+                    if has && sp_id.is_some() {
+                        let sidx = sp_id.raw() - 1
+                        if sidx >= 0 && sidx < len(self.arena.pats) {
+                            let sp = self.arena.pats[sidx]
+                            let foff = self.record_field_index(rname, sp.name)
+                            if foff < 0 {
+                                return Err("unknown field `" ++ sp.name ++ "` in record pattern `" ++ rname ++ "`")
+                            }
+                            let fty = self.record_field_type(rname, foff)
+                            let fval = self.fresh_val(fty)
+                            var fg = MirInst.make(fval, MirOpKind.OpFieldGet, fty)
+                            fg.a0 = scrut
+                            fg.imm_int = foff
+                            fg.imm_str = sp.name
+                            self.emit_inst(fg)
+                            let sub_p = if sp.kind.tag() == syntax.PatKind.PatBind.tag() && sp.incl
+                                && len(sp.sub_pats) == 1 { sp.sub_pats[0] } else { sp_id }
+                            discard self.lower_pat_bind_inner(sub_p, fty, fval, is_mut, reuse_slots, depth - 1)?
+                        }
+                    }
+                    fi = mir_inc(fi)
+                }
+                Ok(true)
+            }
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
-                | syntax.PatKind.PatRange | syntax.PatKind.PatRecord | syntax.PatKind.PatUnquote => Ok(true)
+                | syntax.PatKind.PatRange | syntax.PatKind.PatUnquote => Ok(true)
         }
     }
 

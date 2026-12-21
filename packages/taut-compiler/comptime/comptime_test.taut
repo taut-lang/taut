@@ -1035,3 +1035,57 @@ pub pure fn sum_upto(n Int) Int {
         }
     }
 }
+
+@test
+fn test_s8_expr_density_comptime_quote_multiline_opt_try_enum_eq() {
+    let tq = "\"\"\""
+    let src = "@ffi.repr(UInt8)\npub enum Mode { Fast = 10\n Safe = 20 }\n"
+        ++ "pub record Pair { pub tag Int\n pub val Int }\n"
+        ++ "comptime fn opt_add(a Option[Int], b Option[Int]) Option[Int] {\n"
+        ++ "    let x = a?\n"
+        ++ "    let Some(y) = b else { return None }\n"
+        ++ "    Some(x + y)\n"
+        ++ "}\n"
+        ++ "comptime fn pick_pair(p Pair, m Mode) Int {\n"
+        ++ "    let Pair { tag = 7, val } = p else { return -1 }\n"
+        ++ "    if m == Mode.Fast && m != Mode.Safe { val } else { 0 }\n"
+        ++ "}\n"
+        ++ "comptime {\n"
+        ++ "    let s1 = opt_add(Some(19), Some(23)) ?? 0\n"
+        ++ "    let s2 = opt_add(None, Some(5)) ?? 99\n"
+        ++ "    let p1 = pick_pair(Pair { tag = 7, val = 11 }, Mode.Fast)\n"
+        ++ "    let p2 = pick_pair(Pair { tag = 3, val = 11 }, Mode.Fast)\n"
+        ++ "    let tmpl = " ++ tq ++ "\n        lineA\n          lineB\n        " ++ tq ++ "\n"
+        ++ "    let raw_t = r" ++ tq ++ "\n        \\w+\\s+\"ok\"\n        " ++ tq ++ "\n"
+        ++ "    quote items {\n"
+        ++ "        pub const CT_S1 Int = unquote(s1)\n"
+        ++ "        pub const CT_S2 Int = unquote(s2)\n"
+        ++ "        pub const CT_P1 Int = unquote(p1)\n"
+        ++ "        pub const CT_P2 Int = unquote(p2)\n"
+        ++ "        pub const CT_TMPL Text = unquote(tmpl)\n"
+        ++ "        pub const CT_RAW Text = unquote(raw_t)\n"
+        ++ "    }\n"
+        ++ "}\n"
+    match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(exp) => {
+            testing.assert_true(exp.contains("pub const CT_S1 Int = 42"), "Option ? + let Some else in comptime: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_S2 Int = 99"), "Option ? None early return in comptime: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_P1 Int = 11"), "let Pair { tag = 7, val } + enum == in comptime: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_P2 Int = -1"), "let Pair else branch in comptime: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_TMPL Text = \"lineA\\n  lineB\""), "dedented multiline string in quote: " ++ exp)
+            testing.assert_true(exp.contains("pub const CT_RAW Text = \"\\\\w+\\\\s+\\\"ok\\\"\""), "raw multiline string in quote: " ++ exp)
+            testing.assert_true(syntax.Parser.parse_source(exp).is_ok(), "expanded output reparses cleanly")
+        }
+        Err(e) => {
+            testing.assert_true(false, "S8 comptime expansion failed: " ++ e.format("s8.taut"))
+        }
+    }
+
+    // Negative controls: comptime rejects cross-enum ==, enum == Int, and `?` on non-Option/Result
+    let bad_cross = "@ffi.repr(UInt8)\npub enum A { X = 0 }\n@ffi.repr(UInt8)\npub enum B { X = 0 }\ncomptime {\n    let bad = A.X == B.X\n    quote items { pub const K Bool = unquote(bad) }\n}\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_cross).is_err(), "comptime MUST reject A.X == B.X")
+    let bad_int = "@ffi.repr(UInt8)\npub enum A { X = 0 }\ncomptime {\n    let bad = A.X == 0\n    quote items { pub const K Bool = unquote(bad) }\n}\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_int).is_err(), "comptime MUST reject A.X == 0")
+    let bad_try = "comptime fn f() Int { 42? }\ncomptime { let v = f(); quote items { pub const K Int = unquote(v) } }\n"
+    testing.assert_true(ComptimeExpander.expand_source(bad_try).is_err(), "comptime MUST reject 42?")
+}

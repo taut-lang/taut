@@ -27,7 +27,12 @@ impl L0Verifier {
                 Some(v) => Interval.point(v)
                 None => Interval.top()
             }
-            ExIdent => env.get(en.text)
+            ExIdent => {
+                match resolve_repr_enum_variant_discr(arena, eid, env) {
+                    Some((_, dv)) => Interval.point(dv)
+                    None => env.get(en.text)
+                }
+            }
             ExUnary => {
                 let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
@@ -225,6 +230,10 @@ impl L0Verifier {
                 res_iv
             }
             ExField => {
+                match resolve_repr_enum_variant_discr(arena, eid, env) {
+                    Some((_, dv)) => { return Interval.point(dv) }
+                    None => {}
+                }
                 discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 var iv = Interval.top()
                 match expr_arr_key(arena, eid) {
@@ -527,6 +536,10 @@ impl L0Verifier {
                 }
                 if en.text == "raw" && len(en.args) == 0 && !has_user_method
                     && is_unoverridden_nominal_raw(owner_tn, types, self.frame_summaries) {
+                    return recv_iv
+                }
+                if en.text == "tag" && len(en.args) == 0 && !has_user_method
+                    && is_repr_unit_enum_name(owner_tn, types) {
                     return recv_iv
                 }
                 if !has_user_method {
@@ -1040,12 +1053,7 @@ impl L0Verifier {
                 Interval.top()
             }
             ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
-            ExTry => {
-                if en.lhs.is_some() {
-                    discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
-                }
-                self.initial_interval_for_ty(types.get(self.infer_l0_ty_id(arena, eid, types, 0)), types)
-            }
+            ExTry => self.eval_try_expr_l0(arena, eid, en, env, types, depth)
             ExFStr | ExImplies | ExRange | ExTupleIdx | ExSlice | ExAwait | ExMacroCall | ExTuple
                 | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExOld | ExQuote | ExForall
                 | ExExists => {

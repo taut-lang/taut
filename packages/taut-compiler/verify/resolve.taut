@@ -781,8 +781,31 @@ impl Resolver {
                         } else {
                             init_ty
                         }
+                        if len(st.else_body) > 0 {
+                            discard self.check_stmt_list(arena, owner, st.else_body, ret_ty, v_inc(depth))
+                            if !self.stmt_list_diverges_resolved(arena, st.else_body, 0) {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "`let ... else` block must diverge (`return`, `break`, `continue`, or `panic`)",
+                                    "end the `else` block with `return`, `break`, `continue`, or `panic(...)`",
+                                    st.span
+                                )
+                            }
+                        }
                         if st.pat.is_some() {
-                            self.bind_pattern(arena, sc, st.pat, final_ty, 0)
+                            if len(st.else_body) > 0 {
+                                self.check_let_else_pat(arena, sc, st.pat, final_ty, st.span)
+                            } else {
+                                if !pat_is_irrefutable(arena, st.pat, 0) {
+                                    self.add_diag(
+                                        DiagCode.E0301,
+                                        "refutable pattern in `let` binding requires a diverging `else { ... }` block",
+                                        "add `else { return ... }` or use `match`",
+                                        st.span
+                                    )
+                                }
+                                self.bind_pattern(arena, sc, st.pat, final_ty, 0)
+                            }
                         } else if !st.name.is_empty() {
                             let is_v = st.kind.tag() == syntax.StmtKind.StVar.tag()
                             discard self.syms.insert(
@@ -793,9 +816,6 @@ impl Resolver {
                                 is_v,
                                 self.types.is_ghost_type(final_ty)
                             )
-                        }
-                        if len(st.else_body) > 0 {
-                            discard self.check_stmt_list(arena, owner, st.else_body, ret_ty, v_inc(depth))
                         }
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
