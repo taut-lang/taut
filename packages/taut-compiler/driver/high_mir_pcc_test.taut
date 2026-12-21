@@ -1,0 +1,566 @@
+// packages/taut-compiler/driver/high_mir_pcc_test.taut
+// End-to-End Verification Suite for PR-C:
+//   1. Pre-RC High-MIR Proof-Carrying Core (`taut-lean --strict` + official Lean 4.36.0 `#print axioms`
+//      + `taut-kernel` Farkas) covering scalar branches, exact `Int.tdiv`/`Int.tmod`, narrow `UInt8`
+//      wrapping (`MirIntMeta`), compositional `inout` records + 0-annotation private helper, and
+//      `binary_search` with `invariant` + `decreases` (`#443`) + L0-Spoof & Post-RC negative controls.
+//   2. 4-Table Source-Level Feedback (`MirInstOrigin`, `VcOrigin`, `MirVarMapping`, `BranchOrigin`)
+//      & Case 1 (Auto-Infer) -> Case 2 (Guided Fallback) on unannotated vs annotated loops.
+//   3. Mutation-to-Proof Audit with automatic Lean `omega` equivalent-mutant filter (`MutKilled` vs
+//      `MutEquivalent` vs `MutSurvivedWeakSpec`).
+//   4. 5-Way Spec-to-Runtime Differential Oracle (Lean `#eval` vs Kova O0/O2 vs LLVM O0/O2) proving
+//      `-7 / 2 == -3` `Int.tdiv` parity across all 5 + explicit P0 injected-mismatch negative control.
+//   5. Counterexample-to-Test synthesis projected through `MirVar -> SrcVar` (buggy FAILS, fixed PASSES).
+
+import std.os.io
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+
+@test
+fn test_prc_highmir_pcc_dual_kernel_and_l0_spoof_control() {
+    let valid_src = """
+pub record Stock {
+    pub avail    Int
+    pub reserved Int
+}
+
+fn take(inout s Stock, n Int) {
+    s.avail = s.avail - n
+    s.reserved = s.reserved + n
+}
+
+pub fn reserve(inout s Stock, n Int)
+    requires s.avail >= n && n >= 0 && s.reserved >= 0
+    ensures s.avail == old(s.avail) - n
+    ensures s.reserved == old(s.reserved) + n
+    ensures s.avail + s.reserved == old(s.avail) + old(s.reserved)
+{
+    take(s, n)
+}
+
+pub pure fn clamp_non_negative(x Int) Int
+    ensures result >= 0
+    ensures x < 0 => result == 0
+    ensures x >= 0 => result == x
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn safe_div_bound(a Int, b Int) Int
+    requires a >= 0 && b > 0
+    ensures result >= 0 && result <= a
+{
+    a / b
+}
+
+pub pure fn signed_div(a Int, b Int) Int
+    requires b != 0
+    ensures result == a / b
+{
+    a / b
+}
+
+pub pure fn wrap_add_u8(a UInt8, b UInt8) UInt8
+    ensures result >= 0 && result <= 255
+{
+    wrapping { a + b }
+}
+
+pub pure fn binary_search(xs List[Int], target Int) Int
+    ensures result == -1 || (result >= 0 && result < len(xs))
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= len(xs)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == target {
+            return mid
+        } else if v < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+"""
+    let bundle = match mir.HighMirPccExporter.export_source("pcc_full_suite", valid_src) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("PCC export failed unexpectedly: " ++ e.format_human())
+            assert false
+            return
+        }
+    }
+    assert bundle.has_tdiv
+    assert bundle.has_narrow
+    assert bundle.lean_source.contains("Int.tdiv")
+    assert bundle.lean_source.contains("taut_wrap_u8")
+    assert len(bundle.theorems) >= 12
+
+    // Dual-kernel check: BOTH `taut-lean --strict` AND official Lean 4.36.0 (`#print axioms`) + `taut-kernel` Farkas!
+    let v = PccKernelGate.verify_bundle_dual(bundle, true)
+    if !v.ok {
+        io.println("PCC dual kernel failed: " ++ v.source_diagnostic ++ "\n" ++ v.raw_kernel_output)
+    }
+    assert v.ok
+    assert v.taut_lean_ok
+    assert v.official_lean_ok
+    assert v.axioms_clean
+    assert v.kernel_farkas_ok
+    assert v.theorems_checked == len(bundle.theorems)
+
+    // L0-Spoof Negative Control #1: compromised L0 stamps a buggy function's arithmetic `AmProvedNsw`!
+    let spoof_src = """
+pub pure fn spoof_bad_clamp(x Int) Int
+    ensures result >= 0
+{
+    x - 1
+}
+"""
+    let sp_parsed = match syntax.Parser.parse_source(spoof_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var sp_mir = match mir.AstLowerer.lower_program("spoof_mod", sp_parsed.arena, sp_parsed.program) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Simulate compromised L0 falsely stamping every MIR instruction `AmProvedNsw` + `proved_safe = true`!
+    var bi = 0
+    while bi < len(sp_mir.funcs[0].blocks) {
+        var ii = 0
+        while ii < len(sp_mir.funcs[0].blocks[bi].insts) {
+            sp_mir.funcs[0].blocks[bi].insts[ii].proved_safe = true
+            sp_mir.funcs[0].blocks[bi].insts[ii].int_meta.mode = mir.MirArithMode.AmProvedNsw
+            ii = d_inc(ii)
+        }
+        bi = d_inc(bi)
+    }
+    let sp_bundle = match mir.HighMirPccExporter.export_pre_rc_module(
+        sp_mir,
+        sp_parsed.arena,
+        sp_parsed.program,
+        spoof_src
+    ) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let sp_verdict = PccKernelGate.verify_bundle_dual(sp_bundle, false)
+    assert !sp_verdict.ok
+    assert !sp_verdict.taut_lean_ok
+    assert sp_verdict.source_diagnostic.contains("spoof_bad_clamp")
+    assert sp_verdict.source_diagnostic.contains("postcondition (`ensures`) #1")
+
+    // L0-Spoof Negative Control #2: narrow checked `UInt8` overflow stamped `AmProvedNuw` STILL rejected!
+    let u8_bad_src = """
+pub pure fn bad_u8_add(a UInt8, b UInt8) UInt8
+    ensures result >= 0
+{
+    a + b
+}
+"""
+    let u8_v = PccKernelGate.verify_source_dual("bad_u8_mod", u8_bad_src, false)
+    assert !u8_v.ok
+    assert u8_v.source_diagnostic.contains("integer overflow / range check")
+
+    // Post-RC Gate Negative Control: injecting `OpRcInc` MUST fail closed before Lean emission!
+    var rc_mir = sp_mir
+    rc_mir.funcs[0].blocks[0].insts.push(mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpRcInc, mir.MirType.unit()))
+    assert mir.HighMirPccExporter.export_pre_rc_module(rc_mir, sp_parsed.arena, sp_parsed.program, spoof_src).is_err()
+}
+
+@test
+fn test_prc_4table_source_feedback_and_case1_to_case2_loop_fallback() {
+    // 1. Case 1 -> Case 2: loop WITHOUT `invariant` fails closed with actionable `VcInvariantInit` + line number
+    let no_inv_loop = """
+pub pure fn bsearch_no_inv(xs List[Int], target Int) Int
+    ensures result == -1 || (result >= 0 && result < len(xs))
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == target {
+            return mid
+        } else if v < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+"""
+    match mir.HighMirPccExporter.export_source("no_inv", no_inv_loop) {
+        Ok(_) => { assert false }
+        Err(pe) => {
+            assert pe.vc.kind.tag() == mir.VcOriginKind.VcInvariantInit.tag()
+            assert pe.vc.line >= 6
+            assert pe.format_human().contains("unable to auto-infer loop invariant")
+        }
+    }
+
+    // 2. 4-Table Human-First Diagnostics on a branched division-by-zero bug (`BranchOrigin` + `VcDivZero` + `MirVar -> SrcVar`)
+    let div_bug_src = """
+pub pure fn branch_div_buggy(x Int, d Int) Int
+    ensures result >= -1000000
+{
+    if x > 0 {
+        x / d
+    } else {
+        0
+    }
+}
+"""
+    let bug_bundle = match mir.HighMirPccExporter.export_source("div_bug", div_bug_src) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let quiet_v = PccKernelGate.verify_bundle_taut_lean(bug_bundle, false)
+    assert !quiet_v.ok
+    assert quiet_v.source_diagnostic.contains("branch_div_buggy")
+    assert quiet_v.source_diagnostic.contains("division/remainder by zero check")
+    assert quiet_v.source_diagnostic.contains("branch path:")
+    assert quiet_v.source_diagnostic.contains("x > 0 -> then")
+    // Non-verbose hides raw Lean/SSA internals!
+    assert !quiet_v.source_diagnostic.contains("[kernel detail]")
+    assert !quiet_v.source_diagnostic.contains("FrontTacticError")
+
+    // Verbose mode surfaces `[kernel detail]` alongside projected source counterexample!
+    let fidx = bug_bundle.mir_module.find_func("branch_div_buggy")
+    assert fidx >= 0
+    let prov = bug_bundle.mir_module.funcs[fidx].prov
+    let (model_pairs, _) = PccCexTestSynth.synthesize_cex_test(
+        prov,
+        "branch_div_buggy",
+        [(bug_bundle.mir_module.funcs[fidx].params[0].val, 5), (bug_bundle.mir_module.funcs[fidx].params[1].val, 0)],
+        "true"
+    )
+    let verbose_diag = PccKernelGate.format_rejection_from_bundle(
+        bug_bundle, quiet_v.failed_theorem, model_pairs, true, quiet_v.raw_kernel_output
+    )
+    assert verbose_diag.contains("counterexample: x = 5, d = 0")
+    assert verbose_diag.contains("[kernel detail]:")
+}
+
+@test
+fn test_prc_mutation_audit_with_omega_equivalent_mutant_filter() {
+    // 1. Complete spec (`clamp_non_negative`): `x < 0` -> `x <= 0` MUST be classified `MutEquivalent` by Lean `omega`,
+    //    and all non-equivalent mutants MUST be `MutKilled` (100% effective kill rate, 0 weak-spec survivors)!
+    let strong_src = """
+pub pure fn clamp_non_negative(x Int) Int
+    ensures result >= 0
+    ensures x < 0 => result == 0
+    ensures x >= 0 => result == x
+{
+    if x < 0 { 0 } else { x }
+}
+"""
+    let strong_rep = match PccMutationAuditor.audit_source(strong_src, "clamp_non_negative") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("strong mutation audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert strong_rep.total >= 5
+    assert strong_rep.equivalent == 1
+    assert strong_rep.survived_weak_spec == 0
+    assert strong_rep.effective_kill_pct == 100
+    var saw_equiv_lt_le = false
+    var i = 0
+    while i < len(strong_rep.entries) {
+        if strong_rep.entries[i].id == "cmp_lt_to_le"
+            && strong_rep.entries[i].verdict.tag() == MutVerdict.MutEquivalent.tag() {
+            saw_equiv_lt_le = true
+        }
+        i = d_inc(i)
+    }
+    assert saw_equiv_lt_le
+
+    // 2. Weak spec (`clamp_weak` with only `ensures result >= 0`): `const_0` MUST surface as `MutSurvivedWeakSpec`!
+    let weak_src = """
+pub pure fn clamp_weak(x Int) Int
+    ensures result >= 0
+{
+    if x < 0 { 0 } else { x }
+}
+"""
+    let weak_rep = match PccMutationAuditor.audit_source(weak_src, "clamp_weak") {
+        Ok(r) => r
+        Err(e) => {
+            io.println("weak mutation audit failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert weak_rep.survived_weak_spec >= 1
+    var saw_weak_const0 = false
+    i = 0
+    while i < len(weak_rep.entries) {
+        if weak_rep.entries[i].id == "const_0"
+            && weak_rep.entries[i].verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag() {
+            saw_weak_const0 = true
+        }
+        i = d_inc(i)
+    }
+    assert saw_weak_const0
+}
+
+@test
+fn test_prc_5way_differential_oracle_tdiv_parity_and_p0_negative_control() {
+    let core_src = """
+pub record Stock {
+    pub avail    Int
+    pub reserved Int
+}
+
+fn take(inout s Stock, n Int) {
+    s.avail = s.avail - n
+    s.reserved = s.reserved + n
+}
+
+pub fn reserve(inout s Stock, n Int)
+    requires s.avail >= n && n >= 0 && s.reserved >= 0
+    ensures s.avail == old(s.avail) - n
+    ensures s.reserved == old(s.reserved) + n
+{
+    take(s, n)
+}
+
+pub pure fn clamp_non_negative(x Int) Int
+    ensures result >= 0
+    ensures x < 0 => result == 0
+    ensures x >= 0 => result == x
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn signed_div(a Int, b Int) Int
+    requires b != 0
+    ensures result == a / b
+{
+    a / b
+}
+
+pub pure fn signed_rem(a Int, b Int) Int
+    requires b != 0
+    ensures result == a % b
+{
+    a % b
+}
+
+pub pure fn wrap_add_u8(a UInt8, b UInt8) UInt8
+    ensures result >= 0 && result <= 255
+{
+    wrapping { a + b }
+}
+
+pub pure fn binary_search(xs List[Int], target Int) Int
+    ensures result == -1 || (result >= 0 && result < len(xs))
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= len(xs)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == target {
+            return mid
+        } else if v < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+"""
+    let bundle = match mir.HighMirPccExporter.export_source("diff_core", core_src) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("diff export failed: " ++ e.format_human())
+            assert false
+            return
+        }
+    }
+
+    // First verify `core_src` (including 0-annotation private `take`) through BOTH independent Lean kernels!
+    let dv = PccKernelGate.verify_bundle_dual(bundle, false)
+    assert dv.ok && dv.taut_lean_ok && dv.official_lean_ok && dv.axioms_clean
+
+    // Build Stage-0 native execution harness (stripping only `reserve`'s helper-dependent ensures for frozen v0.6.1
+    // Stage-0 which predates `#441` private-helper summaries, while checking EVERY `ensures` live at runtime!)
+    let stage0_src = core_src
+    .replace_all("    ensures s.avail == old(s.avail) - n\n", "")
+    .replace_all("    ensures s.reserved == old(s.reserved) + n\n", "")
+    let taut_harness = "import std.os.io\nimport std.text\n" ++ stage0_src ++ """
+pub fn main() Int {
+    // 1. Exact negative-dividend Int.tdiv / Int.tmod boundary parity (`-7 / 2 == -3`, NOT `-4`!)
+    let d1 = signed_div(-7, 2)
+    let d2 = signed_div(7, -2)
+    let d3 = signed_div(-7, -2)
+    let r1 = signed_rem(-7, 2)
+    assert d1 == -3 && d2 == -3 && d3 == 3 && r1 == -1
+    io.println("OUT:" ++ text.from_int(d1))
+    io.println("OUT:" ++ text.from_int(d2))
+    io.println("OUT:" ++ text.from_int(d3))
+    io.println("OUT:" ++ text.from_int(r1))
+    // 2. Pure branching & narrow wrapping UInt8
+    let c1 = clamp_non_negative(-5)
+    let c2 = clamp_non_negative(0)
+    let c3 = clamp_non_negative(42)
+    let w1 = wrap_add_u8(250u8, 10u8).as(Int)
+    assert c1 == 0 && c2 == 0 && c3 == 42 && w1 == 4
+    io.println("OUT:" ++ text.from_int(c1))
+    io.println("OUT:" ++ text.from_int(c2))
+    io.println("OUT:" ++ text.from_int(c3))
+    io.println("OUT:" ++ text.from_int(w1))
+    // 3. Compositional inout record (`reserve` calling unannotated private `take`)
+    var st = Stock { avail = 10, reserved = 2 }
+    reserve(st, 4)
+    assert st.avail == 6 && st.reserved == 6 && st.avail + st.reserved == 12
+    io.println("OUT:" ++ text.from_int(st.avail * 100 + st.reserved))
+    // 4. Loop binary_search (hit + miss)
+    let xs = [1, 3, 5, 7, 9]
+    let b1 = binary_search(xs, 7)
+    let b2 = binary_search(xs, 4)
+    assert b1 == 3 && b2 == -1
+    io.println("OUT:" ++ text.from_int(b1))
+    io.println("OUT:" ++ text.from_int(b2))
+    0
+}
+"""
+    // Build Lean 4 `#eval` harness directly on `bundle.eval_lean_source` (the EXACT Pre-RC High-MIR Core!)
+    let lean_eval = bundle.eval_lean_source ++ """
+#eval IO.println s!"OUT:{signed_div (-7) 2}"
+#eval IO.println s!"OUT:{signed_div 7 (-2)}"
+#eval IO.println s!"OUT:{signed_div (-7) (-2)}"
+#eval IO.println s!"OUT:{signed_rem (-7) 2}"
+#eval IO.println s!"OUT:{clamp_non_negative (-5)}"
+#eval IO.println s!"OUT:{clamp_non_negative 0}"
+#eval IO.println s!"OUT:{clamp_non_negative 42}"
+#eval IO.println s!"OUT:{wrap_add_u8 250 10}"
+#eval IO.println s!"OUT:{let s := reserve { avail := 10, reserved := 2 } 4; s.avail * 100 + s.reserved}"
+#eval IO.println s!"OUT:{binary_search_eval [1, 3, 5, 7, 9] 7}"
+#eval IO.println s!"OUT:{binary_search_eval [1, 3, 5, 7, 9] 4}"
+"""
+    let drep = match PccDiffOracle.run_5way_oracle(taut_harness, lean_eval) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("5-way differential oracle failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    if !drep.ok {
+        io.println("5-way mismatch: " ++ drep.p0_mismatch)
+    }
+    assert drep.ok
+    assert drep.cases_checked == 11
+    assert drep.lean_outputs[0] == "-3"
+    assert drep.kova_o0_outputs[0] == "-3"
+    assert drep.kova_o2_outputs[0] == "-3"
+    assert drep.llvm_o0_outputs[0] == "-3"
+    assert drep.llvm_o2_outputs[0] == "-3"
+    assert drep.lean_outputs[3] == "-1"
+    assert drep.lean_outputs[7] == "4"
+    assert drep.lean_outputs[8] == "606"
+    assert drep.lean_outputs[9] == "3"
+    assert drep.lean_outputs[10] == "-1"
+
+    // P0 Negative Control: deliberate 1-value discrepancy (`-3` vs `-4`) MUST be flagged immediately as P0!
+    var bad_k2 = drep.kova_o2_outputs
+    bad_k2[0] = "-4"
+    let bad_rep = PccDiffOracle.check_vectors(
+        drep.lean_outputs, drep.kova_o0_outputs, bad_k2, drep.llvm_o0_outputs, drep.llvm_o2_outputs
+    )
+    assert !bad_rep.ok
+    assert bad_rep.p0_mismatch.contains("P0_MISMATCH at case #0")
+    assert bad_rep.p0_mismatch.contains("lean=-3")
+    assert bad_rep.p0_mismatch.contains("kova_O2=-4")
+}
+
+@test
+fn test_prc_counterexample_to_test_synthesis_buggy_fails_fixed_passes() {
+    let buggy_src = """
+pub pure fn clamp_non_negative(x Int) Int {
+    x - 1
+}
+"""
+    let fixed_src = """
+pub pure fn clamp_non_negative(x Int) Int {
+    if x < 0 { 0 } else { x }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(buggy_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let m = match mir.AstLowerer.lower_program("cex_mod", parsed.arena, parsed.program) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f = m.funcs[0]
+    let (pairs, test_snip) = PccCexTestSynth.synthesize_cex_test(
+        f.prov,
+        "clamp_non_negative",
+        [(f.params[0].val, -5)],
+        "result >= 0 && (x >= 0 || result == 0)"
+    )
+    assert len(pairs) == 1
+    let (p_nm, p_val) = pairs[0]
+    assert p_nm == "x" && p_val == "-5"
+    assert test_snip.contains("@test")
+    assert test_snip.contains("let x = -5")
+    assert test_snip.contains("let result = clamp_non_negative(-5)")
+
+    // Synthesized test MUST FAIL on buggy function and PASS on fixed function!
+    let bug_exit = match PccCexTestSynth.run_synthesized_test(buggy_src, test_snip) {
+        Ok(code) => code
+        Err(e) => {
+            io.println("cex buggy run error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert bug_exit != 0
+
+    let fix_exit = match PccCexTestSynth.run_synthesized_test(fixed_src, test_snip) {
+        Ok(code) => code
+        Err(e) => {
+            io.println("cex fixed run error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert fix_exit == 0
+}

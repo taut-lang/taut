@@ -1375,3 +1375,71 @@ pub fn main() Int {
     assert bad_s_nuw.validate_ssa().is_err()
     assert emitter.emit_module(bad_s_nuw).is_err()
 }
+
+@test
+fn test_prc_highmir_4table_provenance_and_core_export_invariants() {
+    let src = """
+pub pure fn div_branch(x Int, d Int) Int
+    requires d != 0
+    ensures result == x / d || result == 0
+{
+    if x > 0 {
+        x / d
+    } else {
+        0
+    }
+}
+
+pub pure fn count_down(n Int) Int
+    requires n >= 0
+    ensures result == 0
+{
+    var k = n
+    while k > 0
+        invariant k >= 0
+        decreases k
+    {
+        k = k - 1
+    }
+    k
+}
+"""
+    let bundle = match mir.HighMirPccExporter.export_source("prov_test", src) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("MIR PCC export failed: " ++ e.format_human())
+            assert false
+            return
+        }
+    }
+    assert bundle.has_tdiv
+    assert bundle.lean_source.contains("Int.tdiv")
+    assert len(bundle.theorems) >= 5
+
+    // Verify all 4 provenance tables are populated on `div_branch`
+    let f0_idx = bundle.mir_module.find_func("div_branch")
+    assert f0_idx >= 0
+    let f0 = bundle.mir_module.funcs[f0_idx]
+    assert f0.is_strict_pre_rc()
+    assert len(f0.prov.inst_origins) >= 1
+    assert len(f0.prov.vc_origins) >= 1
+    assert len(f0.prov.var_map) >= 2
+    assert len(f0.prov.branch_origins) >= 2
+    match f0.prov.resolve_src_var(f0.params[0].val) {
+        Some(m) => { assert m.display_name() == "x" }
+        None => { assert false }
+    }
+
+    // Verify `MirLoopSpec` preserves `invariant` + `decreases` (`#443`) on `count_down`
+    let f1_idx = bundle.mir_module.find_func("count_down")
+    assert f1_idx >= 0
+    let f1 = bundle.mir_module.funcs[f1_idx]
+    assert len(f1.prov.loop_specs) == 1
+    assert len(f1.prov.loop_specs[0].invariant_ids) == 1
+    assert f1.prov.loop_specs[0].decreases_id.is_some()
+
+    // Negative control: post-RC MIR (`OpRcInc`) fails closed
+    var f_rc = f0
+    f_rc.blocks[0].insts.push(mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpRcInc, mir.MirType.unit()))
+    assert !f_rc.is_strict_pre_rc()
+}

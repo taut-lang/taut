@@ -76,6 +76,7 @@ impl AstLowerer {
                 self.lower_list_lit_expr(eid, e)
             }
             syntax.ExprKind.ExIndex => {
+                self.record_bounds_vc(eid, e.span, e.id)
                 self.lower_index_expr(eid, e)
             }
             syntax.ExprKind.ExSlice => {
@@ -126,6 +127,7 @@ impl AstLowerer {
             var ld = MirInst.make(dst, MirOpKind.OpLocalLoad, lty)
             ld.local_id = MirLocalId.from(loc_i)
             self.emit_inst(ld)
+            self.record_var_binding(dst, name, SrcVarRole.SvLocal, self.cur_fn.prov.decl_span.line)
             return Ok(dst)
         }
         let cidx = self.find_const(name)
@@ -592,6 +594,8 @@ impl AstLowerer {
             ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfShift.bit())
         }
         self.emit_inst(ins)
+        self.record_inst_origin(dst, e.id, e.span)
+        self.record_arith_vc(eid, ins, e.span, e.id)
         Ok(dst)
     }
 
@@ -636,6 +640,7 @@ impl AstLowerer {
         let then_bb = self.fresh_block("if_then")
         let else_bb = self.fresh_block("if_else")
         let merge_bb = self.fresh_block("if_merge")
+        self.record_branch_pair(self.cur_bb, cond_v, then_bb, else_bb, e.cond, e.span, e.id, false)
         self.emit_term(MirTerm.branch(cond_v, then_bb, [], else_bb, []))
 
         self.cur_bb = then_bb

@@ -1323,6 +1323,7 @@ impl AstLowerer {
             }
             pi = mir_inc(pi)
         }
+        self.record_fn_entry_prov(d)
         let tail_val = match self.lower_block_stmts_val(d.body) {
             Ok(v) => v
             Err(e) => { return Err(e) }
@@ -1338,6 +1339,7 @@ impl AstLowerer {
                     self.emit_const_int_typed(0, fn_ret_ty)
                 }
                 let rv = self.coerce_mir_int(raw_rv, fn_ret_ty)
+                self.record_var_binding(rv, "result", SrcVarRole.SvResult, d.span.line)
                 self.emit_term(MirTerm.ret(rv))
             }
         }

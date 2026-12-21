@@ -1,0 +1,525 @@
+// packages/taut-compiler/driver/pcc_xverify.taut
+// Production Proof <-> Test Cross-Verification Engine:
+//   1. `PccMutationAuditor` — single-point body mutant injection + Lean `omega` equivalent-mutant filter
+//   2. `PccDiffOracle`      — 5-way Spec-to-Runtime oracle (Lean `#eval` vs Kova/LLVM `-O0`/`-O2`)
+//   3. `PccCexTestSynth`    — Counterexample-to-Test synthesis via `MirVar -> SrcVar` projection
+
+import std.ffi
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+
+// ============================================================================
+// 2. Mutation-to-Proof Auditor with Automatic Lean `omega` Equivalent-Mutant Filter
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MutVerdict {
+    MutKilled = 0
+    MutEquivalent = 1
+    MutSurvivedWeakSpec = 2
+}
+
+pub record MutantEntry {
+    pub id          Text
+    pub description Text
+    pub verdict     MutVerdict
+    pub detail      Text
+}
+
+pub record MutationAuditReport {
+    pub fn_name               Text
+    pub total                 Int
+    pub killed                Int
+    pub equivalent            Int
+    pub survived_weak_spec    Int
+    pub effective_kill_pct    Int
+    pub entries               List[MutantEntry]
+}
+
+pub record PccMutationAuditor {}
+
+impl PccMutationAuditor {
+    /// Splits `src` into `(header_before_body_brace, body_inside_braces, trailer_after_brace)` for `fn_name`.
+    pure fn split_fn_body(src Text, fn_name Text) Option[(Text, Text, Text)] {
+        let marker = "fn " ++ fn_name ++ "("
+        let pos = match src.find(marker) {
+            Some(p) => p
+            None => { return None }
+        }
+        var brace_open = -1
+        var i = pos
+        while i < src.len() {
+            if src.byte_at(i) == b'{' {
+                brace_open = i
+                break
+            }
+            i = d_inc(i)
+        }
+        if brace_open < 0 {
+            return None
+        }
+        var depth = 0
+        var brace_close = -1
+        var j = brace_open
+        while j < src.len() {
+            let ch = src.byte_at(j)
+            if ch == b'{' {
+                depth = d_inc(depth)
+            } else if ch == b'}' {
+                depth = d_dec(depth)
+                if depth == 0 {
+                    brace_close = j
+                    break
+                }
+            }
+            j = d_inc(j)
+        }
+        if brace_close <= brace_open {
+            return None
+        }
+        Some((src[0..d_inc(brace_open)], src[d_inc(brace_open)..brace_close], src[brace_close..src.len()]))
+    }
+
+    pure fn replace_first(hay Text, needle Text, repl Text) Option[Text] {
+        match hay.find(needle) {
+            Some(p) => Some(hay[0..p] ++ repl ++ hay[p + needle.len()..hay.len()])
+            None => None
+        }
+    }
+
+    /// Generates single-point mutants strictly inside `fn_name`'s body (never touching contracts!).
+    pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)] {
+        var out List[(Text, Text, Text)] = []
+        let (hdr, body, trl) = match PccMutationAuditor.split_fn_body(src, fn_name) {
+            Some(parts) => parts
+            None => { return out }
+        }
+        // 1. Degenerate constant returns `0` and `1`
+        out.push(("const_0", "replace body with `0`", hdr ++ "\n    0\n" ++ trl))
+        out.push(("const_1", "replace body with `1`", hdr ++ "\n    1\n" ++ trl))
+        // 2. Comparison boundary shifts & arithmetic flips
+        let ops = [
+            ("cmp_lt_to_le", "shift `<` to `<=`", " < ", " <= "),
+            ("cmp_le_to_lt", "shift `<=` to `<`", " <= ", " < "),
+            ("cmp_gt_to_ge", "shift `>` to `>=`", " > ", " >= "),
+            ("cmp_ge_to_gt", "shift `>=` to `>`", " >= ", " > "),
+            ("arith_add_to_sub", "flip `+` to `-`", " + ", " - "),
+            ("arith_sub_to_add", "flip `-` to `+`", " - ", " + "),
+        ]
+        var oi = 0
+        while oi < len(ops) {
+            let (id, desc, from_s, to_s) = ops[oi]
+            match PccMutationAuditor.replace_first(body, from_s, to_s) {
+                Some(mb) => { out.push((id, desc, hdr ++ mb ++ trl)) }
+                None => {}
+            }
+            oi = d_inc(oi)
+        }
+        // 4. Branch drop: if body has `if ... { A } else { B }`, drop to `A` or `B`
+        match body.find("} else {") {
+            Some(ep) => {
+                let before_else = body[0..ep]
+                let after_else = body[ep + 8..body.len()]
+                match before_else.find("{") {
+                    Some(tp) => {
+                        let then_arm = before_else[d_inc(tp)..before_else.len()].trim()
+                        if !then_arm.is_empty() {
+                            out.push(("drop_to_then", "drop `if` to then-branch", hdr ++ "\n    " ++ then_arm ++ "\n" ++ trl))
+                        }
+                    }
+                    None => {}
+                }
+                match after_else.find("}") {
+                    Some(cp) => {
+                        let else_arm = after_else[0..cp].trim()
+                        if !else_arm.is_empty() {
+                            out.push(("drop_to_else", "drop `if` to else-branch", hdr ++ "\n    " ++ else_arm ++ "\n" ++ trl))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        out
+    }
+
+    pure fn count_ifs(s Text) Int {
+        var c = 0
+        var i = 0
+        while i + 3 <= s.len() {
+            if s[i..i + 3] == "if " {
+                c = d_inc(c)
+            }
+            i = d_inc(i)
+        }
+        c
+    }
+
+    /// Automatic Lean `omega` equivalent-mutant check:
+    /// Proves `∀ params, requires -> orig_fn(params) = mut_fn(params)` via `taut-lean --strict`!
+    fn check_mutant_equivalent_omega(
+        orig_bundle mir.HighMirPccBundle,
+        mut_bundle mir.HighMirPccBundle,
+        fn_name Text
+    ) Bool {
+        let fmeta = match orig_bundle.find_fn_export(fn_name) {
+            Some(fm) => fm
+            None => { return false }
+        }
+        if fmeta.has_loop || fmeta.is_inout {
+            return false
+        }
+        let lfn = fmeta.lean_fn_name
+        let orig_def = orig_bundle.eval_lean_source.replace_all("def " ++ lfn ++ " ", "def orig_" ++ lfn ++ " ")
+        let mut_def = mut_bundle.eval_lean_source.replace_all("def " ++ lfn ++ " ", "def mut_" ++ lfn ++ " ")
+        // Keep only the `def mut_...` lines from `mut_def` (avoid duplicating preamble!)
+        let mut_lines = mut_def.lines()
+        let md_b = text.TextBuilder.new()
+        var capturing = false
+        var li = 0
+        while li < len(mut_lines) {
+            let ln = mut_lines[li]
+            if ln.starts_with("def mut_" ++ lfn ++ " ") {
+                capturing = true
+            } else if capturing
+                && (ln.starts_with("def ") || ln.starts_with("theorem ") || ln.starts_with("structure ")) {
+                capturing = false
+            }
+            if capturing {
+                md_b.push_line(ln)
+            }
+            li = d_inc(li)
+        }
+        let mut_def_only = md_b.finish()
+        if mut_def_only.is_empty() {
+            return false
+        }
+
+        let b = text.TextBuilder.new()
+        b.push(orig_def)
+        b.push("\n")
+        b.push(mut_def_only)
+        b.push("\ntheorem pcc_mut_equiv")
+        let args_b = text.TextBuilder.new()
+        var pi = 0
+        while pi < len(fmeta.param_names) {
+            b.push(" (")
+            b.push(fmeta.param_names[pi])
+            b.push(" : Int)")
+            if pi > 0 { args_b.push(" ") }
+            args_b.push(fmeta.param_names[pi])
+            pi = d_inc(pi)
+        }
+        var ri = 0
+        while ri < len(fmeta.req_props) {
+            b.push(" (_h_req_")
+            b.push_int(ri)
+            b.push(" : ")
+            b.push(fmeta.req_props[ri])
+            b.push(")")
+            ri = d_inc(ri)
+        }
+        let args_s = args_b.finish()
+        b.push(" :\n    orig_")
+        b.push(lfn)
+        b.push(" ")
+        b.push(args_s)
+        b.push(" = mut_")
+        b.push(lfn)
+        b.push(" ")
+        b.push(args_s)
+        b.push_line(" := by")
+        let n_ifs = PccMutationAuditor.count_ifs(orig_def) + PccMutationAuditor.count_ifs(mut_def_only)
+        b.push("  dsimp only [orig_")
+        b.push(lfn)
+        b.push(", mut_")
+        b.push(lfn)
+        if n_ifs >= 2 {
+            b.push_line("] <;> split <;> split <;> omega")
+        } else if n_ifs == 1 {
+            b.push_line("] <;> split <;> omega")
+        } else {
+            b.push_line("] <;> omega")
+        }
+
+        match PccKernelGate.run_lean_temp(
+            "tautc_pcc_eq", "mut_equiv.lean", b.finish(), find_taut_lean_bin(), ["verify-file", "--strict"]
+        ) {
+            Ok((ok, _, _)) => ok
+            Err(_) => false
+        }
+    }
+
+    pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text] {
+        let orig_bundle = match mir.HighMirPccExporter.export_source(fn_name, src) {
+            Ok(b) => b
+            Err(e) => { return Err(e.format_human()) }
+        }
+        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+        if !base_v.ok {
+            return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
+        }
+        let muts = PccMutationAuditor.generate_mutants(src, fn_name)
+        var entries List[MutantEntry] = []
+        var killed = 0
+        var equiv = 0
+        var weak = 0
+        var i = 0
+        while i < len(muts) {
+            let (mid, mdesc, msrc) = muts[i]
+            match mir.HighMirPccExporter.export_source(fn_name ++ "_" ++ mid, msrc) {
+                Err(pe) => {
+                    killed = d_inc(killed)
+                    entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "rejected at PCC export: " ++ pe.message })
+                }
+                Ok(mbundle) => {
+                    let mv = PccKernelGate.verify_bundle_taut_lean(mbundle, false)
+                    if !mv.ok {
+                        killed = d_inc(killed)
+                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by kernel (" ++ mv.failed_theorem ++ ")" })
+                    } else if PccMutationAuditor.check_mutant_equivalent_omega(orig_bundle, mbundle, fn_name) {
+                        equiv = d_inc(equiv)
+                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutEquivalent, detail = "proved equivalent by Lean `omega`" })
+                    } else {
+                        weak = d_inc(weak)
+                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec, detail = "SURVIVED & non-equivalent: weak `ensures` spec!" })
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        let non_equiv = len(muts) - equiv
+        let pct = if non_equiv <= 0 { 100 } else { (killed * 100) / non_equiv }
+        Ok(MutationAuditReport {
+                fn_name = fn_name
+                total = len(muts)
+                killed = killed
+                equivalent = equiv
+                survived_weak_spec = weak
+                effective_kill_pct = pct
+                entries = entries
+        })
+    }
+}
+
+// ============================================================================
+// 3. 5-Way Spec-to-Runtime Differential Oracle (Lean `#eval` vs Kova/LLVM O0/O2)
+// ============================================================================
+
+pub record DiffOracleReport {
+    pub ok              Bool
+    pub cases_checked   Int
+    pub lean_outputs    List[Text]
+    pub kova_o0_outputs List[Text]
+    pub kova_o2_outputs List[Text]
+    pub llvm_o0_outputs List[Text]
+    pub llvm_o2_outputs List[Text]
+    pub p0_mismatch     Text
+}
+
+pub record PccDiffOracle {}
+
+impl PccDiffOracle {
+    /// Checks 5 output vectors for bit-exact parity; flags any discrepancy immediately as `P0_MISMATCH`.
+    pub pure fn check_vectors(
+        lean_out List[Text],
+        kova_o0 List[Text],
+        kova_o2 List[Text],
+        llvm_o0 List[Text],
+        llvm_o2 List[Text]
+    ) DiffOracleReport {
+        let n = len(lean_out)
+        var mismatch = ""
+        if n == 0 || len(kova_o0) != n || len(kova_o2) != n || len(llvm_o0) != n || len(llvm_o2) != n {
+            mismatch = "P0_MISMATCH: oracle vector length mismatch across backends"
+        } else {
+            var i = 0
+            while i < n {
+                let ref_v = lean_out[i]
+                if kova_o0[i] != ref_v || kova_o2[i] != ref_v || llvm_o0[i] != ref_v || llvm_o2[i] != ref_v {
+                    mismatch = "P0_MISMATCH at case #" ++ text.from_int(i)
+                        ++ ": lean=" ++ ref_v ++ " kova_O0=" ++ kova_o0[i]
+                        ++ " kova_O2=" ++ kova_o2[i] ++ " llvm_O0=" ++ llvm_o0[i] ++ " llvm_O2=" ++ llvm_o2[i]
+                    break
+                }
+                i = d_inc(i)
+            }
+        }
+        DiffOracleReport {
+            ok = mismatch.is_empty()
+            cases_checked = n
+            lean_outputs = lean_out
+            kova_o0_outputs = kova_o0
+            kova_o2_outputs = kova_o2
+            llvm_o0_outputs = llvm_o0
+            llvm_o2_outputs = llvm_o2
+            p0_mismatch = mismatch
+        }
+    }
+
+    pure fn parse_prefixed_lines(stdout Text, pfx Text) List[Text] {
+        var out List[Text] = []
+        let lines = stdout.lines()
+        var i = 0
+        while i < len(lines) {
+            let t = lines[i].trim()
+            match t.strip_prefix(pfx) {
+                Some(rest) => { out.push(rest.trim()) }
+                None => {}
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Compiles and executes `taut_p` with `taut build --backend <backend> --opt <opt> -o <bin>`.
+    fn build_and_run_backend(
+        taut_bin Text,
+        taut_p Text,
+        bin_p Text,
+        backend Text,
+        opt Text
+    ) Result[List[Text], Text] {
+        let bres = process.Process.spawn_capture(
+            taut_bin, ["build", "--backend", backend, "--opt", opt, taut_p, "-o", bin_p]
+        )
+        if !bres.is_ok() {
+            return Err("build failed (" ++ backend ++ "/" ++ opt ++ "): " ++ bres.stderr ++ bres.stdout)
+        }
+        let rres = process.Process.spawn_capture(bin_p, [])
+        if !rres.is_ok() {
+            return Err("exec failed (" ++ backend ++ "/" ++ opt ++ "): " ++ rres.stderr ++ rres.stdout)
+        }
+        Ok(PccDiffOracle.parse_prefixed_lines(rres.stdout, "OUT:"))
+    }
+
+    /// Runs a 5-way differential oracle: Lean `#eval` vs real native Kova (`-O0`/`-O2`) & LLVM (`-O0`/`-O2`).
+    pub fn run_5way_oracle(
+        taut_harness_src Text,
+        lean_eval_src Text
+    ) Result[DiffOracleReport, Text] {
+        let tmp_dir = make_unique_temp_dir("tautc_pcc_diff")?
+        let taut_p = loader.PathUtil.join(tmp_dir, "diff_harness.taut")
+        let lean_p = loader.PathUtil.join(tmp_dir, "diff_eval.lean")
+        if fs.write(taut_p, taut_harness_src).is_err() || fs.write(lean_p, lean_eval_src).is_err() {
+            remove_temp_dir_best_effort(tmp_dir)
+            return Err("failed to write differential oracle temp files")
+        }
+        let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+        let r_lean = process.Process.spawn_capture(find_official_lean_bin(), [lean_p])
+        if !r_lean.is_ok() {
+            remove_temp_dir_best_effort(tmp_dir)
+            return Err("Lean #eval failed: " ++ r_lean.stderr ++ r_lean.stdout)
+        }
+        let lean_vals = PccDiffOracle.parse_prefixed_lines(r_lean.stdout, "OUT:")
+        let k0_res = PccDiffOracle.build_and_run_backend(
+            taut_bin,
+            taut_p,
+            loader.PathUtil.join(tmp_dir, "b_k0"),
+            "kova",
+            "O0"
+        )
+        let k2_res = PccDiffOracle.build_and_run_backend(
+            taut_bin,
+            taut_p,
+            loader.PathUtil.join(tmp_dir, "b_k2"),
+            "kova",
+            "O2"
+        )
+        let a0_res = PccDiffOracle.build_and_run_backend(
+            taut_bin,
+            taut_p,
+            loader.PathUtil.join(tmp_dir, "b_a0"),
+            "llvm",
+            "O0"
+        )
+        let a2_res = PccDiffOracle.build_and_run_backend(
+            taut_bin,
+            taut_p,
+            loader.PathUtil.join(tmp_dir, "b_a2"),
+            "llvm",
+            "O2"
+        )
+        remove_temp_dir_best_effort(tmp_dir)
+        let k0_vals = k0_res?
+        let k2_vals = k2_res?
+        let a0_vals = a0_res?
+        let a2_vals = a2_res?
+        Ok(PccDiffOracle.check_vectors(lean_vals, k0_vals, k2_vals, a0_vals, a2_vals))
+    }
+}
+
+// ============================================================================
+// 4. Counterexample-to-Test Synthesizer (Projected through `MirVar -> SrcVar`)
+// ============================================================================
+
+pub record PccCexTestSynth {}
+
+impl PccCexTestSynth {
+    /// Projects `(MirValId, Int)` bindings through `MirHighProvenance.var_map` (`MirVar -> SrcVar`)
+    /// and synthesizes a complete runnable Taut `@test` snippet reproducing the contract failure!
+    pub pure fn synthesize_cex_test(
+        prov mir.MirHighProvenance,
+        fn_name Text,
+        mir_bindings List[(mir.MirValId, Int)],
+        ensures_expr Text
+    ) (List[(Text, Text)], Text) {
+        var pairs List[(Text, Text)] = []
+        let args_b = text.TextBuilder.new()
+        var i = 0
+        while i < len(mir_bindings) {
+            let (vid, val) = mir_bindings[i]
+            let src_name = match prov.resolve_src_var(vid) {
+                Some(m) => m.display_name()
+                None => "arg_" ++ text.from_int(i)
+            }
+            let vtxt = text.from_int(val)
+            pairs.push((src_name, vtxt))
+            if i > 0 { args_b.push(", ") }
+            args_b.push(vtxt)
+            i = d_inc(i)
+        }
+        let b = text.TextBuilder.new()
+        b.push_line("@test")
+        b.push("fn test_cex_")
+        b.push(fn_name)
+        b.push_line("() {")
+        var pi = 0
+        while pi < len(pairs) {
+            let (nm, vl) = pairs[pi]
+            b.push("    let ")
+            b.push(nm)
+            b.push(" = ")
+            b.push_line(vl)
+            pi = d_inc(pi)
+        }
+        b.push("    let result = ")
+        b.push(fn_name)
+        b.push("(")
+        b.push(args_b.finish())
+        b.push_line(")")
+        b.push("    assert ")
+        b.push_line(ensures_expr)
+        b.push_line("}")
+        (pairs, b.finish())
+    }
+
+    /// Runs a synthesized `@test` appended to `fn_src` via `taut test --backend kova`; returns exit code.
+    pub fn run_synthesized_test(fn_src Text, test_snippet Text) Result[Int, Text] {
+        let tmp_dir = make_unique_temp_dir("tautc_pcc_cex")?
+        let tp = loader.PathUtil.join(tmp_dir, "cex_repro_test.taut")
+        if fs.write(tp, fn_src ++ "\n" ++ test_snippet ++ "\n").is_err() {
+            remove_temp_dir_best_effort(tmp_dir)
+            return Err("failed to write synthesized cex test")
+        }
+        let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+        let res = process.Process.spawn_capture(taut_bin, ["test", "--backend", "kova", tp])
+        remove_temp_dir_best_effort(tmp_dir)
+        Ok(res.exit_code)
+    }
+}

@@ -1,8 +1,8 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
 // Gate C1 Milestone 6 (Wave T5): Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
 // Imports ALL 11 production `syntax/*.taut` modules + ALL 17 production `comptime/*.taut` modules +
-// ALL 12 production `mir/*.taut` modules + ALL 38 pure production `verify/*.taut` modules +
-// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 83 modules!
+// ALL 16 production `mir/*.taut` modules + ALL 38 pure production `verify/*.taut` modules +
+// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 87 modules!
 
 import "../../syntax/ast.taut"
 import "../../syntax/lexer.taut"
@@ -33,6 +33,10 @@ import "../../comptime/expand.taut"
 import "../../comptime/expand_fmt_atoms.taut"
 import "../../comptime/expand_fmt.taut"
 import "../../mir/mir_ir.taut"
+import "../../mir/high_mir_meta.taut"
+import "../../mir/high_mir_pcc_types.taut"
+import "../../mir/high_mir_pcc_sym.taut"
+import "../../mir/high_mir_pcc.taut"
 import "../../mir/mir_verify.taut"
 import "../../mir/perceus_rc.taut"
 import "../../mir/coro_lower.taut"

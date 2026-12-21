@@ -1185,6 +1185,7 @@ pub record MirFunc {
     pub is_readnone  Bool
     pub is_nounwind  Bool
     pub frame_digest UInt64
+    pub prov         MirHighProvenance
 }
 
 impl MirFunc {
@@ -1202,6 +1203,7 @@ impl MirFunc {
             is_readnone = false
             is_nounwind = false
             frame_digest = 0u64
+            prov = MirHighProvenance.empty()
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
