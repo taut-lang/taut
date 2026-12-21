@@ -3,11 +3,13 @@ name: Release Multi-Platform Packages
 on:
   pull_request:
     branches: [main]
-    # Taut CI already builds & tests macOS/Linux/Windows on every PR; only run the
-    # 8-target release packaging matrix on PRs touching packaging scripts/workflow
+    # Run the multi-platform release packaging dry-run on PRs touching packaging or release infra
     # (full release matrix always runs on v* tags and workflow_dispatch).
     paths:
       - 'packaging/**'
+      - 'scripts/fetch_stage0.py'
+      - '.github/actions/setup-stage0/**'
+      - '.github/actions/setup-kova/**'
       - '.github/workflows/release.yml'
   push:
     tags:
@@ -15,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0-alpha.1)'
+        description: 'Release tag (e.g. v0.7.0-alpha.1)'
         required: true
         type: string
       prerelease:
@@ -31,77 +33,43 @@ concurrency:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   build-archives:
-    name: Build (${{ matrix.label || matrix.target }})
+    name: Package (${{ matrix.label || matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macOS (64-bit ARM64 & AMD64 built sequentially on 1 macOS ARM64 runner
-          # to halve scarce GitHub macos-latest pool contention & share Cargo cache)
+          # macOS (64-bit ARM64 & Intel packaged from SHA-256-pinned Stage-0 + latest Pure-Taut std/packages)
           - target: aarch64-apple-darwin
             extra_targets: x86_64-apple-darwin
             label: aarch64 + x86_64-apple-darwin
             os: macos-latest
             ext: tar.gz
-            cross: false
             linux_pkg: false
-          # Linux (64-bit AMD64 & ARM64, 32-bit x86 & ARMv7)
+          # Linux (64-bit AMD64 & ARM64)
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             ext: tar.gz
-            cross: false
             linux_pkg: true
             deb_arch: amd64
             rpm_arch: x86_64
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-26.04-arm
+            os: ubuntu-24.04-arm
             ext: tar.gz
-            cross: false
             linux_pkg: true
             deb_arch: arm64
             rpm_arch: aarch64
-          - target: i686-unknown-linux-gnu
-            os: ubuntu-latest
-            ext: tar.gz
-            cross: true
-            cross_cc: i686-linux-gnu-gcc
-            cross_ar: i686-linux-gnu-ar
-            cross_pkg: gcc-i686-linux-gnu
-            linux_pkg: true
-            deb_arch: i386
-            rpm_arch: i686
-          - target: armv7-unknown-linux-gnueabihf
-            os: ubuntu-latest
-            ext: tar.gz
-            cross: true
-            cross_cc: arm-linux-gnueabihf-gcc
-            cross_ar: arm-linux-gnueabihf-ar
-            cross_pkg: gcc-arm-linux-gnueabihf
-            linux_pkg: true
-            deb_arch: armhf
-            rpm_arch: armv7hl
-          # Windows (64-bit AMD64 & ARM64, 32-bit x86)
+          # Windows (64-bit AMD64 & ARM64)
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             ext: zip
-            cross: false
             linux_pkg: false
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
             ext: zip
-            cross: false
-            linux_pkg: false
-          - target: i686-pc-windows-msvc
-            os: windows-latest
-            ext: zip
-            cross: false
             linux_pkg: false
 
     steps:
@@ -115,7 +83,10 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_VER="$(grep -E '^version = "' Cargo.toml | head -n 1 | cut -d'"' -f2)"
+            BASE_VER="0.6.1"
+            if [ -f Cargo.toml ]; then
+              BASE_VER="$(grep -E '^version = "' Cargo.toml | head -n 1 | cut -d'"' -f2)"
+            fi
             TAG="v${BASE_VER}-pr.${{ github.event.pull_request.number }}"
           else
             TAG="${GITHUB_REF_NAME}"
@@ -124,91 +95,85 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+        id: stage0
+        uses: ./.github/actions/setup-stage0
         with:
-          targets: ${{ matrix.extra_targets && format('{0},{1}', matrix.target, matrix.extra_targets) || matrix.target }}
+          target: ${{ matrix.target }}
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
+      - name: Setup Prebuilt Kova Backend (Unix, for standalone Pure-Taut `tautc-pure`)
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-kova
 
-      - name: Install Linux build dependencies
+      - name: Install Linux native link & packaging tools
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            sudo apt-get install -y -qq "${{ matrix.cross_pkg }}"
-          else
-            sudo apt-get install -y -qq --no-install-recommends libcurl4-openssl-dev libssl-dev pkg-config
-          fi
+          sudo apt-get install -y -qq --no-install-recommends z3 clang lld rpm dpkg-dev
 
-      - name: Build release binaries (${{ matrix.label || matrix.target }})
+      - name: Install macOS Z3 (for Pure-Taut `tautc-pure` verification)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         shell: bash
         run: |
-          if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.cross }}" = "true" ]; then
-            TARGET_UNDER="$(echo "${{ matrix.target }}" | tr '-' '_')"
-            TARGET_UPPER="$(echo "${TARGET_UNDER}" | tr '[:lower:]' '[:upper:]')"
-            export "CARGO_TARGET_${TARGET_UPPER}_LINKER=${{ matrix.cross_cc }}"
-            export "CC_${TARGET_UNDER}=${{ matrix.cross_cc }}"
-            export "AR_${TARGET_UNDER}=${{ matrix.cross_ar }}"
-          fi
-          cargo build --release --target "${{ matrix.target }}" -p taut-cli --bin taut
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
-              cargo build --release --target "${EXTRA_TARGET}" -p taut-cli --bin taut
-            done
-          fi
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAUT_KOVA_JOBS: "1"
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
+          CACHE_DIR="${RUNNER_TEMP}/taut-stage0-archive-cache"
           package_one() {
             local TARGET="$1"
-            local RUN_SMOKE="$2"
+            local IS_NATIVE="$2"
             local PKG_DIR="taut-${TAG}-${TARGET}"
-            mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
+            mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages" "stage0-bins/${TARGET}"
 
-            cp "target/${TARGET}/release/taut" "${PKG_DIR}/bin/"
+            python3 scripts/fetch_stage0.py \
+              --target "${TARGET}" \
+              --cache-dir "${CACHE_DIR}" \
+              --install-bin "stage0-bins/${TARGET}/taut"
+            cp "stage0-bins/${TARGET}/taut" "${PKG_DIR}/bin/taut"
             chmod +x "${PKG_DIR}/bin/taut"
+
             cp -R std "${PKG_DIR}/share/taut/std"
             if [ -d api ]; then
               cp -R api "${PKG_DIR}/share/taut/api"
             fi
-            for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+            for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu taut-compiler; do
               if [ -d "packages/${tool_pkg}" ]; then
                 cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
               fi
             done
-            if [ -d packages/taut-compiler/syntax ]; then
-              mkdir -p "${PKG_DIR}/share/taut/packages/taut-compiler"
-              cp -R packages/taut-compiler/syntax "${PKG_DIR}/share/taut/packages/taut-compiler/syntax"
-              if [ -f packages/taut-compiler/taut.toml ]; then
-                cp packages/taut-compiler/taut.toml "${PKG_DIR}/share/taut/packages/taut-compiler/taut.toml"
-              fi
-            fi
             test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
             cp LICENSE README.md "${PKG_DIR}/"
 
-            if [ "${RUN_SMOKE}" = "true" ]; then
-              "${PKG_DIR}/bin/taut" --version
-              "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+            if [ "${IS_NATIVE}" = "true" ]; then
+              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
+              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+              echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+              TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" \
+                "${PKG_DIR}/bin/taut" build --backend kova --opt O2 \
+                packages/taut-compiler/driver/cli.taut \
+                -o "${PKG_DIR}/bin/tautc-pure"
+              chmod +x "${PKG_DIR}/bin/tautc-pure"
+              "${PKG_DIR}/bin/tautc-pure" --self-test
             fi
 
             tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
             ls -lh "dist/${PKG_DIR}.tar.gz"
           }
 
-          PRIMARY_SMOKE="false"
-          if [ "${{ matrix.cross }}" = "false" ]; then
-            PRIMARY_SMOKE="true"
-          fi
-          package_one "${{ matrix.target }}" "${PRIMARY_SMOKE}"
+          package_one "${{ matrix.target }}" "true"
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
               package_one "${EXTRA_TARGET}" "false"
@@ -225,21 +190,14 @@ jobs:
           $PkgDir = "taut-$Tag-$Target"
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
 
-          Copy-Item "target\$Target\release\taut.exe" "$PkgDir\bin\"
+          Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
           }
-          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu")) {
+          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu", "taut-compiler")) {
             if (Test-Path "packages\$toolPkg") {
               Copy-Item -Recurse "packages\$toolPkg" "$PkgDir\share\taut\packages\$toolPkg"
-            }
-          }
-          if (Test-Path "packages\taut-compiler\syntax") {
-            New-Item -ItemType Directory -Force -Path "$PkgDir\share\taut\packages\taut-compiler" | Out-Null
-            Copy-Item -Recurse "packages\taut-compiler\syntax" "$PkgDir\share\taut\packages\taut-compiler\syntax"
-            if (Test-Path "packages\taut-compiler\taut.toml") {
-              Copy-Item "packages\taut-compiler\taut.toml" "$PkgDir\share\taut\packages\taut-compiler\taut.toml"
             }
           }
           if (-not (Test-Path "$PkgDir\share\taut\packages\taut-kernel\main.taut")) {
@@ -247,6 +205,7 @@ jobs:
           }
           Copy-Item "LICENSE", "README.md" "$PkgDir\"
 
+          $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
           & "$PkgDir\bin\taut.exe" check examples/refinements/percent.taut
 
@@ -257,14 +216,12 @@ jobs:
         if: matrix.linux_pkg
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends rpm dpkg-dev
           chmod +x packaging/fury/build_linux_pkgs.sh
           packaging/fury/build_linux_pkgs.sh \
             "${{ steps.meta.outputs.version }}" \
             "${{ matrix.deb_arch }}" \
             "${{ matrix.rpm_arch }}" \
-            "target/${{ matrix.target }}/release" \
+            "stage0-bins/${{ matrix.target }}" \
             "dist"
 
       - name: Upload built artifacts
@@ -358,7 +315,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (\`taut\` and full \`std/\` library).
+          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, Pure-Taut \`tautc-pure\`, and full \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**
@@ -372,7 +329,7 @@ jobs:
           TAUT_VERSION=${TAG} TAUT_REPO=${REPO} curl -fsSL https://raw.githubusercontent.com/${REPO}/main/packaging/install.sh | sh
           \`\`\`
 
-          **Windows PowerShell (x64, ARM64 & 32-bit x86 MSVC):**
+          **Windows PowerShell (x64 & ARM64 MSVC):**
           \`\`\`powershell
           \$env:TAUT_VERSION="${TAG}"; \$env:TAUT_REPO="${REPO}"; irm https://raw.githubusercontent.com/${REPO}/main/packaging/install.ps1 | iex
           \`\`\`
@@ -385,11 +342,10 @@ jobs:
               install-z3: "true"
           \`\`\`
 
-          ### Included Platforms & Packages (9 Targets)
+          ### Included Platforms & Packages (6 Targets)
           - **macOS (64-bit)**: Apple Silicon (\`aarch64-apple-darwin\`) & Intel (\`x86_64-apple-darwin\`) — \`.tar.gz\`, Homebrew (\`taut-lang/homebrew-tap\`)
           - **Linux (64-bit)**: AMD64 (\`x86_64-unknown-linux-gnu\`) & ARM64 (\`aarch64-unknown-linux-gnu\`) — \`.tar.gz\`, \`.deb\`, \`.rpm\`
-          - **Linux (32-bit)**: x86 (\`i686-unknown-linux-gnu\`) & ARMv7 (\`armv7-unknown-linux-gnueabihf\`) — \`.tar.gz\`, \`.deb\`, \`.rpm\`
-          - **Windows (64-bit & 32-bit)**: AMD64 (\`x86_64-pc-windows-msvc\`), ARM64 (\`aarch64-pc-windows-msvc\`) & x86 (\`i686-pc-windows-msvc\`) — \`.zip\`, WinGet (\`microsoft/winget-pkgs\`)
+          - **Windows (64-bit)**: AMD64 (\`x86_64-pc-windows-msvc\`) & ARM64 (\`aarch64-pc-windows-msvc\`) — \`.zip\`, WinGet (\`microsoft/winget-pkgs\`)
           - \`SHA256SUMS.txt\` (SHA-256 checksums for every archive & package)
 
           Try Taut instantly in the **[Taut Playground](https://taut-lang.github.io/playground/)**.

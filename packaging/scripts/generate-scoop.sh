@@ -19,6 +19,20 @@ SHA_ARM64="$(sha_for "taut-${TAG}-aarch64-pc-windows-msvc.zip")"
 SHA_X86="$(sha_for "taut-${TAG}-i686-pc-windows-msvc.zip")"
 
 mkdir -p "$(dirname "${OUT}")"
+X86_ARCH_BLOCK=""
+X86_AUTOUPDATE_BLOCK=""
+if [ -n "${SHA_X86}" ]; then
+  X86_ARCH_BLOCK=",
+    \"32bit\": {
+      \"url\": \"https://github.com/${REPO}/releases/download/${TAG}/taut-${TAG}-i686-pc-windows-msvc.zip\",
+      \"hash\": \"${SHA_X86}\"
+    }"
+  X86_AUTOUPDATE_BLOCK=",
+      \"32bit\": {
+        \"url\": \"https://github.com/${REPO}/releases/download/v\$version/taut-v\$version-i686-pc-windows-msvc.zip\"
+      }"
+fi
+
 cat > "${OUT}" <<EOF
 {
   "version": "${VER}",
@@ -33,11 +47,7 @@ cat > "${OUT}" <<EOF
     "arm64": {
       "url": "https://github.com/${REPO}/releases/download/${TAG}/taut-${TAG}-aarch64-pc-windows-msvc.zip",
       "hash": "${SHA_ARM64}"
-    },
-    "32bit": {
-      "url": "https://github.com/${REPO}/releases/download/${TAG}/taut-${TAG}-i686-pc-windows-msvc.zip",
-      "hash": "${SHA_X86}"
-    }
+    }${X86_ARCH_BLOCK}
   },
   "bin": [
     "bin\\\\taut.exe"
@@ -59,10 +69,7 @@ cat > "${OUT}" <<EOF
       },
       "arm64": {
         "url": "https://github.com/${REPO}/releases/download/v\$version/taut-v\$version-aarch64-pc-windows-msvc.zip"
-      },
-      "32bit": {
-        "url": "https://github.com/${REPO}/releases/download/v\$version/taut-v\$version-i686-pc-windows-msvc.zip"
-      }
+      }${X86_AUTOUPDATE_BLOCK}
     },
     "hash": {
       "url": "https://github.com/${REPO}/releases/download/v\$version/SHA256SUMS.txt"

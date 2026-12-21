@@ -13,8 +13,8 @@ if [ ! -x "${TAUT}" ]; then
   if command -v taut >/dev/null 2>&1; then
     TAUT="$(command -v taut)"
   else
-    echo "Building release taut compiler..."
-    cargo build --release --bin taut
+    echo "Fetching SHA-256-pinned frozen Stage-0 taut seed..."
+    python3 "${ROOT_DIR}/scripts/fetch_stage0.py" --install-bin "${ROOT_DIR}/target/release/taut"
     TAUT="${ROOT_DIR}/target/release/taut"
   fi
 fi

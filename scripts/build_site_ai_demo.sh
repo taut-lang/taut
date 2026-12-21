@@ -7,8 +7,13 @@ SRC_DIR="${OUT_DIR}/sources"
 TAUT="${TAUT_BIN:-${ROOT}/target/release/taut}"
 
 if [ ! -x "$TAUT" ]; then
-  echo "Building release taut compiler..."
-  (cd "$ROOT" && cargo build --release -p taut-cli)
+  if command -v taut >/dev/null 2>&1; then
+    TAUT="$(command -v taut)"
+  else
+    echo "Fetching SHA-256-pinned frozen Stage-0 taut seed..."
+    python3 "${ROOT}/scripts/fetch_stage0.py" --install-bin "${ROOT}/target/release/taut"
+    TAUT="${ROOT}/target/release/taut"
+  fi
 fi
 
 mkdir -p "$OUT_DIR" "$SRC_DIR"

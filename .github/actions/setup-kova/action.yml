@@ -1,0 +1,184 @@
+name: 'Setup Prebuilt Kova Backend'
+description: 'Download, SHA-256 verify, and cache the prebuilt Kova backend (`taut-lang/kova` rolling nightly release) with zero local builds.'
+author: 'Taut Language'
+
+inputs:
+  token:
+    description: 'GitHub token for GitHub Releases downloads (avoids anonymous rate limits).'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  kova-sha:
+    description: 'Resolved commit SHA from `taut-lang/kova` nightly manifest.'
+    value: ${{ steps.meta.outputs.kova_sha }}
+  kova-bin:
+    description: 'Absolute path to installed `kova(.exe)` binary.'
+    value: ${{ steps.install.outputs.kova_bin }}
+  libkova-path:
+    description: 'Absolute path to installed `libkova.{so,dylib,dll}` shared library (if bundled).'
+    value: ${{ steps.install.outputs.libkova_path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve prebuilt Kova nightly asset & digest
+      id: meta
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        PY="python3"
+        if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
+        "$PY" - <<'PY'
+        import json, os, pathlib, platform, sys, urllib.request
+
+        os_name = os.environ.get("RUNNER_OS", platform.system())
+        arch_raw = os.environ.get("RUNNER_ARCH", platform.machine()).upper()
+        if os_name == "macOS":
+            asset = "kova-nightly-universal-apple-darwin.tar.gz"
+        elif os_name == "Linux":
+            triple = "aarch64-unknown-linux-gnu" if arch_raw in ("ARM64", "AARCH64") else "x86_64-unknown-linux-gnu"
+            asset = f"kova-nightly-{triple}.tar.gz"
+        elif os_name == "Windows":
+            triple = "aarch64-pc-windows-msvc" if arch_raw in ("ARM64", "AARCH64") else "x86_64-pc-windows-msvc"
+            asset = f"kova-nightly-{triple}.zip"
+        else:
+            raise RuntimeError(f"unsupported runner OS/arch for Kova: {os_name}/{arch_raw}")
+
+        base_url = "https://github.com/taut-lang/kova/releases/download/nightly"
+        headers = {"User-Agent": "taut-setup-kova/1.0"}
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        def fetch_text(url: str) -> str:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read().decode("utf-8")
+
+        manifest = json.loads(fetch_text(f"{base_url}/nightly-manifest.json"))
+        kova_sha = manifest.get("sha", "unknown")
+        sums_text = fetch_text(f"{base_url}/SHA256SUMS.txt")
+        expected_sha = ""
+        for line in sums_text.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1].lstrip("*") == asset:
+                expected_sha = parts[0].lower()
+                break
+        if len(expected_sha) != 64:
+            raise RuntimeError(f"FAIL-CLOSED: asset `{asset}` not found in kova nightly SHA256SUMS.txt")
+
+        prefix = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kova-prebuilt-prefix"
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"asset={asset}\n")
+            f.write(f"expected_sha={expected_sha}\n")
+            f.write(f"kova_sha={kova_sha}\n")
+            f.write(f"prefix={prefix.resolve()}\n")
+        print(f"Resolved kova nightly: {asset} sha256={expected_sha[:16]}... commit={kova_sha[:12]}")
+        PY
+
+    - name: Restore cached prebuilt Kova prefix
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.meta.outputs.prefix }}
+        key: kova-prebuilt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.expected_sha }}
+
+    - name: Download, SHA-256 verify & export Kova backend
+      id: install
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KOVA_ASSET: ${{ steps.meta.outputs.asset }}
+        KOVA_EXPECTED_SHA: ${{ steps.meta.outputs.expected_sha }}
+        KOVA_PREFIX: ${{ steps.meta.outputs.prefix }}
+      run: |
+        set -euo pipefail
+        PY="python3"
+        if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
+        "$PY" - <<'PY'
+        import hashlib, os, pathlib, shutil, stat, subprocess, tarfile, tempfile, urllib.request, zipfile
+
+        asset = os.environ["KOVA_ASSET"]
+        expected_sha = os.environ["KOVA_EXPECTED_SHA"]
+        prefix = pathlib.Path(os.environ["KOVA_PREFIX"])
+        is_win = os.environ.get("RUNNER_OS") == "Windows"
+        bin_name = "kova.exe" if is_win else "kova"
+        lib_name = "libkova.dll" if is_win else ("libkova.dylib" if os.environ.get("RUNNER_OS") == "macOS" else "libkova.so")
+
+        kova_bin = prefix / "bin" / bin_name
+        if not kova_bin.is_file():
+            url = f"https://github.com/taut-lang/kova/releases/download/nightly/{asset}"
+            headers = {"User-Agent": "taut-setup-kova/1.0"}
+            token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            with tempfile.TemporaryDirectory(prefix="kova_dl_") as td:
+                tmp = pathlib.Path(td).resolve()
+                arc = tmp / asset
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=180) as resp, arc.open("wb") as out:
+                    shutil.copyfileobj(resp, out)
+                h = hashlib.sha256()
+                with arc.open("rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        h.update(chunk)
+                actual_sha = h.hexdigest()
+                if actual_sha != expected_sha:
+                    raise RuntimeError(f"FAIL-CLOSED SHA-256 mismatch for {asset}: expected {expected_sha}, got {actual_sha}")
+
+                unpack = tmp / "unpack"
+                unpack.mkdir()
+                if asset.endswith(".tar.gz"):
+                    with tarfile.open(arc, "r:gz") as tf:
+                        members = tf.getmembers()
+                        for m in members:
+                            if m.issym() or m.islnk():
+                                raise RuntimeError(f"unexpected symlink/hardlink in kova archive: {m.name}")
+                            norm = m.name.replace("\\", "/")
+                            if norm.startswith("/") or ".." in pathlib.Path(norm).parts:
+                                raise RuntimeError(f"path traversal in kova archive: {m.name}")
+                        tf.extractall(path=unpack, members=members)
+                else:
+                    with zipfile.ZipFile(arc, "r") as zf:
+                        for info in zf.infolist():
+                            norm = info.filename.replace("\\", "/")
+                            if norm.startswith("/") or ".." in pathlib.Path(norm).parts:
+                                raise RuntimeError(f"path traversal in kova archive: {info.filename}")
+                        zf.extractall(path=unpack)
+
+                found_bin = next((p for p in unpack.rglob(bin_name) if p.is_file() and p.parent.name == "bin"), None)
+                if found_bin is None:
+                    raise RuntimeError(f"missing bin/{bin_name} in {asset}")
+                found_lib = next((p for p in unpack.rglob(lib_name) if p.is_file() and p.parent.name == "lib"), None)
+
+                if prefix.exists():
+                    shutil.rmtree(prefix)
+                (prefix / "bin").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(found_bin, kova_bin)
+                if not is_win:
+                    kova_bin.chmod(kova_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                if found_lib is not None:
+                    (prefix / "lib").mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(found_lib, prefix / "lib" / lib_name)
+
+        lib_path = prefix / "lib" / lib_name
+        lib_str = str(lib_path.resolve()) if lib_path.is_file() else ""
+        bin_str = str(kova_bin.resolve())
+        bin_dir = str(kova_bin.parent.resolve())
+
+        with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as f:
+            f.write(bin_dir + "\n")
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+            f.write(f"KOVA_BIN={bin_str}\n")
+            if lib_str:
+                f.write(f"KOVA_LIBKOVA={lib_str}\n")
+                f.write(f"TAUT_LIBKOVA={lib_str}\n")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"kova_bin={bin_str}\n")
+            f.write(f"libkova_path={lib_str}\n")
+
+        subprocess.run([bin_str, "--version"], check=True)
+        PY

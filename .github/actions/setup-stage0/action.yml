@@ -1,0 +1,138 @@
+name: 'Setup Frozen Taut Stage-0 Seed'
+description: 'Download, SHA-256 verify, and cache the frozen Rust Stage-0 bootstrap seed (`taut-lang/taut-stage0` v0.6.1-stage0-frozen) with zero local compiler builds.'
+author: 'Taut Language'
+
+inputs:
+  target:
+    description: 'Explicit Stage-0 target triple (or "auto" to detect host runner target).'
+    required: false
+    default: 'auto'
+  install-target-release:
+    description: 'Also copy the verified frozen binary into `target/release/taut(.exe)` for repo scripts.'
+    required: false
+    default: 'true'
+  use-repo-std:
+    description: 'Export `TAUT_STD_DIR=$GITHUB_WORKSPACE/std` to overlay this repo latest `std/` (else use frozen archive `std/`).'
+    required: false
+    default: 'true'
+  verify-exec:
+    description: 'Run `taut --version` smoke check after installation (set false for cross-target downloads).'
+    required: false
+    default: 'true'
+  token:
+    description: 'GitHub token for GitHub Releases downloads (avoids anonymous rate limits).'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  stage0-tag:
+    description: 'Pinned Stage-0 release tag.'
+    value: ${{ steps.fetch.outputs.stage0_tag }}
+  stage0-target:
+    description: 'Resolved Stage-0 target triple.'
+    value: ${{ steps.fetch.outputs.stage0_target }}
+  stage0-sha256:
+    description: 'Verified 64-char SHA-256 digest of the Stage-0 archive.'
+    value: ${{ steps.fetch.outputs.stage0_sha256 }}
+  stage0-cache-key:
+    description: 'Short 16-char deterministic Stage-0 cache key for downstream `TAUT_CACHE_DIR` scoping.'
+    value: ${{ steps.fetch.outputs.stage0_cache_key }}
+  taut-bin:
+    description: 'Absolute path to the verified Stage-0 `taut(.exe)` executable.'
+    value: ${{ steps.fetch.outputs.taut_bin }}
+  std-dir:
+    description: 'Resolved `TAUT_STD_DIR` exported to subsequent steps.'
+    value: ${{ steps.fetch.outputs.std_dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve Stage-0 target & cache directory
+      id: prep
+      shell: bash
+      run: |
+        set -euo pipefail
+        PY="python3"
+        if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
+        CACHE_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-stage0-archive-cache"; p.mkdir(parents=True, exist_ok=True); print(p.resolve())')"
+        PREFIX_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-stage0-prefix"; print(p.resolve())')"
+        TARGET="$("$PY" scripts/fetch_stage0.py --target "${{ inputs.target }}" --print-target)"
+        SHA="$("$PY" scripts/fetch_stage0.py --target "${TARGET}" --print-sha256)"
+        {
+          echo "py=${PY}"
+          echo "target=${TARGET}"
+          echo "sha=${SHA}"
+          echo "cache_dir=${CACHE_DIR}"
+          echo "prefix_dir=${PREFIX_DIR}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached Stage-0 release archive
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.prep.outputs.cache_dir }}
+        key: taut-stage0-v1-v0.6.1-stage0-frozen-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}
+
+    - name: Fetch, SHA-256 verify & install Stage-0 seed compiler
+      id: fetch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        USE_REPO_STD: ${{ inputs.use-repo-std }}
+        VERIFY_EXEC: ${{ inputs.verify-exec }}
+        INSTALL_TARGET_RELEASE: ${{ inputs.install-target-release }}
+        STAGE0_TARGET: ${{ steps.prep.outputs.target }}
+        STAGE0_CACHE_DIR: ${{ steps.prep.outputs.cache_dir }}
+        STAGE0_PREFIX_DIR: ${{ steps.prep.outputs.prefix_dir }}
+      run: |
+        set -euo pipefail
+        PY="${{ steps.prep.outputs.py }}"
+        "$PY" - <<'PY'
+        import json, os, pathlib, subprocess, sys
+
+        target = os.environ["STAGE0_TARGET"]
+        cache_dir = os.environ["STAGE0_CACHE_DIR"]
+        prefix_dir = os.environ["STAGE0_PREFIX_DIR"]
+        cmd = [
+            sys.executable,
+            "scripts/fetch_stage0.py",
+            "--target", target,
+            "--cache-dir", cache_dir,
+            "--dest", prefix_dir,
+            "--json",
+        ]
+        if os.environ.get("INSTALL_TARGET_RELEASE") == "true":
+            rel_bin = "target/release/taut.exe" if "windows" in target else "target/release/taut"
+            cmd += ["--install-bin", rel_bin]
+
+        proc = subprocess.run(cmd, check=True, text=True, stdout=subprocess.PIPE)
+        print(proc.stdout.strip())
+        info = json.loads(proc.stdout)
+
+        bin_path = info["bin"]
+        bin_dir = info["bin_dir"]
+        ws_std = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "std"
+        if os.environ.get("USE_REPO_STD") == "true" and ws_std.is_dir():
+            std_dir = str(ws_std.resolve())
+        else:
+            std_dir = info["std_dir"]
+
+        with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as f:
+            f.write(bin_dir + "\n")
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+            f.write(f"TAUT_BIN={bin_path}\n")
+            f.write(f"TAUT={bin_path}\n")
+            f.write(f"TAUT_STAGE0_BIN={bin_path}\n")
+            f.write(f"TAUT_STD_DIR={std_dir}\n")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"stage0_tag={info['tag']}\n")
+            f.write(f"stage0_target={info['target']}\n")
+            f.write(f"stage0_sha256={info['sha256']}\n")
+            f.write(f"stage0_cache_key={info['cache_key']}\n")
+            f.write(f"taut_bin={bin_path}\n")
+            f.write(f"std_dir={std_dir}\n")
+
+        if os.environ.get("VERIFY_EXEC") == "true":
+            env = os.environ.copy()
+            env["TAUT_STD_DIR"] = std_dir
+            subprocess.run([bin_path, "--version"], check=True, env=env)
+        PY

@@ -13,10 +13,6 @@ on:
         description: 'Number of abi-cafe C-ABI randomized seeds'
         required: false
         default: '24'
-      libfuzzer_seconds:
-        description: 'Seconds to run cargo-fuzz libFuzzer pipeline target'
-        required: false
-        default: '180'
 
 permissions:
   contents: read
@@ -26,37 +22,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cargo-fuzz-libfuzzer:
-    name: Nightly cargo-fuzz Compiler Pipeline (libFuzzer)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: llvm-tools-preview
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
-      - name: Run bounded libFuzzer campaign on fuzz_compiler_pipeline
-        run: |
-          set -euo pipefail
-          SECS="${{ github.event.inputs.libfuzzer_seconds || '180' }}"
-          cargo +nightly fuzz run fuzz_compiler_pipeline -- -max_total_time="${SECS}" -max_len=2048
-
   deep-differential-and-abi-cafe:
     name: Nightly 11-Family 5-Way Deep Fuzzer & abi-cafe C-ABI Audit
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+        uses: ./.github/actions/setup-stage0
       - name: Install Z3, cvc5 & Clang/LLVM
         run: |
-          sudo apt-get update
-          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
-      - name: Build release taut CLI
-        run: cargo build --release -p taut-cli
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends z3 cvc5 clang llvm
       - name: Run Extended 11-Family 5-Way Fuzzer, Soundness Fuzzer & abi-cafe C-ABI Fuzzer
         shell: bash
         run: |
