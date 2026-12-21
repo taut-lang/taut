@@ -182,8 +182,11 @@ record CoroXorScan {
 impl AstLowerer {
     /// Registers `<name>`, `<name>__ctor`, `<name>__poll`, `<name>__cancel`, and `<name>__drop`
     /// in Pass 1 for every `async fn`.
-    pub pure fn register_async_fn_sigs(inout self, d syntax.DeclNode, full_name Text) {
-        self.register_fn_sig(d, full_name, "", false)
+    pub pure fn register_async_fn_sigs(inout self, d syntax.DeclNode, full_name Text) Result[Bool, Text] {
+        match self.register_fn_sig(d, full_name, "", false) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
 
         // `<name>__ctor(params...) -> Ptr`
         let ctor_id = MirFuncId.from(len(self.module.funcs))
@@ -191,6 +194,10 @@ impl AstLowerer {
         var pi = 0
         while pi < len(d.params) {
             let p = d.params[pi]
+            match self.validate_type_id_supported(p.ty) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
             let pty = self.resolve_type_id(p.ty)
             let pv = f_ctor.alloc_val()
             f_ctor.params.push(MirParam { name = p.name, ty = pty, val = pv })
@@ -218,6 +225,7 @@ impl AstLowerer {
         let pv_drop = f_drop.alloc_val()
         f_drop.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_drop })
         self.module.funcs.push(f_drop)
+        Ok(true)
     }
 
     pure fn unwrap_await_yield_expr(self, await_eid syntax.ExprId) syntax.ExprId {

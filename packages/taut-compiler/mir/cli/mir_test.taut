@@ -728,6 +728,8 @@ pub fn use_both() Int {
         self_type = ""
         next_blk = 1
         in_wrapping = false
+        ptr_bits = 64
+        expr_hints = []
         coro_xor_lhs = ""
         coro_xor_rhs = ""
         coro_xor_local = mir.MirLocalId.zero()

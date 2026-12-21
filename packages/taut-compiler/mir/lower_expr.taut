@@ -18,7 +18,9 @@ impl AstLowerer {
         let e = self.arena.exprs[idx]
         match e.kind {
             syntax.ExprKind.ExInt => {
-                Ok(self.emit_const_int(AstLowerer.parse_int_literal(e.text)))
+                let ity = self.int_literal_type(e.text, eid)?
+                let iv = AstLowerer.parse_int_literal_bits(e.text)?
+                Ok(self.emit_const_int_typed(iv, ity))
             }
             syntax.ExprKind.ExFloat => {
                 Ok(self.emit_const_float_lit(e.text))
@@ -42,10 +44,10 @@ impl AstLowerer {
                 self.lower_unary_expr(e)
             }
             syntax.ExprKind.ExBinary => {
-                self.lower_binary_expr(e)
+                self.lower_binary_expr(eid, e)
             }
             syntax.ExprKind.ExCast => {
-                self.lower_expr(e.lhs)
+                self.lower_cast_expr(e)
             }
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => {
                 let v = match self.lower_block_stmts_val(e.stmts) {
@@ -128,7 +130,8 @@ impl AstLowerer {
         }
         let cidx = self.find_const(name)
         if cidx >= 0 && cidx < len(self.consts) {
-            return Ok(self.emit_const_int(self.consts[cidx].val))
+            let cb = self.consts[cidx]
+            return Ok(self.emit_const_int_typed(cb.val, cb.ty))
         }
         // Check unqualified unit enum variant (e.g. `Red`, `None`)
         let (ei, vi) = self.find_enum_variant("", name)
@@ -147,19 +150,243 @@ impl AstLowerer {
         Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
     }
 
+    pure fn is_unsuffixed_int_lit_expr(self, eid syntax.ExprId) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return false
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            let (_, suf) = AstLowerer.split_int_literal_suffix(en.text)
+            return suf.is_empty()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return self.is_unsuffixed_int_lit_expr(en.lhs)
+        }
+        false
+    }
+
+    pure fn lower_cast_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        discard self.validate_type_id_supported(e.ty)?
+        let src_v = self.lower_expr(e.lhs)?
+        let dst_ty = self.resolve_type_id(e.ty)
+        let src_ty = self.val_type(src_v)
+        let dst_is_scalar = dst_ty.kind.is_int()
+            || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+        if !dst_is_scalar {
+            if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
+                return Ok(src_v)
+            }
+            return Err("unsupported cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
+        }
+        if e.text == ".wrapping_as" {
+            if !dst_ty.kind.is_int() || !src_ty.kind.is_int() {
+                return Err("`.wrapping_as` requires integer source and target types")
+            }
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+            ins.a0 = src_v
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if e.text == ".as?" {
+            return self.lower_try_cast_expr(src_v, src_ty, dst_ty)
+        }
+        if e.text == ".as!" {
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
+            ins.a0 = src_v
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        // `.as(T)`: proved lossless / wrapping cast
+        let dst = self.fresh_val(dst_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+        ins.a0 = src_v
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_try_cast_expr(
+        inout self,
+        src_v MirValId,
+        src_ty MirType,
+        dst_ty MirType
+    ) Result[MirValId, Text] {
+        if !src_ty.kind.is_int() || !dst_ty.kind.is_int() {
+            return Err("`.as?` currently supports integer conversions only")
+        }
+        let opt_ty = MirType.enum_of("Option", dst_ty.name)
+        let s_signed = src_ty.kind.is_signed_int()
+        let s_bits = src_ty.kind.int_bits()
+        let d_signed = dst_ty.kind.is_signed_int()
+        let d_bits = dst_ty.kind.int_bits()
+        var ok_cond = self.emit_const_bool(true)
+        if s_signed && !d_signed {
+            let z = self.emit_const_int_typed(0, src_ty)
+            let ge0 = self.fresh_val(MirType.bool_ty())
+            var c0 = MirInst.make_int_cmp(ge0, MirOpKind.OpGe, src_ty)
+            c0.a0 = src_v
+            c0.a1 = z
+            self.emit_inst(c0)
+            ok_cond = ge0
+            if d_bits < s_bits {
+                let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                let le_hi = self.fresh_val(MirType.bool_ty())
+                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                c1.a0 = src_v
+                c1.a1 = hi_c
+                self.emit_inst(c1)
+                ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
+            }
+        } else if !s_signed && !d_signed {
+            if d_bits < s_bits {
+                let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                let le_hi = self.fresh_val(MirType.bool_ty())
+                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                c1.a0 = src_v
+                c1.a1 = hi_c
+                self.emit_inst(c1)
+                ok_cond = le_hi
+            }
+        } else if !s_signed && d_signed {
+            if d_bits <= s_bits {
+                let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+                let le_hi = self.fresh_val(MirType.bool_ty())
+                var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                c1.a0 = src_v
+                c1.a1 = hi_c
+                self.emit_inst(c1)
+                ok_cond = le_hi
+            }
+        } else if d_bits < s_bits {
+            let lo_c = self.emit_const_int_typed(dst_ty.kind.int_min_i64(), src_ty)
+            let hi_c = self.emit_const_int_typed(dst_ty.kind.int_max_i64(), src_ty)
+            let ge_lo = self.fresh_val(MirType.bool_ty())
+            var c0 = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
+            c0.a0 = src_v
+            c0.a1 = lo_c
+            self.emit_inst(c0)
+            let le_hi = self.fresh_val(MirType.bool_ty())
+            var c1 = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+            c1.a0 = src_v
+            c1.a1 = hi_c
+            self.emit_inst(c1)
+            ok_cond = self.emit_bool_and_val(ge_lo, le_hi)
+        }
+        // Apply nominal `@distinct` `where` bounds if `dst_ty` is a nominal type
+        let didx = self.module.find_distinct(dst_ty.name)
+        if didx >= 0 && didx < len(self.module.distincts) {
+            let dd = self.module.distincts[didx]
+            if dd.has_lo {
+                let lo_c = self.emit_const_int_typed(dd.lo, src_ty)
+                let ge_lo = self.fresh_val(MirType.bool_ty())
+                var c_lo = MirInst.make_int_cmp(ge_lo, MirOpKind.OpGe, src_ty)
+                c_lo.a0 = src_v
+                c_lo.a1 = lo_c
+                self.emit_inst(c_lo)
+                ok_cond = self.emit_bool_and_val(ok_cond, ge_lo)
+            }
+            if dd.has_hi {
+                let hi_c = self.emit_const_int_typed(dd.hi, src_ty)
+                let le_hi = self.fresh_val(MirType.bool_ty())
+                var c_hi = MirInst.make_int_cmp(le_hi, MirOpKind.OpLe, src_ty)
+                c_hi.a0 = src_v
+                c_hi.a1 = hi_c
+                self.emit_inst(c_hi)
+                ok_cond = self.emit_bool_and_val(ok_cond, le_hi)
+            }
+        }
+        let ok_bb = self.fresh_block("tcast_some")
+        let none_bb = self.fresh_block("tcast_none")
+        let merge_bb = self.fresh_block("tcast_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(ok_cond, ok_bb, [], none_bb, []))
+        self.cur_bb = ok_bb
+        let cv = self.fresh_val(dst_ty)
+        var cins = MirInst.make(cv, MirOpKind.OpIntCast, dst_ty)
+        cins.a0 = src_v
+        self.emit_inst(cins)
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [cv]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        Ok(res_p)
+    }
+
+    pure fn emit_bool_and_val(inout self, a MirValId, b MirValId) MirValId {
+        let rhs_bb = self.fresh_block("band_rhs")
+        let merge_bb = self.fresh_block("band_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, MirType.bool_ty())
+        while len(self.val_tys) <= res_p.raw() {
+            self.val_tys.push(MirType.bool_ty())
+        }
+        self.val_tys[res_p.raw()] = MirType.bool_ty()
+        let fv = self.emit_const_bool(false)
+        self.emit_term(MirTerm.branch(a, rhs_bb, [], merge_bb, [fv]))
+        self.cur_bb = rhs_bb
+        self.emit_term(MirTerm.jump(merge_bb, [b]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
     pure fn lower_unary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+        // Fold negated integer literals (`-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808`)
+        // directly so MIN values NEVER spuriously overflow-trap!
+        if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < len(self.arena.exprs) {
+                let ln = self.arena.exprs[lidx]
+                if ln.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                    let ity = self.int_literal_type(ln.text, e.lhs)?
+                    if ity.kind.is_unsigned_int() {
+                        let mag = AstLowerer.parse_int_literal_bits(ln.text)?
+                        if mag == 0 {
+                            return Ok(self.emit_const_int_typed(0, ity))
+                        }
+                        if self.in_wrapping {
+                            return Ok(self.emit_const_int_typed(wrapping { 0 - mag }, ity))
+                        }
+                        self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
+                        return Ok(self.emit_const_int_typed(0, ity))
+                    }
+                    let neg_v = AstLowerer.parse_int_literal_bits("-" ++ ln.text)?
+                    return Ok(self.emit_const_int_typed(neg_v, ity))
+                }
+            }
+        }
         let sub = match self.lower_expr(e.lhs) {
             Ok(v) => v
             Err(err) => { return Err(err) }
         }
         let sub_ty = self.val_type(sub)
         let sub_is_f = sub_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+        let int_res_ty = if sub_ty.kind.is_int() { sub_ty } else { MirType.int64() }
         let (mop, rty) = match e.un_op {
             syntax.UnOpKind.UnNot => (MirOpKind.OpNot, MirType.bool_ty())
-            syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, MirType.int64())
+            syntax.UnOpKind.UnBitNot => (MirOpKind.OpBitNot, int_res_ty)
             syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnAwait => (
                 if self.in_wrapping || sub_is_f { MirOpKind.OpNeg } else { MirOpKind.OpNegOvf },
-                if sub_is_f { sub_ty } else { MirType.int64() }
+                if sub_is_f { sub_ty } else { int_res_ty }
             )
         }
         let dst = self.fresh_val(rty)
@@ -169,7 +396,49 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    pure fn lower_binary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn resolve_int_binop_type(
+        self,
+        op syntax.BinOpKind,
+        l_eid syntax.ExprId,
+        r_eid syntax.ExprId,
+        lt MirType,
+        rt MirType,
+        eid syntax.ExprId
+    ) Result[MirType, Text] {
+        if op.tag() == syntax.BinOpKind.BinShl.tag() || op.tag() == syntax.BinOpKind.BinShr.tag() {
+            if self.is_unsuffixed_int_lit_expr(l_eid) {
+                let h = self.hint_expr_type(eid)
+                if h.kind.is_int() {
+                    return Ok(h)
+                }
+            }
+            return Ok(if lt.kind.is_int() { lt } else { MirType.int64() })
+        }
+        if lt.kind.tag() == rt.kind.tag() {
+            return Ok(if lt.kind.is_int() { lt } else { MirType.int64() })
+        }
+        if self.is_unsuffixed_int_lit_expr(r_eid) && lt.kind.is_int() {
+            return Ok(lt)
+        }
+        if self.is_unsuffixed_int_lit_expr(l_eid) && rt.kind.is_int() {
+            return Ok(rt)
+        }
+        let lb = lt.kind.int_bits()
+        let rb = rt.kind.int_bits()
+        if lb == rb && lb > 0 && lt.kind.is_signed_int() != rt.kind.is_signed_int() {
+            return Err("mismatched signed/unsigned integer operands `" ++ lt.name ++ "` and `" ++ rt.name ++ "`")
+        }
+        if lb > rb {
+            Ok(lt)
+        } else if rb > lb {
+            Ok(rt)
+        } else {
+            let h = self.hint_expr_type(eid)
+            if h.kind.is_int() { Ok(h) } else { Ok(MirType.int64()) }
+        }
+    }
+
+    pure fn lower_binary_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         // Observable-state quotient substitution: `(a != b)` / `(a ^ b)` reads compressed 1-bit parity!
         if !self.coro_xor_lhs.is_empty() && self.expr_is_xor_pair(e, self.coro_xor_lhs, self.coro_xor_rhs) {
             let dst = self.fresh_val(MirType.bool_ty())
@@ -225,22 +494,50 @@ impl AstLowerer {
             self.emit_inst(rti)
             let cmp_op = if e.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { MirOpKind.OpEq } else { MirOpKind.OpNe }
             let dst = self.fresh_val(MirType.bool_ty())
-            var cmp_ins = MirInst.make(dst, cmp_op, MirType.bool_ty())
+            var cmp_ins = MirInst.make_int_cmp(dst, cmp_op, MirType.int64())
             cmp_ins.a0 = lt
             cmp_ins.a1 = rt
             self.emit_inst(cmp_ins)
             return Ok(dst)
         }
-        let is_float_op = self.val_type(lv).kind.tag() == MirTypeKind.MtFloat.tag()
-            || self.val_type(rv).kind.tag() == MirTypeKind.MtFloat.tag()
+        if e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
+            return Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
+        }
+        let lt = self.val_type(lv)
+        let rt = self.val_type(rv)
+        let is_float_op = lt.kind.tag() == MirTypeKind.MtFloat.tag()
+            || rt.kind.tag() == MirTypeKind.MtFloat.tag()
+        let is_concat = e.bin_op.tag() == syntax.BinOpKind.BinConcat.tag()
+        let is_cmp = e.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinNe.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinLt.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinLe.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinGt.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinGe.tag()
         let num_ty = if is_float_op {
-            if self.val_type(lv).name == "Float32" && self.val_type(rv).name == "Float32" {
+            if lt.name == "Float32" && rt.name == "Float32" {
                 MirType.float32()
             } else {
                 MirType.float64()
             }
+        } else if is_concat {
+            MirType.text_ty()
+        } else if lt.kind.is_int() || rt.kind.is_int() {
+            self.resolve_int_binop_type(e.bin_op, e.lhs, e.rhs, lt, rt, eid)?
         } else {
             MirType.int64()
+        }
+        var lhs_v = lv
+        var rhs_v = rv
+        let is_shift = e.bin_op.tag() == syntax.BinOpKind.BinShl.tag()
+            || e.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+        if !is_float_op && !is_concat && num_ty.kind.is_int() {
+            if lt.kind.is_int() {
+                lhs_v = self.coerce_mir_int(lv, num_ty)
+            }
+            if !is_shift && rt.kind.is_int() {
+                rhs_v = self.coerce_mir_int(rv, num_ty)
+            }
         }
         let (mop, rty) = match e.bin_op {
             syntax.BinOpKind.BinAdd => (if self.in_wrapping || is_float_op { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }, num_ty)
@@ -248,12 +545,12 @@ impl AstLowerer {
             syntax.BinOpKind.BinMul => (if self.in_wrapping || is_float_op { MirOpKind.OpMul } else { MirOpKind.OpMulOvf }, num_ty)
             syntax.BinOpKind.BinConcat => (MirOpKind.OpTextConcat, MirType.text_ty())
             syntax.BinOpKind.BinDiv => (MirOpKind.OpDiv, num_ty)
-            syntax.BinOpKind.BinRem => (MirOpKind.OpRem, MirType.int64())
-            syntax.BinOpKind.BinBitAnd => (MirOpKind.OpBitAnd, MirType.int64())
-            syntax.BinOpKind.BinBitOr => (MirOpKind.OpBitOr, MirType.int64())
-            syntax.BinOpKind.BinBitXor => (MirOpKind.OpBitXor, MirType.int64())
-            syntax.BinOpKind.BinShl => (MirOpKind.OpShl, MirType.int64())
-            syntax.BinOpKind.BinShr => (MirOpKind.OpShr, MirType.int64())
+            syntax.BinOpKind.BinRem => (MirOpKind.OpRem, num_ty)
+            syntax.BinOpKind.BinBitAnd => (MirOpKind.OpBitAnd, num_ty)
+            syntax.BinOpKind.BinBitOr => (MirOpKind.OpBitOr, num_ty)
+            syntax.BinOpKind.BinBitXor => (MirOpKind.OpBitXor, num_ty)
+            syntax.BinOpKind.BinShl => (MirOpKind.OpShl, num_ty)
+            syntax.BinOpKind.BinShr => (MirOpKind.OpShr, num_ty)
             syntax.BinOpKind.BinEq => (MirOpKind.OpEq, MirType.bool_ty())
             syntax.BinOpKind.BinNe => (MirOpKind.OpNe, MirType.bool_ty())
             syntax.BinOpKind.BinLt => (MirOpKind.OpLt, MirType.bool_ty())
@@ -264,9 +561,13 @@ impl AstLowerer {
                 | syntax.BinOpKind.BinMatMul => (MirOpKind.OpAdd, MirType.int64())
         }
         let dst = self.fresh_val(rty)
-        var ins = MirInst.make(dst, mop, rty)
-        ins.a0 = lv
-        ins.a1 = rv
+        var ins = if is_cmp && !is_float_op && num_ty.kind.is_int() {
+            MirInst.make_int_cmp(dst, mop, num_ty)
+        } else {
+            MirInst.make(dst, mop, rty)
+        }
+        ins.a0 = lhs_v
+        ins.a1 = rhs_v
         self.emit_inst(ins)
         Ok(dst)
     }
@@ -901,12 +1202,23 @@ impl AstLowerer {
         if fidx < 0 || fidx >= len(self.module.funcs) {
             return Err("call to unknown function `" ++ fname ++ "` in `" ++ self.cur_fn.name ++ "`")
         }
+        let callee_params = self.module.funcs[fidx].params
         let rty = self.module.funcs[fidx].ret_ty
+        var coerced_args List[MirValId] = []
+        var ai = 0
+        while ai < len(arg_vals) {
+            var av = arg_vals[ai]
+            if ai < len(callee_params) && callee_params[ai].ty.kind.is_int() {
+                av = self.coerce_mir_int(av, callee_params[ai].ty)
+            }
+            coerced_args.push(av)
+            ai = mir_inc(ai)
+        }
         let dst = if rty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(rty) }
         var ins = MirInst.make(dst, MirOpKind.OpCall, rty)
         ins.imm_str = fname
         ins.imm_int = fidx
-        ins.args = arg_vals
+        ins.args = coerced_args
         self.emit_inst(ins)
         if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
     }

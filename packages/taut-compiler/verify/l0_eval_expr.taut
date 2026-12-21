@@ -45,7 +45,17 @@ impl L0Verifier {
                             )
                         }
                     }
-                    self.check_narrow_arith_overflow(arena, eid, r.iv, types, en.span)
+                    if self.in_wrapping {
+                        let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                        if is_narrow_int_type_head(nh) {
+                            let nb = int_width_bounds_for_head(nh)
+                            if r.iv.empty || r.iv.lo < nb.lo || r.iv.hi > nb.hi {
+                                return nb
+                            }
+                        }
+                    } else {
+                        self.check_narrow_arith_overflow(arena, eid, r.iv, types, en.span)
+                    }
                     return r.iv
                 }
                 Interval.top()

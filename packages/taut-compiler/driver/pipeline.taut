@@ -449,6 +449,98 @@ impl CompilerPipeline {
         Ok(b.finish())
     }
 
+    /// Maps a `VerifiedHir` semantic type into its exact MIR scalar type (honoring `ptr_bits` for `ISize`/`USize`).
+    pure fn mir_type_from_sem_ty(
+        types taut_verify_pure.TypeTable,
+        tid taut_verify_pure.SemTypeId,
+        ptr_bits Int
+    ) mir.MirType {
+        let t = types.get(tid)
+        if t.name == "ISize" {
+            return mir.MirType.isize_ty(ptr_bits)
+        }
+        if t.name == "USize" {
+            return mir.MirType.usize_ty(ptr_bits)
+        }
+        match t.kind {
+            taut_verify_pure.TyKind.TyInt8 => mir.MirType.int8()
+            taut_verify_pure.TyKind.TyUInt8 => mir.MirType.uint8()
+            taut_verify_pure.TyKind.TyInt16 => mir.MirType.int16()
+            taut_verify_pure.TyKind.TyUInt16 => mir.MirType.uint16()
+            taut_verify_pure.TyKind.TyInt32 => mir.MirType.int32()
+            taut_verify_pure.TyKind.TyUInt32 => mir.MirType.uint32()
+            taut_verify_pure.TyKind.TyInt64 | taut_verify_pure.TyKind.TyInt => mir.MirType.int64()
+            taut_verify_pure.TyKind.TyUInt64 => mir.MirType.uint64()
+            taut_verify_pure.TyKind.TyBool => mir.MirType.bool_ty()
+            taut_verify_pure.TyKind.TyFloat => mir.MirType.float64()
+            taut_verify_pure.TyKind.TyFloat32 => mir.MirType.float32()
+            taut_verify_pure.TyKind.TyDistinct => {
+                match types.find_distinct(t.name) {
+                    Some(di) => {
+                        let base_mt = CompilerPipeline.mir_type_from_sem_ty(types, di.base_ty, ptr_bits)
+                        if base_mt.kind.is_int() {
+                            mir.MirType {
+                                kind = base_mt.kind
+                                name = t.name
+                                word_len = base_mt.word_len
+                                elem_name = base_mt.elem_name
+                                err_name = base_mt.err_name
+                            }
+                        } else {
+                            mir.MirType.unit()
+                        }
+                    }
+                    None => mir.MirType.unit()
+                }
+            }
+            taut_verify_pure.TyKind.TyUnknown | taut_verify_pure.TyKind.TyUnit | taut_verify_pure.TyKind.TyText
+                | taut_verify_pure.TyKind.TyBytes | taut_verify_pure.TyKind.TyList | taut_verify_pure.TyKind.TyOption
+                | taut_verify_pure.TyKind.TyResult | taut_verify_pure.TyKind.TyRecord | taut_verify_pure.TyKind.TyEnum
+                | taut_verify_pure.TyKind.TyFn | taut_verify_pure.TyKind.TyTuple
+                | taut_verify_pure.TyKind.TyError => mir.MirType.unit()
+        }
+    }
+
+    /// Translates `VerifiedHir.expr_types` into a `MirLowerConfig` for the typed AST -> MIR path.
+    pub pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
+        var hints List[mir.MirExprTypeHint] = []
+        var i = 0
+        while i < len(hir.expr_types) {
+            let entry = hir.expr_types[i]
+            let mty = CompilerPipeline.mir_type_from_sem_ty(hir.types, entry.ty_id, ptr_bits)
+            if mty.kind.is_int() {
+                hints.push(mir.MirExprTypeHint { expr_id = entry.expr_id, ty = mty })
+            }
+            i = d_inc(i)
+        }
+        mir.MirLowerConfig {
+            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            expr_hints = hints
+        }
+    }
+
+    /// Lowers a parsed program with typed `VerifiedHir` hints + `D-82` frame & effect metadata into SSA MIR.
+    pub pure fn lower_parsed_with_hir(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int
+    ) Result[mir.MirModule, Text] {
+        let cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
+        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, parsed.program, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        var fi = 0
+        while fi < len(hir.frames) {
+            let f = hir.frames[fi]
+            let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
+            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
+            fi = d_inc(fi)
+        }
+        Ok(m)
+    }
+
     /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4/3b frame & effect metadata
     /// (`is_readonly`, `is_readnone`, `is_nounwind`, `frame_digest`) onto every matching `MirFunc`.
     /// Backend `is_readonly`/`is_readnone` hoisting flags are strictly gated by `is_nounwind` (`!may_trap`).
@@ -472,7 +564,7 @@ impl CompilerPipeline {
         Ok(m)
     }
 
-    /// Runs the Pure-Taut front-end (`comptime` expansion -> verifier gate -> MIR -> Perceus RC (`DEF-134`) -> KBC v1).
+    /// Runs the Pure-Taut front-end (`comptime` expansion -> verifier gate -> typed MIR -> Perceus RC (`DEF-134`) -> KBC v1).
     /// STRICTLY FAIL-CLOSED: refuses to emit `.kbc` when comptime expansion or verification fails!
     pub pure fn compile_source_to_kbc(
         mod_name Text,
@@ -480,19 +572,32 @@ impl CompilerPipeline {
         strict_overflow Bool,
         skip_verify Bool
     ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
+        CompilerPipeline.compile_source_to_kbc_for_target(mod_name, src, strict_overflow, skip_verify, "")
+    }
+
+    pub pure fn compile_source_to_kbc_for_target(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        skip_verify Bool,
+        target_triple Text
+    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
         // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (`D-03`, fail-closed `E0900`–`E0909`)
         let expanded_src = match CompilerPipeline.expand_source_for_pipeline(mod_name, src) {
             Ok(s) => s
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
         }
+        let parsed = match syntax.Parser.parse_source(expanded_src) {
+            Ok(p) => p
+            Err(se) => { return Err("FAIL-CLOSED parse error in `" ++ mod_name ++ "`: " ++ se.message) }
+        }
+        let ptr_bits = mir.MirType.target_ptr_bits(target_triple)
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
-        var frames List[taut_verify_pure.FnFrameSummary] = []
-        var effects List[taut_verify_pure.FnEffectSummary] = []
+        var hir = taut_verify_pure.VerifiedHir.new(taut_verify_pure.TypeTable.new())
         if !skip_verify {
-            let rep = taut_verify_pure.PureVerifier.check_source(expanded_src, strict_overflow)
-            frames = rep.hir.frames
-            effects = rep.hir.effects
+            let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded_src, strict_overflow)
+            hir = rep.hir
             summary = CompilerPipeline.summary_from_report(rep)
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok,
@@ -512,8 +617,8 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower expanded AST -> SSA MIR and attach canonical `FnFrameSummary` + `is_nounwind` metadata (`D-82`)
-        var m = CompilerPipeline.lower_source_with_frames(mod_name, expanded_src, frames, effects)?
+        // Lower parsed AST directly with typed `VerifiedHir` hints + `D-82` frame & effect metadata!
+        var m = CompilerPipeline.lower_parsed_with_hir(mod_name, parsed, hir, ptr_bits)?
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
             Ok(_) => {}
@@ -548,11 +653,13 @@ impl CompilerPipeline {
             CompilerPipeline.bundle_source_with_local_imports(in_path)?
         }
         let mod_name = CompilerPipeline.module_name_from_path(in_path)
-        let compiled = match CompilerPipeline.compile_source_to_kbc(
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let compiled = match CompilerPipeline.compile_source_to_kbc_for_target(
             mod_name,
             bundled,
             opts.strict_overflow,
-            opts.skip_verify
+            opts.skip_verify,
+            target
         ) {
             Ok(v) => v
             Err(e) => { return Err(e) }
@@ -583,7 +690,6 @@ impl CompilerPipeline {
             "/tmp/tautc_pure_" ++ mod_name ++ ".o"
         }
         let kova_bin = CompilerPipeline.find_kova_bin()
-        let target = CompilerPipeline.detect_kova_target(opts.target_override)
         var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
         let oflag = opts.opt_level.kova_flag()
         if !oflag.is_empty() {

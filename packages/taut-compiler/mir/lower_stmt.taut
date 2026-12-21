@@ -56,10 +56,9 @@ impl AstLowerer {
             }
             syntax.StmtKind.StReturn => {
                 if s.expr.is_some() {
-                    let v = match self.lower_expr(s.expr) {
-                        Ok(r) => r
-                        Err(e) => { return Err(e) }
-                    }
+                    let raw_v = self.lower_expr(s.expr)?
+                    let fn_ret_ty = self.cur_fn.ret_ty
+                    let v = self.coerce_mir_int(raw_v, fn_ret_ty)
                     self.emit_term(MirTerm.ret(v))
                 } else {
                     self.emit_term(MirTerm.ret(MirValId.none()))
@@ -179,11 +178,13 @@ impl AstLowerer {
                 }
             }
         }
+        discard self.validate_type_id_supported(s.ty)?
         let ty = if s.ty.is_some() { self.resolve_type_id(s.ty) } else { self.val_type(rhs) }
+        let store_rhs = if s.ty.is_some() && ty.kind.is_int() { self.coerce_mir_int(rhs, ty) } else { rhs }
         let lid = self.bind_local(s.name, ty, is_mut)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ty)
         st.local_id = lid
-        st.a0 = rhs
+        st.a0 = store_rhs
         self.emit_inst(st)
         Ok(true)
     }
@@ -216,10 +217,11 @@ impl AstLowerer {
             if foff < 0 {
                 return Err("unknown field `" ++ lhs_node.text ++ "` on record `" ++ rty.name ++ "`")
             }
-            var final_val = rhs
+            let fty = self.record_field_type(rty.name, foff)
+            var final_val = if fty.kind.is_int() { self.coerce_mir_int(rhs, fty) } else { rhs }
             if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
-                let cur_f = self.fresh_val(MirType.int64())
-                var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, MirType.int64())
+                let cur_f = self.fresh_val(fty)
+                var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, fty)
                 ld.a0 = base_val
                 ld.imm_int = foff
                 self.emit_inst(ld)
@@ -239,7 +241,7 @@ impl AstLowerer {
         }
         let lid = MirLocalId.from(loc_i)
         let lty = self.cur_fn.locals[loc_i].ty
-        var store_val = rhs
+        var store_val = if lty.kind.is_int() { self.coerce_mir_int(rhs, lty) } else { rhs }
         if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
             let cur_v = self.fresh_val(lty)
             var ld = MirInst.make(cur_v, MirOpKind.OpLocalLoad, lty)
@@ -255,6 +257,11 @@ impl AstLowerer {
     }
 
     pub pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
+        let lty = self.val_type(lhs)
+        let rty = if lty.kind.is_int() { lty } else { MirType.int64() }
+        let is_shift = aop.tag() == syntax.AssignOpKind.AssignShl.tag()
+            || aop.tag() == syntax.AssignOpKind.AssignShr.tag()
+        let adj_rhs = if !is_shift && rty.kind.is_int() { self.coerce_mir_int(rhs, rty) } else { rhs }
         let mop = match aop {
             syntax.AssignOpKind.AssignAdd => if self.in_wrapping { MirOpKind.OpAdd } else { MirOpKind.OpAddOvf }
             syntax.AssignOpKind.AssignSub => if self.in_wrapping { MirOpKind.OpSub } else { MirOpKind.OpSubOvf }
@@ -267,10 +274,10 @@ impl AstLowerer {
             syntax.AssignOpKind.AssignShr => MirOpKind.OpShr
             syntax.AssignOpKind.AssignEq => MirOpKind.OpAdd
         }
-        let dst = self.fresh_val(MirType.int64())
-        var ins = MirInst.make(dst, mop, MirType.int64())
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, mop, rty)
         ins.a0 = lhs
-        ins.a1 = rhs
+        ins.a1 = adj_rhs
         self.emit_inst(ins)
         dst
     }
@@ -343,7 +350,7 @@ impl AstLowerer {
         self.emit_inst(ld)
         let cmp_op = if rn.flag { MirOpKind.OpLe } else { MirOpKind.OpLt }
         let cond_v = self.fresh_val(MirType.bool_ty())
-        var cmp = MirInst.make(cond_v, cmp_op, MirType.bool_ty())
+        var cmp = MirInst.make_int_cmp(cond_v, cmp_op, MirType.int64())
         cmp.a0 = cur_i
         cmp.a1 = hi_val
         self.emit_inst(cmp)
@@ -436,7 +443,7 @@ impl AstLowerer {
         ld.local_id = idx_lid
         self.emit_inst(ld)
         let cond_v = self.fresh_val(MirType.bool_ty())
-        var cmp = MirInst.make(cond_v, MirOpKind.OpLt, MirType.bool_ty())
+        var cmp = MirInst.make_int_cmp(cond_v, MirOpKind.OpLt, MirType.int64())
         cmp.a0 = cur_i
         cmp.a1 = total
         self.emit_inst(cmp)

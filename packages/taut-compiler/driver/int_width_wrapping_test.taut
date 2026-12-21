@@ -1,0 +1,640 @@
+// packages/taut-compiler/driver/int_width_wrapping_test.taut
+// Comprehensive regression & soundness suite for Pure-Taut exact integer widths (`Int8..Int64`,
+// `UInt8..UInt64`, target-dependent `ISize`/`USize`), signedness, wrapping vs checked arithmetic,
+// scalar casts (`.as`, `.wrapping_as`, `.as!`, `.as?`), shifts/div/rem/comparisons, narrow C-ABI
+// signatures, and fail-closed rejection of unsupported integer widths/constructs.
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure
+
+fn compile_and_run_native(
+    tag Text,
+    src Text,
+    opt spec.OptLevel,
+    skip_verify Bool
+) Result[(BuildArtifact, process.CommandOutput, Text), Text] {
+    let src_path = "/tmp/tautc_intw_" ++ tag ++ ".taut"
+    let bin_path = "/tmp/tautc_intw_" ++ tag ++ "_bin"
+    let kbc_path = "/tmp/tautc_intw_" ++ tag ++ ".kbc"
+    match fs.write(src_path, src) {
+        Ok(_) => {}
+        Err(e) => { return Err("write failed: " ++ e.message()) }
+    }
+    var opts = CompileOptions.default()
+    opts.opt_level = opt
+    opts.skip_verify = skip_verify
+    opts.out_path = bin_path
+    opts.emit_kbc_path = kbc_path
+    let art = match CompilerPipeline.compile_file_to_native(src_path, opts) {
+        Ok(a) => a
+        Err(e) => {
+            discard fs.remove_file(src_path)
+            discard fs.remove_file(kbc_path)
+            discard fs.remove_file(bin_path)
+            return Err(e)
+        }
+    }
+    let kova = CompilerPipeline.find_kova_bin()
+    let dec_res = process.Process.spawn_capture(kova, ["decode", kbc_path])
+    let chk_res = process.Process.spawn_capture(kova, ["check", kbc_path])
+    let exec_res = process.Process.spawn_capture(art.out_path, [])
+    discard fs.remove_file(src_path)
+    discard fs.remove_file(kbc_path)
+    discard fs.remove_file(bin_path)
+    if !chk_res.is_ok() {
+        return Err("kova check failed: " ++ chk_res.stderr ++ chk_res.stdout)
+    }
+    Ok((art, exec_res, dec_res.stdout))
+}
+
+@test
+fn test_int_width_p0_4_wrap_u8_repro_verified_o0_o2_o3_and_kir() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let wrap_src = """
+pub pure fn next(x UInt8) UInt8 {
+    wrapping { x + 1u8 }
+}
+
+pub fn main() Int {
+    if next(255u8) == 0u8 { 0 } else { 1 }
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2, spec.OptLevel.OptO3]
+    let tags = ["wrap_o0", "wrap_o2", "wrap_o3"]
+    var i = 0
+    while i < len(levels) {
+        match compile_and_run_native(tags[i], wrap_src, levels[i], false) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                let art = res.0
+                let ex = res.1
+                let kir = res.2
+                assert art.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert ex.exit_code == 0
+                assert kir.contains("fn @next(i8) -> (i8)")
+                assert kir.contains("trunc.i8")
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_int_width_wrapping_arithmetic_all_widths_and_methods_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+const MAX_U8 UInt8 = 255u8
+const MIN_I8 Int8 = -128i8
+
+pub record ByteBox {
+    pub b UInt8
+    pub s Int8
+}
+
+pub pure fn add_u8(a UInt8, b UInt8) UInt8 { wrapping { a + b } }
+pub pure fn sub_u8(a UInt8, b UInt8) UInt8 { wrapping { a - b } }
+pub pure fn mul_u8(a UInt8, b UInt8) UInt8 { wrapping { a * b } }
+pub pure fn neg_u8(a UInt8) UInt8 { wrapping { -a } }
+
+pub pure fn add_i8(a Int8, b Int8) Int8 { wrapping { a + b } }
+pub pure fn sub_i8(a Int8, b Int8) Int8 { wrapping { a - b } }
+pub pure fn mul_i8(a Int8, b Int8) Int8 { wrapping { a * b } }
+pub pure fn neg_i8(a Int8) Int8 { wrapping { -a } }
+
+pub pure fn add_u16(a UInt16, b UInt16) UInt16 { wrapping { a + b } }
+pub pure fn sub_u16(a UInt16, b UInt16) UInt16 { wrapping { a - b } }
+pub pure fn add_i16(a Int16, b Int16) Int16 { wrapping { a + b } }
+pub pure fn neg_i16(a Int16) Int16 { wrapping { -a } }
+
+pub pure fn add_u32(a UInt32, b UInt32) UInt32 { wrapping { a + b } }
+pub pure fn sub_u32(a UInt32, b UInt32) UInt32 { wrapping { a - b } }
+pub pure fn add_i32(a Int32, b Int32) Int32 { wrapping { a + b } }
+pub pure fn neg_i32(a Int32) Int32 { wrapping { -a } }
+
+pub pure fn add_u64(a UInt64, b UInt64) UInt64 { wrapping { a + b } }
+pub pure fn sub_u64(a UInt64, b UInt64) UInt64 { wrapping { a - b } }
+
+pub pure fn classify_u8(x UInt8) Int {
+    match x {
+        0u8 => 10
+        255u8 => 20
+        _ => 30
+    }
+}
+
+pub fn main() Int {
+    // UInt8 wrapping + methods
+    if add_u8(MAX_U8, 1u8) != 0u8 { return 1 }
+    if sub_u8(0u8, 1u8) != 255u8 { return 2 }
+    if mul_u8(16u8, 16u8) != 0u8 { return 3 }
+    if mul_u8(200u8, 2u8) != 144u8 { return 4 }
+    if neg_u8(1u8) != 255u8 { return 5 }
+    if (255u8).wrapping_add(1u8) != 0u8 { return 6 }
+    if (0u8).wrapping_sub(1u8) != 255u8 { return 7 }
+    if (17u8).wrapping_mul(16u8) != 16u8 { return 8 }
+    if (1u8).wrapping_neg() != 255u8 { return 9 }
+
+    // Int8 wrapping + methods
+    if add_i8(127i8, 1i8) != MIN_I8 { return 10 }
+    if sub_i8(MIN_I8, 1i8) != 127i8 { return 11 }
+    if mul_i8(64i8, 2i8) != MIN_I8 { return 12 }
+    if neg_i8(MIN_I8) != MIN_I8 { return 13 }
+    if (127i8).wrapping_add(1i8) != MIN_I8 { return 14 }
+    if MIN_I8.wrapping_neg() != MIN_I8 { return 15 }
+
+    // UInt16 / Int16 wrapping
+    if add_u16(65535u16, 1u16) != 0u16 { return 16 }
+    if sub_u16(0u16, 1u16) != 65535u16 { return 17 }
+    if add_i16(32767i16, 1i16) != -32768i16 { return 18 }
+    if neg_i16(-32768i16) != -32768i16 { return 19 }
+
+    // UInt32 / Int32 wrapping
+    if add_u32(0xFFFFFFFFu32, 1u32) != 0u32 { return 20 }
+    if sub_u32(0u32, 1u32) != 0xFFFFFFFFu32 { return 21 }
+    if add_i32(2147483647i32, 1i32) != -2147483648i32 { return 22 }
+    if neg_i32(-2147483648i32) != -2147483648i32 { return 23 }
+
+    // UInt64 wrapping
+    if add_u64(0xFFFFFFFFFFFFFFFFu64, 1u64) != 0u64 { return 24 }
+    if sub_u64(0u64, 1u64) != 0xFFFFFFFFFFFFFFFFu64 { return 25 }
+
+    // Local & record field narrow wrapping compound assignments + match
+    var x UInt8 = 250u8
+    wrapping { x += 10u8 }
+    if x != 4u8 { return 26 }
+    var bx = ByteBox { b = 255u8, s = 127i8 }
+    wrapping {
+        bx.b += 1u8
+        bx.s += 1i8
+    }
+    if bx.b != 0u8 || bx.s != -128i8 { return 27 }
+    if classify_u8(bx.b) != 10 || classify_u8(MAX_U8) != 20 { return 28 }
+
+    println("WRAP_MATRIX_OK")
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["matrix_o0", "matrix_o2"]
+    var i = 0
+    while i < len(levels) {
+        match compile_and_run_native(tags[i], src, levels[i], false) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+                assert res.1.stdout.contains("WRAP_MATRIX_OK")
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_int_width_signed_vs_unsigned_cmp_div_rem_shifts_bitnot_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+pub pure fn u8_gt(a UInt8, b UInt8) Bool { a > b }
+pub pure fn i8_lt(a Int8, b Int8) Bool { a < b }
+pub pure fn u16_gt(a UInt16, b UInt16) Bool { a > b }
+pub pure fn i16_lt(a Int16, b Int16) Bool { a < b }
+pub pure fn u32_gt(a UInt32, b UInt32) Bool { a > b }
+pub pure fn i32_lt(a Int32, b Int32) Bool { a < b }
+pub pure fn u64_gt(a UInt64, b UInt64) Bool { a > b }
+
+pub pure fn u8_div(a UInt8, b UInt8) UInt8 requires b >= 1u8 { a / b }
+pub pure fn u8_rem(a UInt8, b UInt8) UInt8 requires b >= 1u8 { a % b }
+pub pure fn i8_div(a Int8, b Int8) Int8 requires b >= 1i8 { a / b }
+pub pure fn i8_rem(a Int8, b Int8) Int8 requires b >= 1i8 { a % b }
+pub pure fn u64_div(a UInt64, b UInt64) UInt64 requires b >= 1u64 { a / b }
+pub pure fn u64_rem(a UInt64, b UInt64) UInt64 requires b >= 1u64 { a % b }
+
+pub pure fn u8_shr(a UInt8, s UInt8) UInt8 requires s < 8u8 { a >> s }
+pub pure fn i8_shr(a Int8, s Int8) Int8 requires s >= 0i8 && s < 8i8 { a >> s }
+pub pure fn u8_shl(a UInt8, s UInt8) UInt8 requires s < 8u8 { a << s }
+pub pure fn i8_shl(a Int8, s Int8) Int8 requires s >= 0i8 && s < 8i8 { a << s }
+pub pure fn u16_shr(a UInt16, s UInt16) UInt16 requires s < 16u16 { a >> s }
+pub pure fn i16_shr(a Int16, s Int16) Int16 requires s >= 0i16 && s < 16i16 { a >> s }
+pub pure fn u32_shr(a UInt32, s UInt32) UInt32 requires s < 32u32 { a >> s }
+pub pure fn i32_shr(a Int32, s Int32) Int32 requires s >= 0i32 && s < 32i32 { a >> s }
+pub pure fn u64_shr(a UInt64, s UInt64) UInt64 requires s < 64u64 { a >> s }
+
+pub pure fn u8_not(a UInt8) UInt8 { ~a }
+pub pure fn i8_not(a Int8) Int8 { ~a }
+pub pure fn u16_not(a UInt16) UInt16 { ~a }
+pub pure fn u32_not(a UInt32) UInt32 { ~a }
+
+pub fn main() Int {
+    // Unsigned vs signed comparisons
+    if !u8_gt(200u8, 100u8) { return 1 }
+    if !u8_gt(255u8, 0u8) { return 2 }
+    if !i8_lt(-1i8, 0i8) { return 3 }
+    if !i8_lt(-128i8, 127i8) { return 4 }
+    if !u16_gt(0x8000u16, 1u16) { return 5 }
+    if !i16_lt(-1i16, 0i16) { return 6 }
+    if !u32_gt(0x80000000u32, 1u32) { return 7 }
+    if !i32_lt(-1i32, 0i32) { return 8 }
+    if !u64_gt(0xFFFFFFFFFFFFFFFFu64, 1u64) { return 9 }
+    if !u64_gt(0x8000000000000000u64, 0x7FFFFFFFFFFFFFFFu64) { return 10 }
+
+    // Unsigned vs signed div/rem
+    if u8_div(255u8, 2u8) != 127u8 { return 11 }
+    if u8_rem(255u8, 10u8) != 5u8 { return 12 }
+    if i8_div(-7i8, 2i8) != -3i8 { return 13 }
+    if i8_rem(-7i8, 2i8) != -1i8 { return 14 }
+    if u64_div(0xFFFFFFFFFFFFFFFFu64, 2u64) != 0x7FFFFFFFFFFFFFFFu64 { return 15 }
+    if u64_rem(0xFFFFFFFFFFFFFFFFu64, 10u64) != 5u64 { return 16 }
+
+    // Logical vs arithmetic right shift & truncating left shift
+    if u8_shr(0x80u8, 1u8) != 0x40u8 { return 17 }
+    if i8_shr(-128i8, 1i8) != -64i8 { return 18 }
+    if i8_shr(-1i8, 3i8) != -1i8 { return 19 }
+    if u8_shl(0x80u8, 1u8) != 0u8 { return 20 }
+    if i8_shl(1i8, 7i8) != -128i8 { return 21 }
+    if u16_shr(0x8000u16, 1u16) != 0x4000u16 { return 22 }
+    if i16_shr(-32768i16, 1i16) != -16384i16 { return 23 }
+    if u32_shr(0x80000000u32, 1u32) != 0x40000000u32 { return 24 }
+    if i32_shr(-2147483648i32, 1i32) != -1073741824i32 { return 25 }
+    if u64_shr(0x8000000000000000u64, 1u64) != 0x4000000000000000u64 { return 26 }
+
+    // Width-preserving bitwise NOT
+    if u8_not(0u8) != 255u8 { return 27 }
+    if u8_not(255u8) != 0u8 { return 28 }
+    if i8_not(0i8) != -1i8 { return 29 }
+    if u16_not(0u16) != 65535u16 { return 30 }
+    if u32_not(0u32) != 0xFFFFFFFFu32 { return 31 }
+
+    println("CMP_DIV_SHIFT_OK")
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["cmp_div_o0", "cmp_div_o2"]
+    var i = 0
+    while i < len(levels) {
+        match compile_and_run_native(tags[i], src, levels[i], false) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+                assert res.1.stdout.contains("CMP_DIV_SHIFT_OK")
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_int_width_casts_as_wrapping_as_checked_and_try_cast_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+pub pure fn w_i64_u8(x Int) UInt8 { x.wrapping_as(UInt8) }
+pub pure fn w_u8_i8(x UInt8) Int8 { x.wrapping_as(Int8) }
+pub pure fn w_i8_u16(x Int8) UInt16 { x.wrapping_as(UInt16) }
+pub pure fn w_u32_u16(x UInt32) UInt16 { x.wrapping_as(UInt16) }
+
+pub pure fn widen_u8(x UInt8) Int { x.as(Int) }
+pub pure fn widen_i8(x Int8) Int { x.as(Int) }
+pub pure fn widen_u16(x UInt16) Int { x.as(Int) }
+pub pure fn widen_i16(x Int16) Int { x.as(Int) }
+pub pure fn widen_u32(x UInt32) Int { x.as(Int) }
+pub pure fn widen_i32(x Int32) Int { x.as(Int) }
+
+pub pure fn try_u8(x Int) Option[UInt8] { x.as?(UInt8) }
+pub pure fn try_i8(x Int) Option[Int8] { x.as?(Int8) }
+pub pure fn try_i8_u8(x Int8) Option[UInt8] { x.as?(UInt8) }
+pub pure fn try_u8_i8(x UInt8) Option[Int8] { x.as?(Int8) }
+
+pub fn main() Int {
+    // `.wrapping_as` truncation & sign-extension
+    if w_i64_u8(256) != 0u8 { return 1 }
+    if w_i64_u8(-1) != 255u8 { return 2 }
+    if w_u8_i8(255u8) != -1i8 { return 3 }
+    if w_i8_u16(-1i8) != 65535u16 { return 4 }
+    if w_u32_u16(0x12345u32) != 0x2345u16 { return 5 }
+
+    // Lossless widening `.as(Int)` (zext for unsigned, sext for signed!)
+    if widen_u8(255u8) != 255 { return 6 }
+    if widen_i8(-1i8) != -1 { return 7 }
+    if widen_i8(-128i8) != -128 { return 8 }
+    if widen_u16(65535u16) != 65535 { return 9 }
+    if widen_i16(-1i16) != -1 { return 10 }
+    if widen_u32(0xFFFFFFFFu32) != 4294967295 { return 11 }
+    if widen_i32(-1i32) != -1 { return 12 }
+
+    // Checked `.as!` in-range conversions
+    let a = 255
+    let b = -128
+    if a.as!(UInt8) != 255u8 { return 13 }
+    if b.as!(Int8) != -128i8 { return 14 }
+
+    // Fallible `.as?` conversions
+    match try_u8(255) {
+        Some(v) => { if v != 255u8 { return 15 } }
+        None => { return 16 }
+    }
+    match try_u8(256) {
+        Some(_) => { return 17 }
+        None => {}
+    }
+    match try_u8(-1) {
+        Some(_) => { return 18 }
+        None => {}
+    }
+    match try_i8(-128) {
+        Some(v) => { if v != -128i8 { return 19 } }
+        None => { return 20 }
+    }
+    match try_i8(128) {
+        Some(_) => { return 21 }
+        None => {}
+    }
+    match try_i8(-129) {
+        Some(_) => { return 22 }
+        None => {}
+    }
+    match try_i8_u8(-1i8) {
+        Some(_) => { return 23 }
+        None => {}
+    }
+    match try_u8_i8(200u8) {
+        Some(_) => { return 24 }
+        None => {}
+    }
+    match try_u8_i8(127u8) {
+        Some(v) => { if v != 127i8 { return 25 } }
+        None => { return 26 }
+    }
+
+    println("CASTS_OK")
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["casts_o0", "casts_o2"]
+    var i = 0
+    while i < len(levels) {
+        match compile_and_run_native(tags[i], src, levels[i], false) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+                assert res.1.stdout.contains("CASTS_OK")
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_int_width_checked_overflow_shift_div_cast_traps_fail_closed() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let trap_cases = [
+        ("u8_add_ovf", "pub fn f(x UInt8) UInt8 { x + 1u8 }\npub fn main() Int { discard f(255u8); 0 }\n"),
+        ("u8_sub_ovf", "pub fn f(x UInt8) UInt8 { x - 1u8 }\npub fn main() Int { discard f(0u8); 0 }\n"),
+        ("i8_add_ovf", "pub fn f(x Int8) Int8 { x + 1i8 }\npub fn main() Int { discard f(127i8); 0 }\n"),
+        ("i8_neg_ovf", "pub fn f(x Int8) Int8 { -x }\npub fn main() Int { discard f(-128i8); 0 }\n"),
+        ("u64_add_ovf", "pub fn f(x UInt64) UInt64 { x + 1u64 }\npub fn main() Int { discard f(0xFFFFFFFFFFFFFFFFu64); 0 }\n"),
+        ("as_bang_hi", "pub fn f(x Int) UInt8 { x.as!(UInt8) }\npub fn main() Int { discard f(256); 0 }\n"),
+        ("as_bang_neg", "pub fn f(x Int) UInt8 { x.as!(UInt8) }\npub fn main() Int { discard f(-1); 0 }\n"),
+        ("shl_oob", "pub fn f(x UInt8, s UInt8) UInt8 { x << s }\npub fn main() Int { discard f(1u8, 8u8); 0 }\n"),
+        ("div_zero", "pub fn f(a UInt8, b UInt8) UInt8 { a / b }\npub fn main() Int { discard f(10u8, 0u8); 0 }\n"),
+        ("i8_div_min", "pub fn f(a Int8, b Int8) Int8 { a / b }\npub fn main() Int { discard f(-128i8, -1i8); 0 }\n"),
+    ]
+    var i = 0
+    while i < len(trap_cases) {
+        let tc = trap_cases[i]
+        match compile_and_run_native("trap_" ++ tc.0, tc.1, spec.OptLevel.OptO2, true) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                // Every checked overflow / OOB shift / div-zero / bad `.as!` MUST trap (never exit 0)!
+                assert res.1.exit_code != 0
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_int_width_typed_hir_target_ptr_bytes_and_extern_narrow_abi() {
+    let abi_src = """
+extern "C" {
+    fn c_narrow(a Int8, b UInt16, c Int32) UInt8
+}
+
+pub pure fn size_id(x ISize, y USize) ISize {
+    discard y
+    x
+}
+
+pub pure fn first_byte(bs Bytes) UInt8
+    requires len(bs) > 0
+{
+    bs[0]
+}
+
+pub fn main() Int {
+    discard size_id(7isize, 9usize)
+    0
+}
+"""
+    // 1. 32-bit target (`wasm32`) maps `ISize -> MtInt32` and `USize -> MtUInt32`
+    let parsed32 = match syntax.Parser.parse_source(abi_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rep32 = taut_verify_pure.PureVerifier.check_parsed(parsed32, abi_src, false)
+    assert rep32.ok
+    let m32 = match CompilerPipeline.lower_parsed_with_hir("abi32", parsed32, rep32.hir, 32) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f32_idx = m32.find_func("size_id")
+    assert f32_idx >= 0
+    assert m32.funcs[f32_idx].params[0].ty.kind.tag() == mir.MirTypeKind.MtInt32.tag()
+    assert m32.funcs[f32_idx].params[1].ty.kind.tag() == mir.MirTypeKind.MtUInt32.tag()
+    assert m32.funcs[f32_idx].ret_ty.kind.tag() == mir.MirTypeKind.MtInt32.tag()
+
+    // `Bytes[0]` lowers as `MtUInt8`
+    let fb_idx = m32.find_func("first_byte")
+    assert fb_idx >= 0
+    assert m32.funcs[fb_idx].ret_ty.kind.tag() == mir.MirTypeKind.MtUInt8.tag()
+
+    // 2. 64-bit target (`aarch64-macos`) maps `ISize -> MtInt` and `USize -> MtUInt64`
+    let m64 = match CompilerPipeline.lower_parsed_with_hir("abi64", parsed32, rep32.hir, 64) {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f64_idx = m64.find_func("size_id")
+    assert f64_idx >= 0
+    assert m64.funcs[f64_idx].params[0].ty.kind.tag() == mir.MirTypeKind.MtInt.tag()
+    assert m64.funcs[f64_idx].params[1].ty.kind.tag() == mir.MirTypeKind.MtUInt64.tag()
+    assert m64.funcs[f64_idx].ret_ty.kind.tag() == mir.MirTypeKind.MtInt.tag()
+
+    // 3. KBC binary emits exact narrow C-ABI signature `extern fn @c_narrow(i8, i16, i32) -> (i8)`
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova == "kova" || fs.is_file(kova) {
+        let kbc_res = match CompilerPipeline.compile_source_to_kbc_for_target(
+            "abi64",
+            abi_src,
+            false,
+            false,
+            "aarch64-macos"
+        ) {
+            Ok(v) => v
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let kbc_path = "/tmp/tautc_intw_abi64.kbc"
+        assert fs.write_bytes(kbc_path, kbc_res.0).is_ok()
+        let dec = process.Process.spawn_capture(kova, ["decode", kbc_path])
+        let chk = process.Process.spawn_capture(kova, ["check", kbc_path])
+        discard fs.remove_file(kbc_path)
+        assert chk.is_ok()
+        assert dec.stdout.contains("extern fn @c_narrow(i8, i16, i32) -> (i8)")
+    }
+}
+
+@test
+fn test_int_width_unsupported_widths_and_invalid_casts_fail_closed() {
+    // 1. Unsupported `Int128` / `UInt128` parameter or return MUST fail closed (never flatten to i64)
+    let bad_i128 = "pub fn f(x Int128) Int128 { x }\n"
+    match mir.AstLowerer.lower_source("bad_i128", bad_i128) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("Int128") }
+    }
+    let bad_u128 = "pub fn f() UInt128 { 0 }\n"
+    match mir.AstLowerer.lower_source("bad_u128", bad_u128) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("UInt128") }
+    }
+    // 2. Unsupported literal suffix (`1i128`) MUST fail closed
+    let bad_suf = "pub fn f() Int { 1i128 }\n"
+    match mir.AstLowerer.lower_source("bad_suf", bad_suf) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("suffix") }
+    }
+    // 3. Invalid `.wrapping_as(Float)` MUST fail closed
+    let bad_wcast = "pub fn f(x Int) Float { x.wrapping_as(Float) }\n"
+    match mir.AstLowerer.lower_source("bad_wcast", bad_wcast) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("wrapping_as") }
+    }
+    // 4. Conflicting same-width signed/unsigned binary op (`Int8 + UInt8`) MUST fail closed
+    let bad_mix = "pub fn f(a Int8, b UInt8) Int8 { wrapping { a + b } }\n"
+    match mir.AstLowerer.lower_source("bad_mix", bad_mix) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("signed/unsigned") }
+    }
+    // 5. Unsupported `BinMatMul` (`@`) MUST fail closed
+    let bad_matmul = "pub fn f(a Int, b Int) Int { a @ b }\n"
+    match mir.AstLowerer.lower_source("bad_matmul", bad_matmul) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("MatMul") }
+    }
+}
+
+@test
+fn test_int_width_explicit_mir_int_meta_non_droppable_and_fail_closed() {
+    // 1. Verify lowered MIR carries explicit non-droppable `MirIntMeta` payloads on ops & dumps them
+    let src = """
+pub pure fn wrap_u8(x UInt8) UInt8 { wrapping { x + 1u8 } }
+pub pure fn chk_i8(x Int8) Int8 requires x < 127i8 { x + 1i8 }
+pub pure fn cmp_u8(a UInt8, b UInt8) Bool { a < b }
+pub pure fn cmp_i8(a Int8, b Int8) Bool { a < b }
+"""
+    let m = match mir.AstLowerer.lower_source("meta_check", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    assert dumped.contains("OpAdd.u8.wrap")
+    assert dumped.contains("OpAddOvf.i8.chk")
+    assert dumped.contains("OpLt.u8.wrap")
+    assert dumped.contains("OpLt.i8.wrap")
+
+    // 2. Dropping `width` (`WNone`) on an integer op MUST fail closed in BOTH `validate_ssa()` AND `KbcEmitter`!
+    var m_drop_w = m
+    let f_wrap_idx = m_drop_w.find_func("wrap_u8")
+    assert f_wrap_idx >= 0
+    var dropped_w = false
+    var ii = 0
+    while ii < len(m_drop_w.funcs[f_wrap_idx].blocks[0].insts) {
+        if m_drop_w.funcs[f_wrap_idx].blocks[0].insts[ii].op.tag() == mir.MirOpKind.OpAdd.tag() {
+            m_drop_w.funcs[f_wrap_idx].blocks[0].insts[ii].int_meta.width = mir.MirIntWidth.WNone
+            dropped_w = true
+        }
+        ii = d_inc(ii)
+    }
+    assert dropped_w
+    assert m_drop_w.validate_ssa().is_err()
+    assert mir.KbcEmitter.new().emit_module(m_drop_w).is_err()
+
+    // 3. Dropping `mode` or mismatching `AmWrapping` on `OpAddOvf` MUST fail closed!
+    var m_bad_mode = m
+    let f_chk_idx = m_bad_mode.find_func("chk_i8")
+    assert f_chk_idx >= 0
+    var mutated_m = false
+    ii = 0
+    while ii < len(m_bad_mode.funcs[f_chk_idx].blocks[0].insts) {
+        if m_bad_mode.funcs[f_chk_idx].blocks[0].insts[ii].op.tag() == mir.MirOpKind.OpAddOvf.tag() {
+            m_bad_mode.funcs[f_chk_idx].blocks[0].insts[ii].int_meta.mode = mir.MirArithMode.AmWrapping
+            mutated_m = true
+        }
+        ii = d_inc(ii)
+    }
+    assert mutated_m
+    assert m_bad_mode.validate_ssa().is_err()
+    assert mir.KbcEmitter.new().emit_module(m_bad_mode).is_err()
+
+    // 4. Dropping `sign` (`SNone`) on integer `OpLt` MUST fail closed (never silently default to signed)!
+    var m_drop_sign = m
+    let f_cmp_idx = m_drop_sign.find_func("cmp_u8")
+    assert f_cmp_idx >= 0
+    var dropped_s = false
+    ii = 0
+    while ii < len(m_drop_sign.funcs[f_cmp_idx].blocks[0].insts) {
+        if m_drop_sign.funcs[f_cmp_idx].blocks[0].insts[ii].op.tag() == mir.MirOpKind.OpLt.tag() {
+            m_drop_sign.funcs[f_cmp_idx].blocks[0].insts[ii].int_meta.sign = mir.MirIntSign.SNone
+            dropped_s = true
+        }
+        ii = d_inc(ii)
+    }
+    assert dropped_s
+    assert m_drop_sign.validate_ssa().is_err()
+    assert mir.KbcEmitter.new().emit_module(m_drop_sign).is_err()
+}
