@@ -200,7 +200,7 @@ impl AstLowerer {
             }
             let pty = self.resolve_type_id(p.ty)
             let pv = f_ctor.alloc_val()
-            f_ctor.params.push(MirParam { name = p.name, ty = pty, val = pv })
+            f_ctor.params.push(MirParam { name = p.name, ty = pty, val = pv, is_inout = false })
             pi = mir_inc(pi)
         }
         self.module.funcs.push(f_ctor)
@@ -209,21 +209,21 @@ impl AstLowerer {
         let poll_id = MirFuncId.from(len(self.module.funcs))
         var f_poll = MirFunc.new(poll_id, full_name ++ "__poll", MirType.int64(), false)
         let pv_poll = f_poll.alloc_val()
-        f_poll.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_poll })
+        f_poll.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_poll, is_inout = false })
         self.module.funcs.push(f_poll)
 
         // `<name>__cancel(frame Ptr) -> Int`
         let cancel_id = MirFuncId.from(len(self.module.funcs))
         var f_cancel = MirFunc.new(cancel_id, full_name ++ "__cancel", MirType.int64(), false)
         let pv_cancel = f_cancel.alloc_val()
-        f_cancel.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_cancel })
+        f_cancel.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_cancel, is_inout = false })
         self.module.funcs.push(f_cancel)
 
         // `<name>__drop(frame Ptr) -> Int`
         let drop_id = MirFuncId.from(len(self.module.funcs))
         var f_drop = MirFunc.new(drop_id, full_name ++ "__drop", MirType.int64(), false)
         let pv_drop = f_drop.alloc_val()
-        f_drop.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_drop })
+        f_drop.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_drop, is_inout = false })
         self.module.funcs.push(f_drop)
         Ok(true)
     }
@@ -505,7 +505,7 @@ impl AstLowerer {
                 var ld = MirInst.make(lv, MirOpKind.OpLocalLoad, sl.ty)
                 ld.local_id = MirLocalId.from(lid_raw)
                 self.emit_inst(ld)
-                var st = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, sl.ty)
+                var st = MirInst.make_guarded(MirValId.none(), MirOpKind.OpFieldSet, sl.ty, MirCowGuard.CgUnique)
                 st.a0 = frame_val
                 st.a1 = lv
                 st.imm_int = si
@@ -853,7 +853,12 @@ impl AstLowerer {
             }
             self.spill_frame_slots(frame_val, plan.slots)
             let c_pf = self.emit_const_int(CORO_STATE_PENDING_FALSE)
-            var fs_pf = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            var fs_pf = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpFieldSet,
+                MirType.int64(),
+                MirCowGuard.CgUnique
+            )
             fs_pf.a0 = frame_val
             fs_pf.a1 = c_pf
             fs_pf.imm_int = 0
@@ -896,7 +901,12 @@ impl AstLowerer {
             }
             self.spill_frame_slots(frame_val, plan.slots)
             let c_pt = self.emit_const_int(CORO_STATE_PENDING_TRUE)
-            var fs_pt = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            var fs_pt = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpFieldSet,
+                MirType.int64(),
+                MirCowGuard.CgUnique
+            )
             fs_pt.a0 = frame_val
             fs_pt.a1 = c_pt
             fs_pt.imm_int = 0
@@ -930,7 +940,12 @@ impl AstLowerer {
             self.coro_xor_rhs = ""
 
             let close_v = self.emit_const_int(CORO_STATE_CLOSED)
-            var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            var fs_cl = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpFieldSet,
+                MirType.int64(),
+                MirCowGuard.CgUnique
+            )
             fs_cl.a0 = frame_val
             fs_cl.a1 = close_v
             fs_cl.imm_int = 0
@@ -987,7 +1002,12 @@ impl AstLowerer {
             }
             self.spill_frame_slots(frame_val, plan.slots)
             let nxt_st = self.emit_const_int(mir_inc(st_num))
-            var fs_nxt = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+            var fs_nxt = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpFieldSet,
+                MirType.int64(),
+                MirCowGuard.CgUnique
+            )
             fs_nxt.a0 = frame_val
             fs_nxt.a1 = nxt_st
             fs_nxt.imm_int = 0
@@ -1008,7 +1028,7 @@ impl AstLowerer {
             Err(e) => { return Err(e) }
         }
         let close_v = self.emit_const_int(CORO_STATE_CLOSED)
-        var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+        var fs_cl = MirInst.make_guarded(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64(), MirCowGuard.CgUnique)
         fs_cl.a0 = frame_val
         fs_cl.a1 = close_v
         fs_cl.imm_int = 0
@@ -1062,7 +1082,7 @@ impl AstLowerer {
         self.cur_bb = bb_run
         self.load_frame_slots_to_locals(frame_val, plan.slots)
         let c_cl = self.emit_const_int(CORO_STATE_CLOSED)
-        var fs_cl = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64())
+        var fs_cl = MirInst.make_guarded(MirValId.none(), MirOpKind.OpFieldSet, MirType.int64(), MirCowGuard.CgUnique)
         fs_cl.a0 = frame_val
         fs_cl.a1 = c_cl
         fs_cl.imm_int = 0
@@ -1133,6 +1153,9 @@ impl AstLowerer {
         self.emit_term(MirTerm.branch(still_pend, bb_loop, [], bb_done, [pv]))
 
         self.cur_bb = bb_done
+        var fdec = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+        fdec.a0 = frame_v
+        self.emit_inst(fdec)
         if self.cur_fn.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
             self.emit_term(MirTerm.ret(MirValId.none()))
         } else {

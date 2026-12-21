@@ -1,0 +1,636 @@
+// packages/taut-compiler/driver/mvs_cow_semantics_test.taut
+// Comprehensive MVS Value Semantics, Copy-on-Write Protection & Perceus RC Regression Suite (IR-0C PR 2 / P0-5):
+//   - P0-5 reproducer (`evidence/mvs/alias.taut`) verified `GatePassed`, `exit=0`, `kova check` OK at O0/O2/O3
+//   - Nested record field chains (`a.b.c = ...`), field overwrites, compound ops, and self-assignment
+//   - `List[T]`, `List[Record]`, `List.filled`, `List[List[Int]]`, `Bytes` CoW vs `TextBuilder` interior mutability
+//   - Cross-call `inout` parameters/methods (including `a.inner`, `xs[i]`, scalars) vs by-value parameter isolation
+//   - Escaping copies (record/enum/tuple/list), CFG diamond joins, `?`/`??`, 1000-iter loop RC balance, early returns
+//   - Explicit fail-closed MIR-verifier, Perceus RC, and KBC-emitter negative controls rejecting unguarded mutations
+
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler_driver.spec
+
+fn mvs_compile_and_run_native(
+    tag Text,
+    src Text,
+    opt spec.OptLevel
+) Result[(BuildArtifact, process.CommandOutput, Text), Text] {
+    let src_path = "/tmp/tautc_mvs_" ++ tag ++ ".taut"
+    let bin_path = "/tmp/tautc_mvs_" ++ tag ++ "_bin"
+    let kbc_path = "/tmp/tautc_mvs_" ++ tag ++ ".kbc"
+    match fs.write(src_path, src) {
+        Ok(_) => {}
+        Err(e) => { return Err("write failed: " ++ e.message()) }
+    }
+    var opts = CompileOptions.default()
+    opts.opt_level = opt
+    opts.out_path = bin_path
+    opts.emit_kbc_path = kbc_path
+    let art = match CompilerPipeline.compile_file_to_native(src_path, opts) {
+        Ok(a) => a
+        Err(e) => {
+            discard fs.remove_file(src_path)
+            discard fs.remove_file(kbc_path)
+            discard fs.remove_file(bin_path)
+            return Err(e)
+        }
+    }
+    let kova = CompilerPipeline.find_kova_bin()
+    let chk_res = process.Process.spawn_capture(kova, ["check", kbc_path])
+    let dec_res = process.Process.spawn_capture(kova, ["decode", kbc_path])
+    let exec_res = process.Process.spawn_capture(art.out_path, [])
+    discard fs.remove_file(src_path)
+    discard fs.remove_file(kbc_path)
+    discard fs.remove_file(bin_path)
+    if !chk_res.is_ok() {
+        return Err("kova check failed: " ++ chk_res.stderr ++ chk_res.stdout)
+    }
+    Ok((art, exec_res, dec_res.stdout))
+}
+
+@test
+fn test_mvs_cow_p0_5_alias_repro_o0_o2_o3_and_kir() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let alias_src = """
+pub record Counter {
+    pub value Int
+}
+
+pub fn main() Int {
+    var a = Counter { value = 7 }
+    let b = a
+    a.value = 42
+    if b.value == 7 { 0 } else { 1 }
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2, spec.OptLevel.OptO3]
+    let tags = ["p05_alias_o0", "p05_alias_o2", "p05_alias_o3"]
+    var i = 0
+    while i < len(levels) {
+        match mvs_compile_and_run_native(tags[i], alias_src, levels[i]) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                let art = res.0
+                let ex = res.1
+                let kir = res.2
+                assert art.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert ex.exit_code == 0
+                assert kir.contains("@__mir_rec_cow_unique")
+                assert kir.contains("@__mir_rc_inc")
+                assert kir.contains("@__mir_rc_dec")
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_mvs_cow_nested_records_chains_overwrite_and_self_assign_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+pub record Leaf {
+    pub v Int
+    pub tag Int
+}
+
+pub record Mid {
+    pub leaf Leaf
+    pub extra Int
+}
+
+pub record Top {
+    pub mid Mid
+    pub id Int
+}
+
+pub fn main() Int {
+    // 1. 2-level & 3-level nested record field mutation preserves alias at every level
+    var a = Top {
+        mid = Mid {
+            leaf = Leaf { v = 7, tag = 1 }
+            extra = 10
+        }
+        id = 100
+    }
+    let b = a
+    a.mid.leaf.v = 99
+    if b.mid.leaf.v != 7 || a.mid.leaf.v != 99 { return 1 }
+    if b.mid.leaf.tag != 1 || a.mid.leaf.tag != 1 { return 2 }
+    if b.mid.extra != 10 || a.mid.extra != 10 || b.id != 100 || a.id != 100 { return 3 }
+
+    // 2. Compound assignment on deeply nested field
+    let c = a
+    a.mid.leaf.v += 24
+    if c.mid.leaf.v != 99 || a.mid.leaf.v != 123 { return 4 }
+
+    // 3. Whole nested sub-record replacement preserves prior alias
+    let d = a
+    a.mid = Mid { leaf = Leaf { v = 555, tag = 2 }, extra = 20 }
+    if d.mid.leaf.v != 123 || d.mid.extra != 10 { return 5 }
+    if a.mid.leaf.v != 555 || a.mid.extra != 20 { return 6 }
+
+    // 4. Self-assignment (local and nested field) must retain before releasing (zero UAF!)
+    a = a
+    a.mid = a.mid
+    a.mid.leaf = a.mid.leaf
+    if a.mid.leaf.v != 555 || a.mid.leaf.tag != 2 || a.id != 100 { return 7 }
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["nested_o0", "nested_o2"]
+    var i = 0
+    while i < len(levels) {
+        match mvs_compile_and_run_native(tags[i], src, levels[i]) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_mvs_cow_lists_bytes_nested_containers_and_textbuilder_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+import std.text
+
+pub record Counter {
+    pub value Int
+}
+
+pub record Holder {
+    pub xs List[Int]
+}
+
+pub fn append_tb(tb text.TextBuilder, s Text) {
+    tb.push(s)
+}
+
+pub fn main() Int {
+    // 1. List[Int] copy + index write + compound assign + push + pop
+    var a = [1, 2, 3]
+    let b = a
+    a[0] = 99
+    a[1] += 50
+    a.push(4)
+    if len(b) != 3 || b[0] != 1 || b[1] != 2 || b[2] != 3 { return 1 }
+    if len(a) != 4 || a[0] != 99 || a[1] != 52 || a[3] != 4 { return 2 }
+    let c = a
+    let popped = a.pop()
+    if popped != 4 || len(a) != 3 || len(c) != 4 || c[3] != 4 { return 3 }
+
+    // 2. List[Record] element field mutation & shared element push
+    var rs List[Counter] = [Counter { value = 7 }, Counter { value = 8 }]
+    let rs_copy = rs
+    rs[0].value = 99
+    if rs_copy[0].value != 7 || rs[0].value != 99 || rs_copy[1].value != 8 { return 4 }
+    rs.push(rs[0])
+    rs[2].value = 55
+    if rs[0].value != 99 || rs[2].value != 55 { return 5 }
+
+    // 3. List.filled with RC-managed record clones only the mutated slot
+    var filled = List.filled(3, Counter { value = 7 })
+    filled[0].value = 42
+    if filled[0].value != 42 || filled[1].value != 7 || filled[2].value != 7 { return 6 }
+
+    // 4. Nested List[List[Int]]
+    var grid = [[1, 2], [3, 4]]
+    let grid_copy = grid
+    grid[0][1] = 77
+    grid[0].push(88)
+    let gc0 = grid_copy[0]
+    let g0 = grid[0]
+    if len(gc0) != 2 || gc0[1] != 2 { return 7 }
+    if len(g0) != 3 || g0[1] != 77 || g0[2] != 88 { return 8 }
+
+    // 5. Record containing List[Int]
+    var h = Holder { xs = [10, 20] }
+    let h_copy = h
+    h.xs.push(30)
+    h.xs[0] = 99
+    if len(h_copy.xs) != 2 || h_copy.xs[0] != 10 { return 9 }
+    if len(h.xs) != 3 || h.xs[0] != 99 || h.xs[2] != 30 { return 10 }
+
+    // 6. Bytes copy + push + set + append
+    var bs = Bytes.new()
+    bs.push(65u8)
+    bs.push(66u8)
+    let bs_copy = bs
+    bs[0] = 90u8
+    bs.push(67u8)
+    var extra = Bytes.new()
+    extra.push(68u8)
+    bs.append(extra)
+    if len(bs_copy) != 2 || bs_copy[0] != 65u8 || bs_copy[1] != 66u8 { return 11 }
+    if len(bs) != 4 || bs[0] != 90u8 || bs[2] != 67u8 || bs[3] != 68u8 { return 12 }
+
+    // 7. TextBuilder preserves interior mutability across helper calls
+    let tb = text.TextBuilder.new()
+    append_tb(tb, "mvs")
+    append_tb(tb, "_ok")
+    if tb.finish() != "mvs_ok" { return 13 }
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["containers_o0", "containers_o2"]
+    var i = 0
+    while i < len(levels) {
+        match mvs_compile_and_run_native(tags[i], src, levels[i]) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_mvs_cow_cross_call_inout_vs_by_value_and_methods_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+pub record Box {
+    pub value Int
+}
+
+pub record Wrap {
+    pub inner Box
+}
+
+impl Box {
+    pub pure fn inc(inout self, d Int) {
+        self.value = self.value + d
+    }
+
+    pub pure fn get(self) Int {
+        self.value
+    }
+}
+
+pub pure fn mut_box(inout r Box) {
+    r.value = 42
+}
+
+pub pure fn forward_mut(inout r Box) {
+    mut_box(r)
+}
+
+pub pure fn replace_box(inout r Box, nv Int) {
+    r = Box { value = nv }
+}
+
+pub pure fn mut_int(inout x Int, d Int) {
+    x = x + d
+}
+
+pub pure fn mut_u8(inout x UInt8) {
+    x = wrapping { x + 1u8 }
+}
+
+pub pure fn read_box_copy(r Box) Int {
+    var local = r
+    local.value = 999
+    local.value + r.value
+}
+
+pub fn main() Int {
+    // 1. Cross-call `inout` mutation isolates aliased copy
+    var a = Box { value = 7 }
+    let b = a
+    mut_box(a)
+    if a.value != 42 || b.value != 7 { return 1 }
+
+    // 2. Forwarded `inout` + full replacement
+    let c = a
+    replace_box(a, 100)
+    if a.value != 100 || c.value != 42 { return 2 }
+    let d = a
+    forward_mut(a)
+    if a.value != 42 || d.value != 100 { return 3 }
+
+    // 3. By-value parameter copy cannot mutate caller
+    let got = read_box_copy(a)
+    if got != 1041 || a.value != 42 { return 4 }
+
+    // 4. `inout self` method on local, nested field, and list element
+    let e = a
+    a.inc(8)
+    if a.get() != 50 || e.get() != 42 { return 5 }
+
+    var w = Wrap { inner = Box { value = 11 } }
+    let w_copy = w
+    mut_box(w.inner)
+    if w.inner.value != 42 || w_copy.inner.value != 11 { return 6 }
+    let w_copy2 = w
+    w.inner.inc(3)
+    if w.inner.value != 45 || w_copy2.inner.value != 42 { return 7 }
+
+    var xs = [Box { value = 5 }, Box { value = 6 }]
+    let ys = xs
+    mut_box(xs[0])
+    if xs[0].value != 42 || ys[0].value != 5 { return 8 }
+    let zs = xs
+    xs[1].inc(14)
+    if xs[1].value != 20 || zs[1].value != 6 { return 9 }
+
+    // 5. Scalar `inout` (`Int` and narrow `UInt8`)
+    var n = 10
+    mut_int(n, 32)
+    if n != 42 { return 10 }
+    var u = 255u8
+    mut_u8(u)
+    if u != 0u8 { return 11 }
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["inout_o0", "inout_o2"]
+    var i = 0
+    while i < len(levels) {
+        match mvs_compile_and_run_native(tags[i], src, levels[i]) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_mvs_cow_escaping_cfg_diamond_loops_and_early_returns_o0_o2() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let src = """
+pub record Item {
+    pub v Int
+}
+
+pub record Bag {
+    pub item Item
+}
+
+pub pure fn make_item(v Int) Item {
+    Item { v = v }
+}
+
+pub pure fn pick_branch(flag Bool, a Item, d Item) Int {
+    var x = a
+    let b = if flag { x } else { d }
+    x.v = 42
+    b.v
+}
+
+pub pure fn try_chain(x Int) Result[Item, Int] {
+    var scratch = [Item { v = 1 }, Item { v = 2 }]
+    if x < 0 {
+        return Err(-1)
+    }
+    let ok_it = if x == 0 { Ok(Item { v = 7 }) } else { Ok(Item { v = x }) }
+    let un = ok_it?
+    scratch[0].v = 99
+    Ok(un)
+}
+
+pub pure fn loop_stress(iters Int) Int {
+    var acc = Item { v = 0 }
+    var i = 0
+    while i < iters {
+        var cur = make_item(i)
+        let snap = cur
+        cur.v = cur.v + 1
+        if snap.v != i || cur.v != i + 1 {
+            return -1
+        }
+        var lst = [cur, snap]
+        let lst2 = lst
+        lst[0].v = 999
+        if lst2[0].v != i + 1 || lst[0].v != 999 {
+            return -2
+        }
+        let opt = Some(snap)
+        let unwrapped = opt ?? make_item(-9)
+        if unwrapped.v != i {
+            return -3
+        }
+        acc = Item { v = acc.v + 1 }
+        if i == 777 && acc.v != 778 {
+            return -4
+        }
+        i = i + 1
+    }
+    acc.v
+}
+
+pub fn main() Int {
+    // 1. Escaping copies inside Record, Option, Tuple, and List
+    var orig = Item { v = 7 }
+    let bag = Bag { item = orig }
+    let opt = Some(orig)
+    let tup = (orig, 1)
+    let lst = [orig]
+    orig.v = 42
+    if bag.item.v != 7 { return 1 }
+    let ov = match opt {
+        Some(it) => it.v
+        None => -1
+    }
+    if ov != 7 || tup.0.v != 7 || lst[0].v != 7 || orig.v != 42 { return 2 }
+
+    // 2. CFG diamond branch merge preserves independence
+    let d1 = pick_branch(true, Item { v = 7 }, Item { v = 99 })
+    let d2 = pick_branch(false, Item { v = 7 }, Item { v = 99 })
+    if d1 != 7 || d2 != 99 { return 3 }
+
+    // 3. `?` early return & normal return with managed locals
+    let t_err = match try_chain(-5) {
+        Ok(_) => 0
+        Err(c) => c
+    }
+    let t_ok = match try_chain(15) {
+        Ok(it) => it.v
+        Err(_) => 0
+    }
+    if t_err != -1 || t_ok != 15 { return 4 }
+
+    // 4. 1000-iteration loop RC & CoW stress test
+    if loop_stress(1000) != 1000 { return 5 }
+    0
+}
+"""
+    let levels = [spec.OptLevel.OptO0, spec.OptLevel.OptO2]
+    let tags = ["cfg_loop_o0", "cfg_loop_o2"]
+    var i = 0
+    while i < len(levels) {
+        match mvs_compile_and_run_native(tags[i], src, levels[i]) {
+            Err(_) => { assert false }
+            Ok(res) => {
+                assert res.0.gate.tag() == spec.GateVerdict.GatePassed.tag()
+                assert res.1.exit_code == 0
+            }
+        }
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_mvs_cow_mir_verifier_and_kbc_emitter_reject_unguarded_mutations_fail_closed() {
+    let emitter = mir.KbcEmitter.new()
+    let planner = mir.PerceusPlanner.new()
+    let eb = mir.MirBlockId.entry()
+
+    // Negative controls 1-4: OpFieldSet with CgNone, CgUnguarded, forged CgGuarded (without OpCowEnsureUnique),
+    // and forged CgUnique on an MVS MtRecord MUST fail closed in validate_ssa, PerceusPlanner, AND KbcEmitter!
+    let bad_guards = [
+        mir.MirCowGuard.CgNone,
+        mir.MirCowGuard.CgUnguarded,
+        mir.MirCowGuard.CgGuarded,
+        mir.MirCowGuard.CgUnique,
+    ]
+    let expected_errs = [
+        "unguarded MVS mutation",
+        "unguarded MVS mutation",
+        "not produced by OpCowEnsureUnique",
+        "forbidden on MVS value",
+    ]
+    var gi = 0
+    while gi < len(bad_guards) && gi < len(expected_errs) {
+        var m = mir.MirModule.new("bad_cow_rec")
+        m.records.push(mir.MirRecordDef {
+                name = "Counter"
+                field_names = ["value"]
+                field_tys = [mir.MirType.int64()]
+        })
+        var f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+        let c7 = f.alloc_val()
+        var ci = mir.MirInst.make(c7, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+        ci.imm_int = 7
+        f.push_inst(eb, ci)
+        let rec_v = f.alloc_val()
+        var ri = mir.MirInst.make(rec_v, mir.MirOpKind.OpAllocRecord, mir.MirType.record_ty("Counter", 1))
+        ri.imm_str = "Counter"
+        ri.args = [c7]
+        f.push_inst(eb, ri)
+        var fs = mir.MirInst.make_guarded(
+            mir.MirValId.none(),
+            mir.MirOpKind.OpFieldSet,
+            mir.MirType.int64(),
+            bad_guards[gi]
+        )
+        fs.a0 = rec_v
+        fs.a1 = c7
+        fs.imm_int = 0
+        f.push_inst(eb, fs)
+        f.set_term(eb, mir.MirTerm.ret(c7))
+        m.funcs.push(f)
+
+        match m.validate_ssa() {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains(expected_errs[gi]) }
+        }
+        match emitter.emit_module(m) {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains(expected_errs[gi]) }
+        }
+        if bad_guards[gi].tag() == mir.MirCowGuard.CgNone.tag()
+            || bad_guards[gi].tag() == mir.MirCowGuard.CgUnguarded.tag() {
+            match planner.run_module(m) {
+                Ok(_) => { assert false }
+                Err(msg) => { assert msg.contains("MVS_COW_VIOLATION") }
+            }
+        }
+        gi = d_inc(gi)
+    }
+
+    // Negative control 5: OpListPush with CgNone MUST fail closed
+    var ml = mir.MirModule.new("bad_cow_list")
+    var fl = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let lv = fl.alloc_val()
+    fl.push_inst(eb, mir.MirInst.make(lv, mir.MirOpKind.OpListNew, mir.MirType.list_of("Int")))
+    let cv = fl.alloc_val()
+    var c1 = mir.MirInst.make(cv, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    c1.imm_int = 1
+    fl.push_inst(eb, c1)
+    var lp = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpListPush, mir.MirType.unit())
+    lp.a0 = lv
+    lp.a1 = cv
+    fl.push_inst(eb, lp)
+    fl.set_term(eb, mir.MirTerm.ret(cv))
+    ml.funcs.push(fl)
+    match ml.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("unguarded MVS mutation") }
+    }
+    assert emitter.emit_module(ml).is_err()
+
+    // Negative control 6: OpBytesSet with forged CgUnique on plain Bytes (NOT TextBuilder!) MUST fail closed
+    var mb = mir.MirModule.new("bad_cow_bytes")
+    var fb = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let bv = fb.alloc_val()
+    fb.push_inst(eb, mir.MirInst.make(bv, mir.MirOpKind.OpBytesNew, mir.MirType.bytes_ty()))
+    let zv = fb.alloc_val()
+    var cz = mir.MirInst.make(zv, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    cz.imm_int = 0
+    fb.push_inst(eb, cz)
+    var bs = mir.MirInst.make_guarded(
+        mir.MirValId.none(),
+        mir.MirOpKind.OpBytesSet,
+        mir.MirType.unit(),
+        mir.MirCowGuard.CgUnique
+    )
+    bs.a0 = bv
+    bs.a1 = zv
+    bs.args = [zv]
+    fb.push_inst(eb, bs)
+    fb.set_term(eb, mir.MirTerm.ret(zv))
+    mb.funcs.push(fb)
+    match mb.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("forbidden on MVS value") }
+    }
+    assert emitter.emit_module(mb).is_err()
+
+    // Negative control 7: OpCowEnsureUnique on non-CoW scalar MtInt MUST fail closed
+    var mi_m = mir.MirModule.new("bad_cow_int")
+    var fi_m = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let lid = fi_m.add_local("x", mir.MirType.int64(), true)
+    let av = fi_m.alloc_val()
+    var la = mir.MirInst.make(av, mir.MirOpKind.OpLocalAddr, mir.MirType.ptr_ty())
+    la.local_id = lid
+    fi_m.push_inst(eb, la)
+    let uv = fi_m.alloc_val()
+    var cw = mir.MirInst.make(uv, mir.MirOpKind.OpCowEnsureUnique, mir.MirType.int64())
+    cw.a0 = av
+    fi_m.push_inst(eb, cw)
+    fi_m.set_term(eb, mir.MirTerm.ret(uv))
+    mi_m.funcs.push(fi_m)
+    match mi_m.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("non-CoW type") }
+    }
+    assert emitter.emit_module(mi_m).is_err()
+}

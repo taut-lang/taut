@@ -26,6 +26,7 @@ impl MirModule {
             var def_pos = List.filled(max_v, -1)
             var def_block = List.filled(max_v, -1)
             var def_tys = List.filled(max_v, MirType.unit())
+            var def_ops = List.filled(max_v, MirOpKind.OpConstUnit)
             var cursor = 0
             var pi = 0
             while pi < len(f.params) {
@@ -40,6 +41,9 @@ impl MirModule {
                 def_block[pv] = 0
                 if pv < len(def_tys) {
                     def_tys[pv] = f.params[pi].ty
+                }
+                if pv < len(def_ops) {
+                    def_ops[pv] = MirOpKind.OpParam
                 }
                 cursor = mir_inc(cursor)
                 pi = mir_inc(pi)
@@ -65,6 +69,9 @@ impl MirModule {
                     if bpv < len(def_tys) {
                         def_tys[bpv] = blk.params[bpi].ty
                     }
+                    if bpv < len(def_ops) {
+                        def_ops[bpv] = MirOpKind.OpBlockParam
+                    }
                     cursor = mir_inc(cursor)
                     bpi = mir_inc(bpi)
                 }
@@ -83,6 +90,9 @@ impl MirModule {
                         def_block[dv] = bi
                         if dv < len(def_tys) {
                             def_tys[dv] = ins.ty
+                        }
+                        if dv < len(def_ops) {
+                            def_ops[dv] = ins.op
                         }
                     }
                     cursor = mir_inc(cursor)
@@ -166,7 +176,13 @@ impl MirModule {
                     } else {
                         MirType.unit()
                     }
+                    let a0_op = if ins.a0.is_some() && ins.a0.raw() < len(def_ops) {
+                        def_ops[ins.a0.raw()]
+                    } else {
+                        MirOpKind.OpConstUnit
+                    }
                     discard MirModule.validate_inst_int_meta(f.name, ins, a0_ty, a1_ty)?
+                    discard MirModule.validate_inst_cow_guard(f.name, ins, a0_ty, a0_op)?
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
                 }
@@ -330,7 +346,57 @@ impl MirModule {
                 | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
-                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpTextFromFloat => Ok(true)
+                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => Ok(true)
+        }
+    }
+
+    /// Fail-closed validation that every MVS-mutating MIR instruction carries a non-droppable
+    /// `MirCowGuard` whose target was detached via `OpCowEnsureUnique` (or is an interior-mutable
+    /// `TextBuilder` / raw `MtPtr` coroutine frame).
+    pure fn validate_inst_cow_guard(
+        fn_name Text,
+        ins MirInst,
+        a0_ty MirType,
+        a0_op MirOpKind
+    ) Result[Bool, Text] {
+        if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+            let cow_ok = match ins.ty.kind {
+                MirTypeKind.MtRecord | MirTypeKind.MtTuple | MirTypeKind.MtList | MirTypeKind.MtBytes => true
+                MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
+                    | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
+                    | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
+                    | MirTypeKind.MtEnum | MirTypeKind.MtText => false
+            }
+            if !cow_ok {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpCowEnsureUnique on non-CoW type `" ++ ins.ty.name ++ "`")
+            }
+            return Ok(true)
+        }
+        if !ins.op.is_cow_mutating() {
+            return Ok(true)
+        }
+        match ins.cow_guard {
+            MirCowGuard.CgNone | MirCowGuard.CgUnguarded => {
+                Err("SSA error in `" ++ fn_name ++ "`: unguarded MVS mutation `" ++ ins.op.name() ++ "` missing MirCowGuard")
+            }
+            MirCowGuard.CgGuarded => {
+                if a0_op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
+                    Err("SSA error in `" ++ fn_name ++ "`: guarded mutation `" ++ ins.op.name() ++ "` target was not produced by OpCowEnsureUnique")
+                } else {
+                    Ok(true)
+                }
+            }
+            MirCowGuard.CgUnique => {
+                let allow_unique = a0_ty.kind.tag() == MirTypeKind.MtPtr.tag()
+                    || a0_ty.name == "TextBuilder"
+                    || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
+                if !allow_unique {
+                    Err("SSA error in `" ++ fn_name ++ "`: CgUnique mutation `" ++ ins.op.name() ++ "` forbidden on MVS value `" ++ a0_ty.name ++ "`")
+                } else {
+                    Ok(true)
+                }
+            }
         }
     }
 
@@ -399,6 +465,9 @@ impl MirModule {
                     b.push(ins.op.name())
                     if ins.int_meta.is_present() {
                         b.push(ins.int_meta.dump_suffix())
+                    }
+                    if ins.cow_guard.tag() != MirCowGuard.CgNone.tag() {
+                        b.push(ins.cow_guard.dump_suffix())
                     }
                     if ins.op.is_const_imm() {
                         b.push(" ")

@@ -832,6 +832,53 @@ impl AstLowerer {
         Ok(dst)
     }
 
+    pure fn lower_call_args_for_func(
+        inout self,
+        fname Text,
+        arg_exprs List[syntax.ExprId],
+        param_offset Int
+    ) Result[List[MirValId], Text] {
+        let fidx = self.module.find_func(fname)
+        var is_io = List.filled(len(arg_exprs), false)
+        if fidx >= 0 && fidx < len(self.module.funcs) {
+            let params = self.module.funcs[fidx].params
+            var k = 0
+            while k < len(arg_exprs) && k < len(is_io) {
+                let pi = param_offset + k
+                if pi >= 0 && pi < len(params) && params[pi].is_inout {
+                    is_io[k] = true
+                }
+                k = mir_inc(k)
+            }
+        }
+        var out = List.filled(len(arg_exprs), MirValId.none())
+        var i = 0
+        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+            if !is_io[i] {
+                out[i] = self.lower_expr(arg_exprs[i])?
+            }
+            i = mir_inc(i)
+        }
+        i = 0
+        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+            if is_io[i] {
+                out[i] = self.lower_inout_place_addr(arg_exprs[i])?
+            }
+            i = mir_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn lower_expr_list(inout self, arg_exprs List[syntax.ExprId]) Result[List[MirValId], Text] {
+        var out List[MirValId] = []
+        var i = 0
+        while i < len(arg_exprs) {
+            out.push(self.lower_expr(arg_exprs[i])?)
+            i = mir_inc(i)
+        }
+        Ok(out)
+    }
+
     pure fn lower_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
         if !e.lhs.is_some() {
             return Err("call missing callee")
@@ -841,156 +888,174 @@ impl AstLowerer {
             return Err("call callee out of bounds")
         }
         let callee_node = self.arena.exprs[lidx]
-        var arg_vals List[MirValId] = []
-        var i = 0
-        while i < len(e.args) {
-            match self.lower_expr(e.args[i]) {
-                Ok(v) => { arg_vals.push(v) }
-                Err(err) => { return Err(err) }
-            }
-            i = mir_inc(i)
-        }
         if callee_node.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             let cname = callee_node.text
-            if cname == "len" && len(arg_vals) == 1 {
-                return Ok(self.lower_len_builtin(arg_vals[0]))
-            }
-            if cname == "push" && len(arg_vals) == 2 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpListPush, MirType.unit())
-                ins.a0 = arg_vals[0]
-                ins.a1 = arg_vals[1]
+            if cname == "push" && len(e.args) == 2 {
+                let val_v = self.lower_expr(e.args[1])?
+                let u_lst = self.ensure_place_unique(e.args[0])?
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpListPush,
+                    MirType.unit(),
+                    MirCowGuard.CgGuarded
+                )
+                ins.a0 = u_lst
+                ins.a1 = val_v
                 self.emit_inst(ins)
-                return Ok(arg_vals[0])
+                return Ok(u_lst)
             }
-            if cname == "list_filled" && len(arg_vals) == 2 {
-                let elem_nm = AstLowerer.mir_type_key(self.val_type(arg_vals[1]))
-                let lty = MirType.list_of(elem_nm)
-                let dst = self.fresh_val(lty)
-                var ins = MirInst.make(dst, MirOpKind.OpListFilled, lty)
-                ins.a0 = arg_vals[0]
-                ins.a1 = arg_vals[1]
-                self.emit_inst(ins)
-                return Ok(dst)
-            }
-            if cname == "byte_at" && len(arg_vals) == 2 {
-                let dst = self.fresh_val(MirType.int64())
-                var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
-                ins.a0 = arg_vals[0]
-                ins.a1 = arg_vals[1]
-                self.emit_inst(ins)
-                return Ok(dst)
-            }
-            if cname == "panic" {
-                self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
-                self.emit_term(MirTerm.unreachable_term())
-                return Ok(self.emit_const_unit())
-            }
-            if cname == "buf_new" && len(arg_vals) == 0 {
-                let tbty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
-                let dst = self.fresh_val(tbty)
-                self.emit_inst(MirInst.make(dst, MirOpKind.OpBytesNew, tbty))
-                return Ok(dst)
-            }
-            if cname == "buf_push_byte" && len(arg_vals) == 2 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
-                ins.a0 = arg_vals[0]
-                ins.a1 = arg_vals[1]
-                self.emit_inst(ins)
-                return Ok(self.emit_const_unit())
-            }
-            if cname == "buf_push_str" && len(arg_vals) == 2 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
-                ins.a0 = arg_vals[0]
-                ins.a1 = arg_vals[1]
-                self.emit_inst(ins)
-                return Ok(self.emit_const_unit())
-            }
-            if cname == "buf_push_int" && len(arg_vals) == 2 {
-                let s = self.fresh_val(MirType.text_ty())
-                var fi = MirInst.make(s, MirOpKind.OpTextFromInt, MirType.text_ty())
-                fi.a0 = arg_vals[1]
-                self.emit_inst(fi)
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
-                ins.a0 = arg_vals[0]
-                ins.a1 = s
-                self.emit_inst(ins)
-                return Ok(self.emit_const_unit())
-            }
-            if cname == "buf_finish" && len(arg_vals) == 1 {
-                let dst = self.fresh_val(MirType.text_ty())
-                var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
-                ins.a0 = arg_vals[0]
-                self.emit_inst(ins)
-                return Ok(dst)
-            }
-            if (cname == "block_on" || cname == "yield_val") && len(arg_vals) == 1 {
-                return Ok(arg_vals[0])
-            }
-            if cname == "print" || cname == "println" {
-                if len(arg_vals) > 0 {
-                    let av = arg_vals[0]
-                    let aty = self.val_type(av)
-                    let op = if aty.kind.tag() == MirTypeKind.MtText.tag() { MirOpKind.OpPrintStr } else { MirOpKind.OpPrintInt }
-                    var pins = MirInst.make(MirValId.none(), op, MirType.unit())
-                    pins.a0 = av
-                    pins.imm_int = if cname == "println" { 1 } else { 0 }
-                    self.emit_inst(pins)
+            if cname.match(
+                "len" | "list_filled" | "byte_at" | "panic" | "buf_new" | "buf_push_byte" | "buf_push_str"
+                | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "print" | "println"
+            ) {
+                let arg_vals = self.lower_expr_list(e.args)?
+                if cname == "len" && len(arg_vals) == 1 {
+                    return Ok(self.lower_len_builtin(arg_vals[0]))
                 }
-                return Ok(self.emit_const_unit())
+                if cname == "list_filled" && len(arg_vals) == 2 {
+                    let elem_nm = AstLowerer.mir_type_key(self.val_type(arg_vals[1]))
+                    let lty = MirType.list_of(elem_nm)
+                    let dst = self.fresh_val(lty)
+                    var ins = MirInst.make(dst, MirOpKind.OpListFilled, lty)
+                    ins.a0 = arg_vals[0]
+                    ins.a1 = arg_vals[1]
+                    self.emit_inst(ins)
+                    return Ok(dst)
+                }
+                if cname == "byte_at" && len(arg_vals) == 2 {
+                    let dst = self.fresh_val(MirType.int64())
+                    var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
+                    ins.a0 = arg_vals[0]
+                    ins.a1 = arg_vals[1]
+                    self.emit_inst(ins)
+                    return Ok(dst)
+                }
+                if cname == "panic" {
+                    self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
+                    self.emit_term(MirTerm.unreachable_term())
+                    return Ok(self.emit_const_unit())
+                }
+                if cname == "buf_new" && len(arg_vals) == 0 {
+                    let tbty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
+                    let dst = self.fresh_val(tbty)
+                    self.emit_inst(MirInst.make(dst, MirOpKind.OpBytesNew, tbty))
+                    return Ok(dst)
+                }
+                if cname == "buf_push_byte" && len(arg_vals) == 2 {
+                    var ins = MirInst.make_guarded(
+                        MirValId.none(),
+                        MirOpKind.OpBytesPush,
+                        MirType.unit(),
+                        MirCowGuard.CgUnique
+                    )
+                    ins.a0 = arg_vals[0]
+                    ins.a1 = arg_vals[1]
+                    self.emit_inst(ins)
+                    return Ok(self.emit_const_unit())
+                }
+                if cname == "buf_push_str" && len(arg_vals) == 2 {
+                    var ins = MirInst.make_guarded(
+                        MirValId.none(),
+                        MirOpKind.OpTbPushStr,
+                        MirType.unit(),
+                        MirCowGuard.CgUnique
+                    )
+                    ins.a0 = arg_vals[0]
+                    ins.a1 = arg_vals[1]
+                    self.emit_inst(ins)
+                    return Ok(self.emit_const_unit())
+                }
+                if cname == "buf_push_int" && len(arg_vals) == 2 {
+                    let s = self.fresh_val(MirType.text_ty())
+                    var fi = MirInst.make(s, MirOpKind.OpTextFromInt, MirType.text_ty())
+                    fi.a0 = arg_vals[1]
+                    self.emit_inst(fi)
+                    var ins = MirInst.make_guarded(
+                        MirValId.none(),
+                        MirOpKind.OpTbPushStr,
+                        MirType.unit(),
+                        MirCowGuard.CgUnique
+                    )
+                    ins.a0 = arg_vals[0]
+                    ins.a1 = s
+                    self.emit_inst(ins)
+                    return Ok(self.emit_const_unit())
+                }
+                if cname == "buf_finish" && len(arg_vals) == 1 {
+                    let dst = self.fresh_val(MirType.text_ty())
+                    var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
+                    ins.a0 = arg_vals[0]
+                    self.emit_inst(ins)
+                    return Ok(dst)
+                }
+                if (cname == "block_on" || cname == "yield_val") && len(arg_vals) == 1 {
+                    return Ok(arg_vals[0])
+                }
+                if cname == "print" || cname == "println" {
+                    if len(arg_vals) > 0 {
+                        let av = arg_vals[0]
+                        let aty = self.val_type(av)
+                        let op = if aty.kind.tag() == MirTypeKind.MtText.tag() { MirOpKind.OpPrintStr } else { MirOpKind.OpPrintInt }
+                        var pins = MirInst.make(MirValId.none(), op, MirType.unit())
+                        pins.a0 = av
+                        pins.imm_int = if cname == "println" { 1 } else { 0 }
+                        self.emit_inst(pins)
+                    }
+                    return Ok(self.emit_const_unit())
+                }
             }
             // Check payload enum constructor: `Some(x)`, `Ok(x)`, `Err(e)`
             let (ei, vi) = self.find_enum_variant("", cname)
             if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
-                let ed = self.module.enums[ei]
-                if vi < len(ed.variant_tags) {
-                    let ety = if len(arg_vals) > 0 && cname == "Ok" {
-                        MirType.result_of(AstLowerer.mir_type_key(self.val_type(arg_vals[0])), "")
-                    } else if len(arg_vals) > 0 && cname == "Err" {
-                        MirType.result_of("", AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
-                    } else if len(arg_vals) > 0 && cname == "Some" {
-                        MirType.enum_of(ed.name, AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
-                    } else {
-                        MirType.enum_ty(ed.name, 2)
+                let arg_vals = self.lower_expr_list(e.args)?
+                if ei < len(self.module.enums) {
+                    let ed = self.module.enums[ei]
+                    if vi < len(ed.variant_tags) {
+                        let ety = if len(arg_vals) > 0 && cname == "Ok" {
+                            MirType.result_of(AstLowerer.mir_type_key(self.val_type(arg_vals[0])), "")
+                        } else if len(arg_vals) > 0 && cname == "Err" {
+                            MirType.result_of("", AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
+                        } else if len(arg_vals) > 0 && cname == "Some" {
+                            MirType.enum_of(ed.name, AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
+                        } else {
+                            MirType.enum_ty(ed.name, 2)
+                        }
+                        let dst = self.fresh_val(ety)
+                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        eins.imm_int = ed.variant_tags[vi]
+                        eins.imm_str = ed.name
+                        eins.args = arg_vals
+                        self.emit_inst(eins)
+                        return Ok(dst)
                     }
-                    let dst = self.fresh_val(ety)
-                    var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                    eins.imm_int = ed.variant_tags[vi]
-                    eins.imm_str = ed.name
-                    eins.args = arg_vals
-                    self.emit_inst(eins)
-                    return Ok(dst)
                 }
             }
-            return self.emit_direct_call(cname, arg_vals)
+            let call_args = self.lower_call_args_for_func(cname, e.args, 0)?
+            return self.emit_direct_call(cname, call_args)
         }
         Err("unsupported indirect callee expression in MIR lowerer")
     }
 
     pure fn lower_method_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
-        var arg_vals List[MirValId] = []
-        var i = 0
-        while i < len(e.args) {
-            match self.lower_expr(e.args[i]) {
-                Ok(v) => { arg_vals.push(v) }
-                Err(err) => { return Err(err) }
-            }
-            i = mir_inc(i)
-        }
         if e.lhs.is_some() {
             let lidx = e.lhs.raw() - 1
             if lidx >= 0 && lidx < len(self.arena.exprs) {
                 let ln = self.arena.exprs[lidx]
-                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    // Built-in static constructors (`List.new`, `Bytes.new`, `@distinct T.from`/`try_from`, `@ffi.repr E.from_tag`)
-                    match self.try_lower_builtin_static(ln.text, e.text, arg_vals) {
-                        Ok(bv) => {
-                            if bv.is_some() {
-                                return Ok(bv)
-                            }
-                        }
-                        Err(err) => { return Err(err) }
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
+                    let static_name = self.find_method_func(ln.text, e.text)?
+                    if !static_name.is_empty() {
+                        let sargs = self.lower_call_args_for_func(static_name, e.args, 0)?
+                        return self.emit_direct_call(static_name, sargs)
                     }
-                    // Qualified payload enum constructor: `Maybe.Some(42)`
+                    if self.module.find_func(e.text) >= 0 {
+                        let fargs = self.lower_call_args_for_func(e.text, e.args, 0)?
+                        return self.emit_direct_call(e.text, fargs)
+                    }
+                    let arg_vals = self.lower_expr_list(e.args)?
+                    let bv = self.try_lower_builtin_static(ln.text, e.text, arg_vals)?
+                    if bv.is_some() {
+                        return Ok(bv)
+                    }
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
                     if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
                         let ed = self.module.enums[ei]
@@ -1013,13 +1078,7 @@ impl AstLowerer {
                             return Ok(dst)
                         }
                     }
-                    // Associated static method (inherent or trait impl): `Point.new(...)`
-                    let static_name = self.find_method_func(ln.text, e.text)?
-                    if !static_name.is_empty() {
-                        return self.emit_direct_call(static_name, arg_vals)
-                    }
-                    // Module-qualified print/println (`io.println(...)` / `io.print(...)`) for Stage-0 AOT parity
-                    if self.find_local(ln.text) < 0 && (e.text == "print" || e.text == "println") {
+                    if e.text == "print" || e.text == "println" {
                         if len(arg_vals) > 0 {
                             let av = arg_vals[0]
                             let aty = self.val_type(av)
@@ -1031,19 +1090,17 @@ impl AstLowerer {
                         }
                         return Ok(self.emit_const_unit())
                     }
-                    // Module-qualified free function call: `mod.fn(...)`
-                    if self.find_local(ln.text) < 0 && self.module.find_func(e.text) >= 0 {
-                        return self.emit_direct_call(e.text, arg_vals)
+                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag()
+                    && self.infer_place_type(e.lhs).kind.tag() == MirTypeKind.MtUnit.tag() {
+                    let static_name_q = self.find_method_func(ln.text, e.text)?
+                    if !static_name_q.is_empty() {
+                        let sargs_q = self.lower_call_args_for_func(static_name_q, e.args, 0)?
+                        return self.emit_direct_call(static_name_q, sargs_q)
                     }
-                } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
-                    // Module-qualified static call: `text.TextBuilder.new()`, `mod.Type.method(...)`, `mod.Enum.Var(...)`
-                    match self.try_lower_builtin_static(ln.text, e.text, arg_vals) {
-                        Ok(bv) => {
-                            if bv.is_some() {
-                                return Ok(bv)
-                            }
-                        }
-                        Err(err) => { return Err(err) }
+                    let arg_vals_q = self.lower_expr_list(e.args)?
+                    let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q)?
+                    if bv_q.is_some() {
+                        return Ok(bv_q)
                     }
                     let (ei, vi) = self.find_enum_variant(ln.text, e.text)
                     if ei >= 0 && ei < len(self.module.enums) && vi >= 0 {
@@ -1054,38 +1111,102 @@ impl AstLowerer {
                             var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
                             eins.imm_int = ed.variant_tags[vi]
                             eins.imm_str = ed.name
-                            eins.args = arg_vals
+                            eins.args = arg_vals_q
                             self.emit_inst(eins)
                             return Ok(dst)
                         }
                     }
-                    let static_name_q = self.find_method_func(ln.text, e.text)?
-                    if !static_name_q.is_empty() {
-                        return self.emit_direct_call(static_name_q, arg_vals)
-                    }
                 }
             }
         }
-        // Instance method: check built-ins first (`List`/`Bytes`/`Text`, `@distinct .raw()`, `@ffi.repr .tag()`, `wrapping_*`)
-        let recv = match self.lower_expr(e.lhs) {
-            Ok(v) => v
-            Err(err) => { return Err(err) }
-        }
-        match self.try_lower_builtin_method(recv, e.text, arg_vals) {
-            Ok(bv) => {
-                if bv.is_some() {
-                    return Ok(bv)
-                }
+        // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
+        let place_ty = self.infer_place_type(e.lhs)
+        let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
+            && (e.text == "push" || e.text == "pop"))
+            || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
+            && e.text.match("push" | "set" | "append"))
+        if is_cow_container_place {
+            let arg_vals = self.lower_expr_list(e.args)?
+            let u_recv = self.ensure_place_unique(e.lhs)?
+            let bv = self.try_lower_builtin_method(u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
+            if bv.is_some() {
+                return Ok(bv)
             }
-            Err(err) => { return Err(err) }
         }
+        if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
+            let resolved_p = self.find_method_func(place_ty.name, e.text)?
+            if !resolved_p.is_empty() {
+                let pfidx = self.module.find_func(resolved_p)
+                let io_self = pfidx >= 0 && pfidx < len(self.module.funcs)
+                    && len(self.module.funcs[pfidx].params) > 0
+                    && self.module.funcs[pfidx].params[0].is_inout
+                let arg_vals = self.lower_call_args_for_func(resolved_p, e.args, 1)?
+                let recv_v = if io_self { self.lower_inout_place_addr(e.lhs)? } else { self.lower_expr(e.lhs)? }
+                var full_args List[MirValId] = [recv_v]
+                var ai = 0
+                while ai < len(arg_vals) {
+                    full_args.push(arg_vals[ai])
+                    ai = mir_inc(ai)
+                }
+                return self.emit_direct_call(resolved_p, full_args)
+            }
+        }
+        let recv = self.lower_expr(e.lhs)?
         let rty = self.val_type(recv)
+        let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && (e.text == "push" || e.text == "pop"))
+            || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
+            && e.text.match("push" | "set" | "append"))
+        if is_cow_rval {
+            let arg_vals = self.lower_expr_list(e.args)?
+            let tmp_lid = self.cur_fn.add_local_ext("__cow_mval_" ++ text.from_int(recv.raw()), rty, true, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, rty)
+            st.local_id = tmp_lid
+            st.a0 = recv
+            self.emit_inst(st)
+            let addr = self.fresh_val(MirType.ptr_ty())
+            var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+            la.local_id = tmp_lid
+            self.emit_inst(la)
+            let u_recv = self.fresh_val(rty)
+            var cw = MirInst.make(u_recv, MirOpKind.OpCowEnsureUnique, rty)
+            cw.a0 = addr
+            self.emit_inst(cw)
+            let bv = self.try_lower_builtin_method(u_recv, e.text, arg_vals, MirCowGuard.CgGuarded)?
+            if bv.is_some() {
+                return Ok(bv)
+            }
+        }
         let resolved_m = self.find_method_func(rty.name, e.text)?
+        if resolved_m.is_empty() {
+            let arg_vals = self.lower_expr_list(e.args)?
+            let bv = self.try_lower_builtin_method(recv, e.text, arg_vals, MirCowGuard.CgUnique)?
+            if bv.is_some() {
+                return Ok(bv)
+            }
+        }
         let mname = if !resolved_m.is_empty() { resolved_m } else { rty.name ++ "__" ++ e.text }
-        var full_args List[MirValId] = [recv]
+        let mfidx = self.module.find_func(mname)
+        let io_self_r = mfidx >= 0 && mfidx < len(self.module.funcs)
+            && len(self.module.funcs[mfidx].params) > 0
+            && self.module.funcs[mfidx].params[0].is_inout
+        let m_args = self.lower_call_args_for_func(mname, e.args, 1)?
+        var recv_final = recv
+        if io_self_r {
+            let tmp_lid = self.cur_fn.add_local_ext("__io_self_" ++ text.from_int(recv.raw()), rty, true, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, rty)
+            st.local_id = tmp_lid
+            st.a0 = recv
+            self.emit_inst(st)
+            let addr = self.fresh_val(MirType.ptr_ty())
+            var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+            la.local_id = tmp_lid
+            self.emit_inst(la)
+            recv_final = addr
+        }
+        var full_args List[MirValId] = [recv_final]
         var ai = 0
-        while ai < len(arg_vals) {
-            full_args.push(arg_vals[ai])
+        while ai < len(m_args) {
+            full_args.push(m_args[ai])
             ai = mir_inc(ai)
         }
         self.emit_direct_call(mname, full_args)
@@ -1208,7 +1329,7 @@ impl AstLowerer {
         var ai = 0
         while ai < len(arg_vals) {
             var av = arg_vals[ai]
-            if ai < len(callee_params) && callee_params[ai].ty.kind.is_int() {
+            if ai < len(callee_params) && !callee_params[ai].is_inout && callee_params[ai].ty.kind.is_int() {
                 av = self.coerce_mir_int(av, callee_params[ai].ty)
             }
             coerced_args.push(av)
