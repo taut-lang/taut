@@ -95,6 +95,11 @@ pub pure fn refine_env_from_cond(
         syntax.BinOpKind.BinNone.tag()
     }
 
+    // Form 0: `@ffi.repr(...)` unit enum equality/disequality (`c == Enum.Var`, `Enum.Var != c`)
+    if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) {
+        return
+    }
+
     // Form 1: `ident op const_int`, unoverridden `ident.raw() op const_int`, or `a.b op const_int`
     let lhs_name_opt = match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
         Some(k) => Some(k)
@@ -747,6 +752,9 @@ pub pure fn extract_ident_or_raw_in_env(
         && env.allows_raw_identity(arena, en.lhs) {
         return expr_arr_key_in_env(arena, en.lhs, env)
     }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+        return expr_arr_key_in_env(arena, en.lhs, env)
+    }
     None
 }
 
@@ -773,6 +781,10 @@ pub pure fn eval_const_int_in_env(
         if !iv.empty && iv.is_point() {
             return Some(iv.lo)
         }
+        match resolve_repr_enum_variant_discr(arena, eid, env) {
+            Some((_, dv)) => { return Some(dv) }
+            None => {}
+        }
         return None
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -787,6 +799,10 @@ pub pure fn eval_const_int_in_env(
                     }
                 }
             }
+            None => {}
+        }
+        match resolve_repr_enum_variant_discr(arena, eid, env) {
+            Some((_, dv)) => { return Some(dv) }
             None => {}
         }
         return None

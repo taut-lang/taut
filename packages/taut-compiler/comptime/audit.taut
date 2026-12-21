@@ -35,7 +35,7 @@ pure fn collect_pat_binders(arena syntax.AstArena, pid syntax.PatId, inout out L
             }
         }
         PatBind => {
-            if !p.name.is_empty() && p.name != "_" {
+            if !p.incl && !p.name.is_empty() && p.name != "_" {
                 out.push(p.name)
             }
             var i = 0

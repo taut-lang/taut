@@ -113,6 +113,30 @@ impl Resolver {
                 || op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
                 || op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
                 || op == syntax.BinOpKind.BinAnd.tag() || op == syntax.BinOpKind.BinOr.tag() {
+                let lt_info = self.types.get(lt)
+                let rt_info = self.types.get(rt)
+                let l_enum = lt_info.kind.tag() == TyKind.TyEnum.tag()
+                let r_enum = rt_info.kind.tag() == TyKind.TyEnum.tag()
+                let l_known = lt_info.kind.tag() != TyKind.TyUnknown.tag() && lt_info.kind.tag() != TyKind.TyError.tag()
+                let r_known = rt_info.kind.tag() != TyKind.TyUnknown.tag() && rt_info.kind.tag() != TyKind.TyError.tag()
+                if (l_enum || r_enum) && l_known && r_known {
+                    let is_eq_ne = op == syntax.BinOpKind.BinEq.tag() || op == syntax.BinOpKind.BinNe.tag()
+                    if !is_eq_ne {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "cannot apply ordered comparison to enum `" ++ (if l_enum { lt_info.display_name() } else { rt_info.display_name() }) ++ "`",
+                            "use `.tag()` explicitly for numeric ordering or `==`/`!=` for equality",
+                            en.span
+                        )
+                    } else if !l_enum || !r_enum || lt_info.name != rt_info.name {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "cannot compare `" ++ lt_info.display_name() ++ "` and `" ++ rt_info.display_name() ++ "` with `==`/`!=`",
+                            "compare values of the same enum type or extract `.tag()` explicitly",
+                            en.span
+                        )
+                    }
+                }
                 res = self.types.ty_bool()
             } else if op == syntax.BinOpKind.BinConcat.tag() {
                 res = self.types.ty_text()
@@ -326,8 +350,49 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
             let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let it = self.types.get(inner)
-            res = if it.kind.tag() == TyKind.TyResult.tag()
-                || it.kind.tag() == TyKind.TyOption.tag() { it.elem } else { inner }
+            let ret_t = self.types.get(self.active_ret_ty)
+            let ret_known = ret_t.kind.tag() != TyKind.TyUnknown.tag() && ret_t.kind.tag() != TyKind.TyError.tag()
+            if it.kind.tag() == TyKind.TyOption.tag() {
+                if ret_known && ret_t.kind.tag() != TyKind.TyOption.tag() {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "`?` on `Option` requires enclosing function to return `Option`, found `" ++ ret_t.display_name() ++ "`",
+                        "return `Option[T]` or handle `None` via `let Some(x) = ... else { ... }` / `??`",
+                        en.span
+                    )
+                }
+                res = if it.elem.raw() != 0 { it.elem } else { self.types.ty_unknown() }
+            } else if it.kind.tag() == TyKind.TyResult.tag() {
+                if ret_known && ret_t.kind.tag() != TyKind.TyResult.tag() {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "`?` on `Result` requires enclosing function to return `Result`, found `" ++ ret_t.display_name() ++ "`",
+                        "return `Result[T, E]` or convert via `.ok()`",
+                        en.span
+                    )
+                } else if ret_t.kind.tag() == TyKind.TyResult.tag()
+                    && it.extra.raw() != 0 && ret_t.extra.raw() != 0
+                    && !self.types_compatible(ret_t.extra, it.extra) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "`?` error type mismatch: expected `" ++ self.types.get(ret_t.extra).display_name()
+                        ++ "`, found `" ++ self.types.get(it.extra).display_name() ++ "`",
+                        "",
+                        en.span
+                    )
+                }
+                res = if it.elem.raw() != 0 { it.elem } else { self.types.ty_unknown() }
+            } else if it.kind.tag() == TyKind.TyUnknown.tag() || it.kind.tag() == TyKind.TyError.tag() {
+                res = inner
+            } else {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "`?` operator requires `Option[T]` or `Result[T, E]`, found `" ++ it.display_name() ++ "`",
+                    "",
+                    en.span
+                )
+                res = self.types.ty_error()
+            }
         } else if en.kind.tag() == syntax.ExprKind.ExAwait.tag() {
             res = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
@@ -408,6 +473,9 @@ impl Resolver {
         }
         let ek = en.kind.tag()
         if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag() {
+            return true
+        }
+        if is_diverging_call_expr(arena, eid) {
             return true
         }
         if ek == syntax.ExprKind.ExBlock.tag()
@@ -922,7 +990,29 @@ impl Resolver {
                     oi = v_inc(oi)
                 }
             }
-            PatRecord | PatTuple => {
+            PatRecord => {
+                if scrut_t.kind.tag() != TyKind.TyUnknown.tag() && scrut_t.kind.tag() != TyKind.TyError.tag() {
+                    if scrut_t.kind.tag() == TyKind.TyRecord.tag() {
+                        if !pn.name.is_empty() && pn.name != scrut_t.name {
+                            self.add_diag(
+                                DiagCode.E0205,
+                                "record pattern `" ++ pn.name ++ "` does not match scrutinee type `" ++ scrut_t.display_name() ++ "`",
+                                "",
+                                sp
+                            )
+                        }
+                    } else if scrut_t.kind.tag() != TyKind.TyEnum.tag() {
+                        self.add_diag(
+                            DiagCode.E0205,
+                            "record pattern `" ++ pn.name ++ "` cannot match non-record type `" ++ scrut_t.display_name() ++ "`",
+                            "",
+                            sp
+                        )
+                    }
+                }
+                self.bind_pattern(arena, sc, pid, scrut_id, 0)
+            }
+            PatTuple => {
                 self.bind_pattern(arena, sc, pid, scrut_id, 0)
             }
             PatIdent | PatVariant => {
@@ -1041,7 +1131,7 @@ impl Resolver {
             return
         }
         if pk == syntax.PatKind.PatBind.tag() {
-            if !pn.name.is_empty() && pn.name != "_" {
+            if !pn.incl && !pn.name.is_empty() && pn.name != "_" {
                 discard self.syms.insert(sc, SymKind.SymVar, pn.name, expected_ty, false, false)
             }
             var bi = 0
@@ -1068,11 +1158,39 @@ impl Resolver {
             let rec_opt = self.types.find_record(pn.name)
             var fi = 0
             while fi < len(pn.sub_pats) {
+                let sub_pid = pn.sub_pats[fi]
+                var fname = ""
+                var inner_pid = sub_pid
+                match arena_get_pat(arena, sub_pid) {
+                    Some(sp) => {
+                        if sp.kind.tag() == syntax.PatKind.PatBind.tag() && sp.incl && len(sp.sub_pats) == 1 {
+                            fname = sp.name
+                            inner_pid = sp.sub_pats[0]
+                        } else if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                            fname = sp.name
+                        }
+                    }
+                    None => {}
+                }
                 let fty = match rec_opt {
-                    Some(rec) => if fi < len(rec.fields) { rec.fields[fi].ty } else { self.types.ty_unknown() }
+                    Some(rec) => {
+                        var found = self.types.ty_unknown()
+                        var rfi = 0
+                        while rfi < len(rec.fields) {
+                            if !fname.is_empty() && rec.fields[rfi].name == fname {
+                                found = rec.fields[rfi].ty
+                                break
+                            }
+                            rfi = v_inc(rfi)
+                        }
+                        if found.raw() == 0 && fname.is_empty() && fi < len(rec.fields) {
+                            found = rec.fields[fi].ty
+                        }
+                        found
+                    }
                     None => self.types.ty_unknown()
                 }
-                self.bind_pattern(arena, sc, pn.sub_pats[fi], fty, v_inc(depth))
+                self.bind_pattern(arena, sc, inner_pid, fty, v_inc(depth))
                 fi = v_inc(fi)
             }
             return
@@ -1157,6 +1275,20 @@ impl Resolver {
             }
             i = v_inc(i)
         }
+    }
+
+    pure fn check_let_else_pat(
+        inout self,
+        arena syntax.AstArena,
+        sc ScopeId,
+        pid syntax.PatId,
+        scrut_id SemTypeId,
+        sp syntax.Span
+    ) {
+        let scrut_t = self.types.get(scrut_id)
+        var dummy_cov List[Text] = []
+        var dummy_wild = false
+        self.check_match_arm_pat(arena, sc, pid, scrut_id, scrut_t, sp, dummy_cov, dummy_wild, 0)
     }
 
     pure fn enum_has_variant(self, ename Text, vname Text) Bool {

@@ -452,7 +452,7 @@ impl AstRebinder {
                 }
             }
             PatBind => {
-                if !p.name.is_empty() && p.name != "_" {
+                if !p.incl && !p.name.is_empty() && p.name != "_" {
                     bound_out.push(p.name)
                     if list_contains_name(repl_fvs, p.name) {
                         p.name = self.alloc_fresh_binder(p.name)

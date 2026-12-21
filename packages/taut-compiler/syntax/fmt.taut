@@ -36,10 +36,15 @@ impl SyntaxFmt {
                 b.push("\\r")
             } else if ch == 9 {
                 b.push("\\t")
-            } else if ch >= 32 && ch <= 126 {
+            } else if ch == 0 {
+                b.push("\\0")
+            } else if (ch >= 32 && ch <= 126) || (ch >= 128 && ch <= 255) {
                 b.push_byte(ch)
             } else {
-                b.push("?")
+                let hex = "0123456789abcdef"
+                b.push("\\x")
+                b.push_byte(hex.byte_at((ch / 16) & 15))
+                b.push_byte(hex.byte_at(ch & 15))
             }
             i = step_inc(i)
         }
@@ -680,6 +685,10 @@ impl SyntaxFmt {
                     SyntaxFmt.fmt_pat(arena, p.sub_pats[i], b, step_inc(depth))
                     i = step_inc(i)
                 }
+                if p.incl {
+                    if len(p.sub_pats) > 0 { b.push(", ") }
+                    b.push("..")
+                }
                 b.push(" }")
             }
             PatOr => {
@@ -692,7 +701,7 @@ impl SyntaxFmt {
             }
             PatBind => {
                 b.push(p.name)
-                b.push(" @ ")
+                b.push(if p.incl { " = " } else { " @ " })
                 if len(p.sub_pats) > 0 {
                     SyntaxFmt.fmt_pat(arena, p.sub_pats[0], b, step_inc(depth))
                 }

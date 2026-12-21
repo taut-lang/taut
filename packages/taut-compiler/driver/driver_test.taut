@@ -463,7 +463,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 90
+    assert len(comp_imps) == 91
 
     // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
@@ -484,7 +484,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     //    `ComptimeExpander` output through `verify -> MIR -> KBC` producing bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
-    // 90-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
+    // 91-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
     opts.coverage_policy = CoveragePolicy.PartialAllowed
     match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
         Err(_) => { assert false }
@@ -1488,5 +1488,138 @@ fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
     let r_inv = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", "--pcc-solver", "bogus", ok_file])
     assert r_inv.exit_code == 2
 
+    remove_temp_dir_best_effort(tmp_dir)
+}
+
+@test
+fn test_s8_expr_density_full_driver_pipeline_and_proof_coverage() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let tq = "\"\"\""
+    let full_src = "@ffi.repr(UInt8)\npub enum Status {\n    Idle = 10\n    Ready = 20\n    Done = 30\n}\n"
+        ++ "pub type Bounded = Int where self >= 0 && self <= 100\n"
+        ++ "pub record Packet { pub kind Int\n pub payload Int }\n"
+        ++ "pub pure fn parse_plus_one(n Int) Option[Int] {\n"
+        ++ "    let b = Bounded.try_from(n)?\n"
+        ++ "    assert b.raw() >= 0 && b.raw() <= 100\n"
+        ++ "    Some(b.raw() + 1)\n"
+        ++ "}\n"
+        ++ "pub pure fn status_code(s Status) Int\n"
+        ++ "    ensures s == Status.Idle => result == 10\n"
+        ++ "    ensures result >= 10 && result <= 30\n"
+        ++ "{\n"
+        ++ "    if s == Status.Idle { 10 }\n"
+        ++ "    else if s != Status.Ready {\n"
+        ++ "        assert s == Status.Done\n"
+        ++ "        30\n"
+        ++ "    } else {\n"
+        ++ "        assert s == Status.Ready\n"
+        ++ "        20\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn decode_pkt(p Packet) Int\n"
+        ++ "    requires p.payload >= 0 && p.payload <= 50\n"
+        ++ "    ensures result >= -1 && result <= 57\n"
+        ++ "{\n"
+        ++ "    let Packet { kind = 7, payload } = p else { return -1 }\n"
+        ++ "    assert p.kind == 7\n"
+        ++ "    p.kind + payload\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let a = parse_plus_one(41) ?? -1\n"
+        ++ "    let b = parse_plus_one(200) ?? 99\n"
+        ++ "    let c = status_code(Status.Idle) + status_code(Status.Ready) + status_code(Status.Done)\n"
+        ++ "    let p1 = Packet { kind = 7, payload = 35 }\n"
+        ++ "    let p2 = Packet { kind = 1, payload = 35 }\n"
+        ++ "    let d = decode_pkt(p1)\n"
+        ++ "    let e = decode_pkt(p2)\n"
+        ++ "    let txt = " ++ tq ++ "\n        hello\n          taut\n        " ++ tq ++ "\n"
+        ++ "    let raw_txt = r" ++ tq ++ "\n        x\\ny\n        " ++ tq ++ "\n"
+        ++ "    if a == 42 && b == 99 && c == 60 && d == 42 && e == -1 && txt == \"hello\\n  taut\" && raw_txt == \"x\\\\ny\" {\n"
+        ++ "        println(\"S8_DRIVER_E2E_PASS\")\n"
+        ++ "        return 0\n"
+        ++ "    }\n"
+        ++ "    println(\"S8_DRIVER_E2E_FAIL\")\n"
+        ++ "    1\n"
+        ++ "}\n"
+    let tmp_dir = match make_unique_temp_dir("tautc_s8_e2e") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_path = loader.PathUtil.join(tmp_dir, "s8_e2e.taut")
+    assert fs.write(src_path, full_src).is_ok()
+    var opts = CompileOptions.default()
+    opts.strict_overflow = true
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.run_file(src_path, opts) {
+        Err(msg) => {
+            io.println("S8 driver run_file error: " ++ msg)
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+        Ok(out) => {
+            if out.exit_code != 0 || !out.stdout.contains("S8_DRIVER_E2E_PASS") {
+                io.println("S8 driver run_file BAD: exit=" ++ text.from_int(out.exit_code) ++ " stdout=[" ++ out.stdout ++ "] stderr=[" ++ out.stderr ++ "]")
+            }
+            assert out.exit_code == 0
+            assert out.stdout.contains("S8_DRIVER_E2E_PASS")
+        }
+    }
+    // Also verify default-ON `CoveragePolicy.FullRequired` on a fully contracted S8 program!
+    let cov_src = "@ffi.repr(UInt8)\npub enum State { A = 0\n B = 1 }\n"
+        ++ "pub pure fn step_state(s State) Int\n"
+        ++ "    ensures result >= 0 && result <= 1\n"
+        ++ "{\n"
+        ++ "    if s == State.A { 0 } else { 1 }\n"
+        ++ "}\n"
+        ++ "pub pure fn opt_clamp(x Option[Int]) Int\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    let Some(v) = x else { return 0 }\n"
+        ++ "    if v < 0 { 0 } else { v }\n"
+        ++ "}\n"
+        ++ "pure fn opt_try_fwd(x Option[Int]) Option[Int] {\n"
+        ++ "    let v = x?\n"
+        ++ "    Some(v)\n"
+        ++ "}\n"
+        ++ "pub pure fn multiline_doc() Text {\n"
+        ++ "    " ++ tq ++ "\n    line1\n    line2\n    " ++ tq ++ "\n"
+        ++ "}\n"
+    let cov_opts = CompileOptions.default()
+    assert cov_opts.coverage_policy.tag() == CoveragePolicy.FullRequired.tag()
+    match ProofCoverageReporter.analyze_source("s8_cov.taut", cov_src, ".", true) {
+        Err(msg) => {
+            io.println("S8 proof-coverage error: " ++ msg)
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+        Ok(cov_rep) => {
+            if cov_rep.needs_proof != 0 {
+                io.println("S8 proof-coverage gaps:\n" ++ cov_rep.render_markdown())
+            }
+            assert cov_rep.total_fns == 4
+            assert cov_rep.needs_proof == 0
+            assert cov_rep.require_full_coverage().is_ok()
+        }
+    }
+    match CompilerPipeline.compile_source_to_kbc("s8_cov", cov_src, true, false) {
+        Err(msg) => {
+            io.println("S8 full-coverage verify error: " ++ msg)
+            remove_temp_dir_best_effort(tmp_dir)
+            assert false
+            return
+        }
+        Ok(res) => {
+            assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
+            assert res.4.ok
+        }
+    }
     remove_temp_dir_best_effort(tmp_dir)
 }

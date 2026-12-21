@@ -648,7 +648,7 @@ pure fn frame_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout o
     }
     match pn.kind {
         syntax.PatKind.PatIdent | syntax.PatKind.PatBind => {
-            if !pn.name.is_empty() {
+            if !(pn.kind.tag() == syntax.PatKind.PatBind.tag() && pn.incl) && !pn.name.is_empty() {
                 let b0 = pn.name.byte_at(0)
                 if !(b0 >= (b'A'.as(Int)) && b0 <= (b'Z'.as(Int))) {
                     frame_push_unique(out, pn.name)

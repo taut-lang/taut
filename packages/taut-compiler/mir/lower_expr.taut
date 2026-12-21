@@ -67,7 +67,7 @@ impl AstLowerer {
                 }
             }
             syntax.ExprKind.ExTry => {
-                self.lower_try_expr(e)
+                self.lower_try_expr(eid, e)
             }
             syntax.ExprKind.ExAwait => {
                 self.lower_expr(self.unwrap_await_yield_expr(eid))
@@ -498,25 +498,10 @@ impl AstLowerer {
             self.emit_inst(ne_ins)
             return Ok(ne_v)
         }
-        let is_enum_cmp = self.val_type(lv).kind.tag() == MirTypeKind.MtEnum.tag()
-            && self.val_type(rv).kind.tag() == MirTypeKind.MtEnum.tag()
-        if is_enum_cmp
-            && (e.bin_op.tag() == syntax.BinOpKind.BinEq.tag() || e.bin_op.tag() == syntax.BinOpKind.BinNe.tag()) {
-            let lt = self.fresh_val(MirType.int64())
-            var lti = MirInst.make(lt, MirOpKind.OpEnumTag, MirType.int64())
-            lti.a0 = lv
-            self.emit_inst(lti)
-            let rt = self.fresh_val(MirType.int64())
-            var rti = MirInst.make(rt, MirOpKind.OpEnumTag, MirType.int64())
-            rti.a0 = rv
-            self.emit_inst(rti)
-            let cmp_op = if e.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { MirOpKind.OpEq } else { MirOpKind.OpNe }
-            let dst = self.fresh_val(MirType.bool_ty())
-            var cmp_ins = MirInst.make_int_cmp(dst, cmp_op, MirType.int64())
-            cmp_ins.a0 = lt
-            cmp_ins.a1 = rt
-            self.emit_inst(cmp_ins)
-            return Ok(dst)
+        let is_any_enum = self.val_type(lv).kind.tag() == MirTypeKind.MtEnum.tag()
+            || self.val_type(rv).kind.tag() == MirTypeKind.MtEnum.tag()
+        if is_any_enum {
+            return self.lower_enum_eq_cmp(e.bin_op, lv, rv)
         }
         if e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
             return Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
@@ -969,8 +954,8 @@ impl AstLowerer {
                 return Ok(u_lst)
             }
             if cname.match(
-                "len" | "list_filled" | "byte_at" | "panic" | "buf_new" | "buf_push_byte" | "buf_push_str"
-                | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "print" | "println"
+                "len" | "list_filled" | "byte_at" | "panic" | "unreachable" | "buf_new" | "buf_push_byte"
+                | "buf_push_str" | "buf_push_int" | "buf_finish" | "block_on" | "yield_val" | "print" | "println"
             ) {
                 let arg_vals = self.lower_expr_list(e.args)?
                 if cname == "len" && len(arg_vals) == 1 {
@@ -994,7 +979,7 @@ impl AstLowerer {
                     self.emit_inst(ins)
                     return Ok(dst)
                 }
-                if cname == "panic" {
+                if cname == "panic" || cname == "unreachable" {
                     self.emit_inst(MirInst.make(MirValId.none(), MirOpKind.OpTrap, MirType.unit()))
                     self.emit_term(MirTerm.unreachable_term())
                     return Ok(self.emit_const_unit())

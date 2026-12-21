@@ -1086,3 +1086,114 @@ union LoopDecreasesAttr {
         }
     }
 }
+
+@test
+fn test_s8_expr_density_multiline_let_else_and_fmt_roundtrip() {
+    // 1. Swift-style dedented `"""..."""` + blank lines + escapes + line continuation + embedded quotes
+    let tq = "\"\"\""
+    let ml_src = "pub const S1 Text = " ++ tq ++ "\n    SELECT id\n      FROM users\n\n    WHERE active = 1\n    " ++ tq ++ "\n"
+        ++ "pub const S2 Text = " ++ tq ++ "\n    a\\tb\n    line1\\\n    joined\n    " ++ tq ++ "\n"
+        ++ "pub const S3 Text = " ++ tq ++ "say \"hi\"" ++ tq ++ "\n"
+        ++ "pub const S4 Text = " ++ tq ++ "\n    " ++ tq ++ "\n"
+        ++ "pub const R1 Text = r" ++ tq ++ "\n    \\d+\\s+\"raw\"\n    C:\\taut\\bin\n    " ++ tq ++ "\n"
+    match syntax.Parser.parse_source(ml_src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            assert len(p.program.decls) == 5
+            let d0 = p.arena.decls[p.program.decls[0].raw() - 1]
+            let d1 = p.arena.decls[p.program.decls[1].raw() - 1]
+            let d2 = p.arena.decls[p.program.decls[2].raw() - 1]
+            let d3 = p.arena.decls[p.program.decls[3].raw() - 1]
+            let d4 = p.arena.decls[p.program.decls[4].raw() - 1]
+            assert p.arena.exprs[d0.expr.raw() - 1].text == "SELECT id\n  FROM users\n\nWHERE active = 1"
+            assert p.arena.exprs[d1.expr.raw() - 1].text == "a\tb\nline1joined"
+            assert p.arena.exprs[d2.expr.raw() - 1].text == "say \"hi\""
+            assert p.arena.exprs[d3.expr.raw() - 1].text == ""
+            assert p.arena.exprs[d4.expr.raw() - 1].text == "\\d+\\s+\"raw\"\nC:\\taut\\bin"
+
+            // Lossless `SyntaxFmt` roundtrip idempotence on multiline & raw strings
+            let f1 = syntax.SyntaxFmt.format_program(p.arena, p.program)
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                    let d0 = p2.arena.decls[p2.program.decls[0].raw() - 1]
+                    let d4 = p2.arena.decls[p2.program.decls[4].raw() - 1]
+                    assert p2.arena.exprs[d0.expr.raw() - 1].text == "SELECT id\n  FROM users\n\nWHERE active = 1"
+                    assert p2.arena.exprs[d4.expr.raw() - 1].text == "\\d+\\s+\"raw\"\nC:\\taut\\bin"
+                }
+            }
+        }
+    }
+
+    // 2. Negative controls: insufficient indentation & unterminated triple / raw-triple literals fail closed (E0002)
+    let bad_indent = "pub const BAD Text = " ++ tq ++ "\n  too_short\n    " ++ tq ++ "\n"
+    match syntax.Parser.parse_source(bad_indent) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0002" && e.message.contains("insufficient indentation") }
+    }
+    let bad_unterm = "pub const U Text = r" ++ tq ++ "\n    hello\n"
+    match syntax.Parser.parse_source(bad_unterm) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0002" }
+    }
+
+    // 3. Refutable `let <Pat> = <expr> else { ... }` (Option, Result, Record, Enum, Literal) + `SyntaxFmt` roundtrip
+    let le_src = "pub record Pair { pub tag Int\n pub val Int }\n"
+        ++ "@ffi.repr(UInt8)\npub enum Mode { Fast = 10\n Safe = 20 }\n"
+        ++ "pub pure fn parse_all(opt Option[Int], res Result[Int, Text], p Pair, m Mode, n Int) Option[Int] {\n"
+        ++ "    let x = opt?\n"
+        ++ "    let Some(y) = opt else { return None }\n"
+        ++ "    let Ok(z) = res else { return None }\n"
+        ++ "    let Pair { tag = 7, val } = p else { return None }\n"
+        ++ "    let Mode.Fast = m else { return None }\n"
+        ++ "    let 42 = n else { return None }\n"
+        ++ "    let None = opt else { return Some(x + y + z + val) }\n"
+        ++ "    if m == Mode.Fast && m != Mode.Safe { Some(val) } else { None }\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(le_src) {
+        Err(_) => { assert false }
+        Ok(p1) => {
+            assert len(p1.program.decls) == 3
+            let fn_d = p1.arena.decls[p1.program.decls[2].raw() - 1]
+            assert len(fn_d.body) == 8
+        }
+    }
+    let le_fmt_src = "pub const LE_FMT Int = {\n"
+        ++ "    let x = opt?\n"
+        ++ "    let Some(y) = opt else { return None }\n"
+        ++ "    let Pair { tag = 7, val } = p else { return None }\n"
+        ++ "    let None = opt else { return 0 }\n"
+        ++ "    x + y + val\n"
+        ++ "}\n"
+    match syntax.Parser.parse_source(le_fmt_src) {
+        Err(_) => { assert false }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("let x = opt?")
+            assert f1.contains("let Pair { tag = 7, val } = p else { return None }")
+            assert f1.contains("let Some(y) = opt else { return None }")
+            assert f1.contains("let None = opt else { return 0 }")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                }
+            }
+        }
+    }
+
+    // 4. Negative control: empty `let ... else {}` fails closed with `E0016`
+    let empty_else = "pub fn bad(opt Option[Int]) Int { let Some(x) = opt else {}; x }\n"
+    match syntax.Parser.parse_source(empty_else) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0016" && e.message.contains("cannot be empty") }
+    }
+
+    // 5. D-78 invariant: zero new lexer hard keywords (locked at 35)
+    assert syntax.keyword_kind("let").tag() == syntax.TokKind.KwLet.tag()
+    assert syntax.keyword_kind("else").tag() == syntax.TokKind.KwElse.tag()
+    assert syntax.keyword_kind("dedent").tag() == syntax.TokKind.Ident.tag()
+}

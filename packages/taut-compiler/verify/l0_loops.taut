@@ -1037,6 +1037,7 @@ impl L0Verifier {
                 }
             } else {
                 var arm_env = rem_env.clone_env()
+                narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
                 let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
                 var pi = 0
                 while pi < len(pat_binds) {
@@ -1129,6 +1130,7 @@ impl L0Verifier {
                     arm_env.set(nm, self.initial_interval_for_ty(ty, types))
                     let ok_under = unwrap_underlying_int_head_name(arena, types, ty.name, 0)
                     let ok_is_int = ty.is_int_scalar() || is_scalar_int_type_head(ok_under, types)
+                        || ty.is_repr_unit_enum(types)
                     let ok_is_i64 = ok_under == "Int" || ok_under == "Int64"
                         || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
                     let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()

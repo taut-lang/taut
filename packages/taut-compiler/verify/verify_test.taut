@@ -4525,3 +4525,131 @@ pub fn bad_for_pop(inout xs List[Int]) Int {
     let r_nfp = PureVerifier.check_source(neg_for_pop, true)
     testing.assert_true(!r_nfp.ok && r_nfp.has_code(DiagCode.E0410), "§8 NEG E: mutating xs.pop() inside for i in 0..len(xs) MUST fail closed with E0410")
 }
+
+@test
+fn test_s8_expr_density_verify_option_try_let_else_repr_enum_eq_and_negatives() {
+    let tq = "\"\"\""
+    // 1. Positive controls: Option `?` narrowing, `let ... else` narrowing (Option/Result/Record/panic/if-div),
+    //    `@ffi.repr` unit enum (WITHOUT `@derive(Eq)`) `==`/`!=` path facts (incl. non-contiguous discrs!),
+    //    and dedented `"""..."""` / `r"""..."""` strings!
+    let pos_src = "pub type Port = Int where self >= 0 && self <= 65535\n"
+        ++ "pub record Pair { pub tag Int\n pub val Int }\n"
+        ++ "@ffi.repr(UInt8)\npub enum Mode {\n    Fast = 10\n    Safe = 20\n    Strict = 30\n}\n"
+        ++ "pub pure fn port_try(n Int) Option[Int] {\n"
+        ++ "    let p = Port.try_from(n)?\n"
+        ++ "    ghost { assert p.raw() >= 0 && p.raw() <= 65535 }\n"
+        ++ "    Some(p.raw() + 1)\n"
+        ++ "}\n"
+        ++ "pub pure fn port_let_else(n Int) Option[Int] {\n"
+        ++ "    let Some(p) = Port.try_from(n) else { return None }\n"
+        ++ "    ghost { assert p.raw() >= 0 && p.raw() <= 65535 }\n"
+        ++ "    Some(p.raw() + 1)\n"
+        ++ "}\n"
+        ++ "pub pure fn unwrap_or_panic(opt Option[UInt8], flag Bool) Int {\n"
+        ++ "    let Some(b) = opt else { if flag { panic(\"missing\") } else { return 0 } }\n"
+        ++ "    ghost { assert b >= 0 && b <= 255 }\n"
+        ++ "    b.as(Int) + 1\n"
+        ++ "}\n"
+        ++ "pub pure fn pair_let_else(p Pair) Int\n"
+        ++ "    requires p.val >= 0 && p.val <= 100\n"
+        ++ "    ensures result >= -1 && result <= 107\n"
+        ++ "{\n"
+        ++ "    let Pair { tag = 7, val } = p else { return -1 }\n"
+        ++ "    ghost { assert p.tag == 7 }\n"
+        ++ "    ghost { assert val >= 0 && val <= 100 }\n"
+        ++ "    p.tag + val\n"
+        ++ "}\n"
+        ++ "pub pure fn mode_dispatch(m Mode) Int\n"
+        ++ "    ensures m == Mode.Fast => result == 10\n"
+        ++ "    ensures result >= 10 && result <= 30\n"
+        ++ "{\n"
+        ++ "    if m == Mode.Fast {\n"
+        ++ "        ghost { assert m == Mode.Fast }\n"
+        ++ "        ghost { assert m != Mode.Safe }\n"
+        ++ "        ghost { assert m.tag() == 10 }\n"
+        ++ "        10\n"
+        ++ "    } else if m != Mode.Safe {\n"
+        ++ "        ghost { assert m == Mode.Strict }\n"
+        ++ "        ghost { assert m.tag() == 30 }\n"
+        ++ "        30\n"
+        ++ "    } else {\n"
+        ++ "        ghost { assert m == Mode.Safe }\n"
+        ++ "        ghost { assert m.tag() == 20 }\n"
+        ++ "        20\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn mode_match_eq(m Mode) Int {\n"
+        ++ "    match m {\n"
+        ++ "        Mode.Fast => { ghost { assert m == Mode.Fast }; 1 }\n"
+        ++ "        Mode.Safe => { ghost { assert m == Mode.Safe }; 2 }\n"
+        ++ "        Mode.Strict => { ghost { assert m == Mode.Strict }; 3 }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn sql_tmpl() Text {\n"
+        ++ "    let q = " ++ tq ++ "\n        SELECT *\n        FROM t\n        " ++ tq ++ "\n"
+        ++ "    let r = r" ++ tq ++ "\n        \\d+\n        " ++ tq ++ "\n"
+        ++ "    q ++ r\n"
+        ++ "}\n"
+    let r_pos = PureVerifier.check_source(pos_src, true)
+    testing.assert_true(r_pos.ok && r_pos.all_clauses_proved(), "S8 POS: Option ?, let ... else, @ffi.repr enum ==/!=, and multiline strings MUST pass strict verify")
+    testing.assert_true(r_pos.clauses_proved == 19, "S8 POS: all 15 ghost asserts + 4 ensures checks (incl. let-else early return) must discharge in L0")
+
+    // 2. Negative controls for Option `?`
+    let neg_opt_int = "pub fn bad(opt Option[Int]) Int { opt? }\n"
+    let r_noi = PureVerifier.check_source(neg_opt_int, false)
+    testing.assert_true(!r_noi.ok && r_noi.has_code(DiagCode.E0205), "NEG: Option ? in fn returning Int MUST fail E0205")
+
+    let neg_opt_res = "pub fn bad(opt Option[Int]) Result[Int, Text] { Ok(opt?) }\n"
+    let r_nor = PureVerifier.check_source(neg_opt_res, false)
+    testing.assert_true(!r_nor.ok && r_nor.has_code(DiagCode.E0205), "NEG: Option ? in fn returning Result MUST fail E0205")
+
+    let neg_res_opt = "pub fn bad(res Result[Int, Text]) Option[Int] { Some(res?) }\n"
+    let r_nro = PureVerifier.check_source(neg_res_opt, false)
+    testing.assert_true(!r_nro.ok && r_nro.has_code(DiagCode.E0205), "NEG: Result ? in fn returning Option MUST fail E0205")
+
+    let neg_int_try = "pub fn bad(n Int) Option[Int] { Some(n?) }\n"
+    let r_nit = PureVerifier.check_source(neg_int_try, false)
+    testing.assert_true(!r_nit.ok && r_nit.has_code(DiagCode.E0205), "NEG: Int ? MUST fail E0205")
+
+    // 3. Negative controls for `let <Pat> = <expr> else { ... }`
+    let neg_nondiv = "pub fn bad(opt Option[Int]) Int { let Some(x) = opt else { let y = 1 }; x }\n"
+    let r_nd = PureVerifier.check_source(neg_nondiv, false)
+    testing.assert_true(!r_nd.ok && r_nd.has_code(DiagCode.E0205), "NEG: non-diverging let ... else MUST fail E0205")
+
+    let neg_partdiv = "pub fn bad(opt Option[Int], b Bool) Int { let Some(x) = opt else { if b { return 0 } }; x }\n"
+    let r_pd = PureVerifier.check_source(neg_partdiv, false)
+    testing.assert_true(!r_pd.ok && r_pd.has_code(DiagCode.E0205), "NEG: partially diverging let ... else MUST fail E0205")
+
+    let neg_scope = "pub fn bad(opt Option[Int]) Int { let Some(x) = opt else { return x }; x }\n"
+    let r_sc = PureVerifier.check_source(neg_scope, false)
+    testing.assert_true(!r_sc.ok && r_sc.has_code(DiagCode.E0201), "NEG: using pattern var x inside else block MUST fail E0201")
+
+    let neg_pat_mis = "pub fn bad(opt Option[Int]) Int { let Ok(x) = opt else { return 0 }; x }\n"
+    let r_pm = PureVerifier.check_source(neg_pat_mis, false)
+    testing.assert_true(!r_pm.ok && r_pm.has_code(DiagCode.E0205), "NEG: let Ok(x) = Option MUST fail E0205")
+
+    let neg_no_else = "pub fn bad(opt Option[Int]) Int { let Some(x) = opt; x }\n"
+    let r_ne = PureVerifier.check_source(neg_no_else, false)
+    testing.assert_true(!r_ne.ok && r_ne.has_code(DiagCode.E0301), "NEG: refutable let Some(x) without else MUST fail E0301")
+
+    let neg_else_ens = "pub pure fn bad(opt Option[Int]) Int\n    ensures result >= 0\n{\n    let Some(x) = opt else { return -5 }\n    if x < 0 { 0 } else { x }\n}\n"
+    let r_ee = PureVerifier.check_source(neg_else_ens, false)
+    testing.assert_true(!r_ee.ok && r_ee.has_code(DiagCode.E0414), "NEG: let ... else { return -5 } violating ensures result >= 0 MUST fail E0414")
+
+    // 4. Negative controls for `@ffi.repr` unit enum `==`/`!=`
+    let neg_cross_enum = "@ffi.repr(UInt8)\npub enum A { X = 0 }\n@ffi.repr(UInt8)\npub enum B { X = 0 }\npub pure fn bad(a A, b B) Bool { a == b }\n"
+    let r_ce = PureVerifier.check_source(neg_cross_enum, false)
+    testing.assert_true(!r_ce.ok && r_ce.has_code(DiagCode.E0205), "NEG: comparing two different @ffi.repr enums MUST fail E0205")
+
+    let neg_enum_int = "@ffi.repr(UInt8)\npub enum A { X = 0 }\npub pure fn bad(a A) Bool { a == 0 }\n"
+    let r_ei = PureVerifier.check_source(neg_enum_int, false)
+    testing.assert_true(!r_ei.ok && r_ei.has_code(DiagCode.E0205), "NEG: comparing @ffi.repr enum vs bare Int MUST fail E0205")
+
+    let neg_enum_ord = "@ffi.repr(UInt8)\npub enum A { X = 0\n Y = 1 }\npub pure fn bad(a A) Bool { a < A.Y }\n"
+    let r_eo = PureVerifier.check_source(neg_enum_ord, false)
+    testing.assert_true(!r_eo.ok && r_eo.has_code(DiagCode.E0205), "NEG: ordered < on @ffi.repr enum MUST fail E0205")
+
+    let neg_enum_cex = "@ffi.repr(UInt8)\npub enum Mode { Fast = 10\n Safe = 20 }\npub pure fn bad(m Mode) Int { if m == Mode.Fast { assert m == Mode.Safe; 1 } else { 2 } }\n"
+    let r_ec = PureVerifier.check_source(neg_enum_cex, false)
+    testing.assert_true(!r_ec.ok && r_ec.has_code(DiagCode.E0414), "NEG: contradictory assert m == Mode.Safe when m == Mode.Fast MUST fail E0414")
+}

@@ -341,10 +341,19 @@ impl Parser {
             return Err(SyntaxError.new("E0018", "retired wildcard binding; use `discard expr` instead", kw.span))
         }
 
-        // Lookahead for `let pat = expr else { ... }`, tuple `(a, b)`, `.Variant`, or record destructure `Rec { a, b }`
+        // Lookahead for `let pat = expr else { ... }`, literals, tuple `(a, b)`, `.Variant`,
+        // `Some(x)`, `A | B`, `x @ pat`, or record destructure `Rec { a, b }`
+        let n1 = self.peek_offset(1)
         let is_complex_pat = nxt.is_kind(TokKind.LParen)
             || nxt.is_kind(TokKind.Dot)
-            || (nxt.is_kind(TokKind.Ident) && (self.peek_offset(1).is_kind(TokKind.LBrace) || self.peek_offset(1).is_kind(TokKind.LParen) || self.peek_offset(1).is_kind(TokKind.Dot)))
+            || nxt.is_kind(TokKind.IntLit)
+            || nxt.is_kind(TokKind.Minus)
+            || nxt.is_kind(TokKind.StrLit)
+            || nxt.is_kind(TokKind.KwTrue)
+            || nxt.is_kind(TokKind.KwFalse)
+            || (nxt.is_kind(TokKind.Ident)
+            && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.LParen) || n1.is_kind(TokKind.Dot)
+                || n1.is_kind(TokKind.Pipe) || n1.is_kind(TokKind.At)))
         if is_complex_pat {
             let pat = match self.parse_pattern() {
                 Ok(p) => p
@@ -369,10 +378,15 @@ impl Parser {
             var else_body List[StmtId] = []
             if self.peek_non_nl().is_kind(TokKind.KwElse) {
                 self.skip_newlines()
-                discard self.bump()
+                let else_tok = self.bump()
                 self.skip_newlines()
                 match self.parse_block_stmts() {
-                    Ok(eb) => { else_body = eb }
+                    Ok(eb) => {
+                        if len(eb) == 0 {
+                            return Err(SyntaxError.new("E0016", "`let ... else` block must diverge and cannot be empty", else_tok.span))
+                        }
+                        else_body = eb
+                    }
                     Err(e) => { return Err(e) }
                 }
             }
@@ -410,12 +424,28 @@ impl Parser {
         var else_body List[StmtId] = []
         if self.peek_non_nl().is_kind(TokKind.KwElse) {
             self.skip_newlines()
-            discard self.bump()
+            let else_tok = self.bump()
             self.skip_newlines()
             match self.parse_block_stmts() {
-                Ok(eb) => { else_body = eb }
+                Ok(eb) => {
+                    if len(eb) == 0 {
+                        return Err(SyntaxError.new("E0016", "`let ... else` block must diverge and cannot be empty", else_tok.span))
+                    }
+                    else_body = eb
+                }
                 Err(e) => { return Err(e) }
             }
+        }
+        // Bare unit variant refutable pattern `let None = opt else { ... }` / `let Red = c else { ... }`
+        if len(else_body) > 0 && !ty.is_some() && is_upper_ident(name_tok.text) {
+            let pnid = self.arena.alloc_node_id()
+            let vpat = self.arena.alloc_pat(PatNode.make(pnid, PatKind.PatVariant, name_tok.text, name_tok.span))
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, kind, "", kw.span)
+            node.pat = vpat
+            node.expr = init_expr
+            node.else_body = else_body
+            return Ok(self.arena.alloc_stmt(node))
         }
         let nid = self.arena.alloc_node_id()
         var node = StmtNode.make(nid, kind, name_tok.text, kw.span)

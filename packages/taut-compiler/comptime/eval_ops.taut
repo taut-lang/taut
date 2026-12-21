@@ -615,8 +615,23 @@ impl ComptimeEvaluator {
                 let sext = if lhs_bits < 64 { wrap_signed_bits(a.int_val, lhs_bits) } else { a.int_val }
                 CtFlow.ok(self.heap.alloc_int_typed(wrapping { sext >> b.int_val }, lhs_bits, false, a.is_ptr_width))
             }
-            BinEq => CtFlow.ok(self.heap.alloc_bool(self.heap.deep_eq(lv, rv, 0)))
-            BinNe => CtFlow.ok(self.heap.alloc_bool(!self.heap.deep_eq(lv, rv, 0)))
+            BinEq | BinNe => {
+                let a_enum = a.kind.tag() == CtValKind.CvEnum.tag()
+                let b_enum = b.kind.tag() == CtValKind.CvEnum.tag()
+                if a_enum || b_enum {
+                    if !a_enum || !b_enum {
+                        return CtFlow.fail(ComptimeError.eval_err("cannot compare enum value with non-enum value at comptime", sp))
+                    }
+                    if !a.type_name.is_empty() && !b.type_name.is_empty() && a.type_name != b.type_name {
+                        return CtFlow.fail(ComptimeError.eval_err(
+                                "cannot compare different enum types `" ++ a.type_name ++ "` and `" ++ b.type_name ++ "` at comptime",
+                                sp
+                        ))
+                    }
+                }
+                let eq = self.heap.deep_eq(lv, rv, 0)
+                CtFlow.ok(self.heap.alloc_bool(if op.tag() == syntax.BinOpKind.BinEq.tag() { eq } else { !eq }))
+            }
             BinLt => {
                 if a.kind.tag() == CtValKind.CvFloat.tag() {
                     return CtFlow.ok(self.heap.alloc_bool(a.float_val < b.float_val))

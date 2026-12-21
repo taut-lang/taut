@@ -373,7 +373,13 @@ impl Parser {
             if self.eat(TokKind.Eq) || self.eat(TokKind.Colon) {
                 self.skip_newlines()
                 match self.parse_pattern() {
-                    Ok(sub) => { subs.push(sub) }
+                    Ok(sub) => {
+                        let fnid = self.arena.alloc_node_id()
+                        var fpat = PatNode.make(fnid, PatKind.PatBind, field_tok.text, field_tok.span)
+                        fpat.sub_pats = [sub]
+                        fpat.incl = true
+                        subs.push(self.arena.alloc_pat(fpat))
+                    }
                     Err(e) => { return Err(e) }
                 }
             } else {
