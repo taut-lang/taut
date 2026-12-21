@@ -353,6 +353,9 @@ impl L0Verifier {
                                                     env.clear_strict_nested_len_bounds(base)
                                                     env.clear_ne_consts(base)
                                                     env.ext.clear_for_key(base, false, false, true)
+                                                    self.apply_container_view_index_assign(
+                                                        arena, ln.lhs, ln.rhs, st.expr, st.assign_op, env
+                                                    )
                                                     if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                                         match idx_c_opt {
                                                             Some(c) => {

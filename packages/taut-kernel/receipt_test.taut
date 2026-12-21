@@ -595,3 +595,166 @@ fn test_receipt_canonical_seals_metadata_surrogates_and_lean_export_parity() {
         "compute_section_sha256 matches canonical layer_coverage_sha256"
     )
 }
+
+@test
+fn test_s3b_per_property_root_id_endpoints_seals_and_tampering() {
+    let aud = ReceiptAuditor.new()
+    let front = mk_front_layer()
+    let obj_layer = json.JsonValue.object()
+    .set("layer", json.JStr("machine_code_leaf_tv"))
+    .set("endpoint", json.JStr("object"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("verdict", json.JStr("COVERED"))
+
+    // Function X's arithmetic safety reached `object` (`kova_tv`), while Function Y's business
+    // postcondition reached `hir` (`lean4`) — zero conflation!
+    let pe_x = match PropertyEndpoint.try_new(
+        "fn_x::safety::arith_bounds",
+        "fn_x",
+        PropertyKind.Safety,
+        Some(ProofEndpoint.Object),
+        PropertySolverKind.KovaTv
+    ) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "valid safety property endpoint failed")
+            PropertyEndpoint.unproved("err", "err", PropertyKind.Safety)
+        }
+    }
+    let pe_y = match PropertyEndpoint.try_new(
+        "fn_y::ensures::0",
+        "fn_y",
+        PropertyKind.FunctionalSpec,
+        Some(ProofEndpoint.Hir),
+        PropertySolverKind.Lean4
+    ) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "valid functional_spec property endpoint failed")
+            PropertyEndpoint.unproved("err", "err", PropertyKind.FunctionalSpec)
+        }
+    }
+    let pe_z = match PropertyEndpoint.try_new(
+        "fn_z::frame::acct",
+        "fn_z",
+        PropertyKind.Frame,
+        Some(ProofEndpoint.Hir),
+        PropertySolverKind.L0Interval
+    ) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "valid frame property endpoint failed")
+            PropertyEndpoint.unproved("err", "err", PropertyKind.Frame)
+        }
+    }
+
+    let doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front, obj_layer]).set(
+            "property_endpoints",
+            json.JArr([pe_x.to_json_value(), pe_y.to_json_value(), pe_z.to_json_value()])
+        )
+    )
+    let sealed_str = doc.stringify()
+    testing.assert_true(aud.audit_json(sealed_str).status() == AuditStatus.Verified, "sealed per-property receipt verifies")
+    testing.assert_true(aud.audit_json_strict(sealed_str).status() == AuditStatus.Verified, "strict per-property receipt verifies")
+
+    // Querying per-property entries distinguishes `fn_x` (`object`) vs `fn_y` (`hir`)
+    let parsed_eps = match doc.get("property_endpoints") {
+        Some(pv) => match PropertyEndpoint.parse_list(pv) {
+            Ok(xs) => xs
+            Err(_) => []
+        }
+        None => []
+    }
+    testing.assert_eq_int(parsed_eps.len(), 3, "3 property endpoints parsed")
+    match PropertyEndpoint.query_by_root_id(parsed_eps, "fn_x::safety::arith_bounds") {
+        Some(px) => {
+            testing.assert_true(px.kind == PropertyKind.Safety, "fn_x is Safety")
+            testing.assert_true(px.endpoint_option() == Some(ProofEndpoint.Object), "fn_x reached Object")
+            testing.assert_true(px.solver_kind == PropertySolverKind.KovaTv, "fn_x solver is KovaTv")
+        }
+        None => testing.assert_true(false, "fn_x root_id missing")
+    }
+    match PropertyEndpoint.query_by_root_id(parsed_eps, "fn_y::ensures::0") {
+        Some(py) => {
+            testing.assert_true(py.kind == PropertyKind.FunctionalSpec, "fn_y is FunctionalSpec")
+            testing.assert_true(py.endpoint_option() == Some(ProofEndpoint.Hir), "fn_y reached Hir only")
+            testing.assert_true(py.solver_kind == PropertySolverKind.Lean4, "fn_y solver is Lean4")
+        }
+        None => testing.assert_true(false, "fn_y root_id missing")
+    }
+
+    // Negative Control 1: Tampering a SINGLE property's `proved_endpoint` invalidates SHA-256 seal!
+    let tampered_single = sealed_str.replace_all("\"proved_endpoint\":\"hir\"", "\"proved_endpoint\":\"object\"")
+    testing.assert_true(
+        aud.audit_json(tampered_single).status() == AuditStatus.Tampered,
+        "tampering a single property endpoint must invalidate SHA-256 seal"
+    )
+
+    // Negative Control 2: Re-sealing a forged FunctionalSpec property claiming `object` when
+    // FunctionalSpec layer only reached `hir` MUST fail closed (`Tampered`)!
+    let forged_y = match PropertyEndpoint.try_new(
+        "fn_y::ensures::0",
+        "fn_y",
+        PropertyKind.FunctionalSpec,
+        Some(ProofEndpoint.Object),
+        PropertySolverKind.Lean4
+    ) {
+        Ok(p) => p
+        Err(_) => PropertyEndpoint.unproved("err", "err", PropertyKind.FunctionalSpec)
+    }
+    let forged_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front, obj_layer]).set(
+            "property_endpoints",
+            json.JArr([pe_x.to_json_value(), forged_y.to_json_value()])
+        )
+    )
+    testing.assert_true(
+        aud.audit_json(forged_doc.stringify()).status() == AuditStatus.Tampered,
+        "FunctionalSpec claiming object above hir functional layer ceiling must fail closed"
+    )
+
+    // Negative Control 3: Duplicate `root_id`, static `process` fabrication, and unproved under `PROVED_CLEAN` fail closed!
+    let dup_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front, obj_layer]).set(
+            "property_endpoints",
+            json.JArr([pe_x.to_json_value(), pe_x.to_json_value()])
+        )
+    )
+    testing.assert_true(
+        aud.audit_json(dup_doc.stringify()).status() != AuditStatus.Verified,
+        "duplicate root_id in property_endpoints must fail closed"
+    )
+    testing.assert_true(
+        PropertyEndpoint.try_new(
+            "bad::p",
+            "bad",
+            PropertyKind.Safety,
+            Some(ProofEndpoint.Process),
+            PropertySolverKind.KovaTv
+        ).is_err(),
+        "static property cannot claim Process endpoint"
+    )
+    testing.assert_true(
+        PropertyEndpoint.try_new(
+            "bad::u",
+            "bad",
+            PropertyKind.Safety,
+            Some(ProofEndpoint.Hir),
+            PropertySolverKind.Unproved
+        ).is_err(),
+        "unproved property cannot carry non-null endpoint"
+    )
+    let unp_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front]).set(
+            "property_endpoints",
+            json.JArr([PropertyEndpoint.unproved("fn_u::ensures::0", "fn_u", PropertyKind.FunctionalSpec).to_json_value()])
+        )
+    )
+    testing.assert_true(
+        aud.audit_json(unp_doc.stringify()).status() == AuditStatus.Tampered,
+        "unproved property under PROVED_CLEAN must fail closed"
+    )
+}

@@ -819,7 +819,7 @@ impl TypeTable {
             || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
             || name == "ISize" || name == "USize"
             || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
-            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List"
+            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List" || name == "Map"
             || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
             || name == "GhostSet" || name == "GhostMultiset" {
             return true

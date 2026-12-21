@@ -10,6 +10,7 @@
 // Fail-closed on empty input, mismatched lengths, negative weight, non-zero residual,
 // non-negative RHS, or any 64-bit signed arithmetic overflow.
 
+import std.math.bigint as bi
 import std.text
 import std.verify
 
@@ -241,6 +242,17 @@ impl FarkasChecker {
                 has_pos_weight = true
             }
             let row = cert.rows[row_idx.raw()]
+            let tlen_all = row.terms.len()
+            var tj = 0
+            while tj < tlen_all {
+                if row.terms[tj].var_name.len() == 0 {
+                    return CheckResult.rejected(
+                        KernelErrCode.InvalidInput,
+                        "Farkas variable name cannot be empty"
+                    )
+                }
+                tj = step_inc(tj)
+            }
             if w != 0 {
                 match I64Math.checked_mul(w, row.rhs) {
                     None => {
@@ -403,5 +415,509 @@ impl FarkasChecker {
             i = step_inc(i)
         }
         self.verify(cert)
+    }
+}
+
+// =========================================================================
+// 4. Indexed Wire Column-Mapped Decoding & Checked `i128` Farkas Checker
+//    (Mirrors `TautKernelMetatheory.lean` §2c: `acceptWireFarkasCert`)
+// =========================================================================
+
+pub record FarkasIndexedTerm {
+    pub col_idx Int
+    pub coeff   bi.BigInt
+}
+
+impl FarkasIndexedTerm {
+    pub pure fn new(col_idx Int, coeff bi.BigInt) FarkasIndexedTerm {
+        FarkasIndexedTerm { col_idx, coeff }
+    }
+
+    pub pure fn from_int(col_idx Int, coeff Int) FarkasIndexedTerm {
+        FarkasIndexedTerm {
+            col_idx,
+            coeff = bi.BigInt.from(coeff),
+        }
+    }
+}
+
+pub record FarkasIndexedRow {
+    pub terms List[FarkasIndexedTerm]
+    pub rhs   bi.BigInt
+}
+
+impl FarkasIndexedRow {
+    pub pure fn new(terms List[FarkasIndexedTerm], rhs bi.BigInt) FarkasIndexedRow {
+        FarkasIndexedRow { terms, rhs }
+    }
+
+    pub pure fn from_int_rhs(terms List[FarkasIndexedTerm], rhs Int) FarkasIndexedRow {
+        FarkasIndexedRow {
+            terms,
+            rhs = bi.BigInt.from(rhs),
+        }
+    }
+}
+
+pub record FarkasBigTerm {
+    pub var_id   VarId
+    pub var_name Text
+    pub coeff    bi.BigInt
+}
+
+impl FarkasBigTerm {
+    pub pure fn new(var_id VarId, var_name Text, coeff bi.BigInt) FarkasBigTerm {
+        FarkasBigTerm { var_id, var_name, coeff }
+    }
+
+    pub pure fn named(var_name Text, coeff bi.BigInt) FarkasBigTerm {
+        FarkasBigTerm {
+            var_id = VarId.from(0),
+            var_name,
+            coeff,
+        }
+    }
+
+    pub pure fn eq_exact(self, other FarkasBigTerm) Bool {
+        self.var_name == other.var_name && self.coeff.cmp(other.coeff) == 0
+    }
+}
+
+pub record FarkasBigRow {
+    pub terms List[FarkasBigTerm]
+    pub rhs   bi.BigInt
+}
+
+impl FarkasBigRow {
+    pub pure fn new(terms List[FarkasBigTerm], rhs bi.BigInt) FarkasBigRow {
+        FarkasBigRow { terms, rhs }
+    }
+
+    pub pure fn matches_exact(self, other FarkasBigRow) Bool {
+        if self.rhs.cmp(other.rhs) != 0 || self.terms.len() != other.terms.len() {
+            return false
+        }
+        let n = self.terms.len()
+        var i = 0
+        while i < n {
+            if !self.terms[i].eq_exact(other.terms[i]) {
+                return false
+            }
+            i = step_inc(i)
+        }
+        true
+    }
+}
+
+pub record FarkasBigCert {
+    pub rows    List[FarkasBigRow]
+    pub weights List[bi.BigInt]
+}
+
+impl FarkasBigCert {
+    pub pure fn new(rows List[FarkasBigRow], weights List[bi.BigInt]) FarkasBigCert {
+        FarkasBigCert { rows, weights }
+    }
+}
+
+pub record FarkasWireCert {
+    pub col_names List[Text]
+    pub rows      List[FarkasIndexedRow]
+    pub weights   List[bi.BigInt]
+}
+
+impl FarkasWireCert {
+    pub pure fn new(
+        col_names List[Text],
+        rows List[FarkasIndexedRow],
+        weights List[bi.BigInt]
+    ) FarkasWireCert {
+        FarkasWireCert { col_names, rows, weights }
+    }
+
+    /// Validates that `col_names` is non-empty, contains no empty names, and is
+    /// strictly duplicate-free (exact column-index bijection `0..num_cols <-> col_names`).
+    pub pure fn validate_col_table(col_names List[Text]) Result[Int, KernelErr] {
+        let ncols = col_names.len()
+        if ncols == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "Farkas wire column table cannot be empty"))
+        }
+        var i = 0
+        while i < ncols {
+            let name = col_names[i]
+            if name.len() == 0 {
+                return Err(
+                    KernelErr.new(
+                        KernelErrCode.InvalidInput,
+                        "Farkas wire column " ++ text.from_int(i) ++ " has empty name"
+                    )
+                )
+            }
+            var j = step_inc(i)
+            while j < ncols {
+                if col_names[j] == name {
+                    return Err(
+                        KernelErr.new(
+                            KernelErrCode.InvalidInput,
+                            "Farkas wire column table has duplicate variable `" ++ name ++ "`"
+                        )
+                    )
+                }
+                j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+        Ok(ncols)
+    }
+
+    /// Decodes an indexed wire certificate into a named `FarkasBigCert`, failing closed
+    /// on invalid/duplicate column tables, out-of-bounds column indices (`< 0` or `>= ncols`),
+    /// empty rows, or mismatched row/weight dimensions.
+    pub pure fn decode_to_big_cert(self) Result[FarkasBigCert, KernelErr] {
+        discard FarkasWireCert.validate_col_table(self.col_names)?
+        let ncols = self.col_names.len()
+        let m = self.rows.len()
+        if m == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "Farkas wire certificate has zero rows"))
+        }
+        if self.weights.len() != m {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "Farkas wire rows/weights length mismatch"))
+        }
+        var out_rows List[FarkasBigRow] = []
+        var i = 0
+        while i < m {
+            let wrow = self.rows[i]
+            let tlen = wrow.terms.len()
+            var out_terms List[FarkasBigTerm] = []
+            var j = 0
+            while j < tlen {
+                let wt = wrow.terms[j]
+                let cidx = wt.col_idx
+                if cidx < 0 || cidx >= ncols {
+                    return Err(
+                        KernelErr.new(
+                            KernelErrCode.InvalidInput,
+                            "Farkas wire column index " ++ text.from_int(cidx) ++ " out of bounds"
+                        )
+                    )
+                }
+                let vid = match to_var_id(cidx) {
+                    Some(v) => v
+                    None => {
+                        return Err(
+                            KernelErr.new(
+                                KernelErrCode.InvalidInput,
+                                "Farkas wire negative column index"
+                            )
+                        )
+                    }
+                }
+                out_terms.push(FarkasBigTerm.new(vid, self.col_names[cidx], wt.coeff))
+                j = step_inc(j)
+            }
+            out_rows.push(FarkasBigRow.new(out_terms, wrow.rhs))
+            i = step_inc(i)
+        }
+        Ok(FarkasBigCert.new(out_rows, self.weights))
+    }
+
+    /// Decodes an indexed wire certificate into a checked 64-bit `FarkasCert`, failing closed
+    /// on column bounds errors or any coefficient/rhs/weight exceeding signed `i64`.
+    pub pure fn decode_to_i64_cert(self) Result[FarkasCert, KernelErr] {
+        let big = self.decode_to_big_cert()?
+        let m = big.rows.len()
+        if big.weights.len() != m {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "Farkas wire rows/weights length mismatch"))
+        }
+        var out_rows List[FarkasRow] = []
+        var out_weights List[Int] = []
+        var i = 0
+        while i < m {
+            let brow = big.rows[i]
+            let w_i64 = match big.weights[i].to_int() {
+                Some(v) => v
+                None => {
+                    return Err(
+                        KernelErr.new(
+                            ArithmeticOverflow,
+                            "Farkas wire weight exceeds i64 at row " ++ text.from_int(i)
+                        )
+                    )
+                }
+            }
+            let rhs_i64 = match brow.rhs.to_int() {
+                Some(v) => v
+                None => {
+                    return Err(
+                        KernelErr.new(
+                            ArithmeticOverflow,
+                            "Farkas wire RHS exceeds i64 at row " ++ text.from_int(i)
+                        )
+                    )
+                }
+            }
+            var terms List[FarkasTerm] = []
+            let tlen = brow.terms.len()
+            var j = 0
+            while j < tlen {
+                let bt = brow.terms[j]
+                let c_i64 = match bt.coeff.to_int() {
+                    Some(v) => v
+                    None => {
+                        return Err(
+                            KernelErr.new(
+                                ArithmeticOverflow,
+                                "Farkas wire coeff exceeds i64 for `" ++ bt.var_name ++ "`"
+                            )
+                        )
+                    }
+                }
+                terms.push(FarkasTerm.new(bt.var_id, bt.var_name, c_i64))
+                j = step_inc(j)
+            }
+            out_rows.push(FarkasRow.new(terms, rhs_i64))
+            out_weights.push(w_i64)
+            i = step_inc(i)
+        }
+        Ok(FarkasCert.new(out_rows, out_weights))
+    }
+}
+
+record FarkasBigAccumEntry {
+    pub var_name Text
+    pub total    bi.BigInt
+}
+
+pure fn find_big_accum_index(entries List[FarkasBigAccumEntry], name Text) Option[Int] {
+    let n = entries.len()
+    var i = 0
+    while i < n {
+        if entries[i].var_name == name {
+            return Some(i)
+        }
+        i = step_inc(i)
+    }
+    None
+}
+
+impl FarkasChecker {
+    /// Checks a Farkas UNSAT certificate with exact checked signed 128-bit arithmetic
+    /// (`[-2^127, 2^127 - 1]`), matching `checkProdFarkasCertI128` in `TautKernelMetatheory.lean`.
+    pub pure fn verify_i128(self, cert FarkasBigCert) CheckResult {
+        let m = cert.rows.len()
+        if m == 0 {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 certificate has zero rows")
+        }
+        if m > self.max_rows {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 certificate exceeds row limit")
+        }
+        if cert.weights.len() != m {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 rows/weights length mismatch")
+        }
+
+        let zero = bi.BigInt.zero()
+        var accum List[FarkasBigAccumEntry] = []
+        var rhs_sum = bi.BigInt.zero()
+        var has_pos_weight = false
+
+        var i = 0
+        while i < m {
+            let w = cert.weights[i]
+            if !I64Math.fits_i128(w) {
+                return CheckResult.rejected(
+                    ArithmeticOverflow,
+                    "Farkas i128 weight out of signed 128-bit range at row " ++ text.from_int(i)
+                )
+            }
+            let w_cmp = w.cmp(zero)
+            if w_cmp < 0 {
+                return CheckResult.rejected(
+                    NegativeWeight,
+                    "Farkas i128 weight at row " ++ text.from_int(i) ++ " is negative"
+                )
+            }
+            if w_cmp > 0 {
+                has_pos_weight = true
+            }
+            let row = cert.rows[i]
+            if !I64Math.fits_i128(row.rhs) {
+                return CheckResult.rejected(
+                    ArithmeticOverflow,
+                    "Farkas i128 RHS out of signed 128-bit range at row " ++ text.from_int(i)
+                )
+            }
+            let tlen = row.terms.len()
+            var tj = 0
+            while tj < tlen {
+                let term = row.terms[tj]
+                if term.var_name.len() == 0 {
+                    return CheckResult.rejected(
+                        KernelErrCode.InvalidInput,
+                        "Farkas i128 variable name cannot be empty"
+                    )
+                }
+                if !I64Math.fits_i128(term.coeff) {
+                    return CheckResult.rejected(
+                        ArithmeticOverflow,
+                        "Farkas i128 coeff out of signed 128-bit range for `" ++ term.var_name ++ "`"
+                    )
+                }
+                tj = step_inc(tj)
+            }
+
+            let wr = w.mul(row.rhs)
+            if !I64Math.fits_i128(wr) {
+                return CheckResult.rejected(
+                    ArithmeticOverflow,
+                    "Farkas i128 RHS multiplication overflow at row " ++ text.from_int(i)
+                )
+            }
+            let next_rhs = rhs_sum.add(wr)
+            if !I64Math.fits_i128(next_rhs) {
+                return CheckResult.rejected(
+                    ArithmeticOverflow,
+                    "Farkas i128 RHS accumulation overflow at row " ++ text.from_int(i)
+                )
+            }
+            rhs_sum = next_rhs
+
+            var j = 0
+            while j < tlen {
+                let term = row.terms[j]
+                let wc = w.mul(term.coeff)
+                if !I64Math.fits_i128(wc) {
+                    return CheckResult.rejected(
+                        ArithmeticOverflow,
+                        "Farkas i128 coefficient multiplication overflow for `" ++ term.var_name ++ "`"
+                    )
+                }
+                match find_big_accum_index(accum, term.var_name) {
+                    Some(slot) => {
+                        if slot >= 0 && slot < accum.len() {
+                            let next_c = accum[slot].total.add(wc)
+                            if !I64Math.fits_i128(next_c) {
+                                return CheckResult.rejected(
+                                    ArithmeticOverflow,
+                                    "Farkas i128 coefficient accumulation overflow for `" ++ term.var_name ++ "`"
+                                )
+                            }
+                            accum[slot] = FarkasBigAccumEntry {
+                                var_name = term.var_name,
+                                total = next_c,
+                            }
+                        }
+                    }
+                    None => {
+                        accum.push(FarkasBigAccumEntry {
+                                var_name = term.var_name,
+                                total = wc,
+                        })
+                    }
+                }
+                j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+
+        if !has_pos_weight {
+            return CheckResult.rejected(RhsNonNegative, "Farkas i128 weights are all zero")
+        }
+
+        var k = 0
+        let alen = accum.len()
+        while k < alen {
+            if !accum[k].total.is_zero() {
+                return CheckResult.rejected(
+                    ResidualNonZero,
+                    "Farkas i128 variable `" ++ accum[k].var_name ++ "` did not cancel"
+                )
+            }
+            k = step_inc(k)
+        }
+
+        if rhs_sum.cmp(zero) >= 0 {
+            return CheckResult.rejected(RhsNonNegative, "Farkas i128 RHS sum is not strictly negative")
+        }
+
+        CheckResult.verified(m)
+    }
+
+    pure fn big_row_in_obligation(
+        self,
+        premises List[FarkasBigRow],
+        neg_goal Option[FarkasBigRow],
+        row FarkasBigRow
+    ) Bool {
+        let plen = premises.len()
+        var i = 0
+        while i < plen {
+            if row.matches_exact(premises[i]) {
+                return true
+            }
+            i = step_inc(i)
+        }
+        match neg_goal {
+            Some(ng) => row.matches_exact(ng)
+            None => false
+        }
+    }
+
+    /// Obligation-bound checked `i128` Farkas checker (`cert.rows ⊆ premises ∪ {neg_goal}`).
+    pub pure fn verify_obligation_i128(
+        self,
+        premises List[FarkasBigRow],
+        neg_goal Option[FarkasBigRow],
+        cert FarkasBigCert
+    ) CheckResult {
+        let m = cert.rows.len()
+        if m == 0 {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 certificate has zero rows")
+        }
+        if m > self.max_rows {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 certificate exceeds row limit")
+        }
+        if cert.weights.len() != m {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas i128 rows/weights length mismatch")
+        }
+        var i = 0
+        while i < m {
+            if !self.big_row_in_obligation(premises, neg_goal, cert.rows[i]) {
+                return CheckResult.rejected(
+                    KernelErrCode.InvalidInput,
+                    "Farkas i128 row " ++ text.from_int(i) ++ " is not bound to obligation premises or negated goal"
+                )
+            }
+            i = step_inc(i)
+        }
+        self.verify_i128(cert)
+    }
+
+    /// End-to-end indexed wire decoder + checked `i64` Farkas verifier.
+    pub pure fn verify_wire_i64(self, wire FarkasWireCert) CheckResult {
+        match wire.decode_to_i64_cert() {
+            Ok(cert) => self.verify(cert)
+            Err(e) => CheckResult.rejected(e.code, e.detail)
+        }
+    }
+
+    /// End-to-end indexed wire decoder + checked `i128` Farkas verifier.
+    pub pure fn verify_wire_i128(self, wire FarkasWireCert) CheckResult {
+        match wire.decode_to_big_cert() {
+            Ok(cert) => self.verify_i128(cert)
+            Err(e) => CheckResult.rejected(e.code, e.detail)
+        }
+    }
+
+    /// End-to-end indexed wire decoder + obligation-bound checked `i128` Farkas verifier.
+    pub pure fn verify_wire_obligation_i128(
+        self,
+        premises List[FarkasBigRow],
+        neg_goal Option[FarkasBigRow],
+        wire FarkasWireCert
+    ) CheckResult {
+        match wire.decode_to_big_cert() {
+            Ok(cert) => self.verify_obligation_i128(premises, neg_goal, cert)
+            Err(e) => CheckResult.rejected(e.code, e.detail)
+        }
     }
 }

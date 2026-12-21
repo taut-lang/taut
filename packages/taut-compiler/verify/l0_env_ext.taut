@@ -88,6 +88,7 @@ pub record L0EnvExt {
     pub pure_bool_decls    List[Int]
     pub non_inout_fns      List[Text]
     pub has_inout_fns      List[Text]
+    pub views              ContainerViewState
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -282,6 +283,7 @@ impl L0EnvExt {
             pure_bool_decls = []
             non_inout_fns = []
             has_inout_fns = []
+            views = ContainerViewState.new()
         }
     }
 
@@ -291,7 +293,7 @@ impl L0EnvExt {
             || len(self.sym_len_lin) > 0 || len(self.range_eq_facts) > 0
             || len(self.elem_eq_facts) > 0 || len(self.elem_ne_witnesses) > 0
             || len(self.lin_le_facts) > 0 || len(self.local_rel_le) > 0
-            || len(self.local_sym_lin) > 0
+            || len(self.local_sym_lin) > 0 || self.views.has_any()
     }
 
     pub pure fn clone_ext(self) L0EnvExt {
@@ -306,9 +308,10 @@ impl L0EnvExt {
         reset_own_len Bool,
         reset_nested Bool
     ) {
-        if !self.has_any_facts() && !list_has_text(self.nominal_from_types, target) {
+        if !self.has_any_facts() && !reset_own_binding && !list_has_text(self.nominal_from_types, target) {
             return
         }
+        self.views.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         let dot_pfx = target ++ "."
         let brk_pfx = target ++ "["
         if len(self.assumed_disjs) > 0 {
@@ -482,6 +485,7 @@ impl L0EnvExt {
         let j_i64s = join_text_list_fast(self.i64_vars, other.i64_vars)
         let j_iarrs = join_text_list_fast(self.int_elem_arrs, other.int_elem_arrs)
         let j_nonints = merge_text_list_fast(self.non_int_vars, other.non_int_vars)
+        let joined_views = self.views.join(other.views, mutated)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
@@ -493,6 +497,7 @@ impl L0EnvExt {
             out.pure_bool_decls = pb_decls
             out.non_inout_fns = ni_fns
             out.has_inout_fns = hi_fns
+            out.views = joined_views
             return out
         }
         var ads List[AssumedDisj] = []
@@ -718,6 +723,7 @@ impl L0EnvExt {
             pure_bool_decls = pb_decls
             non_inout_fns = ni_fns
             has_inout_fns = hi_fns
+            views = joined_views
         }
     }
 }
@@ -1258,6 +1264,7 @@ pub pure fn expr_is_proven_i64_in_env(
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
+                || container_len_to_lin(arena, eid, env, 0, true).is_some()
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0)
                     || (en.text == "byte_at" && len(en.args) == 1)
@@ -1345,6 +1352,7 @@ pub pure fn expr_is_proven_int_in_env(
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
+                || container_len_to_lin(arena, eid, env, 0, true).is_some()
             syntax.ExprKind.ExMethodCall => {
                 (en.text == "len" && len(en.args) == 0)
                     || (en.text == "byte_at" && len(en.args) == 1)

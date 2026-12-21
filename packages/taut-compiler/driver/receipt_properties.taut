@@ -1,0 +1,445 @@
+// packages/taut-compiler/driver/receipt_properties.taut
+// Narrow Slice S-3b: Deterministic Per-Property / `root_id` Receipt Endpoint Builder & Query API.
+// Emits one `taut_kernel.PropertyEndpoint` entry per concrete property:
+//   - `<fn>::ensures::<k>` (`PropertyKind.FunctionalSpec`)
+//   - `<fn>::frame::<param>` (`PropertyKind.Frame`)
+//   - `<fn>::safety::arith_bounds` (`PropertyKind.Safety`)
+// so downstream consumers can query the exact proved endpoint & solver of any specific
+// business postcondition or safety obligation without module-level conflation.
+
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+import taut_kernel
+import taut_verify_pure
+
+pub record ReceiptPropertyBuilder {}
+
+impl ReceiptPropertyBuilder {
+    /// Deterministically collects per-property `PropertyEndpoint` entries for all non-ghost,
+    /// non-proof, non-`@test` functions and `impl` methods in declaration order.
+    pub pure fn collect_property_endpoints(
+        src Text,
+        parsed syntax.ParseOutput,
+        rep taut_verify_pure.VerifyReport,
+        mir_verified Bool,
+        skip_verify Bool
+    ) List[taut_kernel.PropertyEndpoint] {
+        var out List[taut_kernel.PropertyEndpoint] = []
+        var di = 0
+        while di < len(parsed.program.decls) {
+            let did = parsed.program.decls[di]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(parsed.arena.decls) {
+                    let d = parsed.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            ReceiptPropertyBuilder.collect_fn_properties(
+                                src,
+                                parsed.arena,
+                                d,
+                                d.name,
+                                rep,
+                                mir_verified,
+                                skip_verify,
+                                out
+                            )
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = if !d.name.is_empty() {
+                                d.name
+                            } else if d.ret_ty.is_some() {
+                                let tidx = d.ret_ty.raw() - 1
+                                if tidx >= 0 && tidx < len(parsed.arena.types) {
+                                    parsed.arena.types[tidx].name
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                            let trait_nm = d.target_name
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                        let md = parsed.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if !trait_nm.is_empty() && !owner.is_empty() {
+                                                trait_nm ++ "::" ++ owner ++ "." ++ md.name
+                                            } else if owner.is_empty() {
+                                                md.name
+                                            } else {
+                                                owner ++ "." ++ md.name
+                                            }
+                                            ReceiptPropertyBuilder.collect_fn_properties(
+                                                src,
+                                                parsed.arena,
+                                                md,
+                                                qn,
+                                                rep,
+                                                mir_verified,
+                                                skip_verify,
+                                                out
+                                            )
+                                        }
+                                    }
+                                }
+                                mi = d_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        out
+    }
+
+    pure fn collect_fn_properties(
+        src Text,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        fn_name Text,
+        rep taut_verify_pure.VerifyReport,
+        mir_verified Bool,
+        skip_verify Bool,
+        inout out List[taut_kernel.PropertyEndpoint]
+    ) {
+        if d.is_ghost || d.is_proof || receipt_attrs_has(d.attrs, "test") || len(d.body) == 0 {
+            return
+        }
+        let proved_ep = if mir_verified {
+            taut_kernel.ProofEndpoint.Mir
+        } else {
+            taut_kernel.ProofEndpoint.Hir
+        }
+        let line_range = fn_line_bounds(arena, d)
+        let fn_has_diag = fn_has_diag_in_range(rep.diagnostics, line_range.0, line_range.1)
+
+        // 1. Per-`ensures` FunctionalSpec properties (`<fn>::ensures::<k>`)
+        var ens_idx = 0
+        var ci = 0
+        while ci < len(d.clauses) {
+            let cid = d.clauses[ci]
+            let ck = taut_verify_pure.classify_fn_clause(src, arena, cid)
+            if ck.tag() == taut_verify_pure.FnClauseKind.FnEnsures.tag() {
+                let root_id = fn_name ++ "::ensures::" ++ text.from_int(ens_idx)
+                let outcome = find_nth_ensures_outcome(rep.clause_outcomes, fn_name, d.name, ens_idx)
+                let entry = match outcome {
+                    Some(co) => {
+                        if !skip_verify && co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag() {
+                            let solver = if co.detail.contains("Farkas") || co.detail.contains("farkas") {
+                                taut_kernel.PropertySolverKind.KernelFarkas
+                            } else {
+                                taut_kernel.PropertySolverKind.L0Interval
+                            }
+                            match taut_kernel.PropertyEndpoint.try_new(
+                                root_id,
+                                fn_name,
+                                taut_kernel.PropertyKind.FunctionalSpec,
+                                Some(proved_ep),
+                                solver
+                            ) {
+                                Ok(pe) => pe
+                                Err(_) => taut_kernel.PropertyEndpoint.unproved(
+                                    root_id,
+                                    fn_name,
+                                    taut_kernel.PropertyKind.FunctionalSpec
+                                )
+                            }
+                        } else {
+                            taut_kernel.PropertyEndpoint.unproved(
+                                root_id,
+                                fn_name,
+                                taut_kernel.PropertyKind.FunctionalSpec
+                            )
+                        }
+                    }
+                    None => taut_kernel.PropertyEndpoint.unproved(
+                        root_id,
+                        fn_name,
+                        taut_kernel.PropertyKind.FunctionalSpec
+                    )
+                }
+                push_unique_prop_endpoint(out, entry)
+                ens_idx = d_inc(ens_idx)
+            }
+            ci = d_inc(ci)
+        }
+
+        // 2. Per-`inout` parameter Frame properties (`<fn>::frame::<param>`)
+        let frame_opt = match rep.hir.find_frame(fn_name) {
+            Some(f) => Some(f)
+            None => rep.hir.find_frame(d.name)
+        }
+        match frame_opt {
+            Some(fsum) => {
+                var pi = 0
+                while pi < len(fsum.params) {
+                    let pf = fsum.params[pi]
+                    if pf.is_inout && !pf.writes.is_all {
+                        let root_id = fn_name ++ "::frame::" ++ pf.param_name
+                        let entry = if !skip_verify && !fn_has_diag {
+                            match taut_kernel.PropertyEndpoint.try_new(
+                                root_id,
+                                fn_name,
+                                taut_kernel.PropertyKind.Frame,
+                                Some(proved_ep),
+                                taut_kernel.PropertySolverKind.L0Interval
+                            ) {
+                                Ok(pe) => pe
+                                Err(_) => taut_kernel.PropertyEndpoint.unproved(
+                                    root_id,
+                                    fn_name,
+                                    taut_kernel.PropertyKind.Frame
+                                )
+                            }
+                        } else {
+                            taut_kernel.PropertyEndpoint.unproved(
+                                root_id,
+                                fn_name,
+                                taut_kernel.PropertyKind.Frame
+                            )
+                        }
+                        push_unique_prop_endpoint(out, entry)
+                    }
+                    pi = d_inc(pi)
+                }
+            }
+            None => {}
+        }
+
+        // 3. Per-function Safety property (`<fn>::safety::arith_bounds`) when safety proofs or safety diags exist
+        let safety_solver = best_safety_solver_in_range(rep.proofs, line_range.0, line_range.1)
+        let has_safety_proof = safety_solver.is_some()
+        let has_safety_diag = fn_has_safety_diag_in_range(rep.diagnostics, line_range.0, line_range.1)
+        if has_safety_proof || has_safety_diag {
+            let root_id = fn_name ++ "::safety::arith_bounds"
+            let entry = if !skip_verify && !has_safety_diag {
+                let sk = safety_solver ?? taut_kernel.PropertySolverKind.L0Interval
+                match taut_kernel.PropertyEndpoint.try_new(
+                    root_id,
+                    fn_name,
+                    taut_kernel.PropertyKind.Safety,
+                    Some(proved_ep),
+                    sk
+                ) {
+                    Ok(pe) => pe
+                    Err(_) => taut_kernel.PropertyEndpoint.unproved(
+                        root_id,
+                        fn_name,
+                        taut_kernel.PropertyKind.Safety
+                    )
+                }
+            } else {
+                taut_kernel.PropertyEndpoint.unproved(
+                    root_id,
+                    fn_name,
+                    taut_kernel.PropertyKind.Safety
+                )
+            }
+            push_unique_prop_endpoint(out, entry)
+        }
+    }
+
+    pub pure fn to_json_array(eps List[taut_kernel.PropertyEndpoint]) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < len(eps) {
+            arr.push(eps[i].to_json_value())
+            i = d_inc(i)
+        }
+        json.JArr(arr)
+    }
+
+    /// Fail-closed consumer query API: verifies the receipt's cryptographic SHA-256 seals and
+    /// layer integrity FIRST via `taut_kernel.ReceiptAuditor`, then returns the exact
+    /// `PropertyEndpoint` for `root_id` (refusing to answer queries on any tampered receipt!).
+    pub pure fn query_sealed_receipt(
+        receipt_json Text,
+        root_id Text
+    ) Result[Option[taut_kernel.PropertyEndpoint], Text] {
+        let aud = taut_kernel.ReceiptAuditor.new()
+        let rep = aud.audit_json(receipt_json)
+        if !rep.result.is_verified() {
+            return Err("FAIL-CLOSED: refused property query on invalid/tampered receipt: " ++ rep.result.err_message())
+        }
+        let root = match json.JsonValue.parse(receipt_json) {
+            Ok(v) => v
+            Err(e) => { return Err("JSON parse error: " ++ e.message) }
+        }
+        match root.get("property_endpoints") {
+            None => Ok(None)
+            Some(pv) => match taut_kernel.PropertyEndpoint.parse_list(pv) {
+                Ok(eps) => Ok(taut_kernel.PropertyEndpoint.query_by_root_id(eps, root_id))
+                Err(e) => Err(e.format())
+            }
+        }
+    }
+}
+
+pure fn push_unique_prop_endpoint(
+    inout dst List[taut_kernel.PropertyEndpoint],
+    entry taut_kernel.PropertyEndpoint
+) {
+    var i = 0
+    while i < len(dst) {
+        if dst[i].root_id == entry.root_id {
+            return
+        }
+        i = d_inc(i)
+    }
+    dst.push(entry)
+}
+
+pure fn find_nth_ensures_outcome(
+    outcomes List[taut_verify_pure.ClauseOutcome],
+    qualified_name Text,
+    short_name Text,
+    target_idx Int
+) Option[taut_verify_pure.ClauseOutcome] {
+    var seen = 0
+    var i = 0
+    while i < len(outcomes) {
+        let co = outcomes[i]
+        if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag()
+            && (co.fn_name == qualified_name || co.fn_name == short_name) {
+            if seen == target_idx {
+                return Some(co)
+            }
+            seen = d_inc(seen)
+        }
+        i = d_inc(i)
+    }
+    None
+}
+
+pure fn fn_line_bounds(arena syntax.AstArena, d syntax.DeclNode) (Int, Int) {
+    var lo = d.span.line
+    var hi = d.span.line
+    var si = 0
+    while si < len(d.body) {
+        let sid = d.body[si]
+        if sid.is_some() {
+            let sidx = sid.raw() - 1
+            if sidx >= 0 && sidx < len(arena.stmts) {
+                let sl = arena.stmts[sidx].span.line
+                if sl > 0 && (lo == 0 || sl < lo) { lo = sl }
+                if sl > hi { hi = sl }
+                hi = max_expr_line(arena, arena.stmts[sidx].expr, hi, 0)
+                hi = max_stmts_line(arena, arena.stmts[sidx].body, hi, 0)
+                hi = max_stmts_line(arena, arena.stmts[sidx].else_body, hi, 0)
+            }
+        }
+        si = d_inc(si)
+    }
+    (lo, hi)
+}
+
+pure fn max_stmts_line(arena syntax.AstArena, stmts List[syntax.StmtId], cur Int, depth Int) Int {
+    if depth > 24 {
+        return cur
+    }
+    var hi = cur
+    var i = 0
+    while i < len(stmts) {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let idx = sid.raw() - 1
+            if idx >= 0 && idx < len(arena.stmts) {
+                let st = arena.stmts[idx]
+                if st.span.line > hi { hi = st.span.line }
+                hi = max_expr_line(arena, st.expr, hi, d_inc(depth))
+                hi = max_stmts_line(arena, st.body, hi, d_inc(depth))
+                hi = max_stmts_line(arena, st.else_body, hi, d_inc(depth))
+            }
+        }
+        i = d_inc(i)
+    }
+    hi
+}
+
+pure fn max_expr_line(arena syntax.AstArena, eid syntax.ExprId, cur Int, depth Int) Int {
+    if !eid.is_some() || depth > 24 {
+        return cur
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return cur
+    }
+    let en = arena.exprs[idx]
+    var hi = if en.span.line > cur { en.span.line } else { cur }
+    hi = max_expr_line(arena, en.lhs, hi, d_inc(depth))
+    hi = max_expr_line(arena, en.rhs, hi, d_inc(depth))
+    hi = max_expr_line(arena, en.cond, hi, d_inc(depth))
+    hi = max_stmts_line(arena, en.stmts, hi, d_inc(depth))
+    var ai = 0
+    while ai < len(en.args) {
+        hi = max_expr_line(arena, en.args[ai], hi, d_inc(depth))
+        ai = d_inc(ai)
+    }
+    hi
+}
+
+pure fn fn_has_diag_in_range(diags List[taut_verify_pure.Diag], lo Int, hi Int) Bool {
+    var i = 0
+    while i < len(diags) {
+        if diags[i].line >= lo && diags[i].line <= hi {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn fn_has_safety_diag_in_range(diags List[taut_verify_pure.Diag], lo Int, hi Int) Bool {
+    var i = 0
+    while i < len(diags) {
+        let d = diags[i]
+        if d.line >= lo && d.line <= hi {
+            let c = d.code.code_str()
+            if c.match("E0410" | "E0412" | "E0413" | "E0821" | "E0763") {
+                return true
+            }
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn best_safety_solver_in_range(
+    proofs List[taut_verify_pure.ProofEntry],
+    lo Int,
+    hi Int
+) Option[taut_kernel.PropertySolverKind] {
+    var best Option[taut_kernel.PropertySolverKind] = None
+    var best_rank = 0
+    var i = 0
+    while i < len(proofs) {
+        let p = proofs[i]
+        if p.line >= lo && p.line <= hi && !p.detail.contains("contract") && !p.detail.contains("ensures") {
+            let (cand, rank) = if p.tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() {
+                (taut_kernel.PropertySolverKind.KernelFarkas, 3)
+            } else if p.tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() {
+                (taut_kernel.PropertySolverKind.KernelBvBounds, 2)
+            } else {
+                (taut_kernel.PropertySolverKind.L0Interval, 1)
+            }
+            if rank > best_rank {
+                best_rank = rank
+                best = Some(cand)
+            }
+        }
+        i = d_inc(i)
+    }
+    best
+}

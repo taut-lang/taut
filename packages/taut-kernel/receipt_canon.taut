@@ -1035,6 +1035,66 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
+    /// Canonicalizes `Vec<PropertyEndpoint>` (`S-3b`) in exact deterministic field order:
+    /// `root_id`, `fn_name`, `kind`, `proved_endpoint`, `solver_kind`.
+    pub pure fn canon_property_endpoints(val json.JsonValue) Result[Text, KernelErr] {
+        let eps = PropertyEndpoint.parse_list(val)?
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
+        while i < eps.len() {
+            if i > 0 { b.push_byte(44) }
+            let e = eps[i]
+            b.push_byte(123)
+            serde_push_key(b, "root_id", true)
+            serde_push_str(b, e.root_id)
+            serde_push_key(b, "fn_name", false)
+            serde_push_str(b, e.fn_name)
+            serde_push_key(b, "kind", false)
+            serde_push_str(b, e.kind.label())
+            serde_push_key(b, "proved_endpoint", false)
+            match e.endpoint_option() {
+                Some(ep) => serde_push_str(b, ep.label())
+                None => { b.push("null") }
+            }
+            serde_push_key(b, "solver_kind", false)
+            serde_push_str(b, e.solver_kind.label())
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        Ok(b.finish())
+    }
+
+    pure fn push_property_endpoint_fields(inout b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+        match root.get("property_endpoints_sha256") {
+            Some(psv) => {
+                let s = psv.as_str() ?? return Err(
+                    KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be a string")
+                )
+                if s.len() > 0 {
+                    serde_push_key(b, "property_endpoints_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("property_endpoints") {
+            Some(pv) => {
+                let parr = json_as_array_strict(pv) ?? return Err(
+                    KernelErr.new(InvalidFormat, "`property_endpoints` must be an array")
+                )
+                if parr.len() > 0 {
+                    let pe_json = ReceiptCanonicalizer.canon_property_endpoints(pv)?
+                    serde_push_key(b, "property_endpoints", false)
+                    b.push(pe_json)
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
     pure fn push_d81_root_extensions(inout b text.TextBuilder, root json.JsonValue) {
         let ext_keys = [
             "safety_lowering_endpoint",
@@ -1210,6 +1270,7 @@ impl ReceiptCanonicalizer {
         serde_push_key(b, "receipt_sha256", false)
         b.push("\"\"")
         ReceiptCanonicalizer.push_d81_root_extensions(b, root)
+        discard ReceiptCanonicalizer.push_property_endpoint_fields(b, root)?
         b.push_byte(125)
         Ok(b.finish())
     }
@@ -1333,6 +1394,7 @@ impl ReceiptCanonicalizer {
         serde_push_key(b, "receipt_sha256", false)
         b.push("\"\"")
         ReceiptCanonicalizer.push_d81_root_extensions(b, root)
+        discard ReceiptCanonicalizer.push_property_endpoint_fields(b, root)?
         b.push_byte(125)
         Ok(b.finish())
     }

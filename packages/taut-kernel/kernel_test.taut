@@ -155,6 +155,187 @@ fn test_farkas_obligation_binding_and_correspondence_controls() {
     testing.assert_true(!r_ovf.is_verified(), "i64 overflow must be rejected")
 }
 
+@test
+fn test_s3a_farkas_wire_decoding_i128_and_fail_closed_negative_controls() {
+    let checker = FarkasChecker.new()
+    let aud = ReceiptAuditor.new()
+
+    // Positive 1: Indexed wire Farkas cert (i64) with column table ["x", "y"]
+    // Premises: x - y <= 3, y <= 2, -x <= -6  =>  weights [1, 1, 1] => 0 <= -1
+    let wire_ok = FarkasWireCert.new(
+        ["x", "y"],
+        [
+            FarkasIndexedRow.from_int_rhs([FarkasIndexedTerm.from_int(0, 1), FarkasIndexedTerm.from_int(1, -1)], 3),
+            FarkasIndexedRow.from_int_rhs([FarkasIndexedTerm.from_int(1, 1)], 2),
+            FarkasIndexedRow.from_int_rhs([FarkasIndexedTerm.from_int(0, -1)], -6),
+        ],
+        [bi.BigInt.from(1), bi.BigInt.from(1), bi.BigInt.from(1)]
+    )
+    testing.assert_true(checker.verify_wire_i64(wire_ok).is_verified(), "valid i64 indexed wire Farkas must verify")
+    testing.assert_true(checker.verify_wire_i128(wire_ok).is_verified(), "valid i128 indexed wire Farkas must verify")
+
+    // Positive 2: Obligation-bound i128 wire Farkas with large coeff > I64_MAX (`2^80 * x <= -1`, `-2^80 * x <= -1`)
+    let big_c = bi.BigInt.from(2).pow(80)
+    let big_neg_c = big_c.neg()
+    let big_p1 = FarkasBigRow.new([FarkasBigTerm.named("x", big_c)], bi.BigInt.from(-1))
+    let big_p2 = FarkasBigRow.new([FarkasBigTerm.named("x", big_neg_c)], bi.BigInt.from(-1))
+    let wire_i128_ok = FarkasWireCert.new(
+        ["x"],
+        [
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, big_c)], bi.BigInt.from(-1)),
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, big_neg_c)], bi.BigInt.from(-1)),
+        ],
+        [bi.BigInt.from(2), bi.BigInt.from(2)]
+    )
+    testing.assert_true(
+        checker.verify_wire_obligation_i128([big_p1, big_p2], None, wire_i128_ok).is_verified(),
+        "valid i128 wire cert with coeff > I64_MAX must verify"
+    )
+    // Same cert MUST be rejected by i64 decoder (`ArithmeticOverflow`)!
+    let r_big_as_i64 = checker.verify_wire_i64(wire_i128_ok)
+    testing.assert_true(!r_big_as_i64.is_verified(), "coeff > I64_MAX must fail closed in i64 mode")
+    match r_big_as_i64.error {
+        Some(e) => testing.assert_true(e.code == ArithmeticOverflow, "expected ArithmeticOverflow for >i64 wire coeff")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Negative Control 1: Out-of-bounds column index (`col_idx = -1` and `col_idx = 2` for 2-col table)
+    let wire_oob_neg = FarkasWireCert.new(
+        ["x", "y"],
+        [FarkasIndexedRow.from_int_rhs([FarkasIndexedTerm.from_int(-1, 1)], -1)],
+        [bi.BigInt.from(1)]
+    )
+    let r_oob_neg = checker.verify_wire_i64(wire_oob_neg)
+    testing.assert_true(!r_oob_neg.is_verified(), "negative col_idx must be rejected")
+    match r_oob_neg.error {
+        Some(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "expected InvalidInput for col_idx=-1")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    let wire_oob_hi = FarkasWireCert.new(
+        ["x", "y"],
+        [FarkasIndexedRow.from_int_rhs([FarkasIndexedTerm.from_int(2, 1)], -1)],
+        [bi.BigInt.from(1)]
+    )
+    let r_oob_hi = checker.verify_wire_i128(wire_oob_hi)
+    testing.assert_true(!r_oob_hi.is_verified(), "col_idx >= ncols must be rejected")
+    match r_oob_hi.error {
+        Some(e) => testing.assert_true(e.code == KernelErrCode.InvalidInput, "expected InvalidInput for col_idx=2")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Negative Control 2: Duplicate column name violates column-index bijection -> rejected!
+    let wire_dup_col = FarkasWireCert.new(
+        ["x", "x"],
+        wire_ok.rows,
+        wire_ok.weights
+    )
+    testing.assert_true(!checker.verify_wire_i64(wire_dup_col).is_verified(), "duplicate col_names must fail closed")
+
+    // Negative Control 3: Empty variable name on a `w == 0` row MUST fail closed!
+    let zero_w_empty_var = FarkasCert.new(
+        [
+            FarkasRow.new([FarkasTerm.named("x", 1)], 5),
+            FarkasRow.new([FarkasTerm.named("x", -1)], -6),
+            FarkasRow.new([FarkasTerm.named("", 99)], 0),
+        ],
+        [1, 1, 0]
+    )
+    testing.assert_true(!checker.verify(zero_w_empty_var).is_verified(), "empty var name on w=0 row must fail closed")
+
+    // Negative Control 4: Negative multiplier in wire i128 cert MUST fail closed (`NegativeWeight`)!
+    let wire_neg_w = FarkasWireCert.new(
+        ["x", "y"],
+        wire_ok.rows,
+        [bi.BigInt.from(-1), bi.BigInt.from(1), bi.BigInt.from(1)]
+    )
+    let r_wnw = checker.verify_wire_i128(wire_neg_w)
+    testing.assert_true(!r_wnw.is_verified(), "negative multiplier in wire i128 must fail closed")
+    match r_wnw.error {
+        Some(e) => testing.assert_true(e.code == NegativeWeight, "expected NegativeWeight")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Negative Control 5: `i128` overflow in linear combination (`(2^127 - 1) * 2` AND `2^126 + 2^126`)!
+    let i128_max = I64Math.i128_max_bi()
+    let wire_i128_mul_ovf = FarkasWireCert.new(
+        ["x"],
+        [
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, i128_max)], bi.BigInt.from(-1)),
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, i128_max.neg())], bi.BigInt.from(-1)),
+        ],
+        [bi.BigInt.from(2), bi.BigInt.from(2)]
+    )
+    let r_i128_ovf = checker.verify_wire_i128(wire_i128_mul_ovf)
+    testing.assert_true(!r_i128_ovf.is_verified(), "i128 mul overflow must fail closed")
+    match r_i128_ovf.error {
+        Some(e) => testing.assert_true(e.code == ArithmeticOverflow, "expected ArithmeticOverflow for i128 mul")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    let pow126 = bi.BigInt.from(2).pow(126)
+    let wire_i128_add_ovf = FarkasWireCert.new(
+        ["x"],
+        [
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, pow126)], bi.BigInt.from(-1)),
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, pow126)], bi.BigInt.from(-1)),
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, pow126.neg())], bi.BigInt.from(-1)),
+            FarkasIndexedRow.new([FarkasIndexedTerm.new(0, pow126.neg())], bi.BigInt.from(-1)),
+        ],
+        [bi.BigInt.from(1), bi.BigInt.from(1), bi.BigInt.from(1), bi.BigInt.from(1)]
+    )
+    let r_i128_add = checker.verify_wire_i128(wire_i128_add_ovf)
+    testing.assert_true(!r_i128_add.is_verified(), "i128 sum overflow (2^126 + 2^126 == 2^127 > I128_MAX) must fail closed")
+    match r_i128_add.error {
+        Some(e) => testing.assert_true(e.code == ArithmeticOverflow, "expected ArithmeticOverflow for i128 add")
+        None => testing.assert_true(false, "expected error payload")
+    }
+
+    // Positive + Negative Control 6: Wire JSON Farkas receipt (`vars` + `arith: i128`) + tampered SHA-256!
+    let step_wire = json.JsonValue.object()
+    .set("rule", json.JStr("farkas_unsat"))
+    .set("arith", json.JStr("i128"))
+    .set("vars", json.JArr([json.JStr("x"), json.JStr("y")]))
+    .set(
+        "constraints",
+        json.JArr([
+                json.JsonValue.object()
+                .set("terms", json.JArr([json.JArr([json.JInt(0), json.JInt(1)]), json.JArr([json.JInt(1), json.JInt(-1)])]))
+                .set("rhs", json.JInt(3)),
+                json.JsonValue.object()
+                .set("terms", json.JArr([json.JArr([json.JInt(1), json.JInt(1)])]))
+                .set("rhs", json.JInt(2)),
+                json.JsonValue.object()
+                .set("terms", json.JArr([json.JArr([json.JInt(0), json.JInt(-1)])]))
+                .set("rhs", json.JInt(-6)),
+        ])
+    )
+    .set("multipliers", json.JArr([json.JInt(1), json.JInt(1), json.JInt(1)]))
+    let cert_wire = ReceiptAuditor.build_signed_cert(0, "wire_farkas_i128", "L0Fast", json.JArr([step_wire]))
+    let bundle_wire = ReceiptAuditor.build_kernel_bundle_json([cert_wire])
+    testing.assert_true(aud.audit_json(bundle_wire).result.is_verified(), "valid signed wire JSON Farkas must verify")
+
+    // Tampering SHA-256 receipt payload MUST fail closed as `Tampered`!
+    let tampered_wire = bundle_wire.replace_all("\"rhs\":-6", "\"rhs\":-7")
+    let rep_tampered = aud.audit_json(tampered_wire)
+    testing.assert_true(rep_tampered.result.is_tampered(), "tampered wire Farkas receipt must be rejected as Tampered")
+
+    // Re-signed wire JSON with out-of-bounds col_idx=9 MUST fail closed (`Rejected`)!
+    let step_oob = step_wire.set(
+        "constraints",
+        json.JArr([
+                json.JsonValue.object()
+                .set("terms", json.JArr([json.JArr([json.JInt(9), json.JInt(1)])]))
+                .set("rhs", json.JInt(-1)),
+        ])
+    )
+    .set("multipliers", json.JArr([json.JInt(1)]))
+    let bundle_oob = ReceiptAuditor.build_kernel_bundle_json([
+            ReceiptAuditor.build_signed_cert(0, "wire_oob", "L0Fast", json.JArr([step_oob])),
+    ])
+    testing.assert_true(!aud.audit_json(bundle_oob).result.is_verified(), "signed OOB col_idx wire JSON must be rejected")
+}
+
 // =========================================================================
 // 2. EUF Congruence Closure Tests (Positive + Adversarial)
 // =========================================================================

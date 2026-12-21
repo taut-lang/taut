@@ -807,3 +807,314 @@ impl EndpointCoverageSummary {
         has_ep && v_ok
     }
 }
+
+// =========================================================================
+// 6. Narrow Slice S-3b: Per-Property / `root_id` Receipt Endpoints
+// =========================================================================
+
+/// Closed semantic category for a per-property verification endpoint.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum PropertyKind {
+    Safety         = 0
+    FunctionalSpec = 1
+    Frame          = 2
+}
+
+impl PropertyKind {
+    pub pure fn parse(s Text) Option[PropertyKind] {
+        match s {
+            "safety" => Some(PropertyKind.Safety)
+            "functional_spec" => Some(PropertyKind.FunctionalSpec)
+            "frame" => Some(PropertyKind.Frame)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            PropertyKind.Safety => "safety"
+            PropertyKind.FunctionalSpec => "functional_spec"
+            PropertyKind.Frame => "frame"
+        }
+    }
+}
+
+/// Closed solver / checker engine that discharged (or failed to discharge) a property.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum PropertySolverKind {
+    L0Interval     = 0
+    KernelFarkas   = 1
+    KernelBvBounds = 2
+    L1Smt          = 3
+    Lean4          = 4
+    TautLean       = 5
+    MirVerify      = 6
+    KovaTv         = 7
+    Unproved       = 8
+}
+
+impl PropertySolverKind {
+    pub pure fn parse(s Text) Option[PropertySolverKind] {
+        match s {
+            "l0_interval" => Some(PropertySolverKind.L0Interval)
+            "kernel_farkas" => Some(PropertySolverKind.KernelFarkas)
+            "kernel_bv_bounds" => Some(PropertySolverKind.KernelBvBounds)
+            "l1_smt" => Some(PropertySolverKind.L1Smt)
+            "lean4" => Some(PropertySolverKind.Lean4)
+            "taut_lean" => Some(PropertySolverKind.TautLean)
+            "mir_verify" => Some(PropertySolverKind.MirVerify)
+            "kova_tv" => Some(PropertySolverKind.KovaTv)
+            "unproved" => Some(PropertySolverKind.Unproved)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            PropertySolverKind.L0Interval => "l0_interval"
+            PropertySolverKind.KernelFarkas => "kernel_farkas"
+            PropertySolverKind.KernelBvBounds => "kernel_bv_bounds"
+            PropertySolverKind.L1Smt => "l1_smt"
+            PropertySolverKind.Lean4 => "lean4"
+            PropertySolverKind.TautLean => "taut_lean"
+            PropertySolverKind.MirVerify => "mir_verify"
+            PropertySolverKind.KovaTv => "kova_tv"
+            PropertySolverKind.Unproved => "unproved"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_proved(self) Bool
+        ensures result == (self.tag() != PropertySolverKind.Unproved.tag())
+    {
+        match self {
+            PropertySolverKind.Unproved => false
+            PropertySolverKind.L0Interval
+                | PropertySolverKind.KernelFarkas
+                | PropertySolverKind.KernelBvBounds
+                | PropertySolverKind.L1Smt
+                | PropertySolverKind.Lean4
+                | PropertySolverKind.TautLean
+                | PropertySolverKind.MirVerify
+                | PropertySolverKind.KovaTv => true
+        }
+    }
+}
+
+/// Deterministic per-property receipt endpoint (`S-3b`): records the exact `proved_endpoint`
+/// and `solver_kind` for one specific obligation `root_id` on `fn_name`, preventing
+/// module-level conflation between e.g. function X's arithmetic safety and function Y's
+/// business postcondition.
+/// Statically Z3-locked: `Unproved` ALWAYS has `OptionalEndpoint.None`, and NO static
+/// property may fabricate `OptionalEndpoint.Process`.
+pub record PropertyEndpoint {
+    pub root_id         Text
+    pub fn_name         Text
+    pub kind            PropertyKind
+    pub proved_endpoint OptionalEndpoint
+    pub solver_kind     PropertySolverKind
+    where proved_endpoint != OptionalEndpoint.Process
+    where (solver_kind == PropertySolverKind.Unproved) == (proved_endpoint == OptionalEndpoint.None)
+}
+
+impl PropertyEndpoint {
+    @deny(wildcard_match)
+    pub pure fn try_new(
+        root_id Text,
+        fn_name Text,
+        kind PropertyKind,
+        endpoint_opt Option[ProofEndpoint],
+        solver_kind PropertySolverKind
+    ) Result[PropertyEndpoint, KernelErr] {
+        if is_blank_text(root_id) || has_outer_whitespace(root_id) {
+            return Err(KernelErr.new(InvalidFormat, "property_endpoints entry has blank or padded `root_id`"))
+        }
+        if is_blank_text(fn_name) || has_outer_whitespace(fn_name) {
+            return Err(KernelErr.new(InvalidFormat, "property_endpoints entry has blank or padded `fn_name`"))
+        }
+        if solver_kind == PropertySolverKind.Unproved {
+            if endpoint_opt.is_some() {
+                return Err(
+                    KernelErr.new(
+                        DigestMismatch,
+                        "unproved property `" ++ root_id ++ "` cannot carry a non-null `proved_endpoint`"
+                    )
+                )
+            }
+            return Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.None,
+                    solver_kind = PropertySolverKind.Unproved,
+            })
+        }
+        let ep = endpoint_opt ?? return Err(
+            KernelErr.new(
+                DigestMismatch,
+                "proved property `" ++ root_id ++ "` requires a non-null `proved_endpoint`"
+            )
+        )
+        match ep {
+            ProofEndpoint.Hir => Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.Hir,
+                    solver_kind,
+            })
+            ProofEndpoint.Mir => Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.Mir,
+                    solver_kind,
+            })
+            ProofEndpoint.Kir => Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.Kir,
+                    solver_kind,
+            })
+            ProofEndpoint.Object => Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.Object,
+                    solver_kind,
+            })
+            ProofEndpoint.LinkedImage => Ok(PropertyEndpoint {
+                    root_id,
+                    fn_name,
+                    kind,
+                    proved_endpoint = OptionalEndpoint.LinkedImage,
+                    solver_kind,
+            })
+            ProofEndpoint.Process => Err(
+                KernelErr.new(
+                    DigestMismatch,
+                    "property `" ++ root_id ++ "` cannot claim static `process` endpoint"
+                )
+            )
+        }
+    }
+
+    pub pure fn unproved(root_id Text, fn_name Text, kind PropertyKind) PropertyEndpoint {
+        PropertyEndpoint {
+            root_id,
+            fn_name,
+            kind,
+            proved_endpoint = OptionalEndpoint.None,
+            solver_kind = PropertySolverKind.Unproved,
+        }
+    }
+
+    pub pure fn endpoint_option(self) Option[ProofEndpoint] {
+        self.proved_endpoint.to_option()
+    }
+
+    pub pure fn is_proved(self) Bool {
+        self.solver_kind.is_proved() && self.proved_endpoint.is_some()
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        let ep_j = match self.proved_endpoint.to_option() {
+            Some(ep) => json.JStr(ep.label())
+            None => json.JNull
+        }
+        json.JsonValue.object()
+        .set("root_id", json.JStr(self.root_id))
+        .set("fn_name", json.JStr(self.fn_name))
+        .set("kind", json.JStr(self.kind.label()))
+        .set("proved_endpoint", ep_j)
+        .set("solver_kind", json.JStr(self.solver_kind.label()))
+    }
+
+    @deny(wildcard_match)
+    pub pure fn from_json(obj json.JsonValue) Result[PropertyEndpoint, KernelErr] {
+        if !json_is_object(obj) {
+            return Err(KernelErr.new(InvalidFormat, "`property_endpoints` entry must be a JSON object"))
+        }
+        let root_id = get_req_nonblank_str(obj, "root_id", "`property_endpoints` entry")?
+        let fn_name = get_req_nonblank_str(obj, "fn_name", "`property_endpoints` entry")?
+        let kind_raw = get_req_nonblank_str(obj, "kind", "`property_endpoints` entry")?
+        let kind = PropertyKind.parse(kind_raw) ?? return Err(
+            KernelErr.new(InvalidFormat, "invalid property `kind` `" ++ kind_raw ++ "`")
+        )
+        let solver_raw = get_req_nonblank_str(obj, "solver_kind", "`property_endpoints` entry")?
+        let solver_kind = PropertySolverKind.parse(solver_raw) ?? return Err(
+            KernelErr.new(InvalidFormat, "invalid property `solver_kind` `" ++ solver_raw ++ "`")
+        )
+        let ep_val = obj.get("proved_endpoint") ?? return Err(
+            KernelErr.new(InvalidFormat, "`property_endpoints` entry missing `proved_endpoint`")
+        )
+        let ep_opt Option[ProofEndpoint] = match ep_val {
+            json.JNull => None
+            json.JStr(s) => {
+                let ep = ProofEndpoint.parse(s) ?? return Err(
+                    KernelErr.new(InvalidFormat, "invalid `proved_endpoint` `" ++ s ++ "`")
+                )
+                Some(ep)
+            }
+            json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                return Err(KernelErr.new(InvalidFormat, "`proved_endpoint` must be string or null"))
+            }
+        }
+        PropertyEndpoint.try_new(root_id, fn_name, kind, ep_opt, solver_kind)
+    }
+
+    /// Parses and validates a JSON array of `PropertyEndpoint`s, rejecting duplicate `root_id`s.
+    pub pure fn parse_list(val json.JsonValue) Result[List[PropertyEndpoint], KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(
+            KernelErr.new(InvalidFormat, "`property_endpoints` must be a JSON array")
+        )
+        var out List[PropertyEndpoint] = []
+        var seen_ids List[Text] = []
+        var i = 0
+        while i < arr.len() {
+            let pe = PropertyEndpoint.from_json(arr[i])?
+            if text_list_contains(seen_ids, pe.root_id) {
+                return Err(
+                    KernelErr.new(
+                        DigestMismatch,
+                        "duplicate `root_id` `" ++ pe.root_id ++ "` in `property_endpoints`"
+                    )
+                )
+            }
+            seen_ids.push(pe.root_id)
+            out.push(pe)
+            i = step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Looks up a specific property endpoint by exact `root_id`.
+    pub pure fn query_by_root_id(eps List[PropertyEndpoint], root_id Text) Option[PropertyEndpoint] {
+        var i = 0
+        while i < eps.len() {
+            if eps[i].root_id == root_id {
+                return Some(eps[i])
+            }
+            i = step_inc(i)
+        }
+        None
+    }
+
+    /// Collects all property endpoints belonging to a specific function `fn_name`.
+    pub pure fn query_by_fn(eps List[PropertyEndpoint], fn_name Text) List[PropertyEndpoint] {
+        var out List[PropertyEndpoint] = []
+        var i = 0
+        while i < eps.len() {
+            if eps[i].fn_name == fn_name {
+                out.push(eps[i])
+            }
+            i = step_inc(i)
+        }
+        out
+    }
+}

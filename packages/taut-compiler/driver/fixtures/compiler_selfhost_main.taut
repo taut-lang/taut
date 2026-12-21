@@ -1,8 +1,8 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
 // Gate C1 Milestone 6 (Wave T5): Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
 // Imports ALL 11 production `syntax/*.taut` modules + ALL 17 production `comptime/*.taut` modules +
-// ALL 12 production `mir/*.taut` modules + ALL 36 pure production `verify/*.taut` modules +
-// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 81 modules!
+// ALL 12 production `mir/*.taut` modules + ALL 39 pure production `verify/*.taut` modules +
+// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 84 modules!
 
 import "../../syntax/ast.taut"
 import "../../syntax/lexer.taut"
@@ -50,6 +50,7 @@ import "../../verify/frame.taut"
 import "../../verify/lean_export.taut"
 import "../../verify/lean_cert_synth.taut"
 import "../../verify/lean_compositional.taut"
+import "../../verify/lean_container_view.taut"
 import "../../verify/fn_summary_types.taut"
 import "../../verify/fn_summary.taut"
 import "../../verify/effects_types.taut"
@@ -63,6 +64,8 @@ import "../../verify/l0_loop_narrow.taut"
 import "../../verify/l0_loop_invs.taut"
 import "../../verify/l0_linear.taut"
 import "../../verify/l0_counterexample.taut"
+import "../../verify/l0_container_view.taut"
+import "../../verify/l0_container_view_eval.taut"
 import "../../verify/l0_env_ext.taut"
 import "../../verify/l0_env.taut"
 import "../../verify/l0_env_refine.taut"

@@ -28,6 +28,7 @@ pub record DriverReceiptResult {
     pub verified_obligations     Int
     pub failed_obligations       Int
     pub unspec_pub_fns           List[Text]
+    pub property_endpoints       List[taut_kernel.PropertyEndpoint]
     pub strict_gate_passed       Bool
     pub audit_report             taut_kernel.AuditReport
 }
@@ -764,7 +765,15 @@ impl ReceiptEmitter {
         .set("domain_theorem", json.JInt(0))
         .set("translation_validation", json.JInt(0))
 
-        let raw_doc = json.JsonValue.object()
+        let prop_eps = ReceiptPropertyBuilder.collect_property_endpoints(
+            src,
+            parsed,
+            rep,
+            mir_verified,
+            skip_verify
+        )
+
+        var raw_doc = json.JsonValue.object()
         .set("schema_version", json.JInt(1))
         .set("format", json.JStr(taut_kernel.VERIFICATION_RECEIPT_FORMAT))
         .set("compiler_version", json.JStr("0.7.0"))
@@ -783,6 +792,9 @@ impl ReceiptEmitter {
         .set("functional_spec_verdict", json.JStr(ep_summary.functional_spec_verdict().label()))
         .set("unspec_pub_fns", json.JArr(unspec_j))
         .set("source_sha256", json.JStr(CompilerPipeline.sha256_hex_bytes(src.to_bytes())))
+        if len(prop_eps) > 0 {
+            raw_doc = raw_doc.set("property_endpoints", ReceiptPropertyBuilder.to_json_array(prop_eps))
+        }
 
         let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
         let sealed_json = sealed.stringify()
@@ -810,6 +822,7 @@ impl ReceiptEmitter {
             verified_obligations = verified_obl
             failed_obligations = raw_failed
             unspec_pub_fns = unspec_pub_fns
+            property_endpoints = prop_eps
             strict_gate_passed = strict_ok
             audit_report = audit_rep
         }

@@ -1322,6 +1322,22 @@ impl ReceiptCoverageAuditor {
         )
         if !r_fs_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v) }
 
+        // S-3b: Fail-closed per-property `property_endpoints` audit against verified layer ceilings
+        match root.get("property_endpoints") {
+            None => {}
+            Some(pv) => {
+                let pe_res = ReceiptCoverageAuditor.check_property_endpoints_against_layers(
+                    pv,
+                    entries,
+                    receipt_verdict,
+                    strict
+                )
+                if !pe_res.is_verified() {
+                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, pe_res)
+                }
+            }
+        }
+
         if strict && (
             !summary.is_functional_spec_covered()
             || !summary.is_safety_lowering_covered()
@@ -1339,5 +1355,84 @@ impl ReceiptCoverageAuditor {
         }
 
         AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, n, n)
+    }
+
+    /// Audits per-property `property_endpoints` against verified `layer_coverage` ceilings so
+    /// no property can fabricate an endpoint above its corresponding verified layer role
+    /// (preventing conflation of safety lowering endpoints with functional-spec endpoints).
+    @deny(wildcard_match)
+    pure fn check_property_endpoints_against_layers(
+        pv json.JsonValue,
+        entries List[LayerCoverageRecord],
+        receipt_verdict ReceiptVerdict,
+        strict Bool
+    ) CheckResult {
+        let eps = match PropertyEndpoint.parse_list(pv) {
+            Ok(xs) => xs
+            Err(e) => {
+                if e.code == DigestMismatch {
+                    return CheckResult.tampered(e.detail)
+                }
+                return CheckResult.rejected(e.code, e.detail)
+            }
+        }
+        var max_fs_rank = -1
+        var max_sl_rank = -1
+        var ei = 0
+        while ei < entries.len() {
+            let e = entries[ei]
+            if e.verified_obligations.raw() > 0 && !e.has_disallowed_axiom() && !e.has_incomplete_lean_replay() {
+                let er = e.endpoint.rank()
+                match e.role() {
+                    LayerRole.FunctionalSpec => {
+                        if er > max_fs_rank { max_fs_rank = er }
+                        if er > max_sl_rank { max_sl_rank = er }
+                    }
+                    LayerRole.LoweringTv => {
+                        if er > max_sl_rank { max_sl_rank = er }
+                    }
+                    LayerRole.ExportOnly | LayerRole.Unknown => {}
+                }
+            }
+            ei = step_inc(ei)
+        }
+        var pi = 0
+        while pi < eps.len() {
+            let p = eps[pi]
+            if !p.is_proved() {
+                if receipt_verdict == ReceiptVerdict.ProvedClean {
+                    return CheckResult.tampered(
+                        "`PROVED_CLEAN` receipt cannot carry unproved property `" ++ p.root_id ++ "`"
+                    )
+                }
+                if strict {
+                    return CheckResult.rejected(
+                        InvalidFormat,
+                        "strict gate rejected unproved property `" ++ p.root_id ++ "`"
+                    )
+                }
+            } else {
+                match p.endpoint_option() {
+                    Some(ep) => {
+                        let ceiling = match p.kind {
+                            PropertyKind.FunctionalSpec => max_fs_rank
+                            PropertyKind.Safety | PropertyKind.Frame => max_sl_rank
+                        }
+                        if ep.rank() > ceiling {
+                            return CheckResult.tampered(
+                                "property `" ++ p.root_id ++ "` (" ++ p.kind.label()
+                                ++ ") claims endpoint `" ++ ep.label()
+                                ++ "` exceeding verified layer ceiling"
+                            )
+                        }
+                    }
+                    None => {
+                        return CheckResult.tampered("proved property `" ++ p.root_id ++ "` missing endpoint")
+                    }
+                }
+            }
+            pi = step_inc(pi)
+        }
+        CheckResult.verified(eps.len())
     }
 }

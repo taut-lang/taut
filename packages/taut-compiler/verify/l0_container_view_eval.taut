@@ -1,0 +1,1247 @@
+// packages/taut-compiler/verify/l0_container_view_eval.taut
+// D-82 Slice 2: Container Abstract `View` Resolution, Read-Over-Write Evaluators & `L0Verifier` Hooks.
+//
+// Implements sound symbolic evaluation & discharge for `List[T]`, `Bytes`, and `Map[K, V]` axioms:
+//   - Sequence: `len(xs.push(v)) == len(xs) + 1`, `xs.push(v)[len(xs)] == v`,
+//     `0 <= i < len(xs) => xs.push(v)[i] == xs[i]`, `set` / `xs[idx] = v`, `pop`, `if`/`else` push phi
+//   - Map: `m.set(k, v).get(k) == Some(v)`, `k2 != k => m.set(k, v).get(k2) == m.get(k2)`,
+//     `m.remove(k).get(k) == None`, `Map.new().get(k) == None`
+// Zero `_ =>` wildcards on closed compiler enums (`H22`), fail-closed everywhere.
+
+import std.ffi
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Snapshot, Resolution, Symbolic Length Bridge & Condition Refinement
+// ============================================================================
+
+/// Builds an entry-state environment for `old(...)` subexpressions while preserving
+/// non-int type tags so `Text`/opaque keys snapshot consistently across `old(...)`.
+pure fn old_state_env(env L0Env) L0Env {
+    var out = env.empty_preserving_raw_flags()
+    out.ext.non_int_vars = env.ext.non_int_vars
+    out
+}
+
+/// Captures a sound immutable `ViewVal` snapshot of `eid` under `env`.
+pub pure fn snapshot_view_val(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) ViewVal {
+    if depth > 16 || !eid.is_some() {
+        return ViewVal.unknown()
+    }
+    match eval_const_int_in_env(arena, eid, env, 0) {
+        Some(c) => { return ViewVal.of_int(c) }
+        None => {}
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExStr => ViewVal.of_text(en.text)
+            syntax.ExprKind.ExBool => ViewVal.of_bool(en.text == "true")
+            syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+                Some(v) => ViewVal.of_int(v)
+                None => ViewVal.unknown()
+            }
+            syntax.ExprKind.ExIdent => {
+                match expr_to_lin(arena, eid, env, None, false, 0) {
+                    Some(l) => ViewVal.of_lin(l)
+                    None => if !env.is_mutated(en.text) {
+                        ViewVal.of_sym(en.text)
+                    } else {
+                        ViewVal.unknown()
+                    }
+                }
+            }
+            syntax.ExprKind.ExField | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                | syntax.ExprKind.ExWrapping => {
+                match expr_to_lin(arena, eid, env, None, false, 0) {
+                    Some(l) => ViewVal.of_lin(l)
+                    None => ViewVal.unknown()
+                }
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => ViewVal.unknown()
+        }
+        None => ViewVal.unknown()
+    }
+}
+
+/// Resolves a pure or mutated sequence expression (`xs`, `old(xs)`, `list_view(xs)`,
+/// `xs.push(v)`, `xs.set(i, v)`, `xs.pop()`) into its abstract `SeqViewEntry`.
+pub pure fn resolve_seq_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[SeqViewEntry] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return resolve_seq_expr(arena, en.args[0], old_state_env(env), v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "list_view" {
+                    return resolve_seq_expr(arena, en.args[0], env, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        if en.text == "push" && len(en.args) == 1 {
+            match resolve_seq_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(base) => {
+                    if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                        return None
+                    }
+                    let next_len = match base.cur_len_lin.add(LinExpr.constant(1)) {
+                        Some(l) => l
+                        None => { return None }
+                    }
+                    var ops = base.ops
+                    ops.push(SeqViewOp.push_op(snapshot_view_val(arena, en.args[0], env, 0)))
+                    return Some(SeqViewEntry {
+                            arr_key = base.arr_key
+                            origin_key = base.origin_key
+                            is_fresh_empty = base.is_fresh_empty
+                            cur_len_lin = next_len
+                            ops = ops
+                    })
+                }
+                None => { return None }
+            }
+        }
+        if en.text == "set" && len(en.args) == 2 {
+            match resolve_seq_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(base) => {
+                    if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                        return None
+                    }
+                    var ops = base.ops
+                    ops.push(
+                        SeqViewOp.set_op(
+                            snapshot_view_val(arena, en.args[0], env, 0),
+                            snapshot_view_val(arena, en.args[1], env, 0)
+                        )
+                    )
+                    return Some(SeqViewEntry {
+                            arr_key = base.arr_key
+                            origin_key = base.origin_key
+                            is_fresh_empty = base.is_fresh_empty
+                            cur_len_lin = base.cur_len_lin
+                            ops = ops
+                    })
+                }
+                None => { return None }
+            }
+        }
+        if en.text == "pop" && len(en.args) == 0 {
+            match resolve_seq_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(base) => {
+                    if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                        return None
+                    }
+                    let lv = env.get_len(base.arr_key)
+                    if lv.lo < 1 && !base.cur_len_lin.math_ge(1, env) {
+                        return None
+                    }
+                    let next_len = match base.cur_len_lin.sub(LinExpr.constant(1)) {
+                        Some(l) => l
+                        None => { return None }
+                    }
+                    var ops = base.ops
+                    ops.push(SeqViewOp.pop_op())
+                    return Some(SeqViewEntry {
+                            arr_key = base.arr_key
+                            origin_key = base.origin_key
+                            is_fresh_empty = base.is_fresh_empty
+                            cur_len_lin = next_len
+                            ops = ops
+                    })
+                }
+                None => { return None }
+            }
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExList.tag() {
+        var ops List[SeqViewOp] = []
+        var i = 0
+        while i < len(en.args) && i < MAX_CONTAINER_VIEW_OPS {
+            ops.push(SeqViewOp.push_op(snapshot_view_val(arena, en.args[i], env, 0)))
+            i = v_inc(i)
+        }
+        return Some(SeqViewEntry {
+                arr_key = "#lit"
+                origin_key = "#lit"
+                is_fresh_empty = true
+                cur_len_lin = LinExpr.constant(len(en.args))
+                ops = ops
+        })
+    }
+    match expr_arr_key_in_env(arena, eid, env) {
+        Some(key) => {
+            if env.ext.views.is_invalidated(key) {
+                return None
+            }
+            match env.ext.views.get_seq(key) {
+                Some(sv) => Some(sv)
+                None => {
+                    if env.is_mutated(key) {
+                        return None
+                    }
+                    let lv = env.get_len(key)
+                    let is_res_key = key == "result" || key.starts_with("result.") || key.starts_with("result[")
+                    let init_len = match env.get_sym_len_lin(key) {
+                        Some(sl) => sl
+                        None => if lv.is_point() && (is_res_key || !env.has_binding(key_root_ident(key))) {
+                            LinExpr.constant(lv.lo)
+                        } else if is_res_key {
+                            return None
+                        } else {
+                            LinExpr.var_term(old_len_sym(key))
+                        }
+                    }
+                    Some(SeqViewEntry {
+                            arr_key = key
+                            origin_key = key
+                            is_fresh_empty = false
+                            cur_len_lin = init_len
+                            ops = []
+                    })
+                }
+            }
+        }
+        None => None
+    }
+}
+
+/// Resolves a pure or mutated `Map` expression (`m`, `old(m)`, `Map.new()`, `m.set(k, v)`, `m.remove(k)`)
+/// into its abstract `MapViewEntry`.
+pub pure fn resolve_map_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[MapViewEntry] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return resolve_map_expr(arena, en.args[0], old_state_env(env), v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        if en.text == "new" && len(en.args) == 0 && expr_is_ident_named(arena, en.lhs, "Map") {
+            return Some(MapViewEntry {
+                    map_key = "#empty_map"
+                    origin_key = "#empty_map"
+                    is_fresh_empty = true
+                    writes = []
+            })
+        }
+        if (en.text == "set" || en.text == "insert") && len(en.args) == 2 {
+            match resolve_map_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(base) => {
+                    if len(base.writes) >= MAX_CONTAINER_VIEW_OPS {
+                        return None
+                    }
+                    var ws = base.writes
+                    ws.push(
+                        MapWriteOp.set_op(
+                            snapshot_view_val(arena, en.args[0], env, 0),
+                            snapshot_view_val(arena, en.args[1], env, 0)
+                        )
+                    )
+                    return Some(MapViewEntry {
+                            map_key = base.map_key
+                            origin_key = base.origin_key
+                            is_fresh_empty = base.is_fresh_empty
+                            writes = ws
+                    })
+                }
+                None => { return None }
+            }
+        }
+        if (en.text == "remove" || en.text == "delete") && len(en.args) == 1 {
+            match resolve_map_expr(arena, en.lhs, env, v_inc(depth)) {
+                Some(base) => {
+                    if len(base.writes) >= MAX_CONTAINER_VIEW_OPS {
+                        return None
+                    }
+                    var ws = base.writes
+                    ws.push(MapWriteOp.remove_op(snapshot_view_val(arena, en.args[0], env, 0)))
+                    return Some(MapViewEntry {
+                            map_key = base.map_key
+                            origin_key = base.origin_key
+                            is_fresh_empty = base.is_fresh_empty
+                            writes = ws
+                    })
+                }
+                None => { return None }
+            }
+        }
+        return None
+    }
+    match expr_arr_key_in_env(arena, eid, env) {
+        Some(key) => {
+            if env.ext.views.is_invalidated(key) {
+                return None
+            }
+            match env.ext.views.get_map(key) {
+                Some(mv) => Some(mv)
+                None => {
+                    if env.is_mutated(key) {
+                        return None
+                    }
+                    Some(MapViewEntry {
+                            map_key = key
+                            origin_key = key
+                            is_fresh_empty = false
+                            writes = []
+                    })
+                }
+            }
+        }
+        None => None
+    }
+}
+
+/// Symbolic length bridge called by `expr_to_lin` for `len(xs)`, `xs.len()`, `len(xs.push(v))`,
+/// `xs.push(v).len()`, `len(list_view(xs))`, `old(len(xs))`, and `old(xs.len())`.
+/// When `!allow_bare_untracked`, bare unmodified container variables (`len(a)`) return `None`
+/// so body `let la = len(a)` bindings preserve symbolic `eq_len` / `list_filled(la + lb, 0)` reasoning.
+pub pure fn container_len_to_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int,
+    allow_bare_untracked Bool
+) Option[LinExpr] {
+    if depth > 16 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return container_len_to_lin(arena, en.args[0], old_state_env(env), v_inc(depth), true)
+    }
+    var target_eid = syntax.ExprId.none()
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" {
+                    target_eid = en.args[0]
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
+        target_eid = en.lhs
+    }
+    if !target_eid.is_some() {
+        return None
+    }
+    if !allow_bare_untracked {
+        match arena_get_expr(arena, target_eid) {
+            Some(tn) => {
+                if tn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex) {
+                    match expr_arr_key_in_env(arena, target_eid, env) {
+                        Some(k) => {
+                            if env.ext.views.get_seq(k).is_none() {
+                                return None
+                            }
+                        }
+                        None => { return None }
+                    }
+                }
+            }
+            None => { return None }
+        }
+    }
+    match resolve_seq_expr(arena, target_eid, env, 0) {
+        Some(sv) => Some(sv.cur_len_lin)
+        None => match expr_arr_key_in_env(arena, target_eid, env) {
+            Some(key) => env.get_sym_len_lin(key)
+            None => None
+        }
+    }
+}
+
+/// Records `a != b` symbolic disequalities and `i < old(len(xs))` / `i < len(xs)` relational
+/// hypotheses into `env` during `requires`, `if`, and `P => Q` refinement.
+pub pure fn refine_container_view_cond(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    rhs_eid syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) {
+    if op_tag == syntax.BinOpKind.BinNe.tag() {
+        match expr_arr_key_in_env(arena, lhs_eid, env) {
+            Some(lk) => match expr_arr_key_in_env(arena, rhs_eid, env) {
+                Some(rk) => { env.ext.views.add_ne_var(lk, rk) }
+                None => {}
+            }
+            None => {}
+        }
+        return
+    }
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        match expr_arr_key_in_env(arena, lhs_eid, env) {
+            Some(lk) => match expr_arr_key_in_env(arena, rhs_eid, env) {
+                Some(rk) => {
+                    if env.ext.views.has_ne_var(lk, rk) {
+                        env.unreachable = true
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        return
+    }
+    let is_lt_le = op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinLe.tag()
+    let is_gt_ge = op_tag == syntax.BinOpKind.BinGt.tag() || op_tag == syntax.BinOpKind.BinGe.tag()
+    if !is_lt_le && !is_gt_ge {
+        return
+    }
+    let idx_eid = if is_lt_le { lhs_eid } else { rhs_eid }
+    let len_eid = if is_lt_le { rhs_eid } else { lhs_eid }
+    let strict = op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+    let diff_lim = if strict { -1 } else { 0 }
+    match extract_ident_or_raw_in_env(arena, idx_eid, env) {
+        Some(iname) => match container_len_to_lin(arena, len_eid, env, 0, true) {
+            Some(rlin) => match rlin.single_term() {
+                Some(rt) => {
+                    if rt.coeff == 1 {
+                        match v_checked_add(rlin.const_val, diff_lim) {
+                            Some(md) => {
+                                env.add_rel_le(iname, rt.name, md)
+                                env.add_local_rel_le(iname, rt.name, md)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+}
+
+// ============================================================================
+// 2. Sequence & Map Abstract Read-Over-Write Evaluators
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+enum SeqLookupKind {
+    SlUnknown = 0
+    SlVal     = 1
+    SlOldElem = 2
+}
+
+record SeqLookupRes {
+    kind    SeqLookupKind
+    val     ViewVal
+    arr_key Text
+    idx_lin LinExpr
+}
+
+impl SeqLookupRes {
+    pure fn unknown() SeqLookupRes {
+        SeqLookupRes {
+            kind = SeqLookupKind.SlUnknown
+            val = ViewVal.unknown()
+            arr_key = ""
+            idx_lin = LinExpr.constant(0)
+        }
+    }
+
+    pure fn known_val(v ViewVal) SeqLookupRes {
+        if v.is_unknown() {
+            return SeqLookupRes.unknown()
+        }
+        SeqLookupRes {
+            kind = SeqLookupKind.SlVal
+            val = v
+            arr_key = ""
+            idx_lin = LinExpr.constant(0)
+        }
+    }
+
+    pure fn old_elem(arr_key Text, idx_lin LinExpr) SeqLookupRes {
+        SeqLookupRes {
+            kind = SeqLookupKind.SlOldElem
+            val = ViewVal.unknown()
+            arr_key = arr_key
+            idx_lin = idx_lin
+        }
+    }
+}
+
+/// Evaluates `sv[q_idx]` by walking `sv.ops` backward from newest to oldest using
+/// exact push/pop/set read-over-write and prefix-preservation axioms.
+pure fn eval_seq_lookup(sv SeqViewEntry, q_idx LinExpr, proof_env L0Env) SeqLookupRes {
+    if !q_idx.proved_nonneg(proof_env) {
+        return SeqLookupRes.unknown()
+    }
+    var cur_len = sv.cur_len_lin
+    var i = len(sv.ops)
+    while i > 0 {
+        let idx = v_dec(i)
+        let op = sv.ops[idx]
+        match op.kind {
+            SeqOpKind.SeqOpPush => {
+                let prev_len = match cur_len.sub(LinExpr.constant(1)) {
+                    Some(l) => l
+                    None => { return SeqLookupRes.unknown() }
+                }
+                let cmp = q_idx.proved_rel(prev_len, proof_env)
+                if cmp.tag() == ViewCmpStatus.VcEqual.tag() {
+                    return SeqLookupRes.known_val(op.val)
+                }
+                if q_idx.proved_lt(prev_len, proof_env) {
+                    cur_len = prev_len
+                } else {
+                    return SeqLookupRes.unknown()
+                }
+            }
+            SeqOpKind.SeqOpPop => {
+                if !q_idx.proved_lt(cur_len, proof_env) {
+                    return SeqLookupRes.unknown()
+                }
+                cur_len = match cur_len.add(LinExpr.constant(1)) {
+                    Some(l) => l
+                    None => { return SeqLookupRes.unknown() }
+                }
+            }
+            SeqOpKind.SeqOpSet => {
+                let cmp = ViewVal.of_lin(q_idx).cmp_in_env(op.idx, proof_env)
+                if cmp.tag() == ViewCmpStatus.VcEqual.tag() {
+                    return SeqLookupRes.known_val(op.val)
+                }
+                if cmp.tag() != ViewCmpStatus.VcNotEq.tag() {
+                    return SeqLookupRes.unknown()
+                }
+            }
+            SeqOpKind.SeqOpUnknown => {
+                return SeqLookupRes.unknown()
+            }
+        }
+        i = idx
+    }
+    if sv.is_fresh_empty {
+        return SeqLookupRes.unknown()
+    }
+    SeqLookupRes.old_elem(sv.origin_key, q_idx)
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+enum MapLookupKind {
+    MlUnknown = 0
+    MlSome    = 1
+    MlNone    = 2
+    MlOldGet  = 3
+}
+
+record MapLookupRes {
+    kind    MapLookupKind
+    val     ViewVal
+    map_key Text
+    key_val ViewVal
+}
+
+impl MapLookupRes {
+    pure fn unknown() MapLookupRes {
+        MapLookupRes {
+            kind = MapLookupKind.MlUnknown
+            val = ViewVal.unknown()
+            map_key = ""
+            key_val = ViewVal.unknown()
+        }
+    }
+
+    pure fn known_some(v ViewVal) MapLookupRes {
+        MapLookupRes {
+            kind = MapLookupKind.MlSome
+            val = v
+            map_key = ""
+            key_val = ViewVal.unknown()
+        }
+    }
+
+    pure fn known_none() MapLookupRes {
+        MapLookupRes {
+            kind = MapLookupKind.MlNone
+            val = ViewVal.unknown()
+            map_key = ""
+            key_val = ViewVal.unknown()
+        }
+    }
+
+    pure fn old_get(map_key Text, key_val ViewVal) MapLookupRes {
+        MapLookupRes {
+            kind = MapLookupKind.MlOldGet
+            val = ViewVal.unknown()
+            map_key = map_key
+            key_val = key_val
+        }
+    }
+}
+
+/// Evaluates `mv.get(q_key)` via McCarthy read-over-write axioms (`set`/`remove` + `k2 != k` frame).
+pure fn eval_map_lookup(mv MapViewEntry, q_key ViewVal, proof_env L0Env) MapLookupRes {
+    if q_key.is_unknown() {
+        return MapLookupRes.unknown()
+    }
+    var i = len(mv.writes)
+    while i > 0 {
+        let idx = v_dec(i)
+        let w = mv.writes[idx]
+        match w.kind {
+            MapOpKind.MapOpSet => {
+                let cmp = q_key.cmp_in_env(w.key, proof_env)
+                if cmp.tag() == ViewCmpStatus.VcEqual.tag() {
+                    return MapLookupRes.known_some(w.val)
+                }
+                if cmp.tag() != ViewCmpStatus.VcNotEq.tag() {
+                    return MapLookupRes.unknown()
+                }
+            }
+            MapOpKind.MapOpRemove => {
+                let cmp = q_key.cmp_in_env(w.key, proof_env)
+                if cmp.tag() == ViewCmpStatus.VcEqual.tag() {
+                    return MapLookupRes.known_none()
+                }
+                if cmp.tag() != ViewCmpStatus.VcNotEq.tag() {
+                    return MapLookupRes.unknown()
+                }
+            }
+            MapOpKind.MapOpUnknown => {
+                return MapLookupRes.unknown()
+            }
+        }
+        i = idx
+    }
+    if mv.is_fresh_empty {
+        return MapLookupRes.known_none()
+    }
+    MapLookupRes.old_get(mv.origin_key, q_key)
+}
+
+pure fn eval_option_map_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state_env L0Env,
+    proof_env L0Env
+) MapLookupRes {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return MapLookupRes.unknown() }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None" {
+        return MapLookupRes.known_none()
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == "None"
+        && expr_is_ident_named(arena, en.lhs, "Option") {
+        return MapLookupRes.known_none()
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => {
+                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "Some" {
+                    return MapLookupRes.known_some(snapshot_view_val(arena, en.args[0], state_env, 0))
+                }
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return eval_option_map_expr(arena, en.args[0], old_state_env(state_env), proof_env)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1 {
+        match resolve_map_expr(arena, en.lhs, state_env, 0) {
+            Some(mv) => {
+                let qk = snapshot_view_val(arena, en.args[0], state_env, 0)
+                return eval_map_lookup(mv, qk, proof_env)
+            }
+            None => {}
+        }
+    }
+    MapLookupRes.unknown()
+}
+
+pure fn eval_seq_elem_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    state_env L0Env,
+    proof_env L0Env
+) SeqLookupRes {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return SeqLookupRes.unknown() }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return eval_seq_elem_expr(arena, en.args[0], old_state_env(state_env), proof_env)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+        match resolve_seq_expr(arena, en.lhs, state_env, 0) {
+            Some(sv) => {
+                let idx_opt = match expr_to_lin(arena, en.rhs, state_env, None, false, 0) {
+                    Some(l) => Some(l)
+                    None => container_len_to_lin(arena, en.rhs, state_env, 0, true)
+                }
+                match idx_opt {
+                    Some(idx_lin) => { return eval_seq_lookup(sv, idx_lin, proof_env) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1 {
+        match resolve_seq_expr(arena, en.lhs, state_env, 0) {
+            Some(sv) => {
+                let idx_opt = match expr_to_lin(arena, en.args[0], state_env, None, false, 0) {
+                    Some(l) => Some(l)
+                    None => container_len_to_lin(arena, en.args[0], state_env, 0, true)
+                }
+                match idx_opt {
+                    Some(idx_lin) => { return eval_seq_lookup(sv, idx_lin, proof_env) }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    SeqLookupRes.known_val(snapshot_view_val(arena, eid, state_env, 0))
+}
+
+// ============================================================================
+// 3. `L0Verifier` Mutation Hooks, Bounds Proof & Contract Predicate Discharge
+// ============================================================================
+
+impl L0Verifier {
+    /// Seeds container abstract views for `let/var name = init` (`[]`, `[...]`, `Bytes.new()`, `Map.new()`, MVS copy).
+    pub pure fn seed_container_view_binding(
+        self,
+        arena syntax.AstArena,
+        name Text,
+        init_eid syntax.ExprId,
+        inout env L0Env
+    ) {
+        let en = match arena_get_expr(arena, init_eid) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExList.tag() {
+            var ops List[SeqViewOp] = []
+            var i = 0
+            while i < len(en.args) && i < MAX_CONTAINER_VIEW_OPS {
+                ops.push(SeqViewOp.push_op(snapshot_view_val(arena, en.args[i], env, 0)))
+                i = v_inc(i)
+            }
+            let cur_len = LinExpr.constant(len(en.args))
+            env.ext.views.set_seq(SeqViewEntry {
+                    arr_key = name
+                    origin_key = name
+                    is_fresh_empty = true
+                    cur_len_lin = cur_len
+                    ops = ops
+            })
+            env.set_sym_len_lin(name, cur_len)
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && len(en.args) == 0 {
+            if expr_is_ident_named(arena, en.lhs, "Bytes") {
+                env.ext.views.set_seq(SeqViewEntry {
+                        arr_key = name
+                        origin_key = name
+                        is_fresh_empty = true
+                        cur_len_lin = LinExpr.constant(0)
+                        ops = []
+                })
+                env.set_sym_len_lin(name, LinExpr.constant(0))
+                return
+            }
+            if expr_is_ident_named(arena, en.lhs, "Map") {
+                env.ext.views.set_map(MapViewEntry {
+                        map_key = name
+                        origin_key = name
+                        is_fresh_empty = true
+                        writes = []
+                })
+                return
+            }
+        }
+        // MVS value copy (`var ys = xs` or `var m2 = m`): clone view preserving value independence!
+        match expr_arr_key_in_env(arena, init_eid, env) {
+            Some(src_k) => {
+                if src_k != name {
+                    let src_ty = self.lookup_active_var_ty(src_k)
+                    if src_ty.match("List" | "Bytes") || env.ext.views.get_seq(src_k).is_some() {
+                        match resolve_seq_expr(arena, init_eid, env, 0) {
+                            Some(sv) => {
+                                env.ext.views.set_seq(SeqViewEntry {
+                                        arr_key = name
+                                        origin_key = sv.origin_key
+                                        is_fresh_empty = sv.is_fresh_empty
+                                        cur_len_lin = sv.cur_len_lin
+                                        ops = sv.ops
+                                })
+                                env.set_sym_len_lin(name, sv.cur_len_lin)
+                            }
+                            None => {}
+                        }
+                    }
+                    if src_ty == "Map" || env.ext.views.get_map(src_k).is_some() {
+                        match resolve_map_expr(arena, init_eid, env, 0) {
+                            Some(mv) => {
+                                env.ext.views.set_map(MapViewEntry {
+                                        map_key = name
+                                        origin_key = mv.origin_key
+                                        is_fresh_empty = mv.is_fresh_empty
+                                        writes = mv.writes
+                                })
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Updates `L0Env.ext.views` on built-in container mutating methods (`push`, `pop`, `set`, `insert`, `remove`, `clear`),
+    /// reading prior container state from `pre_views` captured before `apply_mutating_method_len` calls `mark_mutated`.
+    pub pure fn apply_container_view_method(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        owner_tn Text,
+        pre_len_lo Int,
+        pre_views ContainerViewState,
+        inout env L0Env
+    ) {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() {
+            return
+        }
+        let key = expr_arr_key_in_env(arena, en.lhs, env) ?? ""
+        if key.is_empty() {
+            return
+        }
+        let is_map = owner_tn == "Map" || pre_views.get_map(key).is_some()
+        if is_map {
+            if en.text == "clear" && len(en.args) == 0 {
+                env.ext.views.set_map(MapViewEntry { map_key = key, origin_key = key, is_fresh_empty = true, writes = [] })
+                return
+            }
+            if pre_views.is_invalidated(key) {
+                env.ext.views.remove_map(key)
+                env.ext.views.mark_invalidated(key)
+                return
+            }
+            let base = pre_views.get_map(key)
+                ?? MapViewEntry { map_key = key, origin_key = key, is_fresh_empty = false, writes = [] }
+            if (en.text == "set" || en.text == "insert") && len(en.args) == 2 {
+                if len(base.writes) >= MAX_CONTAINER_VIEW_OPS {
+                    env.ext.views.remove_map(key)
+                    env.ext.views.mark_invalidated(key)
+                    return
+                }
+                var ws = base.writes
+                ws.push(MapWriteOp.set_op(snapshot_view_val(arena, en.args[0], env, 0), snapshot_view_val(arena, en.args[1], env, 0)))
+                env.ext.views.set_map(MapViewEntry { map_key = key, origin_key = base.origin_key, is_fresh_empty = base.is_fresh_empty, writes = ws })
+                return
+            }
+            if (en.text == "remove" || en.text == "delete") && len(en.args) == 1 {
+                if len(base.writes) >= MAX_CONTAINER_VIEW_OPS {
+                    env.ext.views.remove_map(key)
+                    env.ext.views.mark_invalidated(key)
+                    return
+                }
+                var ws = base.writes
+                ws.push(MapWriteOp.remove_op(snapshot_view_val(arena, en.args[0], env, 0)))
+                env.ext.views.set_map(MapViewEntry { map_key = key, origin_key = base.origin_key, is_fresh_empty = base.is_fresh_empty, writes = ws })
+                return
+            }
+            if en.text.match("extend" | "retain" | "drain") {
+                env.ext.views.remove_map(key)
+                env.ext.views.mark_invalidated(key)
+            }
+            return
+        }
+        if en.text == "clear" && len(en.args) == 0 {
+            env.ext.views.set_seq(SeqViewEntry { arr_key = key, origin_key = key, is_fresh_empty = true, cur_len_lin = LinExpr.constant(0), ops = [] })
+            env.set_sym_len_lin(key, LinExpr.constant(0))
+            return
+        }
+        if pre_views.is_invalidated(key) {
+            return
+        }
+        let def_len = env.get_sym_len_lin(key) ?? LinExpr.var_term(old_len_sym(key))
+        let base = pre_views.get_seq(key)
+            ?? SeqViewEntry { arr_key = key, origin_key = key, is_fresh_empty = false, cur_len_lin = def_len, ops = [] }
+        if en.text == "push" && len(en.args) == 1 {
+            if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                env.ext.views.remove_seq(key)
+                env.ext.views.mark_invalidated(key)
+                return
+            }
+            match base.cur_len_lin.add(LinExpr.constant(1)) {
+                Some(next_len) => {
+                    var ops = base.ops
+                    ops.push(SeqViewOp.push_op(snapshot_view_val(arena, en.args[0], env, 0)))
+                    env.ext.views.set_seq(SeqViewEntry { arr_key = key, origin_key = base.origin_key, is_fresh_empty = base.is_fresh_empty, cur_len_lin = next_len, ops = ops })
+                    env.set_sym_len_lin(key, next_len)
+                }
+                None => {
+                    env.ext.views.remove_seq(key)
+                    env.ext.views.mark_invalidated(key)
+                }
+            }
+            return
+        }
+        if en.text == "set" && len(en.args) == 2 {
+            if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                env.ext.views.remove_seq(key)
+                env.ext.views.mark_invalidated(key)
+                return
+            }
+            var ops = base.ops
+            ops.push(SeqViewOp.set_op(snapshot_view_val(arena, en.args[0], env, 0), snapshot_view_val(arena, en.args[1], env, 0)))
+            env.ext.views.set_seq(SeqViewEntry { arr_key = key, origin_key = base.origin_key, is_fresh_empty = base.is_fresh_empty, cur_len_lin = base.cur_len_lin, ops = ops })
+            env.set_sym_len_lin(key, base.cur_len_lin)
+            return
+        }
+        if en.text == "pop" && len(en.args) == 0 {
+            let pre_nonempty = pre_len_lo >= 1 || base.cur_len_lin.math_ge(1, env)
+            if !pre_nonempty || len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+                env.ext.views.remove_seq(key)
+                env.ext.views.mark_invalidated(key)
+                return
+            }
+            match base.cur_len_lin.sub(LinExpr.constant(1)) {
+                Some(next_len) => {
+                    var ops = base.ops
+                    ops.push(SeqViewOp.pop_op())
+                    env.ext.views.set_seq(SeqViewEntry { arr_key = key, origin_key = base.origin_key, is_fresh_empty = base.is_fresh_empty, cur_len_lin = next_len, ops = ops })
+                    env.set_sym_len_lin(key, next_len)
+                }
+                None => {
+                    env.ext.views.remove_seq(key)
+                    env.ext.views.mark_invalidated(key)
+                }
+            }
+            return
+        }
+        if en.text.match(
+            "push_u32_le" | "push_u32_be" | "push_text" | "extend" | "append_range"
+            | "append" | "insert" | "remove" | "swap_remove" | "truncate" | "resize"
+            | "drain" | "retain" | "split_off"
+        ) {
+            env.ext.views.remove_seq(key)
+            env.ext.views.mark_invalidated(key)
+        }
+    }
+
+    /// Updates `L0Env.ext.views` on indexed element assignment (`xs[idx] = val` or `m[k] = val`).
+    pub pure fn apply_container_view_index_assign(
+        self,
+        arena syntax.AstArena,
+        arr_eid syntax.ExprId,
+        idx_eid syntax.ExprId,
+        val_eid syntax.ExprId,
+        assign_op syntax.AssignOpKind,
+        inout env L0Env
+    ) {
+        let key = expr_arr_key_in_env(arena, arr_eid, env) ?? ""
+        if key.is_empty() || env.ext.views.is_invalidated(key) {
+            return
+        }
+        let is_plain_eq = assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+        let v_snap = if is_plain_eq { snapshot_view_val(arena, val_eid, env, 0) } else { ViewVal.unknown() }
+        let idx_snap = snapshot_view_val(arena, idx_eid, env, 0)
+        let ty_nm = self.lookup_active_var_ty(key)
+        if ty_nm == "Map" || env.ext.views.get_map(key).is_some() {
+            let base = match env.ext.views.get_map(key) {
+                Some(mv) => mv
+                None => MapViewEntry {
+                    map_key = key
+                    origin_key = key
+                    is_fresh_empty = false
+                    writes = []
+                }
+            }
+            if len(base.writes) >= MAX_CONTAINER_VIEW_OPS {
+                env.ext.views.remove_map(key)
+                env.ext.views.mark_invalidated(key)
+                return
+            }
+            var ws = base.writes
+            ws.push(MapWriteOp.set_op(idx_snap, v_snap))
+            env.ext.views.set_map(MapViewEntry {
+                    map_key = key
+                    origin_key = base.origin_key
+                    is_fresh_empty = base.is_fresh_empty
+                    writes = ws
+            })
+            return
+        }
+        let def_len = env.get_sym_len_lin(key) ?? LinExpr.var_term(old_len_sym(key))
+        let base = match env.ext.views.get_seq(key) {
+            Some(sv) => sv
+            None => SeqViewEntry {
+                arr_key = key
+                origin_key = key
+                is_fresh_empty = false
+                cur_len_lin = def_len
+                ops = []
+            }
+        }
+        if len(base.ops) >= MAX_CONTAINER_VIEW_OPS {
+            env.ext.views.remove_seq(key)
+            env.ext.views.mark_invalidated(key)
+            return
+        }
+        var ops = base.ops
+        ops.push(SeqViewOp.set_op(idx_snap, v_snap))
+        env.ext.views.set_seq(SeqViewEntry {
+                arr_key = key
+                origin_key = base.origin_key
+                is_fresh_empty = base.is_fresh_empty
+                cur_len_lin = base.cur_len_lin
+                ops = ops
+        })
+    }
+
+    /// Snapshots `ret_eid`'s container view onto `"result"` in `dst_env`.
+    pub pure fn snapshot_ret_container_view(
+        self,
+        arena syntax.AstArena,
+        ret_eid syntax.ExprId,
+        src_env L0Env,
+        inout dst_env L0Env
+    ) {
+        if !ret_eid.is_some() {
+            return
+        }
+        match resolve_seq_expr(arena, ret_eid, src_env, 0) {
+            Some(sv) => {
+                dst_env.ext.views.set_seq(SeqViewEntry {
+                        arr_key = "result"
+                        origin_key = sv.origin_key
+                        is_fresh_empty = sv.is_fresh_empty
+                        cur_len_lin = sv.cur_len_lin
+                        ops = sv.ops
+                })
+                dst_env.set_sym_len_lin("result", sv.cur_len_lin)
+            }
+            None => {}
+        }
+        match resolve_map_expr(arena, ret_eid, src_env, 0) {
+            Some(mv) => {
+                dst_env.ext.views.set_map(MapViewEntry {
+                        map_key = "result"
+                        origin_key = mv.origin_key
+                        is_fresh_empty = mv.is_fresh_empty
+                        writes = mv.writes
+                })
+            }
+            None => {}
+        }
+    }
+
+    /// Bounds-check helper: proves `0 <= idx < len(arr_name)` via `SeqViewEntry.cur_len_lin`.
+    pub pure fn index_proved_via_container_view(
+        self,
+        arena syntax.AstArena,
+        idx_eid syntax.ExprId,
+        arr_name Text,
+        env L0Env
+    ) Bool {
+        match env.ext.views.get_seq(arr_name) {
+            Some(sv) => match expr_to_lin(arena, idx_eid, env, None, false, 0) {
+                Some(idx_lin) => idx_lin.proved_nonneg(env) && idx_lin.proved_lt(sv.cur_len_lin, env)
+                None => false
+            }
+            None => false
+        }
+    }
+
+    /// Verifies container abstract-view equality / disequality predicates (`==`, `!=`) on
+    /// `Map` lookups (`m.get(k) == Some(v)` / `None` / `old(m.get(k2))`) and sequence element accesses
+    /// (`xs[old(len(xs))] == v`, `xs.push(v)[len(xs)] == v`, `xs[i] == old(xs[i])`, `xs[idx] == v`).
+    pub pure fn verify_container_view_pred(
+        self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        op_tag UInt8,
+        env L0Env
+    ) Option[AtomicCheckRes] {
+        if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
+            return None
+        }
+        let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
+
+        let ml = eval_option_map_expr(arena, lhs_eid, env, env)
+        let mr = eval_option_map_expr(arena, rhs_eid, env, env)
+        if ml.kind.tag() != MapLookupKind.MlUnknown.tag() && mr.kind.tag() != MapLookupKind.MlUnknown.tag() {
+            match compare_map_lookups(ml, mr, env) {
+                ViewCmpStatus.VcEqual => {
+                    if is_eq {
+                        return Some(
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "container Map abstract-view axiom proved ==",
+                                false
+                            )
+                        )
+                    }
+                    return Some(AtomicCheckRes.refuted("container Map abstract-view equality contradicts !="))
+                }
+                ViewCmpStatus.VcNotEq => {
+                    if is_eq {
+                        return Some(AtomicCheckRes.refuted("container Map abstract-view contradicts =="))
+                    }
+                    return Some(
+                        AtomicCheckRes.proved(
+                            ProofTier.TierL0Interval,
+                            "container Map abstract-view axiom proved !=",
+                            false
+                        )
+                    )
+                }
+                ViewCmpStatus.VcUnknown => {}
+            }
+        }
+
+        if expr_involves_seq_elem(arena, lhs_eid) || expr_involves_seq_elem(arena, rhs_eid) {
+            let sl = eval_seq_elem_expr(arena, lhs_eid, env, env)
+            let sr = eval_seq_elem_expr(arena, rhs_eid, env, env)
+            if sl.kind.tag() != SeqLookupKind.SlUnknown.tag() && sr.kind.tag() != SeqLookupKind.SlUnknown.tag() {
+                match compare_seq_lookups(sl, sr, env) {
+                    ViewCmpStatus.VcEqual => {
+                        if is_eq {
+                            return Some(
+                                AtomicCheckRes.proved(
+                                    ProofTier.TierL0Interval,
+                                    "container sequence abstract-view axiom proved ==",
+                                    false
+                                )
+                            )
+                        }
+                        return Some(AtomicCheckRes.refuted("container sequence abstract-view equality contradicts !="))
+                    }
+                    ViewCmpStatus.VcNotEq => {
+                        if is_eq {
+                            return Some(AtomicCheckRes.refuted("container sequence abstract-view contradicts =="))
+                        }
+                        return Some(
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "container sequence abstract-view axiom proved !=",
+                                false
+                            )
+                        )
+                    }
+                    ViewCmpStatus.VcUnknown => {}
+                }
+            }
+        }
+        None
+    }
+}
+
+pure fn expr_involves_seq_elem(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                return true
+            }
+            if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+                return expr_involves_seq_elem(arena, en.args[0])
+            }
+            en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1
+        }
+        None => false
+    }
+}
+
+pure fn compare_map_lookups(a MapLookupRes, b MapLookupRes, env L0Env) ViewCmpStatus {
+    match a.kind {
+        MapLookupKind.MlUnknown => ViewCmpStatus.VcUnknown
+        MapLookupKind.MlNone => match b.kind {
+            MapLookupKind.MlNone => ViewCmpStatus.VcEqual
+            MapLookupKind.MlSome => ViewCmpStatus.VcNotEq
+            MapLookupKind.MlUnknown | MapLookupKind.MlOldGet => ViewCmpStatus.VcUnknown
+        }
+        MapLookupKind.MlSome => match b.kind {
+            MapLookupKind.MlNone => ViewCmpStatus.VcNotEq
+            MapLookupKind.MlSome => a.val.cmp_in_env(b.val, env)
+            MapLookupKind.MlUnknown | MapLookupKind.MlOldGet => ViewCmpStatus.VcUnknown
+        }
+        MapLookupKind.MlOldGet => match b.kind {
+            MapLookupKind.MlOldGet => {
+                if a.map_key == b.map_key
+                    && a.key_val.cmp_in_env(b.key_val, env).tag() == ViewCmpStatus.VcEqual.tag() {
+                    ViewCmpStatus.VcEqual
+                } else {
+                    ViewCmpStatus.VcUnknown
+                }
+            }
+            MapLookupKind.MlUnknown | MapLookupKind.MlSome | MapLookupKind.MlNone => ViewCmpStatus.VcUnknown
+        }
+    }
+}
+
+pure fn compare_seq_lookups(a SeqLookupRes, b SeqLookupRes, env L0Env) ViewCmpStatus {
+    match a.kind {
+        SeqLookupKind.SlUnknown => ViewCmpStatus.VcUnknown
+        SeqLookupKind.SlVal => match b.kind {
+            SeqLookupKind.SlVal => a.val.cmp_in_env(b.val, env)
+            SeqLookupKind.SlUnknown | SeqLookupKind.SlOldElem => ViewCmpStatus.VcUnknown
+        }
+        SeqLookupKind.SlOldElem => match b.kind {
+            SeqLookupKind.SlOldElem => {
+                if a.arr_key == b.arr_key
+                    && a.idx_lin.proved_rel(b.idx_lin, env).tag() == ViewCmpStatus.VcEqual.tag() {
+                    ViewCmpStatus.VcEqual
+                } else {
+                    ViewCmpStatus.VcUnknown
+                }
+            }
+            SeqLookupKind.SlUnknown | SeqLookupKind.SlVal => ViewCmpStatus.VcUnknown
+        }
+    }
+}

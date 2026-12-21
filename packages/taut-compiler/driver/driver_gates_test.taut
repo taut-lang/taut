@@ -1153,3 +1153,99 @@ pub fn reserve(inout s Stock, qty Positive[Int])
 
     discard process.Process.spawn_capture("rm", ["-rf", base_dir])
 }
+
+@test
+fn test_d82_slice2_lean4_container_view_replay_0_sorry() {
+    let base_dir = match make_unique_temp_dir("tautc_d82_s2_cview_lean4") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src = """
+pub fn append_item(inout xs List[Int], v Int, i Int)
+    ensures len(xs) == old(len(xs)) + 1
+    ensures xs[old(len(xs))] == v
+    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
+{
+    xs.push(v)
+}
+pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int)
+    ensures len(xs) == old(len(xs)) + 1
+    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
+{
+    if cond {
+        xs.push(a)
+    } else {
+        xs.push(b)
+    }
+}
+pub fn update_slot(inout xs List[Int], idx Int, v Int)
+    requires idx >= 0
+    requires idx < len(xs)
+    ensures len(xs) == old(len(xs))
+    ensures xs[idx] == v
+{
+    xs[idx] = v
+}
+pub fn push_byte(inout buf Bytes, b UInt8, i Int)
+    ensures len(buf) == old(len(buf)) + 1
+    ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i])
+{
+    buf.push(b)
+}
+pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int)
+    ensures m.get(k) == Some(v)
+    ensures k2 != k => m.get(k2) == old(m.get(k2))
+{
+    m.set(k, v)
+}
+"""
+    let rep = taut_verify_pure.PureVerifier.check_source(src, false)
+    assert rep.ok && rep.all_clauses_proved()
+    let lean_code = match taut_verify_pure.LeanExporter.emit_container_view_lean_checked(src, rep) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert !lean_code.contains("sorry")
+    assert !lean_code.contains("admit")
+    let axiom_check = lean_code
+        ++ "\n#print axioms tautListPush_len\n"
+        ++ "#print axioms tautListPush_get_last\n"
+        ++ "#print axioms tautListPush_get_prefix\n"
+        ++ "#print axioms tautListSet_len\n"
+        ++ "#print axioms tautListSet_get_same\n"
+        ++ "#print axioms tautListSet_get_other\n"
+        ++ "#print axioms tautListPop_len\n"
+        ++ "#print axioms tautBytesPush_len\n"
+        ++ "#print axioms tautBytesPush_get_last\n"
+        ++ "#print axioms tautBytesPush_get_prefix\n"
+        ++ "#print axioms tautMapSet_get_same\n"
+        ++ "#print axioms tautMapSet_get_other\n"
+        ++ "#print axioms taut_obl_append_item_push_len\n"
+        ++ "#print axioms taut_obl_append_item_push_last\n"
+        ++ "#print axioms taut_obl_append_item_push_prefix\n"
+        ++ "#print axioms taut_obl_push_either_push_len\n"
+        ++ "#print axioms taut_obl_push_either_push_prefix\n"
+        ++ "#print axioms taut_obl_update_slot_set_len\n"
+        ++ "#print axioms taut_obl_push_byte_bytes_push_len\n"
+        ++ "#print axioms taut_obl_push_byte_bytes_push_prefix\n"
+        ++ "#print axioms taut_obl_put_entry_map_get_same\n"
+        ++ "#print axioms taut_obl_put_entry_map_get_other\n"
+    let lean_path = loader.PathUtil.join(base_dir, "ContainerViewAxioms.lean")
+    assert fs.write(lean_path, axiom_check).is_ok()
+    let lean_bin = find_official_lean_bin()
+    assert !lean_bin.is_empty()
+    let out = process.Process.spawn_capture(lean_bin, [lean_path])
+    assert out.is_ok()
+    assert out.exit_code == 0
+    assert !out.stdout.contains("sorryAx")
+    assert !out.stdout.contains("Lean.ofReduceBool")
+    assert !out.stdout.contains("Lean.trustCompiler")
+    assert !out.stderr.contains("error:")
+    discard process.Process.spawn_capture("rm", ["-rf", base_dir])
+}

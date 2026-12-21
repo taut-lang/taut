@@ -925,7 +925,11 @@ pub pure fn expr_to_lin(
         }
         ExOld => {
             if len(en.args) == 1 {
-                expr_to_lin(arena, en.args[0], env.empty_preserving_raw_flags(), None, false, v_inc(depth))
+                let oenv = old_state_env(env)
+                match container_len_to_lin(arena, en.args[0], oenv, v_inc(depth), true) {
+                    Some(cl) => Some(cl)
+                    None => expr_to_lin(arena, en.args[0], oenv, None, false, v_inc(depth))
+                }
             } else {
                 None
             }
@@ -935,6 +939,8 @@ pub pure fn expr_to_lin(
                 expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
             } else if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.args[0], env, ret_lin_opt, allow_result, v_inc(depth))
+            } else if en.text == "len" && len(en.args) == 0 {
+                container_len_to_lin(arena, eid, env, depth, allow_result)
             } else {
                 None
             }
@@ -1035,8 +1041,9 @@ pub pure fn expr_to_lin(
             }
             None
         }
+        ExCall => container_len_to_lin(arena, eid, env, depth, allow_result)
         ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast
-            | ExCall | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
+            | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
             | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe
             | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => None
     }

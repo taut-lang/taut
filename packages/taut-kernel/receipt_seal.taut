@@ -406,6 +406,10 @@ impl ReceiptSealVerifier {
             Ok(c) => { return crypto.crypto_sha256_hex(c) }
             Err(_) => {}
         }
+        match ReceiptCanonicalizer.canon_property_endpoints(val) {
+            Ok(c) => { return crypto.crypto_sha256_hex(c) }
+            Err(_) => {}
+        }
         crypto.crypto_sha256_hex(serde_rewrite_fallback_str(val.stringify()))
     }
 
@@ -458,6 +462,22 @@ impl ReceiptSealVerifier {
                         Err(_) => serde_rewrite_fallback_str(lv.stringify())
                     }
                     cur = cur.set("layer_coverage_sha256", json.JStr(crypto.crypto_sha256_hex(lc_str)))
+                }
+            }
+            None => {}
+        }
+        match cur.get("property_endpoints") {
+            Some(pv) => {
+                let has_items = match json_as_array_strict(pv) {
+                    Some(arr) => arr.len() > 0
+                    None => false
+                }
+                if has_items {
+                    let pe_str = match ReceiptCanonicalizer.canon_property_endpoints(pv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(pv.stringify())
+                    }
+                    cur = cur.set("property_endpoints_sha256", json.JStr(crypto.crypto_sha256_hex(pe_str)))
                 }
             }
             None => {}
@@ -582,6 +602,58 @@ impl ReceiptSealVerifier {
                     }
                     if !crypto.ct_eq(lc_sha, crypto.crypto_sha256_hex(canon_lc)) {
                         return CheckResult.tampered("`layer_coverage_sha256` does not match canonical `layer_coverage`")
+                    }
+                }
+            }
+        }
+
+        // Verify `property_endpoints_sha256` <-> `property_endpoints` symmetrically (`S-3b`)
+        var pe_sha_opt Option[Text] = None
+        match root.get("property_endpoints_sha256") {
+            None => {}
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`property_endpoints_sha256` must be a string"
+                )
+                if s.len() > 0 {
+                    if !is_lower_hex_digest(s) {
+                        return CheckResult.tampered("malformed `property_endpoints_sha256` digest")
+                    }
+                    pe_sha_opt = Some(s)
+                }
+            }
+        }
+        match root.get("property_endpoints") {
+            None => {
+                if pe_sha_opt.is_some() {
+                    return CheckResult.tampered("non-empty `property_endpoints_sha256` without `property_endpoints`")
+                }
+            }
+            Some(pv) => {
+                let arr = json_as_array_strict(pv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`property_endpoints` is not an array"
+                )
+                if arr.len() == 0 {
+                    if pe_sha_opt.is_some() {
+                        return CheckResult.tampered("non-empty `property_endpoints_sha256` with empty `property_endpoints`")
+                    }
+                } else {
+                    let pe_sha = pe_sha_opt ?? return CheckResult.tampered(
+                        "non-empty `property_endpoints` missing `property_endpoints_sha256` seal"
+                    )
+                    let canon_pe = match ReceiptCanonicalizer.canon_property_endpoints(pv) {
+                        Ok(c) => c
+                        Err(e) => {
+                            if e.code == DigestMismatch {
+                                return CheckResult.tampered(e.detail)
+                            }
+                            return CheckResult.rejected(e.code, e.detail)
+                        }
+                    }
+                    if !crypto.ct_eq(pe_sha, crypto.crypto_sha256_hex(canon_pe)) {
+                        return CheckResult.tampered("`property_endpoints_sha256` does not match canonical `property_endpoints`")
                     }
                 }
             }

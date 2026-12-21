@@ -544,6 +544,7 @@ impl L0Verifier {
             }
             None => {}
         }
+        self.seed_container_view_binding(arena, name, init_eid, env)
     }
 
     /// Updates container length intervals when an in-place mutating method executes on a container.
