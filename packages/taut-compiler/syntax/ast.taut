@@ -798,34 +798,46 @@ impl AstArena {
         }
     }
 
-    pub pure fn alloc_node_id(inout self) NodeId {
+    pub pure fn alloc_node_id(inout self) NodeId
+        ensures result.raw() >= 1 && self.next_id == result.raw()
+    {
         let cur = if self.next_id < 0 { 0 } else if self.next_id >= MAX_SYNTAX_INT { MAX_SYNTAX_INT - 1 } else { self.next_id }
         let nxt = node_id_next(cur)
         self.next_id = nxt
         NodeId.from(nxt)
     }
 
-    pub pure fn alloc_type(inout self, node TypeNode) TypeId {
+    pub pure fn alloc_type(inout self, node TypeNode) TypeId
+        ensures len(self.types) == old(len(self.types)) + 1 && result.raw() == len(self.types)
+    {
         self.types.push(node)
         TypeId.from(len(self.types))
     }
 
-    pub pure fn alloc_pat(inout self, node PatNode) PatId {
+    pub pure fn alloc_pat(inout self, node PatNode) PatId
+        ensures len(self.pats) == old(len(self.pats)) + 1 && result.raw() == len(self.pats)
+    {
         self.pats.push(node)
         PatId.from(len(self.pats))
     }
 
-    pub pure fn alloc_expr(inout self, node ExprNode) ExprId {
+    pub pure fn alloc_expr(inout self, node ExprNode) ExprId
+        ensures len(self.exprs) == old(len(self.exprs)) + 1 && result.raw() == len(self.exprs)
+    {
         self.exprs.push(node)
         ExprId.from(len(self.exprs))
     }
 
-    pub pure fn alloc_stmt(inout self, node StmtNode) StmtId {
+    pub pure fn alloc_stmt(inout self, node StmtNode) StmtId
+        ensures len(self.stmts) == old(len(self.stmts)) + 1 && result.raw() == len(self.stmts)
+    {
         self.stmts.push(node)
         StmtId.from(len(self.stmts))
     }
 
-    pub pure fn alloc_decl(inout self, node DeclNode) DeclId {
+    pub pure fn alloc_decl(inout self, node DeclNode) DeclId
+        ensures len(self.decls) == old(len(self.decls)) + 1 && result.raw() == len(self.decls)
+    {
         self.decls.push(node)
         DeclId.from(len(self.decls))
     }

@@ -148,9 +148,12 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
     assert fs.is_file(kernel_path)
 
     // 1. Live DDC bootstrap-check (`S2A == S2B` bit-exact .kbc & .o + native ARM64 exec!)
+    //    `selfhost_kernel.taut` is a legacy uncontracted DDC fixture (`fib`/`gcd`/`eval_op`).
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
-    match CompilerPipeline.bootstrap_check_target(kernel_path, opts) {
+    var legacy_opts = opts
+    legacy_opts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.bootstrap_check_target(kernel_path, legacy_opts) {
         Err(_) => { assert false }
         Ok(rep) => {
             assert !rep.is_bit_exact()
@@ -177,9 +180,10 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
 
     // 3. Gate C1 Vertical Milestone: real multi-file compiler slice (`syntax/ast.taut` + `syntax/lexer.taut`)
     //    compiled via `tautc-pure` + `kova` with live Stage-2 == Stage-3 bit-exact DDC determinism!
+    //    (`lexer.taut` is still transitioning toward 100% proof coverage, so opt into `PartialAllowed`.)
     let lex_path = loader.PathUtil.join(ddir, "fixtures/lexer_selfhost_main.taut")
     assert fs.is_file(lex_path)
-    match CompilerPipeline.bootstrap_check_target(lex_path, opts) {
+    match CompilerPipeline.bootstrap_check_target(lex_path, legacy_opts) {
         Err(_) => { assert false }
         Ok(rep) => {
             assert !rep.is_bit_exact()
@@ -398,6 +402,8 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
     }
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
+    // Legacy stackless coroutine state-machine lowering fixtures lack functional `ensures`.
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
     match CompilerPipeline.bootstrap_check_target(coro_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
@@ -478,6 +484,8 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     //    `ComptimeExpander` output through `verify -> MIR -> KBC` producing bit-exact `.kbc` == Stage-1!
     var opts = CompileOptions.default()
     opts.opt_level = spec.OptLevel.OptO2
+    // 90-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
     match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
@@ -945,6 +953,10 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
     opts.opt_level = spec.OptLevel.OptO2
     opts.zero_c_rt = true
     opts.out_path = out_bin
+    // `zero_c_demo.taut` declares 7 `extern "C"` hooks (trust boundary): rejected by default,
+    // allowed only with explicit `PartialAllowed` / `--allow-partial-coverage`!
+    assert CompilerPipeline.compile_file_to_native(demo_path, opts).is_err()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
 
     match CompilerPipeline.compile_file_to_native(demo_path, opts) {
         Err(e) => {
@@ -976,9 +988,9 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
     }
     discard fs.remove_file(out_bin)
 
-    // CLI `--zero-c-rt` build round-trip
+    // CLI `--zero-c-rt` build round-trip (requires explicit `--allow-partial-coverage` due to `extern "C"`)
     let cli_bin = "/tmp/tautc_t3a_zero_c_cli_bin"
-    assert TautcDriver.run_argv(["build", demo_path, "--zero-c-rt", "--opt", "O2", "-o", cli_bin]) == 0
+    assert TautcDriver.run_argv(["build", demo_path, "--zero-c-rt", "--allow-partial-coverage", "--opt", "O2", "-o", cli_bin]) == 0
     let cli_exec = process.Process.spawn_capture(cli_bin, [])
     assert cli_exec.exit_code == 0
     assert cli_exec.stdout.contains("ZERO_C_KOVA_OK sum=150 slab=1 live_peak=2 live=0")

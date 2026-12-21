@@ -88,6 +88,57 @@ impl ProofCoverageReport {
     }
 
     pub pure fn to_json(self) Text { self.to_json_value().stringify() }
+
+    pub pure fn format_concise_summary(self) Text {
+        let cov = d_add(self.auto_proved, self.external_lean)
+        let denom = if self.total_fns > 0 { self.total_fns } else { 1 }
+        "coverage: AutoProvedByKernel=" ++ text.from_int(self.auto_proved)
+            ++ " / ExternalLeanProved=" ++ text.from_int(self.external_lean)
+            ++ " / NeedsProofOrSpec=" ++ text.from_int(self.needs_proof)
+            ++ " (" ++ text.from_int(cov) ++ "/" ++ text.from_int(self.total_fns)
+            ++ " = " ++ text.from_int((cov * 100) / denom) ++ "%)"
+    }
+
+    pub pure fn format_gap_diagnostics(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("  " ++ self.format_concise_summary())
+        if self.total_fns == 0 {
+            b.push_line("  " ++ self.target ++ ": error[E0791]: " ++ self.gate_detail)
+        } else {
+            var i = 0
+            while i < len(self.entries) {
+                let e = self.entries[i]
+                if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    b.push_line(
+                        "  " ++ e.file ++ ":" ++ text.from_int(e.line)
+                        ++ ": error[E0791]: `" ++ e.fn_name ++ "` in `NeedsProofOrSpec` ("
+                        ++ e.gap_reason.slug() ++ "): " ++ e.detail
+                    )
+                }
+                i = d_inc(i)
+            }
+        }
+        b.push("  hint: add `ensures`/`invariant` contracts for 100% certification, or explicitly opt out with `--allow-partial-coverage` or `--unproved`")
+        b.finish()
+    }
+
+    pub pure fn format_partial_warning(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("WARNING [PartialCoverage]: `--allow-partial-coverage` active — receipt stamped `coverage_mode=PartialCoverage`, `full_coverage_certified=false` (NOT a full-coverage certified artifact)")
+        b.push_line("  " ++ self.format_concise_summary())
+        var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                b.push_line(
+                    "  uncovered: " ++ e.file ++ ":" ++ text.from_int(e.line)
+                    ++ ": `" ++ e.fn_name ++ "` (" ++ e.gap_reason.slug() ++ "): " ++ e.detail
+                )
+            }
+            i = d_inc(i)
+        }
+        b.finish().trim_end()
+    }
 }
 
 record FnScan {
@@ -291,6 +342,14 @@ pure fn cov_ensures_is_tautological(a sx.AstArena, eid sx.ExprId, d Int) Bool {
             None => false
         }
     }
+    if cov_ek(en, sx.ExprKind.ExMatch) && len(en.arms) > 0 {
+        var ai = 0
+        while ai < len(en.arms) {
+            if !cov_ensures_is_tautological(a, en.arms[ai].body, nd) { return false }
+            ai = d_inc(ai)
+        }
+        return true
+    }
     if !cov_ek(en, sx.ExprKind.ExBinary) { return false }
     if en.bin_op.tag() == sx.BinOpKind.BinAnd.tag() {
         return cov_ensures_is_tautological(a, en.lhs, nd) && cov_ensures_is_tautological(a, en.rhs, nd)
@@ -398,6 +457,11 @@ pure fn cov_pred(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool {
     if cov_ek(en, sx.ExprKind.ExBool) || cov_is_proved_call(a, eid, pfns, nd) { return true }
     if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.tag() == sx.UnOpKind.UnNot.tag() {
         return cov_pred(a, en.lhs, pfns, nd) || cov_acc(a, en.lhs, nd)
+    }
+    if cov_ek(en, sx.ExprKind.ExMatch) && en.text == ".match" && len(en.arms) == 2
+        && !en.arms[0].guard.is_some() && !en.arms[1].guard.is_some()
+        && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
+        return true
     }
     if cov_ek(en, sx.ExprKind.ExMethodCall) && en.text.match("eq" | "is_zero" | "is_negative" | "is_positive")
         && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) {
@@ -748,6 +812,71 @@ impl ProofCoverageReporter {
         Ok(ProofCoverageReporter.analyze_ctx(CovCtx { target = path, src, arena = parsed.arena, rep, eps, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, root, fdir, off }, parsed.program.decls))
     }
 
+    pub pure fn format_unproved_warning(target Text) Text {
+        "WARNING [Unproved]: `--unproved` active for `" ++ target
+            ++ "` — full proof coverage gate skipped; receipt stamped `coverage_mode=Unproved`, `full_coverage_certified=false` (NOT a full-coverage certified artifact)"
+    }
+
+    /// Zero-reparse proof coverage analysis reusing the pipeline's already-parsed AST and `VerifyReport`.
+    pub fn analyze_parsed(
+        target Text,
+        src Text,
+        parsed sx.ParseOutput,
+        rep tv.VerifyReport,
+        off Int
+    ) ProofCoverageReport {
+        let fdir = loader.PathUtil.parent_dir(target)
+        let root = match cov_walk_up(fdir, "AGENTS.md", 10) {
+            Some(p) => loader.PathUtil.parent_dir(p)
+            None => match cov_walk_up(env.Env.cwd(), "AGENTS.md", 10) {
+                Some(p) => loader.PathUtil.parent_dir(p)
+                None => env.Env.cwd()
+            }
+        }
+        let eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false)
+        let pfns = ProofCoverageReporter.collect_proved_fns(parsed.arena, parsed.program.decls, eps, root, fdir)
+        ProofCoverageReporter.analyze_ctx(
+            CovCtx {
+                target = target
+                src = src
+                arena = parsed.arena
+                rep = rep
+                eps = eps
+                auto_loops = cov_collect_auto_loops(rep, off)
+                auto_recs = cov_collect_auto_recs(rep)
+                proved_fns = pfns
+                root = root
+                fdir = fdir
+                off = off
+            },
+            parsed.program.decls
+        )
+    }
+
+    /// Single source of truth for default-ON full proof coverage enforcement & opt-out receipt stamping.
+    pub fn evaluate_policy_on_parsed(
+        target Text,
+        src Text,
+        parsed sx.ParseOutput,
+        rep tv.VerifyReport,
+        policy CoveragePolicy,
+        skip_verify Bool
+    ) Result[(Option[ProofCoverageReport], ReceiptCoverageStamp, Text), Text] {
+        let eff_policy = if skip_verify { CoveragePolicy.UnprovedOptOut } else { policy }
+        if eff_policy == CoveragePolicy.UnprovedOptOut {
+            return Ok((None, ReceiptCoverageStamp.unproved(), ProofCoverageReporter.format_unproved_warning(target)))
+        }
+        let cov = ProofCoverageReporter.analyze_parsed(target, src, parsed, rep, 0)
+        let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
+        if eff_policy == CoveragePolicy.FullRequired {
+            if !cov.full_coverage_ok {
+                return Err("FAIL-CLOSED full proof coverage rejected `" ++ target ++ "`:\n" ++ cov.format_gap_diagnostics())
+            }
+            return Ok((Some(cov), stamp, ""))
+        }
+        Ok((Some(cov), stamp, cov.format_partial_warning()))
+    }
+
     pub fn analyze_source(target Text, src Text, root Text, strict_ov Bool) Result[ProofCoverageReport, Text] {
         let (exp, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
         let rep = tv.PureVerifier.check_parsed(parsed, exp, strict_ov)
@@ -795,8 +924,15 @@ impl ProofCoverageReporter {
         while di < len(ds) {
             let nxt = if d_inc(di) < len(ds) { match tv.arena_get_decl(ctx.arena, ds[d_inc(di)]) { Some(x) => x.span.line, None => 0 } } else { 0 }
             let d = match tv.arena_get_decl(ctx.arena, ds[di]) { Some(v) => v, None => { di = d_inc(di); continue } }
-            if cov_is_fn(d) && d.name != "main" {
-                entries.push(ProofCoverageReporter.classify(ctx, d, d.name, nxt, len(entries)))
+            if cov_is_fn(d) {
+                if d.name == "main" {
+                    match ProofCoverageReporter.classify_main(ctx, d, nxt, len(entries)) {
+                        Some(me) => { entries.push(me) }
+                        None => {}
+                    }
+                } else {
+                    entries.push(ProofCoverageReporter.classify(ctx, d, d.name, nxt, len(entries)))
+                }
             } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
                 var mi = 0
                 while mi < len(d.methods) {
@@ -825,6 +961,65 @@ impl ProofCoverageReporter {
         let tot = len(entries); let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
         let msg = if tot == 0 { "FAIL-CLOSED: vacuous 0/0 module rejected by `--require-full-coverage`" } else if nc > 0 { "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot) ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`" } else { "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + " ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)" }
         ProofCoverageReport { target = ctx.target, total_fns = tot, auto_proved = ac, transparent_pure_defs = tc, external_lean = ec, needs_proof = nc, entries, full_coverage_ok = ok, gate_detail = msg }
+    }
+
+    /// Sound audit of `fn main()`:
+    /// - If `main` declares explicit `ensures`, classify it identically to any public function.
+    /// - Otherwise fail closed (`NeedsProofOrSpec`) if `main` contains `unsafe`, hits AST scan depth,
+    ///   has any verification diagnostic, or contains an unverified loop without an `invariant`.
+    /// - Clean `main` (0 unsafe, 0 unproved loops, 0 diagnostics, calling verified/stdlib helpers)
+    ///   returns `None` so idiomatic entry points don't need boilerplate `ensures`, while a vacuous
+    ///   `pub fn main() Int { 0 }` with 0 verified functions STILL fails closed as `0/0`!
+    fn classify_main(ctx CovCtx, d sx.DeclNode, nxt Int, ridx Int) Option[ProofCoverageEntry] {
+        var ci = 0
+        var has_ens = false
+        while ci < len(d.clauses) {
+            if tv.classify_fn_clause(ctx.src, ctx.arena, d.clauses[ci]).tag() == tv.FnClauseKind.FnEnsures.tag() {
+                has_ens = true
+            }
+            ci = d_inc(ci)
+        }
+        if has_ens {
+            return Some(ProofCoverageReporter.classify(ctx, d, d.name, nxt, ridx))
+        }
+        let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn = d.name, file = ctx.target, line = d.span.line }
+        var sc = FnScan {
+            has_unsafe = d.is_unsafe, depth_exceeded = false, has_loop = false, has_unproved_loop = false
+            unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
+        }
+        scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, 0, sc)
+        var pi = 0
+        while pi < len(d.params) {
+            if d.params[pi].has_def && receipt_expr_has_unsafe(ctx.arena, d.params[pi].def_expr, 0) {
+                sc.has_unsafe = true
+            }
+            pi = d_inc(pi)
+        }
+        if sc.has_unsafe {
+            return Some(m.gap(CoverageGapReason.UnsafeOrExtern, "`unsafe` trust boundary in `main`"))
+        }
+        if sc.depth_exceeded {
+            return Some(m.gap(CoverageGapReason.UnprovedObligation, "AST scan depth limit exceeded in `main` (fail-closed)"))
+        }
+        let last_ln = if len(d.body) > 0 {
+            match tv.arena_get_stmt(ctx.arena, d.body[len(d.body) - 1]) {
+                Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }
+                None => d.span.line
+            }
+        } else { d.span.line }
+        let end_ln = if nxt > last_ln { d_dec(nxt) } else { d_add(last_ln, 4) }
+        let vs = ReceiptPropertyBuilder.fn_verify_status(ctx.rep, ctx.eps, d.name, d.name, d.span.line, end_ln, ctx.off)
+        if vs.has_diag || vs.bad_cl > 0 {
+            return Some(m.gap(CoverageGapReason.UnprovedObligation, "unproved verification diagnostic in `main`"))
+        }
+        match sc.unann_ln {
+            Some(ln) => Some(m.gap(CoverageGapReason.NeedsInvariant, "loop at line " ++ text.from_int(ln) ++ " in `main` missing `invariant`"))
+            None => if sc.has_unproved_loop {
+                Some(m.gap(CoverageGapReason.NeedsInvariant, "unverified loop in `main` missing `invariant`"))
+            } else {
+                None
+            }
+        }
     }
 
     fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int) ProofCoverageEntry {

@@ -228,6 +228,8 @@ fn test_wave_t5_gate_c2a_verified_math_and_taut_kernel_gate_passed_native_kova()
     assert fs.write(tk_src_tmp, kernel_bundle).is_ok()
     var tk_opts = CompileOptions.default()
     tk_opts.opt_level = spec.OptLevel.OptO2
+    // Legacy 10-module bundle includes `std.math.bigint` & `dep_*` modules transitioning toward 100% coverage.
+    tk_opts.coverage_policy = CoveragePolicy.PartialAllowed
     tk_opts.out_path = tk_bin_tmp
     match CompilerPipeline.compile_file_to_native(tk_src_tmp, tk_opts) {
         Err(_) => { assert false }

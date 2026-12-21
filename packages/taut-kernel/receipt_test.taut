@@ -631,3 +631,99 @@ fn test_s3b_per_property_root_id_endpoints_seals_and_tampering() {
     testing.assert_true(PropertyEndpoint.try_new("bad::u", "bad", pk_s, Some(ProofEndpoint.Hir), PropertySolverKind.Unproved).is_err(), "Unproved with ep rejected")
     testing.assert_true(aud.audit_json(s3b_seal([front], [PropertyEndpoint.unproved("fn_u::ensures::0", "fn_u", pk_f)])).status() == AuditStatus.Tampered, "unproved under PROVED_CLEAN rejected")
 }
+
+@test
+fn test_endgame80_coverage_mode_receipt_stamping_and_tamper_controls() {
+    let aud = ReceiptAuditor.new()
+    let front = mk_front_layer()
+
+    // 1. FullCertified receipt passes BOTH standard and strict audit
+    let full_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("coverage_mode", json.JStr("FullCertified"))
+        .set("full_coverage_certified", json.JBool(true))
+        .set("coverage_auto_proved", json.JInt(5))
+        .set("coverage_external_lean", json.JInt(1))
+        .set("coverage_needs_proof", json.JInt(0))
+    )
+    let full_str = full_doc.stringify()
+    testing.assert_true(aud.audit_json(full_str).status() == AuditStatus.Verified, "FullCertified passes standard audit")
+    testing.assert_true(aud.audit_json_strict(full_str).status() == AuditStatus.Verified, "FullCertified passes strict audit")
+
+    // 2. Tampering any stamped coverage field breaks cryptographic SHA-256 seal (`Tampered`)
+    testing.assert_true(
+        aud.audit_json(full_str.replace_all("\"coverage_needs_proof\":0", "\"coverage_needs_proof\":1")).status() == AuditStatus.Tampered,
+        "tampering coverage_needs_proof detected"
+    )
+    testing.assert_true(
+        aud.audit_json(full_str.replace_all("\"FullCertified\"", "\"PartialCoverage\"")).status() == AuditStatus.Tampered,
+        "tampering coverage_mode detected"
+    )
+
+    // 3. Honest PartialCoverage & Unproved opt-out receipts pass standard audit, ALWAYS fail strict audit!
+    let partial_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("verdict", json.JStr("TAINTED"))
+        .set("taint_reasons", json.JArr([json.JStr("partial_coverage")]))
+        .set("coverage_mode", json.JStr("PartialCoverage"))
+        .set("full_coverage_certified", json.JBool(false))
+        .set("coverage_auto_proved", json.JInt(3))
+        .set("coverage_external_lean", json.JInt(0))
+        .set("coverage_needs_proof", json.JInt(2))
+    )
+    testing.assert_true(aud.audit_json(partial_doc.stringify()).status() == AuditStatus.Verified, "honest PartialCoverage passes standard audit")
+    testing.assert_true(aud.audit_json_strict(partial_doc.stringify()).status() == AuditStatus.Rejected, "PartialCoverage MUST fail strict audit")
+
+    let unproved_doc = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("verdict", json.JStr("TAINTED"))
+        .set("taint_reasons", json.JArr([json.JStr("unproved_opt_out")]))
+        .set("coverage_mode", json.JStr("Unproved"))
+        .set("full_coverage_certified", json.JBool(false))
+        .set("coverage_auto_proved", json.JInt(0))
+        .set("coverage_external_lean", json.JInt(0))
+        .set("coverage_needs_proof", json.JInt(0))
+    )
+    testing.assert_true(aud.audit_json(unproved_doc.stringify()).status() == AuditStatus.Verified, "honest Unproved passes standard audit")
+    testing.assert_true(aud.audit_json_strict(unproved_doc.stringify()).status() == AuditStatus.Rejected, "Unproved MUST fail strict audit")
+
+    // 4. Re-sealed forged contradictions MUST fail closed as `Tampered`!
+    let forge_cert = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("verdict", json.JStr("TAINTED"))
+        .set("coverage_mode", json.JStr("Unproved"))
+        .set("full_coverage_certified", json.JBool(true))
+    )
+    testing.assert_true(aud.audit_json(forge_cert.stringify()).status() == AuditStatus.Tampered, "Unproved + full_coverage_certified=true rejected")
+
+    let forge_needs = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("coverage_mode", json.JStr("FullCertified"))
+        .set("full_coverage_certified", json.JBool(true))
+        .set("coverage_auto_proved", json.JInt(3))
+        .set("coverage_external_lean", json.JInt(0))
+        .set("coverage_needs_proof", json.JInt(1))
+    )
+    testing.assert_true(aud.audit_json(forge_needs.stringify()).status() == AuditStatus.Tampered, "FullCertified + needs>0 rejected")
+
+    let forge_vac = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("coverage_mode", json.JStr("FullCertified"))
+        .set("full_coverage_certified", json.JBool(true))
+        .set("coverage_auto_proved", json.JInt(0))
+        .set("coverage_external_lean", json.JInt(0))
+        .set("coverage_needs_proof", json.JInt(0))
+    )
+    testing.assert_true(aud.audit_json(forge_vac.stringify()).status() == AuditStatus.Tampered, "FullCertified + 0/0 vacuous rejected")
+
+    let forge_proved = ReceiptSealVerifier.seal_verification_receipt(
+        mk_full_receipt_base([front])
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("coverage_mode", json.JStr("PartialCoverage"))
+        .set("full_coverage_certified", json.JBool(false))
+        .set("coverage_auto_proved", json.JInt(2))
+        .set("coverage_external_lean", json.JInt(0))
+        .set("coverage_needs_proof", json.JInt(1))
+    )
+    testing.assert_true(aud.audit_json(forge_proved.stringify()).status() == AuditStatus.Tampered, "PartialCoverage + PROVED_CLEAN rejected")
+}

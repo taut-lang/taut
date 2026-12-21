@@ -1086,6 +1086,11 @@ impl ReceiptCanonicalizer {
             "error_count",
             "errors",
             "source_sha256",
+            "coverage_mode",
+            "full_coverage_certified",
+            "coverage_auto_proved",
+            "coverage_external_lean",
+            "coverage_needs_proof",
         ]
         var i = 0
         while i < ext_keys.len() {

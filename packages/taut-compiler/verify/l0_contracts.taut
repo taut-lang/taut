@@ -900,7 +900,7 @@ impl L0Verifier {
                             var cli = 0
                             while cli < len(lin_env.len_map) {
                                 let cl = lin_env.len_map[cli]
-                                env_with_res.set("#len:" ++ cl.name, cl.iv)
+                                env_with_res.set("#len:" ++ cl.name, lin_env.get_len(cl.name))
                                 cli = v_inc(cli)
                             }
                             env_with_res.set("$result", ret_iv)
@@ -932,6 +932,19 @@ impl L0Verifier {
                                         Some(res) => { return res }
                                         None => {}
                                     }
+                                }
+                                if dp.lhs.starts_with("#len:") && dp.rhs.starts_with("#len:")
+                                    && dp.lhs.len() > 5 && dp.rhs.len() > 5
+                                    && lin_env.proves_arrs_eq_len(dp.lhs[5..dp.lhs.len()], dp.rhs[5..dp.rhs.len()]) {
+                                    return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
+                                }
+                                if dp.rhs.starts_with("#len:") && dp.rhs.len() > 5
+                                    && lin_env.has_eq_len(dp.lhs, dp.rhs[5..dp.rhs.len()]) {
+                                    return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
+                                }
+                                if dp.lhs.starts_with("#len:") && dp.lhs.len() > 5
+                                    && lin_env.has_eq_len(dp.rhs, dp.lhs[5..dp.lhs.len()]) {
+                                    return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
                                 }
                                 // Bridge `var - old(len(arr))` via `eq_len` / `le_len` / `lt_len` when `arr` is unmutated!
                                 if dp.rhs.starts_with("old(len(") && dp.rhs.ends_with("))") && dp.rhs.len() > 10 {

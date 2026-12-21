@@ -28,6 +28,8 @@ fn compile_and_run_native(
     var opts = CompileOptions.default()
     opts.opt_level = opt
     opts.skip_verify = skip_verify
+    // Legacy integer-width/wrapping MIR/KBC codegen fixture tests uncontracted narrow-int snippets.
+    if !skip_verify { opts.coverage_policy = CoveragePolicy.PartialAllowed }
     opts.out_path = bin_path
     opts.emit_kbc_path = kbc_path
     let art = match CompilerPipeline.compile_file_to_native(src_path, opts) {

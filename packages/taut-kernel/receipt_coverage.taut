@@ -1086,6 +1086,10 @@ impl ReceiptCoverageAuditor {
             Ok(flag) => flag
             Err(res) => { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, res) }
         }
+        let cov_stamp_res = ReceiptCoverageAuditor.check_coverage_mode_stamp(root, receipt_verdict, strict)
+        if !cov_stamp_res.is_verified() {
+            return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, 0, 0, cov_stamp_res)
+        }
 
         var top_unspec_fns List[Text] = []
         match root.get("unspec_pub_fns") {
@@ -1399,5 +1403,86 @@ impl ReceiptCoverageAuditor {
             pi = step_inc(pi)
         }
         CheckResult.verified(eps.len())
+    }
+
+    /// Validates cryptographically sealed proof-coverage stamps (`coverage_mode`,
+    /// `full_coverage_certified`, and exact `(auto, external_lean, needs)` tallies) fail-closed.
+    /// Opt-out receipts (`PartialCoverage` / `Unproved`) can NEVER pass strict audit or claim proved verdicts.
+    @deny(wildcard_match)
+    pure fn check_coverage_mode_stamp(
+        root json.JsonValue,
+        receipt_verdict ReceiptVerdict,
+        strict Bool
+    ) CheckResult {
+        let has_mode = root.get("coverage_mode").is_some()
+        let has_cert = root.get("full_coverage_certified").is_some()
+        let has_auto = root.get("coverage_auto_proved").is_some()
+        let has_ext = root.get("coverage_external_lean").is_some()
+        let has_needs = root.get("coverage_needs_proof").is_some()
+        if !has_mode && !has_cert && !has_auto && !has_ext && !has_needs {
+            return CheckResult.verified(0)
+        }
+        let mode_val = root.get("coverage_mode") ?? return CheckResult.tampered(
+            "coverage stamp missing required `coverage_mode`"
+        )
+        let mode_str = mode_val.as_str() ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`coverage_mode` must be a string"
+        )
+        let mode = ReceiptCoverageMode.parse(mode_str) ?? return CheckResult.rejected(
+            InvalidFormat,
+            "invalid `coverage_mode` `" ++ mode_str ++ "`"
+        )
+        let cert_val = root.get("full_coverage_certified") ?? return CheckResult.tampered(
+            "coverage stamp missing required `full_coverage_certified`"
+        )
+        let cert = cert_val.as_bool() ?? return CheckResult.rejected(
+            InvalidFormat,
+            "`full_coverage_certified` must be a boolean"
+        )
+        if cert != mode.is_full_certified() {
+            return CheckResult.tampered(
+                "`full_coverage_certified` contradicts `coverage_mode` `" ++ mode.label() ++ "`"
+            )
+        }
+        let auto_c = match get_opt_obligation_count(root, "coverage_auto_proved") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let ext_c = match get_opt_obligation_count(root, "coverage_external_lean") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        let needs_c = match get_opt_obligation_count(root, "coverage_needs_proof") {
+            Ok(v) => v
+            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+        }
+        match mode {
+            ReceiptCoverageMode.FullCertified => {
+                if needs_c.raw() > 0 {
+                    return CheckResult.tampered("`FullCertified` contradicts `coverage_needs_proof` > 0")
+                }
+                if (has_auto || has_ext) && auto_c.raw() == 0 && ext_c.raw() == 0 {
+                    return CheckResult.tampered("`FullCertified` contradicts vacuous 0 covered functions")
+                }
+                if receipt_verdict.is_failed() {
+                    return CheckResult.tampered("`FullCertified` contradicts `FAILED` verdict")
+                }
+            }
+            ReceiptCoverageMode.PartialCoverage | ReceiptCoverageMode.Unproved => {
+                if receipt_verdict.claims_proved() {
+                    return CheckResult.tampered(
+                        "opt-out `coverage_mode` `" ++ mode.label() ++ "` cannot claim proved verdict"
+                    )
+                }
+                if strict {
+                    return CheckResult.rejected(
+                        InvalidFormat,
+                        "strict gate rejected opt-out `coverage_mode` `" ++ mode.label() ++ "` (full_coverage_certified=false)"
+                    )
+                }
+            }
+        }
+        CheckResult.verified(1)
     }
 }

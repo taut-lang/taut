@@ -528,6 +528,9 @@ pure fn refine_self_interval_pred(arena syntax.AstArena, eid syntax.ExprId, iv I
 }
 
 /// Extracts `[lo, hi]` bounds on `self` from a `where` refinement predicate (zero external deps).
-pub pure fn extract_self_refinement_bounds(arena syntax.AstArena, pred_id syntax.ExprId) Interval {
-    refine_self_interval_pred(arena, pred_id, Interval.top(), 0)
+pub pure fn extract_self_refinement_bounds(arena syntax.AstArena, pred_id syntax.ExprId) Interval
+    ensures result.empty || result.lo <= result.hi
+{
+    let iv = refine_self_interval_pred(arena, pred_id, Interval.top(), 0)
+    if iv.empty || iv.lo <= iv.hi { iv } else { Interval.bottom() }
 }

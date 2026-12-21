@@ -142,9 +142,16 @@ impl FarkasCert {
         matrix List[List[Int]],
         rhs List[Int],
         weights List[Int]
-    ) Result[FarkasCert, KernelErr] {
+    ) Result[FarkasCert, KernelErr]
+        ensures match result {
+        Ok(_) => matrix.len() > 0 && matrix.len() == rhs.len() && matrix.len() == weights.len()
+        Err(_) => true
+    }
+    {
         let m = matrix.len()
-        if m == 0 || m != rhs.len() || m != weights.len() {
+        let rm = rhs.len()
+        let wm = weights.len()
+        if m == 0 || m != rm || m != wm {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "dense Farkas matrix/rhs/weights dimension mismatch"))
         }
         let n = var_names.len()
@@ -475,7 +482,12 @@ impl FarkasWireCert {
     pub pure fn new(col_names List[Text], rows List[FarkasWireRow], weights List[bi.BigInt]) FarkasWireCert {
         FarkasWireCert { col_names, rows, weights }
     }
-    pub pure fn validate_col_table(col_names List[Text]) Result[Int, KernelErr] {
+    pub pure fn validate_col_table(col_names List[Text]) Result[Int, KernelErr]
+        ensures match result {
+        Ok(n) => n == col_names.len() && n > 0
+        Err(_) => true
+    }
+    {
         let ncols = col_names.len()
         if ncols == 0 { return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty wire column table")) }
         var i = 0

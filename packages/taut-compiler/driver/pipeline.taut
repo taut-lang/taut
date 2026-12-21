@@ -10,6 +10,7 @@ import std.crypto
 import std.encoding.json
 import std.os.env
 import std.os.fs
+import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
@@ -305,16 +306,14 @@ impl CompilerPipeline {
         if !summary.ok {
             return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
         }
+        let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
+            path, expanded, parsed, rep, opts.coverage_policy, opts.skip_verify
+        )?
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
         // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
         if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
-            let drv_rec = ReceiptEmitter.emit_parsed_receipt(
-                path,
-                expanded,
-                parsed,
-                rep,
-                true,
-                opts.strict_coverage,
-                false
+            let drv_rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+                path, expanded, parsed, rep, true, opts.strict_coverage, opts.skip_verify, cov_stamp
             )
             if !opts.receipt_out_path.is_empty() {
                 match fs.write(opts.receipt_out_path, drv_rec.receipt_json) {
@@ -808,6 +807,10 @@ impl CompilerPipeline {
             Ok(v) => v
             Err(e) => { return Err(e) }
         }
+        let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
+            in_path, compiled.expanded_src, compiled.parsed, compiled.report, opts.coverage_policy, opts.skip_verify
+        )?
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
         let kbc = compiled.kbc
         let fn_count = compiled.fn_count
         let rc_plans = compiled.rc_plans
@@ -879,14 +882,9 @@ impl CompilerPipeline {
             } else {
                 taut_verify_pure.PureVerifier.check_parsed(compiled.parsed, compiled.expanded_src, opts.strict_overflow)
             }
-            let rec = ReceiptEmitter.emit_parsed_receipt(
-                in_path,
-                compiled.expanded_src,
-                compiled.parsed,
-                vrep,
-                !opts.skip_verify,
-                opts.strict_coverage,
-                opts.skip_verify
+            let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+                in_path, compiled.expanded_src, compiled.parsed, vrep,
+                !opts.skip_verify, opts.strict_coverage, opts.skip_verify, cov_stamp
             )
             if !opts.receipt_out_path.is_empty() {
                 match fs.write(opts.receipt_out_path, rec.receipt_json) {
@@ -982,6 +980,7 @@ impl CompilerPipeline {
                 zero_c_obj_bytes = zc_bytes
                 zero_c_obj_sha256 = zc_sha
                 receipt_path = emitted_receipt_path
+                coverage_mode = cov_stamp.mode.label()
         })
     }
 
@@ -1031,14 +1030,20 @@ impl CompilerPipeline {
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw_src)?
         let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
         var summary = CompilerPipeline.summary_from_report(rep)
-        let rec = ReceiptEmitter.emit_parsed_receipt(
-            path,
-            src,
-            parsed,
-            rep,
-            false,
-            opts.strict_coverage,
-            false
+        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
+        var cov_opt Option[ProofCoverageReport] = None
+        var cov_stamp = ReceiptCoverageStamp.unproved()
+        var cov_warn = ""
+        if eff_policy == CoveragePolicy.UnprovedOptOut {
+            cov_warn = ProofCoverageReporter.format_unproved_warning(path)
+        } else {
+            let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
+            cov_stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
+            if eff_policy == CoveragePolicy.PartialAllowed { cov_warn = cov.format_partial_warning() }
+            cov_opt = Some(cov)
+        }
+        let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+            path, src, parsed, rep, false, opts.strict_coverage, opts.skip_verify, cov_stamp
         )
         if !opts.receipt_out_path.is_empty() {
             match fs.write(opts.receipt_out_path, rec.receipt_json) {
@@ -1046,6 +1051,7 @@ impl CompilerPipeline {
                 Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
             }
         }
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
         if opts.strict_coverage && !rec.strict_gate_passed {
             let strict_msg = "strict-coverage gate rejected `" ++ path
                 ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
@@ -1078,6 +1084,13 @@ impl CompilerPipeline {
             .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
             .set("diagnostics", json.JArr(diag_arr))
             .stringify()
+        } else if eff_policy == CoveragePolicy.FullRequired && !cov_stamp.full_coverage_certified {
+            match cov_opt {
+                Some(cov) => { summary = ReceiptCoverageStamp.fail_summary_for_coverage(summary, path, cov, cov_stamp) }
+                None => {}
+            }
+        } else {
+            summary = ReceiptCoverageStamp.attach_to_summary(summary, cov_stamp)
         }
         Ok((summary, rec))
     }
@@ -1165,6 +1178,10 @@ impl CompilerPipeline {
             }
             if opts.skip_verify {
                 pargs.push("--skip-verify")
+            } else if opts.coverage_policy == CoveragePolicy.PartialAllowed {
+                pargs.push("--allow-partial-coverage")
+            } else if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
+                pargs.push("--unproved")
             }
             if !opts.target_override.is_empty() {
                 pargs.push("--target")
@@ -1286,6 +1303,10 @@ impl CompilerPipeline {
         ]
         if opts.skip_verify {
             s2_args.push("--skip-verify")
+        } else if opts.coverage_policy == CoveragePolicy.PartialAllowed {
+            s2_args.push("--allow-partial-coverage")
+        } else if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
+            s2_args.push("--unproved")
         }
         if !opts.target_override.is_empty() {
             s2_args.push("--target")

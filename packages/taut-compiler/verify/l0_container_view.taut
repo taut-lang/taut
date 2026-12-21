@@ -866,6 +866,103 @@ impl L0Verifier {
                     arena, en.lhs, true, en.rhs, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
             ))
         }
+        // `match result { Ok(v) => P, Err(_) => Q }` / `match result { Some(v) => P, None => Q }`
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && allow_result && ret_eid.is_some()
+            && len(en.arms) > 0 && expr_is_ident_named(arena, en.lhs, "result") {
+            let ur = unwrap_single_stmt_block_expr(arena, ret_eid)
+            var ctor_tag = ""
+            var payload_eid syntax.ExprId = syntax.ExprId.none()
+            match arena_get_expr(arena, ur) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "None" {
+                    ctor_tag = "None"
+                } else if rn.kind.tag() == syntax.ExprKind.ExCall.tag() && len(rn.args) == 1 {
+                    match arena_get_expr(arena, rn.lhs) {
+                        Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && cn.text.match("Some" | "Ok" | "Err") {
+                            ctor_tag = cn.text
+                            payload_eid = rn.args[0]
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            if !ctor_tag.is_empty() {
+                var ai = 0
+                while ai < len(en.arms) {
+                    let arm = en.arms[ai]
+                    if arm.guard.is_some() { return None }
+                    let pat = match arena_get_pat(arena, arm.pat) { Some(p) => p, None => { return None } }
+                    match pat.kind {
+                        syntax.PatKind.PatWild => {
+                            return Some(self.verify_pred_expr(
+                                    arena, arm.body, polarity, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                            ))
+                        }
+                        syntax.PatKind.PatVariant | syntax.PatKind.PatIdent => {
+                            let short_v = match pat.name.rfind(".") {
+                                Some(dp) => if v_inc(dp) < pat.name.len() { pat.name[v_inc(dp)..pat.name.len()] } else { pat.name }
+                                None => pat.name
+                            }
+                            if short_v == ctor_tag {
+                                var arm_env = env.clone_env()
+                                if payload_eid.is_some() && len(pat.sub_pats) == 1 {
+                                    let sp = match arena_get_pat(arena, pat.sub_pats[0]) { Some(p) => p, None => { return None } }
+                                    match sp.kind {
+                                        syntax.PatKind.PatWild => {}
+                                        syntax.PatKind.PatIdent => if !sp.name.is_empty() {
+                                            let piv = self.eval_expr_silent(arena, payload_eid, env, types)
+                                            arm_env.set(sp.name, piv)
+                                            if expr_is_proven_int_for_lin(arena, payload_eid, env, false, 0) {
+                                                arm_env.record_var_type_tags(sp.name, true, false, false, false)
+                                            }
+                                            match extract_ident_or_raw_in_env(arena, payload_eid, env) {
+                                                Some(src_v) => if src_v != sp.name {
+                                                    arm_env.add_rel_le(sp.name, src_v, 0)
+                                                    arm_env.add_rel_le(src_v, sp.name, 0)
+                                                    var eqi = 0
+                                                    while eqi < len(env.eq_len) {
+                                                        if env.eq_len[eqi].idx_var == src_v {
+                                                            arm_env.add_eq_len(sp.name, env.eq_len[eqi].arr_var)
+                                                        }
+                                                        eqi = v_inc(eqi)
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                            self.seed_ret_record_fields(
+                                                arena,
+                                                sp.name,
+                                                payload_eid,
+                                                env,
+                                                arm_env,
+                                                types,
+                                                0
+                                            )
+                                        }
+                                        syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                                            | syntax.PatKind.PatRange | syntax.PatKind.PatTuple
+                                            | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord
+                                            | syntax.PatKind.PatOr | syntax.PatKind.PatBind
+                                            | syntax.PatKind.PatUnquote => { return None }
+                                    }
+                                } else if len(pat.sub_pats) > 1 {
+                                    return None
+                                }
+                                return Some(self.verify_pred_expr(
+                                        arena, arm.body, polarity, arm_env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                                ))
+                            }
+                            if !short_v.match("Some" | "None" | "Ok" | "Err") { return None }
+                        }
+                        syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                            | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatRecord
+                            | syntax.PatKind.PatOr | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => { return None }
+                    }
+                    ai = v_inc(ai)
+                }
+            }
+        }
         None
     }
 

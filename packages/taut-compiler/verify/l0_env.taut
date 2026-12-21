@@ -834,6 +834,41 @@ impl L0Env {
         false
     }
 
+    pub pure fn proves_rel_eq_vars(self, v1 Text, v2 Text) Bool {
+        if v1 == v2 { return true }
+        var le12 = false
+        var le21 = false
+        var i = 0
+        while i < len(self.rel_le) {
+            let r = self.rel_le[i]
+            if r.max_diff <= 0 {
+                if r.lhs == v1 && r.rhs == v2 { le12 = true }
+                if r.lhs == v2 && r.rhs == v1 { le21 = true }
+            }
+            i = v_inc(i)
+        }
+        le12 && le21
+    }
+
+    pub pure fn proves_arrs_eq_len(self, a1 Text, a2 Text) Bool {
+        if a1 == a2 { return true }
+        var i = 0
+        while i < len(self.eq_len) {
+            if self.eq_len[i].arr_var == a1 {
+                let v1 = self.eq_len[i].idx_var
+                var j = 0
+                while j < len(self.eq_len) {
+                    if self.eq_len[j].arr_var == a2 && self.proves_rel_eq_vars(v1, self.eq_len[j].idx_var) {
+                        return true
+                    }
+                    j = v_inc(j)
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pub pure fn invalidate_arr_eq_len(inout self, arr_var Text) {
         var n_eq List[SymLenBound] = []
         var i = 0
@@ -1093,15 +1128,25 @@ impl L0Env {
     }
 
     pub pure fn get_len(self, name Text) Interval {
+        var cur = Interval.alloc_len()
         var i = len(self.len_map)
         while i > 0 {
             let idx = v_dec(i)
             if self.len_map[idx].name == name {
-                return self.len_map[idx].iv.intersect(Interval.alloc_len())
+                cur = self.len_map[idx].iv.intersect(Interval.alloc_len())
+                break
             }
             i = idx
         }
-        Interval.alloc_len()
+        var ei = 0
+        while ei < len(self.eq_len) {
+            let eb = self.eq_len[ei]
+            if eb.arr_var == name && !eb.idx_var.starts_with("#") {
+                cur = cur.intersect(self.get(eb.idx_var))
+            }
+            ei = v_inc(ei)
+        }
+        cur
     }
 
     pub pure fn reset_len_under(inout self, root Text) {
