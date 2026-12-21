@@ -1,0 +1,189 @@
+// packages/taut-compiler/driver/proof_coverage_test.taut
+// Focused positive, negative-control, CLI-flag, and 8-module empirical tests for PR-B.
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+
+fn cov_test_repo_root() Text {
+    var cur = env.Env.cwd()
+    var step = 0
+    while step < 8 {
+        if fs.is_file(loader.PathUtil.join(cur, "packages/taut-kernel/farkas.taut")) { return cur }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur { break }
+        cur = par
+        step = d_inc(step)
+    }
+    "."
+}
+
+@test
+fn test_prb_1_full_coverage_positive_and_transparent_pure_private_core() {
+    let root = cov_test_repo_root()
+    let ok_src = """
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum Color { Red = 0, Green = 1 }
+impl Color {
+    pub pure fn is_red(self) Bool { self.tag() == Color.Red.tag() }
+    pub pure fn name(self) Text { match self { Color.Red => "red", Color.Green => "green" } }
+}
+pub record Point { pub x Int, pub y Int }
+impl Point {
+    pub pure fn new(x Int, y Int) Point { Point { x, y } }
+    pub pure fn get_x(self) Int { self.x }
+}
+pure fn priv_double(x Int) Int requires x >= 0 && x <= 1000 { x + x }
+pub pure fn clamp_non_neg(x Int) Int ensures result >= 0 { if x < 0 { 0 } else { x } }
+@verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn pinned_stage(stage Int) Int requires stage >= 0 && stage <= 3 ensures result >= stage && result <= 3 {
+    if stage < 3 { stage + 1 } else { 3 }
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("full_ok.taut", ok_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov.total_fns == 7 && cov.auto_proved == 6 && cov.transparent_pure_defs == 5
+    assert cov.external_lean == 1 && cov.needs_proof == 0 && cov.require_full_coverage().is_ok()
+    let md = cov.render_markdown()
+    assert md.contains("AutoProvedByKernel") && md.contains("ExternalLeanProved") && md.contains("transparent_pure_def")
+    let js = cov.to_json()
+    assert js.contains("taut-proof-coverage-v1") && js.contains("\"transparent_pure_defs\":5")
+        && js.contains("\"full_coverage_ok\":true")
+}
+
+@test
+fn test_prb_2_negative_controls_fail_closed_buckets_and_cli_flags() {
+    let root = cov_test_repo_root()
+    let tmp = match make_unique_temp_dir("tautc_prb_neg") { Ok(d) => d, Err(_) => { assert false; return } }
+    let sorry_lean = loader.PathUtil.join(tmp, "tainted.lean")
+    assert fs.write(sorry_lean, "theorem thm_sorry_bad : True := by sorry\n").is_ok()
+    let mixed_file = loader.PathUtil.join(tmp, "mixed_neg.taut")
+    let mixed_src = """
+pub pure fn pub_arith_no_ensures(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
+pub pure fn pub_branch_no_ensures(x Int) Int { if x < 0 { 0 } else { x } }
+pub fn pub_mut_no_ensures(inout x Int) { x = 1 }
+pure fn priv_loop_no_inv(n Int) Int requires n >= 0 && n <= 100 { var k = n; while k > 0 { k = k - 1 }; k }
+pub pure fn loop_missing_inv(n Int) Int requires n >= 0 && n <= 100 ensures result >= 0 {
+    var k = n
+    while k > 0 { k = k - 1 }
+    k
+}
+pub pure fn refuted_ensures(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }
+pub unsafe fn unsafe_boundary(x Int) Int { x }
+pub pure fn sneaky_unsafe_block(x Int) Int { unsafe { x } }
+extern "C" { fn c_ext_hook(x Int) Int }
+@verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_nonexistent_fake")
+pub pure fn broken_pin_missing_thm(x Int) Int ensures result == x { x }
+@verify.lean("tainted.lean#thm_sorry_bad")
+pub pure fn broken_pin_sorry(x Int) Int ensures result == x { x }
+"""
+    assert fs.write(mixed_file, mixed_src).is_ok()
+    let cov = match ProofCoverageReporter.analyze_file(mixed_file, CompileOptions.default()) {
+        Ok(r) => r
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert cov.total_fns == 11 && cov.auto_proved == 0 && cov.external_lean == 0 && cov.needs_proof == 11
+    assert cov.require_full_coverage().is_err()
+    assert cov.entries[0].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+    assert cov.entries[1].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+    assert cov.entries[2].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+    assert cov.entries[3].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov.entries[4].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov.entries[5].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[6].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov.entries[7].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov.entries[8].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov.entries[9].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+    assert cov.entries[10].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+
+    // Vacuous 0/0 module & CLI `--proof-coverage`, `--proof-coverage-json`, `--proof-coverage-out`, `--require-full-coverage`
+    let vac_file = loader.PathUtil.join(tmp, "vacuous.taut")
+    assert fs.write(vac_file, "pub const ONLY_CONST Int = 42\n").is_ok()
+    let cov_vac = match ProofCoverageReporter.analyze_source(
+        "vacuous.taut",
+        "pub const ONLY_CONST Int = 42\n",
+        root,
+        false
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert cov_vac.total_fns == 0 && cov_vac.require_full_coverage().is_err()
+        && cov_vac.gate_detail.contains("vacuous 0/0")
+    let ok_file = loader.PathUtil.join(tmp, "ok_cli.taut")
+    assert fs.write(ok_file, "pub record Boxed { pub v Int }\nimpl Boxed { pub pure fn new(v Int) Boxed { Boxed { v } } }\npub pure fn id_ok(x Int) Int ensures result == x { x }\n").is_ok()
+    let out_json = loader.PathUtil.join(tmp, "cov.json")
+    assert TautcDriver.usage().contains("--proof-coverage") && TautcDriver.usage().contains("--require-full-coverage")
+    assert TautcDriver.run_argv(["check", ok_file, "--proof-coverage", "--require-full-coverage", "--proof-coverage-out", out_json]) == 0
+    let written = match fs.read(out_json) { Ok(s) => s, Err(_) => "" }
+    assert written.contains("taut-proof-coverage-v1") && written.contains("\"full_coverage_ok\":true")
+    assert TautcDriver.run_argv(["check", mixed_file, "--proof-coverage-json"]) == 0
+    assert TautcDriver.run_argv(["check", mixed_file, "--require-full-coverage"]) == 1
+    assert TautcDriver.run_argv(["check", vac_file, "--require-full-coverage"]) == 1
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
+    let root = cov_test_repo_root()
+    let sample_files = [
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/bv_bounds.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/types.taut",
+        "packages/taut-compiler/driver/spec/ddc_spec.taut",
+        "packages/taut-compiler/syntax/ast.taut",
+        "packages/taut-compiler/verify/l0_interval.taut",
+        "packages/taut-compiler/driver/types.taut",
+    ]
+    var tot_fns = 0; var tot_auto = 0; var tot_tr = 0; var tot_ext = 0; var tot_need = 0
+    io.println("=== PR-B 8-MODULE EMPIRICAL 3-BUCKET PROOF COVERAGE ===")
+    io.println("| Module | Total | AutoProvedByKernel | (transparent_pure_def) | ExternalLeanProved | NeedsProofOrSpec | Covered % |")
+    io.println("|---|---:|---:|---:|---:|---:|---:|")
+    var fi = 0
+    while fi < len(sample_files) {
+        let rel = sample_files[fi]
+        let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
+            Ok(r) => r
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let cov_cnt = d_add(cov.auto_proved, cov.external_lean)
+        let denom = if cov.total_fns > 0 { cov.total_fns } else { 1 }
+        io.println(
+            "| `" ++ rel ++ "` | " ++ text.from_int(cov.total_fns) ++ " | " ++ text.from_int(cov.auto_proved)
+            ++ " | " ++ text.from_int(cov.transparent_pure_defs) ++ " | " ++ text.from_int(cov.external_lean)
+            ++ " | " ++ text.from_int(cov.needs_proof) ++ " | " ++ text.from_int((cov_cnt * 100) / denom) ++ "% |"
+        )
+        tot_fns = d_add(tot_fns, cov.total_fns); tot_auto = d_add(tot_auto, cov.auto_proved)
+        tot_tr = d_add(tot_tr, cov.transparent_pure_defs); tot_ext = d_add(tot_ext, cov.external_lean)
+        tot_need = d_add(tot_need, cov.needs_proof); fi = d_inc(fi)
+    }
+    let denom = if tot_fns > 0 { tot_fns } else { 1 }
+    let tot_cov = d_add(tot_auto, tot_ext)
+    io.println(
+        "TOTAL: fns=" ++ text.from_int(tot_fns) ++ " | AutoProvedByKernel=" ++ text.from_int(tot_auto)
+        ++ " (transparent_pure_def=" ++ text.from_int(tot_tr) ++ ") | ExternalLeanProved=" ++ text.from_int(tot_ext)
+        ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
+        ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
+    )
+    assert tot_fns == 226 && tot_ext >= 35 && tot_tr >= 85 && tot_cov >= 135
+}

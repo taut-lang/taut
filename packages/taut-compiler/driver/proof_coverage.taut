@@ -1,0 +1,449 @@
+// packages/taut-compiler/driver/proof_coverage.taut
+// Reviewable 3-Bucket Proof Coverage Reporter (`--proof-coverage`, `--require-full-coverage`)
+// & Transparent Pure/Private Core Classification (PR-B), built on `VerifyReport`,
+// `VerifiedHir`, `ReceiptPropertyBuilder`, and `LeanStaticAuditor`.
+
+import std.encoding.json
+import std.ffi
+import std.os.env
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax as sx
+import taut_kernel as tk
+import taut_verify_pure as tv
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ProofCoverageBucket { AutoProvedByKernel = 0, ExternalLeanProved = 1, NeedsProofOrSpec = 2 }
+
+impl ProofCoverageBucket {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self { ProofCoverageBucket.AutoProvedByKernel => "AutoProvedByKernel", ProofCoverageBucket.ExternalLeanProved => "ExternalLeanProved", ProofCoverageBucket.NeedsProofOrSpec => "NeedsProofOrSpec" }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CoverageGapReason {
+    GapNone = 0, MissingEnsures = 1, NeedsInvariant = 2, UnprovedObligation = 3
+    UnsafeOrExtern = 4, BrokenExternalLeanPin = 5
+}
+
+impl CoverageGapReason {
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            CoverageGapReason.GapNone => "none", CoverageGapReason.MissingEnsures => "missing_ensures"
+            CoverageGapReason.NeedsInvariant => "needs_invariant", CoverageGapReason.UnprovedObligation => "unproved_obligation"
+            CoverageGapReason.UnsafeOrExtern => "unsafe_or_extern", CoverageGapReason.BrokenExternalLeanPin => "broken_external_lean_pin"
+        }
+    }
+}
+
+pub record ProofCoverageEntry {
+    pub root_id Text, pub fn_name Text, pub file Text, pub line Int
+    pub bucket ProofCoverageBucket, pub endpoint Text, pub gap_reason CoverageGapReason, pub solvers Text
+    pub lean_pin_file Text, pub lean_pin_thm Text, pub lean_pin_sha256 Text, pub detail Text
+}
+
+pub record ProofCoverageReport {
+    pub target Text, pub total_fns Int, pub auto_proved Int, pub transparent_pure_defs Int
+    pub external_lean Int, pub needs_proof Int, pub entries List[ProofCoverageEntry]
+    pub full_coverage_ok Bool, pub gate_detail Text
+}
+
+impl ProofCoverageReport {
+    /// Hard fail-closed gate: requires `total_fns > 0` (rejects `0/0` vacuous modules) AND `needs_proof == 0`.
+    pub pure fn require_full_coverage(self) Result[Text, Text] {
+        if self.full_coverage_ok { Ok(self.gate_detail) } else { Err(self.gate_detail) }
+    }
+
+    pub pure fn render_markdown(self) Text {
+        let b = text.TextBuilder.new(); let d = if self.total_fns > 0 { self.total_fns } else { 1 }
+        b.push_line("### Proof Coverage Report — `" ++ self.target ++ "`")
+        b.push_line("- Total functions: **" ++ text.from_int(self.total_fns) ++ "** | `AutoProvedByKernel`: **" ++ text.from_int(self.auto_proved) ++ "** (" ++ text.from_int((self.auto_proved * 100) / d) ++ "%, incl. " ++ text.from_int(self.transparent_pure_defs) ++ " `transparent_pure_def`) | `ExternalLeanProved`: **" ++ text.from_int(self.external_lean) ++ "** (" ++ text.from_int((self.external_lean * 100) / d) ++ "%) | `NeedsProofOrSpec`: **" ++ text.from_int(self.needs_proof) ++ "** (" ++ text.from_int((self.needs_proof * 100) / d) ++ "%)")
+        b.push_line("- `--require-full-coverage`: " ++ self.gate_detail ++ "\n")
+        b.push_line("| Root | Bucket | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|")
+        var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            let ep = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { e.gap_reason.slug() } else { e.endpoint }
+            let pre = if e.bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() { e.solvers ++ " — " } else { "" }
+            b.push_line("| " ++ e.root_id ++ " | " ++ e.bucket.label() ++ " | `" ++ e.fn_name ++ "` | " ++ text.from_int(e.line) ++ " | " ++ ep ++ " | " ++ pre ++ e.detail ++ " |")
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        var items List[json.JsonValue] = []; var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            items.push(json.JsonValue.object().set("root_id", json.JStr(e.root_id)).set("fn_name", json.JStr(e.fn_name)).set("file", json.JStr(e.file)).set("line", json.JInt(e.line)).set("bucket", json.JStr(e.bucket.label())).set("endpoint", json.JStr(e.endpoint)).set("gap_reason", json.JStr(e.gap_reason.slug())).set("solvers", json.JStr(e.solvers)).set("lean_pin_file", json.JStr(e.lean_pin_file)).set("lean_pin_thm", json.JStr(e.lean_pin_thm)).set("lean_pin_sha256", json.JStr(e.lean_pin_sha256)).set("detail", json.JStr(e.detail)))
+            i = d_inc(i)
+        }
+        json.JsonValue.object().set("format", json.JStr("taut-proof-coverage-v1")).set("target", json.JStr(self.target)).set("total_fns", json.JInt(self.total_fns)).set("auto_proved", json.JInt(self.auto_proved)).set("transparent_pure_defs", json.JInt(self.transparent_pure_defs)).set("external_lean", json.JInt(self.external_lean)).set("needs_proof", json.JInt(self.needs_proof)).set("full_coverage_ok", json.JBool(self.full_coverage_ok)).set("gate_detail", json.JStr(self.gate_detail)).set("entries", json.JArr(items))
+    }
+
+    pub pure fn to_json(self) Text { self.to_json_value().stringify() }
+}
+
+record FnScan { has_unsafe Bool, has_loop Bool, unann_ln Option[Int], has_mut_io_rec Bool }
+record CovMeta { rid Text, qn Text, file Text, line Int }
+record CovCtx {
+    target Text, src Text, arena sx.AstArena, rep tv.VerifyReport
+    eps List[tk.PropertyEndpoint], root Text, fdir Text, off Int
+}
+
+impl CovMeta {
+    pure fn auto(self, ep Text, slv Text, det Text) ProofCoverageEntry {
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.AutoProvedByKernel, endpoint = ep, gap_reason = CoverageGapReason.GapNone, solvers = slv, lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
+    }
+    pure fn ext(self, pf Text, th Text, sha Text, det Text) ProofCoverageEntry {
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.ExternalLeanProved, endpoint = "Lean4Pin", gap_reason = CoverageGapReason.GapNone, solvers = "LeanStaticAuditor(0-sorry)+SHA256", lean_pin_file = pf, lean_pin_thm = th, lean_pin_sha256 = sha, detail = det }
+    }
+    pure fn gap(self, r CoverageGapReason, det Text) ProofCoverageEntry {
+        ProofCoverageEntry { root_id = self.rid, fn_name = self.qn, file = self.file, line = self.line, bucket = ProofCoverageBucket.NeedsProofOrSpec, endpoint = "none", gap_reason = r, solvers = "none", lean_pin_file = "", lean_pin_thm = "", lean_pin_sha256 = "", detail = det }
+    }
+}
+
+pure fn cov_taint(inout s FnScan) {
+    s.has_unsafe = true
+    s.has_loop = true
+    s.has_mut_io_rec = true
+}
+pure fn cov_ek(en sx.ExprNode, k sx.ExprKind) Bool { en.kind.tag() == k.tag() }
+pure fn cov_ident(a sx.AstArena, eid sx.ExprId) Text {
+    match tv.arena_get_expr(a, eid) { Some(c) => if cov_ek(c, sx.ExprKind.ExIdent) { c.text } else { "" }, None => "" }
+}
+pure fn cov_one(a sx.AstArena, stmts List[sx.StmtId]) Option[sx.ExprId] {
+    if len(stmts) != 1 { return None }
+    match tv.arena_get_stmt(a, stmts[0]) { Some(st) => if st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) && st.expr.is_some() { Some(st.expr) } else { None }, None => None }
+}
+pure fn cov_unw(a sx.AstArena, eid sx.ExprId) sx.ExprId {
+    match tv.arena_get_expr(a, eid) { Some(en) => if cov_ek(en, sx.ExprKind.ExBlock) { cov_one(a, en.stmts) ?? eid } else { eid }, None => eid }
+}
+pure fn cov_path(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+    if !eid.is_some() || d > 6 { return false }
+    match tv.arena_get_expr(a, eid) { Some(en) => cov_ek(en, sx.ExprKind.ExIdent) || (cov_ek(en, sx.ExprKind.ExField) && cov_path(a, en.lhs, d_inc(d))), None => false }
+}
+
+pure fn scan_expr(a sx.AstArena, eid sx.ExprId, nm Text, d Int, inout s FnScan) {
+    if !eid.is_some() { return }
+    if d > 16 { return cov_taint(s) }
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return } }
+    if cov_ek(en, sx.ExprKind.ExUnsafe) { s.has_unsafe = true }
+    if en.kind.match(sx.ExprKind.ExUnsafe | sx.ExprKind.ExAwait | sx.ExprKind.ExLambda) { s.has_mut_io_rec = true }
+    let h = cov_ident(a, en.lhs)
+    if (cov_ek(en, sx.ExprKind.ExCall) && (h == nm || h.match("print" | "println" | "eprint" | "eprintln")))
+        || (cov_ek(en, sx.ExprKind.ExMethodCall) && (h.match("io" | "fs" | "process" | "os" | "net" | "env") || (h == "self" && en.text == nm))) {
+        s.has_mut_io_rec = true
+    }
+    let nd = d_inc(d); scan_expr(a, en.lhs, nm, nd, s); scan_expr(a, en.rhs, nm, nd, s); scan_expr(a, en.cond, nm, nd, s); scan_stmts(a, en.stmts, nm, nd, s)
+    var i = 0; while i < len(en.args) {
+        scan_expr(a, en.args[i], nm, nd, s)
+        i = d_inc(i)
+    }
+    var j = 0; while j < len(en.arms) {
+        scan_expr(a, en.arms[j].guard, nm, nd, s)
+        scan_expr(a, en.arms[j].body, nm, nd, s)
+        j = d_inc(j)
+    }
+}
+
+pure fn scan_stmts(a sx.AstArena, stmts List[sx.StmtId], nm Text, d Int, inout s FnScan) {
+    if len(stmts) == 0 { return }
+    if d > 16 { return cov_taint(s) }
+    let nd = d_inc(d); var i = 0
+    while i < len(stmts) {
+        let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { i = d_inc(i); continue } }
+        if st.kind.match(sx.StmtKind.StWhile | sx.StmtKind.StFor) {
+            s.has_loop = true; s.has_mut_io_rec = true
+            if st.kind.tag() == sx.StmtKind.StWhile.tag() && len(st.invariants) == 0 && s.unann_ln.is_none() {
+                s.unann_ln = Some(st.span.line)
+            }
+        } else if st.kind.match(sx.StmtKind.StAssign | sx.StmtKind.StDefer) { s.has_mut_io_rec = true }
+        scan_expr(a, st.lhs, nm, nd, s); scan_expr(a, st.expr, nm, nd, s); scan_stmts(a, st.body, nm, nd, s); scan_stmts(a, st.else_body, nm, nd, s)
+        i = d_inc(i)
+    }
+}
+
+pure fn cov_acc(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+    if !eid.is_some() || d > 8 { return false }
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    if en.kind.match(sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx) { return cov_path(a, en.lhs, nd) }
+    if cov_ek(en, sx.ExprKind.ExCall) && len(en.args) == 1 {
+        return cov_ident(a, en.lhs) == "len" && cov_path(a, en.args[0], nd)
+    }
+    cov_ek(en, sx.ExprKind.ExMethodCall) && len(en.args) == 0
+        && en.text.match("raw" | "tag" | "len" | "is_some" | "is_none" | "is_empty")
+        && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd))
+}
+
+pure fn cov_val(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+    if !eid.is_some() || d > 8 { return false }
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent)
+        || (cov_ek(en, sx.ExprKind.ExList) && len(en.args) == 0) || cov_acc(a, eid, nd) {
+        return true
+    }
+    if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.match(sx.UnOpKind.UnNeg | sx.UnOpKind.UnNot) {
+        return cov_val(a, en.lhs, nd)
+    }
+    if cov_ek(en, sx.ExprKind.ExCast) {
+        return match tv.arena_get_expr(a, en.lhs) { Some(i) => i.kind.is_pure_literal(), None => false }
+    }
+    let ok_h = cov_ek(en, sx.ExprKind.ExRecordLit)
+        || (cov_ek(en, sx.ExprKind.ExCall) && cov_ident(a, en.lhs).match("Some" | "Ok" | "Err"))
+        || (cov_ek(en, sx.ExprKind.ExMethodCall) && en.text.match("from" | "new" | "zero" | "one" | "none" | "dummy" | "default" | "empty") && cov_path(a, en.lhs, nd))
+    if !ok_h { return false }
+    var i = 0; while i < len(en.args) { if !cov_val(a, en.args[i], nd) { return false }; i = d_inc(i) }; true
+}
+
+pure fn cov_pred(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+    if !eid.is_some() || d > 10 { return false }
+    let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    if cov_ek(en, sx.ExprKind.ExBool) { return true }
+    if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.tag() == sx.UnOpKind.UnNot.tag() {
+        return cov_pred(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)
+    }
+    if !cov_ek(en, sx.ExprKind.ExBinary) { return false }
+    if en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr) {
+        return (cov_pred(a, en.lhs, nd) || cov_acc(a, en.lhs, nd))
+            && (cov_pred(a, en.rhs, nd) || cov_acc(a, en.rhs, nd))
+    }
+    en.bin_op.is_comparison() && cov_val(a, en.lhs, nd) && cov_val(a, en.rhs, nd)
+}
+
+pure fn cov_elit(a sx.AstArena, raw sx.ExprId, d Int) Bool {
+    if d > 8 { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
+    en.kind.is_pure_literal() || (cov_ek(en, sx.ExprKind.ExIdent) && en.text == "None")
+        || (cov_ek(en, sx.ExprKind.ExField) && cov_path(a, en.lhs, d_inc(d)))
+        || (cov_ek(en, sx.ExprKind.ExCall) && len(en.args) == 1 && cov_ident(a, en.lhs) == "Some" && cov_elit(a, en.args[0], d_inc(d)))
+}
+
+pure fn cov_ctor(a sx.AstArena, raw sx.ExprId, d Int) Bool {
+    if d > 8 { return false }
+    let eid = cov_unw(a, raw); let en = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }; let nd = d_inc(d)
+    if en.kind.match(sx.ExprKind.ExRecordLit | sx.ExprKind.ExCall)
+        || (cov_ek(en, sx.ExprKind.ExMethodCall) && en.text.match("from" | "new" | "zero" | "one" | "none" | "dummy")) {
+        return cov_val(a, eid, nd)
+    }
+    cov_ek(en, sx.ExprKind.ExIf) && en.rhs.is_some() && cov_pred(a, en.cond, 0)
+        && match cov_one(a, en.stmts) { Some(te) => (cov_elit(a, te, 0) && cov_ctor(a, en.rhs, nd)) || (cov_ctor(a, te, nd) && cov_elit(a, en.rhs, 0)), None => false }
+}
+
+pure fn cov_matcher(a sx.AstArena, raw sx.ExprId, d Int) Bool {
+    if d > 24 { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, raw)) { Some(v) => v, None => { return false } }
+    if cov_ek(en, sx.ExprKind.ExMatch) && len(en.arms) > 0 && (cov_path(a, en.lhs, 0) || cov_acc(a, en.lhs, 0)) {
+        var i = 0; while i < len(en.arms) { let ab = cov_unw(a, en.arms[i].body); if en.arms[i].guard.is_some() || !(cov_elit(a, ab, 0) || cov_acc(a, ab, 0) || cov_ctor(a, ab, 0)) { return false }; i = d_inc(i) }; return true
+    }
+    cov_ek(en, sx.ExprKind.ExIf) && en.rhs.is_some() && cov_pred(a, en.cond, 0)
+        && match cov_one(a, en.stmts) { Some(te) => cov_elit(a, te, 0) && (cov_elit(a, en.rhs, 0) || cov_matcher(a, en.rhs, d_inc(d))), None => false }
+}
+
+pure fn cov_pub_transparent(a sx.AstArena, stmts List[sx.StmtId]) Option[Text] {
+    let n = len(stmts); if n == 0 { return None }
+    let last = match tv.arena_get_stmt(a, stmts[n - 1]) { Some(v) => v, None => { return None } }
+    if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !last.expr.is_some() { return None }
+    if n == 1 {
+        if cov_ctor(a, last.expr, 0) { return Some("pure constructor") }
+        if cov_acc(a, last.expr, 0) { return Some("pure accessor") }
+        if cov_matcher(a, last.expr, 0) { return Some("pure enum matcher") }
+        if cov_pred(a, last.expr, 0) { return Some("pure predicate") }
+        return None
+    }
+    if n <= 5 && cov_ctor(a, last.expr, 0) {
+        var i = 0; while i < n - 1 {
+            let ok = match tv.arena_get_stmt(a, stmts[i]) { Some(st) => st.kind.tag() == sx.StmtKind.StLet.tag() && match tv.arena_get_expr(a, st.expr) { Some(le) => cov_ek(le, sx.ExprKind.ExList) && len(le.args) == 0, None => false }, None => false }
+            if !ok { return None }; i = d_inc(i)
+        }
+        return Some("pure constructor")
+    }
+    if n <= 24 && cov_elit(a, last.expr, 0) {
+        var j = 0; while j < n - 1 {
+            let ok = match tv.arena_get_stmt(a, stmts[j]) { Some(st) => st.kind.tag() == sx.StmtKind.StExpr.tag() && match tv.arena_get_expr(a, st.expr) { Some(ie) => cov_ek(ie, sx.ExprKind.ExIf) && !ie.rhs.is_some() && cov_pred(a, ie.cond, 0) && match cov_one(a, ie.stmts) { Some(te) => cov_elit(a, te, 0), None => false }, None => false }, None => false }
+            if !ok { return None }; j = d_inc(j)
+        }
+        return Some("pure enum matcher")
+    }
+    None
+}
+
+pure fn cov_is_fn(d sx.DeclNode) Bool {
+    d.kind.tag() == sx.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+}
+pure fn cov_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(Text, Text), Text]] {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].path != "verify.lean" {
+            i = d_inc(i)
+            continue
+        }
+        if len(attrs[i].args) < 1 { return Some(Err("malformed `@verify.lean`: missing path#theorem")) }
+        let en = match tv.arena_get_expr(a, attrs[i].args[0]) { Some(v) => v, None => { return Some(Err("malformed `@verify.lean`")) } }
+        if !cov_ek(en, sx.ExprKind.ExStr) { return Some(Err("malformed `@verify.lean`: expected string")) }
+        return match en.text.find("#") {
+            Some(p) => if p == 0
+                || d_inc(p) >= en.text.len() { Some(Err("malformed `@verify.lean`: empty path/theorem")) } else { Some(Ok((en.text[0..p], en.text[d_inc(p)..en.text.len()]))) }
+            None => Some(Err("malformed `@verify.lean`: missing `#theorem`"))
+        }
+    }
+    None
+}
+
+fn cov_walk_up(start Text, rel Text, max_up Int) Option[Text] {
+    var cur = if start.starts_with("/") { start } else { loader.PathUtil.join(env.Env.cwd(), start) }; var up = 0
+    while up < max_up && !cur.is_empty() {
+        let p = loader.PathUtil.join(cur, rel); if fs.is_file(p) || fs.is_dir(p) { return Some(p) }
+        let par = loader.PathUtil.parent_dir(cur); if par == cur { break }; cur = par; up = d_inc(up)
+    }
+    None
+}
+
+pub record ProofCoverageReporter {}
+
+impl ProofCoverageReporter {
+    pub fn audit_external_lean_pin(root Text, fdir Text, pin Text, thm Text) Result[(Text, Text), Text] {
+        if pin.is_empty() || thm.is_empty() || pin.contains("..") || pin.contains("\\") {
+            return Err("invalid external Lean pin `" ++ pin ++ "`")
+        }
+        let start = if fdir.is_empty() { root } else if fdir.starts_with("/") { fdir } else { loader.PathUtil.join(root, fdir) }
+        let cand = cov_walk_up(start, pin, 6) ?? loader.PathUtil.join(root, pin)
+        if !fs.is_file(cand) { return Err("missing external Lean file `" ++ pin ++ "`") }
+        let lsrc = match fs.read(cand) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ cand ++ "`: " ++ e.message()) } }
+        let sha = CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes()); let toks = LeanStaticAuditor.tokenize(lsrc)?
+        match LeanStaticAuditor.scan_forbidden_tokens(toks) { Some(bad) => { return Err("external Lean pin rejected: " ++ bad) }, None => {} }
+        discard LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm)?; Ok((cand, sha))
+    }
+
+    pub fn analyze_file(path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
+        let raw = CompilerPipeline.bundle_source_with_local_imports(path)?
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw)?
+        var rep = tv.PureVerifier.check_parsed(parsed, src, opts.strict_overflow); var off = 0
+        let fdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(path)); let tp = loader.PathUtil.join(fdir, "types.taut")
+        let need_sib = rep.has_code(tv.DiagCode.E0201) && fs.is_file(loader.PathUtil.join(fdir, "taut.toml"))
+            && fs.is_file(tp) && loader.PathUtil.file_name(path) != "types.taut"
+        if need_sib {
+            match fs.read(tp) {
+                Ok(tsrc) => {
+                    let b = text.TextBuilder.new(); let ls = src.lines(); var li = 0
+                    while li < len(ls) {
+                        b.push_line(if ls[li].trim().starts_with("import ") { "// stripped" } else { ls[li] })
+                        li = d_inc(li)
+                    }
+                    let pref = if tsrc.ends_with("\n") { tsrc } else { tsrc ++ "\n" }; let comb = pref ++ b.finish()
+                    match sx.Parser.parse_source(comb) { Ok(cp) => { rep = tv.PureVerifier.check_parsed(cp, comb, opts.strict_overflow); off = len(pref.lines()) }, Err(_) => {} }
+                }
+                Err(_) => {}
+            }
+        }
+        let root = match cov_walk_up(fdir, "AGENTS.md", 10) { Some(p) => loader.PathUtil.parent_dir(p), None => match cov_walk_up(env.Env.cwd(), "AGENTS.md", 10) { Some(p) => loader.PathUtil.parent_dir(p), None => env.Env.cwd() } }
+        Ok(ProofCoverageReporter.analyze_ctx(CovCtx { target = path, src, arena = parsed.arena, rep, eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false), root, fdir, off }, parsed.program.decls))
+    }
+
+    pub fn analyze_source(target Text, src Text, root Text, strict_ov Bool) Result[ProofCoverageReport, Text] {
+        let (exp, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
+        let rep = tv.PureVerifier.check_parsed(parsed, exp, strict_ov)
+        Ok(ProofCoverageReporter.analyze_ctx(CovCtx { target, src = exp, arena = parsed.arena, rep, eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false), root, fdir = loader.PathUtil.parent_dir(target), off = 0 }, parsed.program.decls))
+    }
+
+    fn analyze_ctx(ctx CovCtx, ds List[sx.DeclId]) ProofCoverageReport {
+        var entries List[ProofCoverageEntry] = []; var ac = 0; var tc = 0; var ec = 0; var nc = 0; var di = 0
+        while di < len(ds) {
+            let nxt = if d_inc(di) < len(ds) { match tv.arena_get_decl(ctx.arena, ds[d_inc(di)]) { Some(x) => x.span.line, None => 0 } } else { 0 }
+            let d = match tv.arena_get_decl(ctx.arena, ds[di]) { Some(v) => v, None => { di = d_inc(di); continue } }
+            if cov_is_fn(d) && d.name != "main" {
+                entries.push(ProofCoverageReporter.classify(ctx, d, d.name, nxt, len(entries)))
+            } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
+                var mi = 0
+                while mi < len(d.methods) {
+                    let mn = if d_inc(mi) < len(d.methods) { match tv.arena_get_decl(ctx.arena, d.methods[d_inc(mi)]) { Some(x) => x.span.line, None => nxt } } else { nxt }
+                    let md = match tv.arena_get_decl(ctx.arena, d.methods[mi]) { Some(v) => v, None => { mi = d_inc(mi); continue } }
+                    if cov_is_fn(md) {
+                        let qn = if !d.target_name.is_empty()
+                            && !d.name.is_empty() { d.target_name ++ "::" ++ d.name ++ "." ++ md.name } else if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                        entries.push(ProofCoverageReporter.classify(ctx, md, qn, mn, len(entries)))
+                    }
+                    mi = d_inc(mi)
+                }
+            } else if d.kind.tag() == sx.DeclKind.DkExtern.tag() {
+                var ei = 0
+                while ei < len(d.methods) {
+                    match tv.arena_get_decl(ctx.arena, d.methods[ei]) { Some(emd) => { entries.push((CovMeta { rid = "root_" ++ text.from_int(len(entries)), qn = emd.name, file = ctx.target, line = emd.span.line }).gap(CoverageGapReason.UnsafeOrExtern, "extern \"C\" trust boundary")) }, None => {} }
+                    ei = d_inc(ei)
+                }
+            }
+            di = d_inc(di)
+        }
+        var k = 0; while k < len(entries) {
+            match entries[k].bucket { ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac); if entries[k].detail.contains("transparent_pure_def") { tc = d_inc(tc) } }, ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }, ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) } }
+            k = d_inc(k)
+        }
+        let tot = len(entries); let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
+        let msg = if tot == 0 { "FAIL-CLOSED: vacuous 0/0 module rejected by `--require-full-coverage`" } else if nc > 0 { "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot) ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`" } else { "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + " ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)" }
+        ProofCoverageReport { target = ctx.target, total_fns = tot, auto_proved = ac, transparent_pure_defs = tc, external_lean = ec, needs_proof = nc, entries, full_coverage_ok = ok, gate_detail = msg }
+    }
+
+    fn classify(ctx CovCtx, d sx.DeclNode, qn Text, nxt Int, ridx Int) ProofCoverageEntry {
+        let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn, file = ctx.target, line = d.span.line }
+        var sc = FnScan { has_unsafe = d.is_unsafe, has_loop = false, unann_ln = None, has_mut_io_rec = false }
+        scan_stmts(ctx.arena, d.body, d.name, 0, sc)
+        var ci = 0; var has_ens = false; while ci < len(d.clauses) {
+            if tv.classify_fn_clause(ctx.src, ctx.arena, d.clauses[ci]).tag() == tv.FnClauseKind.FnEnsures.tag() {
+                has_ens = true
+            }
+            if receipt_expr_has_unsafe(ctx.arena, d.clauses[ci], 0) { sc.has_unsafe = true }; ci = d_inc(ci)
+        }
+        var pi = 0; var has_inout = false; while pi < len(d.params) {
+            if d.params[pi].is_inout { has_inout = true }
+            if d.params[pi].has_def
+                && receipt_expr_has_unsafe(ctx.arena, d.params[pi].def_expr, 0) { sc.has_unsafe = true }; pi = d_inc(pi)
+        }
+        if sc.has_unsafe { return m.gap(CoverageGapReason.UnsafeOrExtern, "`unsafe` trust boundary") }
+        let last_ln = if len(d.body) > 0 { match tv.arena_get_stmt(ctx.arena, d.body[len(d.body) - 1]) { Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }, None => d.span.line } } else { d.span.line }
+        let end_ln = if nxt > last_ln { d_dec(nxt) } else { d_add(last_ln, 4) }
+        let vs = ReceiptPropertyBuilder.fn_verify_status(ctx.rep, ctx.eps, qn, d.name, d.span.line, end_ln, ctx.off)
+        match cov_lean_pin(ctx.arena, d.attrs) {
+            Some(Err(e)) => { return m.gap(CoverageGapReason.BrokenExternalLeanPin, e) }
+            Some(Ok((pr, th))) => {
+                return match ProofCoverageReporter.audit_external_lean_pin(ctx.root, ctx.fdir, pr, th) {
+                    Ok((_, sha)) => if vs.bad_cl > 0 { m.gap(CoverageGapReason.UnprovedObligation, "Taut contract refuted/unproved despite external Lean pin") } else { m.ext(pr, th, sha, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "...)") }
+                    Err(e) => m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
+                }
+            }
+            None => {}
+        }
+        if has_ens {
+            match sc.unann_ln { Some(ln) => { return m.gap(CoverageGapReason.NeedsInvariant, "loop at line " ++ text.from_int(ln) ++ " missing `invariant` for `ensures`") }, None => {} }
+            if vs.bad_cl > 0 || vs.has_diag || vs.ok_cl == 0 {
+                return m.gap(CoverageGapReason.UnprovedObligation, "explicit `ensures`/safety unproved")
+            }
+            let det = "explicit `ensures` proved (" ++ text.from_int(vs.ok_cl) ++ " clause(s))"
+            return match ReceiptPropertyBuilder.fn_best_spec_endpoint(ctx.eps, qn, d.name) {
+                Some(pe) => (CovMeta { rid = pe.root_id, qn, file = ctx.target, line = d.span.line }).auto(match pe.endpoint_option() { Some(ep) => ep.label(), None => "hir" }, pe.solver_kind.label(), det)
+                None => m.auto("hir", "l0_interval", det)
+            }
+        }
+        let is_priv = d.vis.tag() == sx.VisKind.VisPrivate.tag()
+        if is_priv && !vs.has_diag && vs.bad_cl == 0 && !sc.has_loop && vs.synth_priv {
+            let sd = "synthesized private-helper spec (transparent_pure_def)"
+            return m.auto("CompositionalSpec", "FnSummaryAnalyzer+L0", sd)
+        }
+        let tp = "TransparentPureDef"; let ts = "TransparentPure+L0"
+        if !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque") && !has_inout && !sc.has_loop
+            && !sc.has_mut_io_rec && !vs.has_io {
+            if is_priv { return m.auto(tp, ts, "transparent_pure_def: private helper") }
+            match cov_pub_transparent(ctx.arena, d.body) { Some(k) => { return m.auto(tp, ts, "transparent_pure_def: " ++ k) }, None => {} }
+        }
+        if vs.has_diag || vs.bad_cl > 0 { return m.gap(CoverageGapReason.UnprovedObligation, "unproved diag") }
+        match sc.unann_ln {
+            Some(ln) => m.gap(CoverageGapReason.NeedsInvariant, "loop at line " ++ text.from_int(ln) ++ " missing `invariant` and `ensures`")
+            None => m.gap(if sc.has_loop { CoverageGapReason.NeedsInvariant } else { CoverageGapReason.MissingEnsures }, if sc.has_loop { "loop missing `ensures` / loop invariant" } else { "missing `ensures` postcondition" })
+        }
+    }
+}
