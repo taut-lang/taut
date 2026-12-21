@@ -161,13 +161,15 @@ impl CompilerPipeline {
     }
 
     /// Expands a single `.taut` file OR a multi-file package directory via `loader` +
-    /// `comptime.expand_modules_to_sources`, honoring `--no-origins` (`ExpandFormatOptions.clean()`).
+    /// `comptime.expand_modules_to_sources`, honoring `--no-origins`, `--show-erased`, and `--spans`.
     pub fn expand_path(path Text, opts CompileOptions) Result[List[ct.ExpandedModuleSource], Text] {
-        let fmt_opts = if opts.no_origins {
+        var fmt_opts = if opts.no_origins {
             ct.ExpandFormatOptions.clean()
         } else {
             ct.ExpandFormatOptions.default()
         }
+        fmt_opts.show_erased_comptime = opts.show_erased
+        fmt_opts.show_spans = opts.show_spans
         if fs.is_dir(path) {
             let proj = loader.ProjectLoader.load_project(path, opts.std_override, false)
             if !proj.is_ok() {

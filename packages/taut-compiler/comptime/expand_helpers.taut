@@ -298,7 +298,8 @@ impl ComptimeExpander {
         let prev_wrap = ev.in_wrapping
         ev.active_macro_hyg_id = hyg_id
         ev.active_macro_avoid = avoid
-        if is_ct_fn {
+        let switch_scope = is_ct_fn || (!mref.pkg_name.is_empty() && mref.pkg_name != prev_pkg)
+        if switch_scope {
             if !mref.pkg_name.is_empty() {
                 ev.ctx.activate_file_scope(mref.pkg_name, mref.file_path)
             }
@@ -309,7 +310,7 @@ impl ComptimeExpander {
         let res = ev.extract_decls_from_comptime_stmts(stmts, menv, 0)
         ev.active_macro_hyg_id = prev_hyg
         ev.active_macro_avoid = prev_avoid
-        if is_ct_fn {
+        if switch_scope {
             ev.ctx.active_pkg = prev_pkg
             ev.ctx.active_file = prev_file
             ev.ctx.active_imports = prev_imps

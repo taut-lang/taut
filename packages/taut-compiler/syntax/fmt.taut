@@ -71,6 +71,22 @@ impl SyntaxFmt {
         let t = arena.types[idx]
         match t.kind {
             TyNamed => {
+                if (t.name == "unquote_ident" || t.name == "unquote_path") && t.arr_len.is_some() {
+                    SyntaxFmt.fmt_expr(arena, t.arr_len, b, step_inc(depth))
+                    if len(t.args) > 0 {
+                        b.push("[")
+                        var ui = 0
+                        while ui < len(t.args) {
+                            if ui > 0 {
+                                b.push(", ")
+                            }
+                            SyntaxFmt.fmt_type(arena, t.args[ui], b, step_inc(depth))
+                            ui = step_inc(ui)
+                        }
+                        b.push("]")
+                    }
+                    return
+                }
                 if t.name == "__const_expr" && t.arr_len.is_some() {
                     SyntaxFmt.fmt_expr(arena, t.arr_len, b, step_inc(depth))
                     return

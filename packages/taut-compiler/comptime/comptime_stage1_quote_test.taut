@@ -1,0 +1,643 @@
+// packages/taut-compiler/comptime/comptime_stage1_quote_test.taut
+// Stage-1 Hygienic `quote` End-to-End Validation & Negative Control Suite:
+//   1. Real-world hygienic `quote items` `@derive_impl(Eq, Display)` on concrete records,
+//      generic records (`impl[comptime for tp in info.type_params { ... }]`), and unit+payload enums
+//   2. Real-world hygienic `quote items` `@derive_impl(Json)` with inline field refinements,
+//      generic refined aliases (`Positive[Int]`), cross-field refinements, record-level `where`
+//      clauses, `FieldInfo.refinement_ast`, `FieldInfo.alias_refinement_ast`, `TypeInfo.where_clauses_ast`,
+//      and capture-avoiding `rebind_ident` / `rebind_idents` — ZERO string templates, ZERO `subst_ident_src`!
+//   3. Capture-avoiding AST rebinding unit & security proofs (`rebind_ident`, `rebind_idents`,
+//      OOP `expr.rebind`/`expr.rebind_many`/`expr.to_source`, binder alpha-renaming, literal immunity)
+//   4. Real-world hygienic `quote items` `@derive_impl(SqlTable)` with `///` doc comments,
+//      `comptime for` fields, `Text.to_lower()`, and `extract_const_bounds`
+//   5. Cross-package `@derive_impl` + Stage-2 `quote items` import scope & export hygiene
+//      (conflicting call-site import aliases, private comptime helpers, call-site type isolation)
+//   6. Comptime <-> Std parity (`type_alias_info`, `type_generic_parts`, `all_records`/`all_enums`/`all_impls`,
+//      `Text` methods, `wrapping_*`, `simd_u8x16_*`, `comptime match` in generic headers/type args)
+//   7. Fail-closed negative controls (`E0902`/`E0903`/`E0900`/`compile_error_at` & hygiene capture prevention)
+
+import std.testing
+import taut_compiler.syntax
+
+fn assert_reparse_and_closed(label Text, src Text) {
+    match syntax.Parser.parse_source(src) {
+        Ok(p) => {
+            testing.assert_true(len(p.errors) == 0, label ++ ": re-parse produced errors\n---\n" ++ src)
+            match assert_post_expansion_closed(p.arena, p.program.decls) {
+                Ok(_) => {}
+                Err(ce) => {
+                    testing.assert_true(false, label ++ ": failed closure: " ++ ce.format(label) ++ "\n---\n" ++ src)
+                }
+            }
+        }
+        Err(se) => {
+            testing.assert_true(false, label ++ ": failed re-parse: " ++ se.message ++ "\n---\n" ++ src)
+        }
+    }
+}
+
+/// 1. Hygienic `quote items` `@derive_impl(Eq, Display)` — ZERO string templates!
+/// Covers concrete record (`Point`), generic record (`Pair[A, B]` with `comptime for` generic
+/// header + type args), and unit + payload enum (`Shape` with `comptime for` match arms).
+@test
+fn test_stage1_hygienic_eq_and_display_concrete_generic_and_enum() {
+    let src = "import std.text\n"
+        ++ "pub trait Eq { pure fn eq(self, other Self) Bool }\n"
+        ++ "pub trait Display { pure fn display(self) Text }\n"
+        ++ "@derive_impl(Eq)\n"
+        ++ "pub comptime fn derive_eq(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    if info.kind == \"Record\" {\n"
+        ++ "        quote items {\n"
+        ++ "            impl[comptime for tp in info.type_params { unquote_ident(tp) Eq }] Eq for Target[comptime for tp in info.type_params { unquote_ident(tp) }] {\n"
+        ++ "                pub pure fn eq(self, other Target[comptime for tp in info.type_params { unquote_ident(tp) }]) Bool {\n"
+        ++ "                    var ok = true\n"
+        ++ "                    comptime for f in info.fields {\n"
+        ++ "                        if ok && !self.unquote_ident(f.name).eq(other.unquote_ident(f.name)) {\n"
+        ++ "                            ok = false\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                    ok\n"
+        ++ "                }\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    } else {\n"
+        ++ "        quote items {\n"
+        ++ "            impl Eq for Target {\n"
+        ++ "                pub pure fn eq(self, other Target) Bool {\n"
+        ++ "                    match (self, other) {\n"
+        ++ "                        comptime for v in info.variant_infos {\n"
+        ++ "                            comptime if len(v.payload_types) == 0 {\n"
+        ++ "                                (unquote_ident(v.name), unquote_ident(v.name)) => true\n"
+        ++ "                            } else comptime if len(v.payload_types) == 1 {\n"
+        ++ "                                (unquote_ident(v.name)(a0), unquote_ident(v.name)(b0)) => a0 == b0\n"
+        ++ "                            } else {\n"
+        ++ "                                (unquote_ident(v.name)(a0, a1), unquote_ident(v.name)(b0, b1)) => a0 == b0 && a1 == b1\n"
+        ++ "                            }\n"
+        ++ "                        }\n"
+        ++ "                        _ => false\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive_impl(Display)\n"
+        ++ "pub comptime fn derive_display(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    if info.kind == \"Record\" {\n"
+        ++ "        let head = info.name ++ \" { \"\n"
+        ++ "        quote items {\n"
+        ++ "            impl[comptime for tp in info.type_params { unquote_ident(tp) Display }] Display for Target[comptime for tp in info.type_params { unquote_ident(tp) }] {\n"
+        ++ "                pub pure fn display(self) Text {\n"
+        ++ "                    let b = text.TextBuilder.new()\n"
+        ++ "                    b.push(unquote(head))\n"
+        ++ "                    comptime for i, f in info.fields {\n"
+        ++ "                        comptime if i > 0 { b.push(\", \") }\n"
+        ++ "                        b.push(unquote(f.name ++ \" = \"))\n"
+        ++ "                        b.push(self.unquote_ident(f.name).display())\n"
+        ++ "                    }\n"
+        ++ "                    b.push(\" }\")\n"
+        ++ "                    b.finish()\n"
+        ++ "                }\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    } else {\n"
+        ++ "        quote items {\n"
+        ++ "            impl Display for Target {\n"
+        ++ "                pub pure fn display(self) Text {\n"
+        ++ "                    match self {\n"
+        ++ "                        comptime for v in info.variant_infos {\n"
+        ++ "                            comptime if len(v.payload_types) == 0 {\n"
+        ++ "                                unquote_ident(v.name) => unquote(v.name)\n"
+        ++ "                            } else comptime if len(v.payload_types) == 1 {\n"
+        ++ "                                unquote_ident(v.name)(_) => unquote(v.name ++ \"(...)\")\n"
+        ++ "                            } else {\n"
+        ++ "                                unquote_ident(v.name)(_, _) => unquote(v.name ++ \"(..., ...)\")\n"
+        ++ "                            }\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive(Eq, Display)\n"
+        ++ "pub record Point { pub x Int, pub y Int }\n"
+        ++ "@derive(Eq, Display)\n"
+        ++ "pub record Pair[A, B] { pub first A, pub second B }\n"
+        ++ "@derive(Eq, Display)\n"
+        ++ "pub enum Shape { Circle(Int), Rect(Int, Int), Empty }\n"
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "Eq/Display derive failed: " ++ e.format("eq_disp.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("impl Eq for Point"), "missing concrete Point Eq:\n" ++ out)
+    testing.assert_true(out.contains("impl Display for Point"), "missing concrete Point Display:\n" ++ out)
+    testing.assert_true(out.contains("impl[A Eq, B Eq] Eq for Pair[A, B]"), "missing generic Pair Eq:\n" ++ out)
+    testing.assert_true(
+        out.contains("pub pure fn eq(self, other Pair[A, B]) Bool"),
+        "missing generic Pair[A, B] param type:\n" ++ out
+    )
+    testing.assert_true(
+        out.contains("impl[A Display, B Display] Display for Pair[A, B]"),
+        "missing generic Pair Display:\n" ++ out
+    )
+    testing.assert_true(out.contains("impl Eq for Shape"), "missing enum Shape Eq:\n" ++ out)
+    testing.assert_true(out.contains("(Circle(a0), Circle(b0)) => (a0 == b0)"), "missing Circle match arm:\n" ++ out)
+    testing.assert_true(out.contains("(Rect(a0, a1), Rect(b0, b1)) => ((a0 == b0) && (a1 == b1))"), "missing Rect match arm:\n" ++ out)
+    testing.assert_true(out.contains("(Empty, Empty) => true"), "missing Empty match arm:\n" ++ out)
+    testing.assert_true(out.contains("impl Display for Shape"), "missing enum Shape Display:\n" ++ out)
+    // Hygiene: macro-local `var ok` and `let b` are alpha-renamed when colliding or scoped cleanly
+    assert_reparse_and_closed("eq_display_dogfood", out)
+}
+
+/// 2. Hygienic `quote items` `@derive_impl(Json)` with `FieldInfo.refinement_ast`,
+/// `FieldInfo.alias_refinement_ast`, `TypeInfo.where_clauses_ast`, `rebind_ident` / `rebind_idents`,
+/// generic refined aliases (`Positive[Int]`), and `unquote_ident(info.name) { ... }` — ZERO string templates!
+@test
+fn test_stage1_hygienic_json_derive_with_refinement_ast_and_rebind() {
+    let src = "pub alias Positive[T] = T where self > 0\n"
+        ++ "pub alias Port = Int where self >= 1 && self <= 65535\n"
+        ++ "pub trait JsonCodec {\n"
+        ++ "    pure fn check_decoded(raw_id Int, raw_port Int, raw_workers Int, raw_max_workers Int, raw_label Text) Result[Self, Text]\n"
+        ++ "}\n"
+        ++ "comptime fn rebind_field_pred(info TypeInfo, f FieldInfo, fp Expr) Expr {\n"
+        ++ "    var froms List[Text] = [\"self\"]\n"
+        ++ "    var tos List[Text] = [\"raw_\" ++ f.name]\n"
+        ++ "    for sf in info.fields {\n"
+        ++ "        froms.push(sf.name)\n"
+        ++ "        tos.push(\"raw_\" ++ sf.name)\n"
+        ++ "    }\n"
+        ++ "    rebind_idents(fp, froms, tos)\n"
+        ++ "}\n"
+        ++ "@derive_impl(JsonCodec)\n"
+        ++ "pub comptime fn derive_json_codec(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    var fnames List[Text] = []\n"
+        ++ "    var vnames List[Text] = []\n"
+        ++ "    for f in info.fields {\n"
+        ++ "        fnames.push(f.name)\n"
+        ++ "        vnames.push(\"raw_\" ++ f.name)\n"
+        ++ "    }\n"
+        ++ "    quote items {\n"
+        ++ "        impl JsonCodec for Target {\n"
+        ++ "            pub pure fn check_decoded(\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    unquote_ident(\"raw_\" ++ f.name) unquote_path(f.base_ty)\n"
+        ++ "                }\n"
+        ++ "            ) Result[Target, Text] {\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    comptime if let Some(ap) = f.alias_refinement_ast {\n"
+        ++ "                        if !(unquote(rebind_ident(ap, \"self\", \"raw_\" ++ f.name))) {\n"
+        ++ "                            return Err(unquote(\"alias refinement failed for \" ++ f.name))\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                    comptime if let Some(fp) = f.field_refinement_ast {\n"
+        ++ "                        if !(unquote(rebind_field_pred(info, f, fp))) {\n"
+        ++ "                            return Err(unquote(\"field refinement failed for \" ++ f.name))\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                comptime for wc in info.where_clauses_ast {\n"
+        ++ "                    if !(unquote(rebind_idents(wc, fnames, vnames))) {\n"
+        ++ "                        return Err(\"record where invariant violated\")\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                Ok(unquote_ident(info.name) {\n"
+        ++ "                    comptime for f in info.fields {\n"
+        ++ "                        unquote_ident(f.name) = unquote_ident(\"raw_\" ++ f.name)\n"
+        ++ "                    }\n"
+        ++ "                })\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive(JsonCodec)\n"
+        ++ "pub record ServerCfg {\n"
+        ++ "    pub id Positive[Int]\n"
+        ++ "    pub port Port\n"
+        ++ "    pub workers Int where self > 0 && self <= max_workers\n"
+        ++ "    pub max_workers Int where self >= 1\n"
+        ++ "    pub label Text where self != \"self\"\n"
+        ++ "} where workers <= max_workers\n"
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "JsonCodec derive failed: " ++ e.format("json_derive.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("impl JsonCodec for ServerCfg"), "missing impl JsonCodec:\n" ++ out)
+    testing.assert_true(out.contains("raw_id > 0"), "missing Positive[Int] generic alias refinement:\n" ++ out)
+    testing.assert_true(out.contains("raw_port >= 1") && out.contains("raw_port <= 65535"), "missing Port alias refinement:\n" ++ out)
+    testing.assert_true(
+        out.contains("raw_workers > 0") && out.contains("raw_workers <= raw_max_workers"),
+        "missing cross-field workers refinement:\n" ++ out
+    )
+    testing.assert_true(out.contains("raw_max_workers >= 1"), "missing max_workers refinement:\n" ++ out)
+    // Critical correctness proof: string literal `"self"` is NOT corrupted by AST rebinding!
+    testing.assert_true(out.contains("raw_label != \"self\""), "string literal \"self\" must stay untouched:\n" ++ out)
+    testing.assert_true(!out.contains("\"raw_label\""), "must never rewrite inside string literal:\n" ++ out)
+    // Record-level `where` clause rebound cleanly
+    testing.assert_true(out.contains("raw_workers <= raw_max_workers"), "missing record where clause check:\n" ++ out)
+    // Record literal constructed via `unquote_ident(info.name) { ... }`
+    testing.assert_true(out.contains("Ok(ServerCfg { id = raw_id, port = raw_port"), "missing ServerCfg literal:\n" ++ out)
+    assert_reparse_and_closed("json_derive_dogfood", out)
+}
+
+/// 3. Capture-avoiding AST rebinding unit & security proofs:
+///    - literals, field names, method names, and record field keys stay untouched
+///    - local `let`, lambda param, and match-arm binders are alpha-renamed to prevent variable capture
+///    - simultaneous swap (`a <-> b`) works without aliasing collision
+///    - arbitrary expression replacement + OOP `.rebind`/`.rebind_many`/`.to_source`
+@test
+fn test_stage1_ast_rebind_capture_avoiding_and_oop_methods() {
+    let src = "pub record Holder { pub v Int where { let x = 10; self > x } }\n"
+        ++ "comptime fn build_rebind_checks() {\n"
+        ++ "    let e1 = quote expr { self > 0 && label != \"self\" && obj.self == 1 && obj.self(self) }\n"
+        ++ "    let r1 = e1.rebind(\"self\", \"v\")\n"
+        ++ "    let s1 = r1.to_source()\n"
+        ++ "    let ti = type_info(\"Holder\")\n"
+        ++ "    let r_cap = rebind_ident(ti.fields[0].refinement_ast, \"self\", \"x\")\n"
+        ++ "    let s_cap = expr_to_source(r_cap)\n"
+        ++ "    let e_lam = quote expr { |y| self + y }\n"
+        ++ "    let r_lam = subst_ident_ast(e_lam, \"self\", \"y\")\n"
+        ++ "    let s_lam = expr_to_source(r_lam)\n"
+        ++ "    let e_swap = quote expr { a - b }\n"
+        ++ "    let r_swap = e_swap.rebind_many([\"a\", \"b\"], [\"b\", \"a\"])\n"
+        ++ "    let s_swap = r_swap.to_source()\n"
+        ++ "    let e_expr = rebind_ident(quote expr { self > 0 }, \"self\", quote expr { self.age + 1 })\n"
+        ++ "    let s_expr = expr_to_source(e_expr)\n"
+        ++ "    quote items {\n"
+        ++ "        pub const S1 Text = unquote(s1)\n"
+        ++ "        pub const SCAP Text = unquote(s_cap)\n"
+        ++ "        pub const SLAM Text = unquote(s_lam)\n"
+        ++ "        pub const SSWAP Text = unquote(s_swap)\n"
+        ++ "        pub const SEXPR Text = unquote(s_expr)\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "build_rebind_checks!()\n"
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "ast rebind test failed: " ++ e.format("rebind.taut"))
+            ""
+        }
+    }
+    // 1. Free `self` rebound to `v`, while `"self"`, `obj.self`, and `.self(...)` method name stay intact!
+    testing.assert_true(
+        out.contains("(v > 0)") && out.contains("(label != \\\"self\\\")")
+        && out.contains("(obj.self == 1)") && out.contains("obj.self(v)"),
+        "field/method/literal immunity failed:\n" ++ out
+    )
+    // 2. Capture-avoidance on un-hygienized parsed AST `{ let x = 10; self > x }` with `self -> x`:
+    //    `AstRebinder` alpha-renames inner `let x` to `__hyg_rb_*_x` so free `x` is NEVER captured!
+    testing.assert_true(
+        out.contains("let __hyg_rb_") && out.contains("_x = 10") && out.contains("(x > __hyg_rb_"),
+        "let capture-avoidance failed:\n" ++ out
+    )
+    // 3. Capture-avoidance on `|y| self + y` with `self -> y`: lambda param renamed!
+    testing.assert_true(
+        out.contains("|__hyg_") && out.contains("(y + __hyg_"),
+        "lambda capture-avoidance failed:\n" ++ out
+    )
+    // 4. Simultaneous swap `a - b` -> `(b - a)`
+    testing.assert_true(out.contains("pub const SSWAP Text = \"(b - a)\""), "simultaneous swap failed:\n" ++ out)
+    // 5. Arbitrary quoted expression replacement `self > 0` -> `((self.age + 1) > 0)`
+    testing.assert_true(
+        out.contains("pub const SEXPR Text = \"((self.age + 1) > 0)\""),
+        "expr replacement failed:\n" ++ out
+    )
+    assert_reparse_and_closed("ast_rebind_unit", out)
+}
+
+/// 4. Hygienic `quote items` `@derive_impl(SqlTable)` with `///` doc comments, `@db.*` attrs,
+///    `Text.to_lower()`, `comptime for` fields, `refinement_ast`, and `extract_const_bounds`.
+@test
+fn test_stage1_hygienic_sql_table_derive_with_docs_and_comptime_for() {
+    let src = "import std.text\n"
+        ++ "pub attr db_table(name Text)\n"
+        ++ "pub attr db_col(name Text)\n"
+        ++ "pub attr db_pk()\n"
+        ++ "pub trait SqlTable {\n"
+        ++ "    pure fn table_name() Text\n"
+        ++ "    pure fn create_ddl() Text\n"
+        ++ "}\n"
+        ++ "@derive_impl(SqlTable)\n"
+        ++ "pub comptime fn derive_sql_table(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    let tname = if info.has_attr(\"db_table\") { info.attr_arg(\"db_table\") } else { info.name.to_lower() }\n"
+        ++ "    let tdoc = info.doc\n"
+        ++ "    quote items {\n"
+        ++ "        impl SqlTable for Target {\n"
+        ++ "            pub pure fn table_name() Text { unquote(tname) }\n"
+        ++ "            pub pure fn create_ddl() Text {\n"
+        ++ "                let b = text.TextBuilder.new()\n"
+        ++ "                comptime if !tdoc.is_empty() {\n"
+        ++ "                    b.push(unquote(\"-- \" ++ tdoc ++ \"\\n\"))\n"
+        ++ "                }\n"
+        ++ "                b.push(unquote(\"CREATE TABLE \" ++ tname ++ \" (\"))\n"
+        ++ "                comptime for i, f in info.fields {\n"
+        ++ "                    comptime if i > 0 { b.push(\", \") }\n"
+        ++ "                    b.push(unquote((if f.has_attr(\"db_col\") { f.attr_arg(\"db_col\") } else { f.name }) ++ \" \" ++ (if f.base_ty == \"Int\" { \"INTEGER\" } else { \"TEXT\" }) ++ (if f.has_attr(\"db_pk\") { \" PRIMARY KEY\" } else { \"\" })))\n"
+        ++ "                    comptime if let Some(pred) = f.refinement_ast {\n"
+        ++ "                        comptime if extract_const_bounds(pred).has_min {\n"
+        ++ "                            b.push(unquote(\" CHECK(\" ++ (if f.has_attr(\"db_col\") { f.attr_arg(\"db_col\") } else { f.name }) ++ \" >= \" ++ Text.from_int(extract_const_bounds(pred).min_val) ++ \")\"))\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                    comptime if !f.doc.is_empty() {\n"
+        ++ "                        b.push(unquote(\" /* \" ++ f.doc ++ \" */\"))\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                b.push(\");\")\n"
+        ++ "                b.finish()\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "/// Core user account table.\n"
+        ++ "@db_table(\"users\")\n"
+        ++ "@derive(SqlTable)\n"
+        ++ "pub record UserAccount {\n"
+        ++ "    /// Primary numeric user ID.\n"
+        ++ "    @db_pk\n"
+        ++ "    pub id Int where self > 0\n"
+        ++ "    /// Canonical login email.\n"
+        ++ "    @db_col(\"email_addr\")\n"
+        ++ "    pub email Text\n"
+        ++ "}\n"
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "SqlTable derive failed: " ++ e.format("sql_table.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("impl SqlTable for UserAccount"), "missing impl SqlTable:\n" ++ out)
+    testing.assert_true(out.contains("Core user account table."), "missing record doc comment:\n" ++ out)
+    testing.assert_true(out.contains("CREATE TABLE users ("), "missing table name:\n" ++ out)
+    testing.assert_true(out.contains("id INTEGER PRIMARY KEY"), "missing PK column:\n" ++ out)
+    testing.assert_true(out.contains("CHECK(id >= 1)"), "missing extracted refinement bound:\n" ++ out)
+    testing.assert_true(out.contains("Primary numeric user ID."), "missing id field doc:\n" ++ out)
+    testing.assert_true(out.contains("email_addr TEXT"), "missing @db_col rename:\n" ++ out)
+    testing.assert_true(out.contains("Canonical login email."), "missing email field doc:\n" ++ out)
+    assert_reparse_and_closed("sql_table_dogfood", out)
+}
+
+/// 5. Cross-package `@derive_impl` + Stage-2 `quote items` import scope & export hygiene:
+///    - `derive_lib` imports `helper_lib as h` and defines private `comptime fn _tag_prefix()`
+///    - `user_app` imports conflicting `other_lib as h` AND `derive_lib` and applies `@derive(Tagged)`
+///    - Macro-local `let tmp` is hygienized against `UserRec`'s `tmp` field
+///    - `Tagged` resolves to `derive_lib.Tagged`, `h.tag_hash` resolves to hygienic `helper_lib` alias
+///      without colliding with `user_app`'s `import other_lib as h`!
+@test
+fn test_stage1_cross_package_derive_impl_and_quote_items_import_hygiene() {
+    let helper_src = "pub pure fn tag_hash(s Text) Int { s.len() }\n"
+    let other_src = "pub pure fn tag_hash(s Text) Int { 999 }\n"
+    let derive_src = "import helper_lib as h\n"
+        ++ "pub trait Tagged { pure fn tag_code(self) Int }\n"
+        ++ "comptime fn _tag_prefix() Text { \"T:\" }\n"
+        ++ "@derive_impl(Tagged)\n"
+        ++ "pub comptime fn derive_tagged(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    let label = _tag_prefix() ++ info.name\n"
+        ++ "    quote items {\n"
+        ++ "        impl Tagged for Target {\n"
+        ++ "            pub pure fn tag_code(self) Int {\n"
+        ++ "                let tmp = h.tag_hash(unquote(label))\n"
+        ++ "                tmp + self.tmp\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let user_src = "import other_lib as h\n"
+        ++ "import other_lib as helper_lib\n"
+        ++ "import derive_lib\n"
+        ++ "@derive(Tagged)\n"
+        ++ "pub record UserRec { pub tmp Int, pub name Text }\n"
+        ++ "pub pure fn use_other() Int { h.tag_hash(\"abc\") + helper_lib.tag_hash(\"x\") }\n"
+    let mods = [
+        ModuleSource { pkg_name = "helper_lib", file_path = "helper_lib.taut", src = helper_src },
+        ModuleSource { pkg_name = "other_lib", file_path = "other_lib.taut", src = other_src },
+        ModuleSource { pkg_name = "derive_lib", file_path = "derive_lib.taut", src = derive_src },
+        ModuleSource { pkg_name = "user_app", file_path = "user_app.taut", src = user_src }
+    ]
+    let formatted = match expand_modules_to_sources(mods, ExpandFormatOptions.default()) {
+        Ok(xs) => xs
+        Err(e) => {
+            testing.assert_true(false, "cross-pkg derive_impl failed: " ++ e.format("cross_pkg"))
+            []
+        }
+    }
+    testing.assert_true(len(formatted) == 4, "expected 4 expanded modules")
+    let app_src = formatted[3].source
+    // 1. Caller's `import other_lib as h` and `use_other` remain untouched
+    testing.assert_true(app_src.contains("import other_lib as h"), "caller import other_lib as h lost:\n" ++ app_src)
+    testing.assert_true(app_src.contains("h.tag_hash(\"abc\")"), "caller call to other_lib.tag_hash altered:\n" ++ app_src)
+    // 2. Hygienic import injected for `helper_lib` without colliding with `h` OR `helper_lib`!
+    testing.assert_true(app_src.contains("import helper_lib as __hyg_imp_helper_lib_"), "missing hygienic helper_lib import:\n" ++ app_src)
+    testing.assert_true(app_src.contains("__hyg_imp_helper_lib_") && app_src.contains(".tag_hash(\"T:UserRec\")"), "h.tag_hash not rewritten to helper_lib alias:\n" ++ app_src)
+    // 3. Def-site `Tagged` resolves to `derive_lib.Tagged`, while call-site `UserRec` stays bare!
+    testing.assert_true(app_src.contains("impl derive_lib.Tagged for UserRec"), "trait/target import scope wrong:\n" ++ app_src)
+    // 4. Macro-local `let tmp` is hygienized (`__hyg_*_tmp`) while `self.tmp` field access is untouched!
+    testing.assert_true(app_src.contains("let __hyg_") && app_src.contains("_tmp = "), "macro local tmp not hygienized:\n" ++ app_src)
+    testing.assert_true(app_src.contains(" + self.tmp"), "self.tmp field access must remain untouched:\n" ++ app_src)
+    var mi = 0
+    while mi < len(formatted) {
+        assert_reparse_and_closed(formatted[mi].pkg_name, formatted[mi].source)
+        mi = ct_step_inc(mi)
+    }
+}
+
+/// 6. Comptime <-> Std parity: `type_alias_info`, `type_generic_parts`, `all_records`/`all_enums`/`all_impls`,
+///    `Text` methods, `wrapping_*`, `float_is_nan`/`is_finite`, `simd_u8x16_*`, and `comptime match`
+///    in generic type-param & type-arg positions.
+@test
+fn test_stage1_comptime_std_parity_reflection_and_simd_fallbacks() {
+    let src = "pub alias Positive[T] = T where self > 0\n"
+        ++ "pub record Boxed[T] { pub v T }\n"
+        ++ "pub enum Color { Red, Blue }\n"
+        ++ "impl Color { pub pure fn code(self) Int { 1 } }\n"
+        ++ "comptime fn probe() {\n"
+        ++ "    let ai = type_alias_info(\"Positive[Int]\")\n"
+        ++ "    let gp = type_generic_parts(\"Option[List[Positive[Int]]]\")\n"
+        ++ "    let recs = all_records()\n"
+        ++ "    let enums = all_enums()\n"
+        ++ "    let imps = all_impls()\n"
+        ++ "    let low = \"UserID_42\".to_lower()\n"
+        ++ "    let upp = \"abc\".to_upper()\n"
+        ++ "    let p_ok = \"pre_body\".strip_prefix(\"pre_\").is_some()\n"
+        ++ "    let s_ok = \"body_suf\".strip_suffix(\"_suf\").is_some()\n"
+        ++ "    let wm = wrapping_mul(7, 6)\n"
+        ++ "    let v1 = simd_u8x16_splat(65)\n"
+        ++ "    let v2 = simd_u8x16_splat(65)\n"
+        ++ "    let eqm = simd_u8x16_cmpeq_mask(v1, v2)\n"
+        ++ "    let ltm = simd_u8x16_cmplt_mask(simd_u8x16_splat(10), v1)\n"
+        ++ "    let mode = \"one\"\n"
+        ++ "    quote items {\n"
+        ++ "        pub const ALIAS_BASE Text = unquote(ai.base_ty)\n"
+        ++ "        pub const ALIAS_MIN Int = unquote(ai.min_val)\n"
+        ++ "        pub const GP_HEAD Text = unquote(gp.head)\n"
+        ++ "        pub const GP_ARG0 Text = unquote(gp.args[0])\n"
+        ++ "        pub const COUNTS Int = unquote(len(recs) * 100 + len(enums) * 10 + len(imps))\n"
+        ++ "        pub const CASE_RES Text = unquote(low ++ \"|\" ++ upp)\n"
+        ++ "        pub const STRIP_OK Bool = unquote(p_ok && s_ok)\n"
+        ++ "        pub const WMUL Int = unquote(wm)\n"
+        ++ "        pub const SIMD_EQ Int = unquote(eqm)\n"
+        ++ "        pub const SIMD_LT Int = unquote(ltm)\n"
+        ++ "        pub pure fn id_gen[comptime match mode { \"one\" => { T } _ => { A, B } }](x T) Boxed[comptime match mode { \"one\" => { T } _ => { A } }] {\n"
+        ++ "            Boxed { v = x }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "probe!()\n"
+    let out = match expand_program_to_source(src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "parity probe failed: " ++ e.format("parity.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("pub const ALIAS_BASE Text = \"Int\""), "alias base_ty:\n" ++ out)
+    testing.assert_true(out.contains("pub const ALIAS_MIN Int = 1"), "alias min_val:\n" ++ out)
+    testing.assert_true(out.contains("pub const GP_HEAD Text = \"Option\""), "generic head:\n" ++ out)
+    testing.assert_true(out.contains("pub const GP_ARG0 Text = \"List[Positive[Int]]\""), "generic arg0:\n" ++ out)
+    testing.assert_true(out.contains("pub const COUNTS Int = 111"), "all_records/enums/impls counts:\n" ++ out)
+    testing.assert_true(out.contains("pub const CASE_RES Text = \"userid_42|ABC\""), "to_lower/to_upper:\n" ++ out)
+    testing.assert_true(out.contains("pub const STRIP_OK Bool = true"), "strip_prefix/suffix:\n" ++ out)
+    testing.assert_true(out.contains("pub const WMUL Int = 42"), "wrapping_mul:\n" ++ out)
+    testing.assert_true(out.contains("pub const SIMD_EQ Int = 65535"), "simd_u8x16_cmpeq_mask:\n" ++ out)
+    testing.assert_true(out.contains("pub const SIMD_LT Int = 65535"), "simd_u8x16_cmplt_mask:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn id_gen[T](x T) Boxed[T]"), "comptime match generic header/args:\n" ++ out)
+    assert_reparse_and_closed("stage1_parity_probe", out)
+}
+
+/// 7. Fail-closed negative controls:
+///    - invalid `unquote_ident` (`E0902`), keyword `unquote_ident` (`E0902`), invalid `unquote_path` (`E0903`)
+///    - invalid `rebind_ident` target (`E0902`), `None` AST (`E0900`), mismatched `rebind_idents` lists (`E0900`)
+///    - `compile_error_at` preserves exact custom error code & target record span line
+///    - `@derive_impl` macro-local variable never captures a target field/refinement variable
+@test
+fn test_stage1_negative_controls_hygiene_splice_and_rebind_fail_closed() {
+    // 7a. Invalid identifier injection in `unquote_ident` -> E0902
+    let bad_ident = "comptime fn m() {\n"
+        ++ "    let bad = \"a; b\"\n"
+        ++ "    quote items { pub const unquote_ident(bad) Int = 1 }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_ident) {
+        Ok(_) => { testing.assert_true(false, "expected E0902 for unquote_ident(\"a; b\")") }
+        Err(e) => { testing.assert_true(e.code == "E0902", "expected E0902, got " ++ e.code) }
+    }
+
+    // 7b. Hard keyword in `unquote_ident` -> E0902
+    let bad_kw = "comptime fn m() {\n"
+        ++ "    let bad = \"fn\"\n"
+        ++ "    quote items { pub const unquote_ident(bad) Int = 1 }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_kw) {
+        Ok(_) => { testing.assert_true(false, "expected E0902 for unquote_ident(\"fn\")") }
+        Err(e) => { testing.assert_true(e.code == "E0902", "expected E0902 for keyword, got " ++ e.code) }
+    }
+
+    // 7c. Invalid path injection in `unquote_path` -> E0903
+    let bad_path = "comptime fn m() {\n"
+        ++ "    let bad = \"a.b; c\"\n"
+        ++ "    quote items { pub pure fn f() Int { unquote_path(bad) } }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_path) {
+        Ok(_) => { testing.assert_true(false, "expected E0903 for unquote_path(\"a.b; c\")") }
+        Err(e) => { testing.assert_true(e.code == "E0903", "expected E0903, got " ++ e.code) }
+    }
+
+    // 7d. Invalid identifier in `rebind_ident` -> E0902
+    let bad_rb_id = "comptime fn m() {\n"
+        ++ "    let r = rebind_ident(quote expr { self > 0 }, \"self\", \"1bad\")\n"
+        ++ "    quote items { pub const X Bool = unquote(r) }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_rb_id) {
+        Ok(_) => { testing.assert_true(false, "expected E0902 for invalid rebind_ident target") }
+        Err(e) => { testing.assert_true(e.code == "E0902", "expected E0902, got " ++ e.code) }
+    }
+
+    // 7e. `rebind_ident(None, ...)` -> E0900
+    let bad_rb_none = "pub record R { pub x Int }\n"
+        ++ "comptime fn m() {\n"
+        ++ "    let ti = type_info(\"R\")\n"
+        ++ "    let r = rebind_ident(ti.fields[0].refinement_ast, \"self\", \"v\")\n"
+        ++ "    quote items { pub const X Bool = unquote(r) }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_rb_none) {
+        Ok(_) => { testing.assert_true(false, "expected E0900 for rebind_ident(None, ...)") }
+        Err(e) => { testing.assert_true(e.code == "E0900", "expected E0900, got " ++ e.code) }
+    }
+
+    // 7f. Mismatched `rebind_idents` list lengths -> E0900
+    let bad_rb_len = "comptime fn m() {\n"
+        ++ "    let r = rebind_idents(quote expr { a + b }, [\"a\"], [\"x\", \"y\"])\n"
+        ++ "    quote items { pub const X Int = unquote(r) }\n"
+        ++ "}\n"
+        ++ "m!()\n"
+    match ComptimeExpander.expand_source(bad_rb_len) {
+        Ok(_) => { testing.assert_true(false, "expected E0900 for mismatched rebind_idents") }
+        Err(e) => { testing.assert_true(e.code == "E0900", "expected E0900, got " ++ e.code) }
+    }
+
+    // 7g. `compile_error_at` preserves exact code `E0505` and target record line!
+    let custom_err = "@derive_impl(BadOnly)\n"
+        ++ "pub comptime fn derive_bad(info TypeInfo) {\n"
+        ++ "    compile_error_at(info.span, \"E0505\", \"unsupported target \" ++ info.name)\n"
+        ++ "}\n"
+        ++ "\n"
+        ++ "@derive(BadOnly)\n"
+        ++ "pub record TargetOnLine7 { pub x Int }\n"
+    match ComptimeExpander.expand_source(custom_err) {
+        Ok(_) => { testing.assert_true(false, "expected E0505 from compile_error_at") }
+        Err(e) => {
+            testing.assert_true(e.code == "E0505", "expected E0505, got " ++ e.code)
+            testing.assert_true(e.message.contains("TargetOnLine7"), "missing message: " ++ e.message)
+            testing.assert_true(e.span.line >= 6, "expected target record span line >= 6")
+        }
+    }
+
+    // 7h. Hygiene capture prevention in `@derive_impl`: macro-local `var out = true` MUST NOT capture
+    //     a field/refinement variable `out`!
+    let cap_src = "pub trait CheckOut { pure fn check(self, out Int) Bool }\n"
+        ++ "@derive_impl(CheckOut)\n"
+        ++ "pub comptime fn derive_check_out(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    quote items {\n"
+        ++ "        impl CheckOut for Target {\n"
+        ++ "            pub pure fn check(self, out Int) Bool {\n"
+        ++ "                var ok = true\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    comptime if let Some(p) = f.refinement_ast {\n"
+        ++ "                        if !(unquote(rebind_ident(p, \"self\", \"out\"))) { ok = false }\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                ok\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive(CheckOut)\n"
+        ++ "pub record WithOk { pub ok Int where self > 0 }\n"
+    let cap_out = match expand_program_to_source(cap_src) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "hygiene capture test failed: " ++ e.format("cap.taut"))
+            ""
+        }
+    }
+    testing.assert_true(cap_out.contains("var __hyg_") && cap_out.contains("_ok = true"), "macro local `ok` must be hygienized against record field `ok`:\n" ++ cap_out)
+    testing.assert_true(cap_out.contains("out > 0"), "rebound refinement predicate preserved:\n" ++ cap_out)
+    assert_reparse_and_closed("derive_hygiene_capture_prevention", cap_out)
+}

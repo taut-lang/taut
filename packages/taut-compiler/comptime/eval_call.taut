@@ -413,7 +413,7 @@ impl ComptimeEvaluator {
             }
             return Ok(Some(self.heap.alloc_unit()))
         }
-        Ok(None)
+        self.eval_stage1_reflection_builtin(fname, vals, sp)
     }
 
     pure fn eval_call_expr(inout self, e syntax.ExprNode, inout env CtEnv) CtFlow {
@@ -826,6 +826,52 @@ impl ComptimeEvaluator {
                     let parts = recv.text_val.split(sep)
                     return CtFlow.ok(self.heap.box_text_list(parts))
                 }
+                if method == "to_lower" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_text(ct_ascii_to_lower(recv.text_val)))
+                }
+                if method == "to_upper" && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_text(ct_ascii_to_upper(recv.text_val)))
+                }
+                if method == "find" && len(vals) == 1 {
+                    let needle = self.heap.get(vals[0]).text_val
+                    match recv.text_val.find(needle) {
+                        Some(pos) => {
+                            let pv = self.heap.alloc_int(pos)
+                            return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [pv]))
+                        }
+                        None => { return CtFlow.ok(self.heap.alloc_enum("Option", "None", [])) }
+                    }
+                }
+                if method == "rfind" && len(vals) == 1 {
+                    let needle = self.heap.get(vals[0]).text_val
+                    match recv.text_val.rfind(needle) {
+                        Some(pos) => {
+                            let pv = self.heap.alloc_int(pos)
+                            return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [pv]))
+                        }
+                        None => { return CtFlow.ok(self.heap.alloc_enum("Option", "None", [])) }
+                    }
+                }
+                if method == "strip_prefix" && len(vals) == 1 {
+                    let pre = self.heap.get(vals[0]).text_val
+                    match recv.text_val.strip_prefix(pre) {
+                        Some(rest) => {
+                            let rv = self.heap.alloc_text(rest)
+                            return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [rv]))
+                        }
+                        None => { return CtFlow.ok(self.heap.alloc_enum("Option", "None", [])) }
+                    }
+                }
+                if method == "strip_suffix" && len(vals) == 1 {
+                    let suf = self.heap.get(vals[0]).text_val
+                    match recv.text_val.strip_suffix(suf) {
+                        Some(rest) => {
+                            let rv = self.heap.alloc_text(rest)
+                            return CtFlow.ok(self.heap.alloc_enum("Option", "Some", [rv]))
+                        }
+                        None => { return CtFlow.ok(self.heap.alloc_enum("Option", "None", [])) }
+                    }
+                }
                 if method == "cmpeq_mask16" && len(vals) == 2 {
                     return CtFlow.ok(self.heap.alloc_int(scalar_text_cmp_mask16(
                                 recv.text_val,
@@ -1187,7 +1233,24 @@ impl ComptimeEvaluator {
                     return CtFlow.ok(self.heap.alloc_bool(recv.variant_name == "Err"))
                 }
             }
-            CvUnit | CvTuple | CvType | CvQuoteExpr | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields
+            CvQuoteExpr => {
+                if method == "rebind" && len(vals) == 2 {
+                    match self.eval_rebind_single(recv_id, vals[0], vals[1], "Expr.rebind", e.span) {
+                        Ok(v) => { return CtFlow.ok(v) }
+                        Err(err) => { return CtFlow.fail(err) }
+                    }
+                }
+                if method == "rebind_many" && len(vals) == 2 {
+                    match self.eval_rebind_many(recv_id, vals[0], vals[1], "Expr.rebind_many", e.span) {
+                        Ok(v) => { return CtFlow.ok(v) }
+                        Err(err) => { return CtFlow.fail(err) }
+                    }
+                }
+                if (method == "to_source" || method == "display") && len(vals) == 0 {
+                    return CtFlow.ok(self.heap.alloc_text(self.format_ast_expr_to_text(recv.ast_expr)))
+                }
+            }
+            CvUnit | CvTuple | CvType | CvQuoteItems | CvQuoteMatchArms | CvQuoteArgs | CvQuoteFields
                 | CvQuoteVariants | CvSimdF32x4 | CvSimdF32x8 | CvSimdF64x4 | CvSimdI32x4 | CvSimdI64x4
                 | CvSimdU8x16 => {}
         }

@@ -20,9 +20,40 @@ pub record ResolvedAliasChain {
 }
 
 impl ComptimeContext {
+    /// Substitutes generic alias type parameters (`Positive[Int]` -> `T` becomes `Int`) in a resolved type string.
+    pure fn subst_alias_type_params(raw Text, tparams List[Text], targs List[Text], depth Int) Text {
+        if len(tparams) == 0 || len(targs) == 0 || depth > 16 {
+            return raw
+        }
+        let s = raw.trim()
+        var i = 0
+        while i < len(tparams) && i < len(targs) {
+            if s == tparams[i] {
+                return targs[i]
+            }
+            i = ct_step_inc(i)
+        }
+        let (head, args) = split_generic_type_parts(s)
+        if len(args) == 0 {
+            return s
+        }
+        let b = text.TextBuilder.new()
+        b.push(head)
+        b.push("[")
+        var ai = 0
+        while ai < len(args) {
+            if ai > 0 { b.push(", ") }
+            b.push(ComptimeContext.subst_alias_type_params(args[ai], tparams, targs, ct_step_inc(depth)))
+            ai = ct_step_inc(ai)
+        }
+        b.push("]")
+        b.finish()
+    }
+
     /// Resolves a type alias chain starting in `(start_pkg, start_file)`, switching to EACH
     /// alias's defining `(pkg_name, file_path)` on every hop (`R4 aliasCast`/`refine`/`recordLayout`),
-    /// failing closed with `E0900` on cycles (`cycleSize`) or `> 64` hops (`65size`)!
+    /// supporting generic aliases (`Positive[Int]` -> `Int where self > 0`) and failing closed with
+    /// `E0900` on cycles (`cycleSize`) or `> 64` hops (`65size`)!
     pub pure fn resolve_alias_chain_in_file_checked(
         self,
         start_pkg Text,
@@ -38,7 +69,8 @@ impl ComptimeContext {
         var visited_keys List[Text] = []
         var step = 0
         while step < 64 {
-            match self.lookup_alias_entry_in_file(cur_pkg, cur_file, cur_name) {
+            let (cur_head, cur_args) = split_generic_type_parts(cur_name)
+            match self.lookup_alias_entry_in_file(cur_pkg, cur_file, cur_head) {
                 Some(entry) => {
                     let ad = match self.get_decl(entry.decl_id) {
                         Some(d) => d
@@ -62,7 +94,8 @@ impl ComptimeContext {
                         ci = ct_step_inc(ci)
                     }
                     if ad.ret_ty.is_some() {
-                        cur_name = self.type_to_str(ad.ret_ty)
+                        let next_raw = self.type_to_str(ad.ret_ty)
+                        cur_name = ComptimeContext.subst_alias_type_params(next_raw, ad.type_params, cur_args, 0)
                         cur_pkg = entry.pkg_name
                         cur_file = entry.file_path
                     } else {
@@ -74,7 +107,8 @@ impl ComptimeContext {
             step = ct_step_inc(step)
         }
         // Fail closed on >64-hop alias chains (`R4 65size`)!
-        match self.lookup_alias_entry_in_file(cur_pkg, cur_file, cur_name) {
+        let (tail_head, _) = split_generic_type_parts(cur_name)
+        match self.lookup_alias_entry_in_file(cur_pkg, cur_file, tail_head) {
             Some(entry) => {
                 match self.get_decl(entry.decl_id) {
                     Some(ad) => {
@@ -95,6 +129,68 @@ impl ComptimeContext {
                 owner_pkg = cur_pkg
                 owner_file = cur_file
                 refinements = refinements
+        })
+    }
+
+    pure fn conjoin_ref_clauses(
+        inout self,
+        refs List[RefClauseWithScope],
+        sp syntax.Span
+    ) Result[syntax.ExprId, ComptimeError] {
+        var acc = syntax.ExprId.none()
+        var i = 0
+        while i < len(refs) {
+            if refs[i].expr_id.is_some() {
+                acc = conjoin_pred_exprs(self.arena, acc, refs[i].expr_id, sp)?
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(acc)
+    }
+
+    /// Builds strongly typed `AliasInfo` (including typed `refinement_ast` and constant bounds)
+    /// for `type_alias_info(ty)` in the active file scope.
+    pub pure fn build_alias_info_checked(
+        inout self,
+        raw_ty Text,
+        sp syntax.Span
+    ) Result[AliasInfo, ComptimeError] {
+        let chain = self.resolve_alias_chain_checked(raw_ty, true, sp)?
+        let (head, _) = split_generic_type_parts(raw_ty)
+        let is_alias = self.lookup_alias_entry_in_file(self.active_pkg, self.active_file, head).is_some()
+        if !is_alias {
+            return Ok(AliasInfo {
+                    exists = false
+                    name = raw_ty
+                    base_ty = raw_ty
+                    refinement = ""
+                    has_refinement = false
+                    refinement_ast = syntax.ExprId.none()
+                    has_min = false
+                    min_val = 0
+                    has_max = false
+                    max_val = 0
+            })
+        }
+        let ref_ast = self.conjoin_ref_clauses(chain.refinements, sp)?
+        let has_ref = ref_ast.is_some()
+        let ref_txt = if has_ref { self.expr_to_str(ref_ast) } else { "" }
+        let cb = if has_ref {
+            extract_const_bounds_ast(self.arena, ref_ast, 0)
+        } else {
+            ConstBoundsInfo.empty()
+        }
+        Ok(AliasInfo {
+                exists = true
+                name = raw_ty
+                base_ty = chain.base_name
+                refinement = ref_txt
+                has_refinement = has_ref
+                refinement_ast = ref_ast
+                has_min = cb.has_min
+                min_val = cb.min_val
+                has_max = cb.has_max
+                max_val = cb.max_val
         })
     }
 
@@ -193,7 +289,7 @@ impl ComptimeContext {
     }
 
     pub pure fn build_field_infos_in_file(
-        self,
+        inout self,
         fields List[syntax.FieldNode],
         owner_pkg Text,
         owner_file Text,
@@ -214,7 +310,15 @@ impl ComptimeContext {
                     offset = offset + pad
                 }
             }
-            let fref = if f.has_pred { self.expr_to_str(f.pred) } else { "" }
+            let alias_ref_ast = self.conjoin_ref_clauses(chain.refinements, f.span)?
+            let has_alias_ref = alias_ref_ast.is_some()
+            let alias_ref_txt = if has_alias_ref { self.expr_to_str(alias_ref_ast) } else { "" }
+            let field_ref_ast = if f.has_pred { f.pred } else { syntax.ExprId.none() }
+            let has_field_ref = field_ref_ast.is_some()
+            let field_ref_txt = if has_field_ref { self.expr_to_str(field_ref_ast) } else { "" }
+            let comb_ref_ast = conjoin_pred_exprs(self.arena, alias_ref_ast, field_ref_ast, f.span)?
+            let has_comb_ref = comb_ref_ast.is_some()
+            let comb_ref_txt = if has_comb_ref { self.expr_to_str(comb_ref_ast) } else { "" }
             out.push(FieldInfo {
                     name = f.name
                     ty = ty_s
@@ -224,10 +328,18 @@ impl ComptimeContext {
                     is_ghost = f.is_ghost
                     bit_width = f.bit_w
                     attrs = self.build_attr_infos_in_file(f.attrs, owner_pkg, owner_file)
-                    has_refinement = f.has_pred
-                    refinement = fref
+                    has_refinement = has_comb_ref
+                    refinement = comb_ref_txt
+                    refinement_ast = comb_ref_ast
+                    has_field_refinement = has_field_ref
+                    field_refinement = field_ref_txt
+                    field_refinement_ast = field_ref_ast
+                    has_alias_refinement = has_alias_ref
+                    alias_refinement = alias_ref_txt
+                    alias_refinement_ast = alias_ref_ast
                     has_default = f.def_expr.is_some()
                     default_src = if f.def_expr.is_some() { self.expr_to_str(f.def_expr) } else { "" }
+                    default_ast = f.def_expr
                     byte_offset = offset
                     byte_size = sz
                     align = al
@@ -244,7 +356,7 @@ impl ComptimeContext {
     }
 
     pub pure fn build_record_type_info_entry(
-        self,
+        inout self,
         re IndexedDecl,
         sp syntax.Span
     ) Result[Option[TypeInfo], ComptimeError] {
@@ -285,6 +397,7 @@ impl ComptimeContext {
                             variants = []
                             attrs = self.build_attr_infos_in_file(d.attrs, re.pkg_name, re.file_path)
                             where_clauses = wcs
+                            where_clauses_ast = d.clauses
                             size = sz
                             align = max_al
                             doc = d.doc
@@ -296,7 +409,7 @@ impl ComptimeContext {
     }
 
     pub pure fn build_enum_type_info_entry(
-        self,
+        inout self,
         ee IndexedDecl,
         sp syntax.Span
     ) Result[Option[TypeInfo], ComptimeError] {
@@ -360,6 +473,7 @@ impl ComptimeContext {
                             variants = vinfos
                             attrs = ainfos
                             where_clauses = []
+                            where_clauses_ast = []
                             size = sz
                             align = al
                             doc = d.doc
@@ -433,7 +547,7 @@ impl ComptimeContext {
     }
 
     pure fn build_resolved_chain_type_info(
-        self,
+        inout self,
         chain ResolvedAliasChain,
         raw_name Text,
         sp syntax.Span
@@ -511,6 +625,7 @@ impl ComptimeContext {
                 variants = []
                 attrs = []
                 where_clauses = []
+                where_clauses_ast = []
                 size = sz
                 align = al
                 doc = ""
@@ -518,7 +633,7 @@ impl ComptimeContext {
         })
     }
 
-    pub pure fn build_type_info_checked(self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
+    pub pure fn build_type_info_checked(inout self, raw_name Text, sp syntax.Span) Result[TypeInfo, ComptimeError] {
         // Unwrap transparent type aliases in their defining file scope & fail closed on cycles / >64 hops (`R4`/`R5-5`)!
         let chain = self.resolve_alias_chain_checked(raw_name, false, sp)?
         // Handle nominal `type Name = Base` declarations (`is_distinct == true`), preserving nominal `.name`
@@ -554,6 +669,7 @@ impl ComptimeContext {
                                     variants = base_ti.variants
                                     attrs = self.build_attr_infos_in_file(ad.attrs, ae.pkg_name, ae.file_path)
                                     where_clauses = wcs
+                                    where_clauses_ast = ad.clauses
                                     size = base_ti.size
                                     align = base_ti.align
                                     doc = ad.doc
@@ -567,5 +683,45 @@ impl ComptimeContext {
             None => {}
         }
         self.build_resolved_chain_type_info(chain, raw_name, sp)
+    }
+
+    pub pure fn records_with_attr(inout self, target Text) List[TypeInfo] {
+        let resolved = self.resolve_attr_target(target)
+        let strict_canon = resolved.contains(".")
+        var out List[TypeInfo] = []
+        var i = 0
+        while i < len(self.record_decls) {
+            let rec_e = self.record_decls[i]
+            match self.build_record_type_info_entry(rec_e, syntax.Span.zero()) {
+                Ok(Some(ti)) => {
+                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
+                        out.push(ti)
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+            i = ct_step_inc(i)
+        }
+        out
+    }
+
+    pub pure fn enums_with_attr(inout self, target Text) List[TypeInfo] {
+        let resolved = self.resolve_attr_target(target)
+        let strict_canon = resolved.contains(".")
+        var out List[TypeInfo] = []
+        var i = 0
+        while i < len(self.enum_decls) {
+            let enum_e = self.enum_decls[i]
+            match self.build_enum_type_info_entry(enum_e, syntax.Span.zero()) {
+                Ok(Some(ti)) => {
+                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
+                        out.push(ti)
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+            i = ct_step_inc(i)
+        }
+        out
     }
 }

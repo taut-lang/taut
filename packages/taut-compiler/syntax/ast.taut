@@ -618,8 +618,10 @@ pub record AttrNode {
 }
 
 pub record ParsedTypeParams {
-    pub type_params   List[Text]
-    pub effect_params List[Text]
+    pub type_params        List[Text]
+    pub type_param_bounds  List[Text]
+    pub type_param_splices List[ExprId]
+    pub effect_params      List[Text]
 }
 
 pub record ParsedCallArgs {
@@ -741,17 +743,20 @@ pub record DeclNode {
     pub vis           VisKind
     pub attrs         List[AttrNode]
     pub doc           Text
-    pub name          Text
-    pub target_name   Text
-    pub is_pure       Bool
-    pub is_async      Bool
-    pub is_unsafe     Bool
-    pub is_ghost      Bool
-    pub is_proof      Bool
-    pub is_comptime   Bool
-    pub is_distinct   Bool
-    pub type_params   List[Text]
-    pub effect_params List[Text]
+    pub name               Text
+    pub target_name        Text
+    pub trait_ty           TypeId
+    pub is_pure            Bool
+    pub is_async           Bool
+    pub is_unsafe          Bool
+    pub is_ghost           Bool
+    pub is_proof           Bool
+    pub is_comptime        Bool
+    pub is_distinct        Bool
+    pub type_params        List[Text]
+    pub type_param_bounds  List[Text]
+    pub type_param_splices List[ExprId]
+    pub effect_params      List[Text]
     pub effects       List[Text]
     pub supertraits   List[Text]
     pub params        List[ParamNode]
@@ -939,6 +944,7 @@ impl DeclNode {
             doc = ""
             name = name
             target_name = ""
+            trait_ty = TypeId.none()
             is_pure = false
             is_async = false
             is_unsafe = false
@@ -947,6 +953,8 @@ impl DeclNode {
             is_comptime = false
             is_distinct = false
             type_params = []
+            type_param_bounds = []
+            type_param_splices = []
             effect_params = []
             effects = []
             supertraits = []

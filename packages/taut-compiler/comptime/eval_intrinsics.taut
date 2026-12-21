@@ -853,6 +853,64 @@ impl CtHeap {
             let v = self.get(args[0]).int_val
             return Ok(Some(self.alloc_int(if v < 0 { 0 } else { v })))
         }
+        if fname == "wrapping_add" && argc == 2 {
+            let a = self.get(args[0]).int_val
+            let b = self.get(args[1]).int_val
+            return Ok(Some(self.alloc_int(wrapping { a + b })))
+        }
+        if fname == "wrapping_sub" && argc == 2 {
+            let a = self.get(args[0]).int_val
+            let b = self.get(args[1]).int_val
+            return Ok(Some(self.alloc_int(wrapping { a - b })))
+        }
+        if fname == "wrapping_mul" && argc == 2 {
+            let a = self.get(args[0]).int_val
+            let b = self.get(args[1]).int_val
+            return Ok(Some(self.alloc_int(wrapping { a * b })))
+        }
+        if fname == "wrapping_neg" && argc == 1 {
+            let a = self.get(args[0]).int_val
+            return Ok(Some(self.alloc_int(wrapping { 0 - a })))
+        }
+        if fname == "float_is_nan" && argc == 1 {
+            let f = self.get(args[0]).float_val
+            return Ok(Some(self.alloc_bool(f != f)))
+        }
+        if fname == "is_finite" && argc == 1 {
+            let f = self.get(args[0]).float_val
+            let fin = (f == f) && ((f - f) == 0.0)
+            return Ok(Some(self.alloc_bool(fin)))
+        }
+        if fname == "simd_u8x16_splat" && argc == 1 {
+            let b = self.get(args[0]).int_val & 255
+            var lanes List[Int] = []
+            var li = 0
+            while li < 16 {
+                lanes.push(b)
+                li = ct_step_inc(li)
+            }
+            return Ok(Some(self.alloc_simd_int(CtValKind.CvSimdU8x16, lanes)))
+        }
+        if (fname == "simd_u8x16_cmpeq_mask" || fname == "simd_u8x16_cmplt_mask") && argc == 2 {
+            let a = self.get(args[0]).int_lanes
+            let b = self.get(args[1]).int_lanes
+            let is_eq = fname == "simd_u8x16_cmpeq_mask"
+            var mask = 0
+            var li = 0
+            while li < 16 && li < len(a) && li < len(b) {
+                let av = a[li] & 255
+                let bv = b[li] & 255
+                let hit = if is_eq { av == bv } else { av < bv }
+                if hit {
+                    let bit = 1 << li
+                    if bit >= 1 && bit <= 32768 {
+                        mask = (mask | bit) & 65535
+                    }
+                }
+                li = ct_step_inc(li)
+            }
+            return Ok(Some(self.alloc_int(mask)))
+        }
         Ok(None)
     }
 }

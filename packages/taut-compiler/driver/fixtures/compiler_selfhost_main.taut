@@ -1,8 +1,8 @@
 // packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut
 // Gate C1 Milestone 6 (Wave T5): Full Pure-Taut Compiler + Comptime + Verifier + Loader + Driver Self-Compilation Slice!
-// Imports ALL 11 production `syntax/*.taut` modules + ALL 17 production `comptime/*.taut` modules +
+// Imports ALL 11 production `syntax/*.taut` modules + ALL 20 production `comptime/*.taut` modules +
 // ALL 16 production `mir/*.taut` modules + ALL 38 pure production `verify/*.taut` modules +
-// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 87 modules!
+// ALL 3 pure `loader/*.taut` modules + 2 `driver/*.taut` modules (`spec/ddc_spec`, `types`) = 90 modules!
 
 import "../../syntax/ast.taut"
 import "../../syntax/lexer.taut"
@@ -19,12 +19,15 @@ import "../../comptime/meta.taut"
 import "../../comptime/value.taut"
 import "../../comptime/ast_clone.taut"
 import "../../comptime/hygiene.taut"
+import "../../comptime/ast_rebind.taut"
 import "../../comptime/context.taut"
 import "../../comptime/reflect.taut"
 import "../../comptime/eval_intrinsics.taut"
 import "../../comptime/eval_ops.taut"
+import "../../comptime/reflect_builtins.taut"
 import "../../comptime/eval_call.taut"
 import "../../comptime/eval.taut"
+import "../../comptime/quote_hygiene.taut"
 import "../../comptime/quote_splice.taut"
 import "../../comptime/quote.taut"
 import "../../comptime/audit.taut"

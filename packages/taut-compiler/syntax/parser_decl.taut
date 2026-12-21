@@ -185,6 +185,11 @@ impl Parser {
 
     pure fn parse_comptime_item_if(inout self) Result[ExprId, SyntaxError] {
         let kw = self.bump()
+        var pat = PatId.none()
+        if self.eat(TokKind.KwLet) {
+            pat = self.parse_pattern()?
+            discard self.expect(TokKind.Eq, "`=`")?
+        }
         let prev_nsl = self.no_struct_lit
         self.no_struct_lit = true
         let cond_res = self.parse_expr()
@@ -217,6 +222,7 @@ impl Parser {
         }
         let nid = self.arena.alloc_node_id()
         var node = ExprNode.make(nid, ExprKind.ExIf, "if", kw.span)
+        node.pat = pat
         node.cond = cond
         node.stmts = then_stmts
         node.rhs = else_expr
@@ -763,6 +769,8 @@ impl Parser {
         node.is_proof = is_proof
         node.is_comptime = is_comptime
         node.type_params = tparams
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.effect_params = eff_params
         node.effects = fn_effects
         node.params = params

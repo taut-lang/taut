@@ -30,6 +30,9 @@ pub record ComptimeEvaluator {
     pub quote_entry_rt                List[Text]
     pub in_quote                      Bool
     pub rt_shadow_depth               Int
+    pub quote_target_pkg              Text
+    pub quote_target_imports          List[ImportBinding]
+    pub quote_injected_imports        List[ImportBinding]
 }
 
 impl ComptimeEvaluator {
@@ -49,6 +52,9 @@ impl ComptimeEvaluator {
             quote_entry_rt = []
             in_quote = false
             rt_shadow_depth = -1
+            quote_target_pkg = ""
+            quote_target_imports = []
+            quote_injected_imports = []
         }
     }
 

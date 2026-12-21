@@ -308,10 +308,7 @@ impl Parser {
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
         let name_tok = self.expect_name_or_unquote(false)?
-        let tparams = match self.parse_type_params() {
-            Ok(tp) => tp
-            Err(e) => { return Err(e) }
-        }
+        let tp_res = self.parse_type_params_with_effects()?
         self.skip_newlines()
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
@@ -339,7 +336,9 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkRecord, vis, attrs, name_tok.text, start_sp.merge(close.span))
         node.is_ghost = is_ghost
-        node.type_params = tparams
+        node.type_params = tp_res.type_params
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.fields = fields
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))
@@ -640,7 +639,7 @@ impl Parser {
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
         let name_tok = self.expect_name_or_unquote(false)?
-        let tparams = self.parse_type_params()?
+        let tp_res = self.parse_type_params_with_effects()?
         self.skip_newlines()
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
@@ -658,7 +657,9 @@ impl Parser {
         }
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkEnum, vis, attrs, name_tok.text, start_sp.merge(close.span))
-        node.type_params = tparams
+        node.type_params = tp_res.type_params
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.variants = variants
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))
@@ -740,10 +741,7 @@ impl Parser {
             Ok(t) => t
             Err(e) => { return Err(e) }
         }
-        let tparams = match self.parse_type_params() {
-            Ok(tp) => tp
-            Err(e) => { return Err(e) }
-        }
+        let tp_res = self.parse_type_params_with_effects()?
         var supertraits List[Text] = []
         if self.eat(TokKind.Colon) {
             self.skip_newlines()
@@ -813,7 +811,9 @@ impl Parser {
         }
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkTrait, vis, attrs, name_tok.text, start_sp.merge(close.span))
-        node.type_params = tparams
+        node.type_params = tp_res.type_params
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.supertraits = supertraits
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
@@ -826,18 +826,17 @@ impl Parser {
         start_sp Span
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
-        let tparams = match self.parse_type_params() {
-            Ok(tp) => tp
-            Err(e) => { return Err(e) }
-        }
+        let tp_res = self.parse_type_params_with_effects()?
         let first_ty = match self.parse_type_expr() {
             Ok(t) => t
             Err(e) => { return Err(e) }
         }
         var trait_name = ""
+        var trait_ty = TypeId.none()
         var target_ty = first_ty
         if self.eat(TokKind.KwFor) {
             self.skip_newlines()
+            trait_ty = first_ty
             if first_ty.is_some() {
                 let fidx = first_ty.raw() - 1
                 if fidx >= 0 && fidx < len(self.arena.types) {
@@ -925,7 +924,10 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkImpl, vis, attrs, target_name, start_sp.merge(close.span))
         node.target_name = trait_name
-        node.type_params = tparams
+        node.trait_ty = trait_ty
+        node.type_params = tp_res.type_params
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.ret_ty = target_ty
         node.methods = methods
         Ok(self.arena.alloc_decl(node))
@@ -1004,10 +1006,7 @@ impl Parser {
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
         let name_tok = self.expect_name_or_unquote(false)?
-        let tparams = match self.parse_type_params() {
-            Ok(tp) => tp
-            Err(e) => { return Err(e) }
-        }
+        let tp_res = self.parse_type_params_with_effects()?
         match self.expect(TokKind.Eq, "`=`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -1031,7 +1030,9 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkTypeAlias, vis, attrs, name_tok.text, start_sp.merge(name_tok.span))
         node.is_distinct = !is_alias_kw
-        node.type_params = tparams
+        node.type_params = tp_res.type_params
+        node.type_param_bounds = tp_res.type_param_bounds
+        node.type_param_splices = tp_res.type_param_splices
         node.ret_ty = base_ty
         node.clauses = clauses
         Ok(self.arena.alloc_decl(node))

@@ -298,6 +298,7 @@ impl ComptimeExpander {
             pi = ct_step_inc(pi)
         }
         ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.ret_ty, ct_step_inc(depth))?
+        ComptimeExpander.check_no_comptime_record_in_type(ctx, m, d.trait_ty, ct_step_inc(depth))?
         var fi = 0
         while fi < len(d.fields) {
             let f = d.fields[fi]
@@ -672,6 +673,21 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         pi = ct_step_inc(pi)
     }
     check_type_closed(arena, d.ret_ty, ct_step_inc(depth))?
+    check_type_closed(arena, d.trait_ty, ct_step_inc(depth))?
+    var tpi = 0
+    while tpi < len(d.type_params) {
+        if d.type_params[tpi] == "__comptime_splice" || d.type_params[tpi].starts_with("__unquote_ident__(") {
+            return Err(ComptimeError.closure_err("unexpanded comptime type parameter in `" ++ d.name ++ "`", d.span))
+        }
+        tpi = ct_step_inc(tpi)
+    }
+    var tsi = 0
+    while tsi < len(d.type_param_splices) {
+        if d.type_param_splices[tsi].is_some() {
+            return Err(ComptimeError.closure_err("unexpanded comptime type-param splice in `" ++ d.name ++ "`", d.span))
+        }
+        tsi = ct_step_inc(tsi)
+    }
     // Audit fields + defaults + `where` predicates + field attributes (R2 `attrfield`/`condfield`)
     var fi = 0
     while fi < len(d.fields) {
@@ -765,7 +781,7 @@ pure fn check_type_closed(arena syntax.AstArena, tid syntax.TypeId, depth Int) R
         return Ok(true)
     }
     let t = arena.types[idx]
-    if t.name == "unquote_ident" || t.name == "unquote_path" {
+    if t.name.match("unquote_ident" | "unquote_path" | "__comptime_splice") {
         return Err(ComptimeError.closure_err("unexpanded `" ++ t.name ++ "` remained in type position", t.span))
     }
     var i = 0
@@ -934,10 +950,17 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
         }
         var tpi = 0
         while tpi < len(d.type_params) {
-            if d.type_params[tpi].starts_with("__unquote") {
+            if d.type_params[tpi] == "__comptime_splice" || d.type_params[tpi].starts_with("__unquote") {
                 return true
             }
             tpi = ct_step_inc(tpi)
+        }
+        var tsi = 0
+        while tsi < len(d.type_param_splices) {
+            if d.type_param_splices[tsi].is_some() {
+                return true
+            }
+            tsi = ct_step_inc(tsi)
         }
         var fi = 0
         while fi < len(d.fields) {
@@ -966,7 +989,8 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
                 | syntax.ExprKind.ExUnquote => true
             syntax.ExprKind.ExField => e.text == "type"
             syntax.ExprKind.ExMethodCall => e.text == "unquote_ident" || e.text == "unquote_path"
-            syntax.ExprKind.ExRecordLit => e.text == "__unquote_path" || e.text.starts_with("__unquote_ident__(")
+            syntax.ExprKind.ExRecordLit => e.text == "__unquote_path" || e.text == "__unquote_ident"
+                || e.text.starts_with("__unquote_ident__(")
             syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
                 | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent
                 | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
@@ -1025,7 +1049,8 @@ pub pure fn arena_needs_comptime_expansion(arena syntax.AstArena) Bool {
     var ti = 0
     while ti < len(arena.types) {
         let t = arena.types[ti]
-        if t.name == "unquote_ident" || t.name == "unquote_path" || t.name.starts_with("__unquote") {
+        if t.name.match("unquote_ident" | "unquote_path" | "__comptime_splice")
+            || t.name.starts_with("__unquote") {
             return true
         }
         ti = ct_step_inc(ti)

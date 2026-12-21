@@ -12,6 +12,7 @@ import taut_compiler.syntax
 pub record ExpandFormatOptions {
     pub include_origin_comments Bool
     pub show_erased_comptime    Bool
+    pub show_spans              Bool
     pub indent_width            Int
 }
 
@@ -20,6 +21,7 @@ impl ExpandFormatOptions {
         ExpandFormatOptions {
             include_origin_comments = true
             show_erased_comptime = false
+            show_spans = false
             indent_width = 4
         }
     }
@@ -28,6 +30,7 @@ impl ExpandFormatOptions {
         ExpandFormatOptions {
             include_origin_comments = false
             show_erased_comptime = false
+            show_spans = false
             indent_width = 4
         }
     }
@@ -729,6 +732,28 @@ impl ExpandFmt {
         }
     }
 
+    pure fn fmt_type_params_with_bounds(
+        tps List[Text],
+        bounds List[Text],
+        b text.TextBuilder
+    ) {
+        if len(tps) == 0 {
+            return
+        }
+        b.push("[")
+        var ti = 0
+        while ti < len(tps) {
+            if ti > 0 { b.push(", ") }
+            b.push(tps[ti])
+            if ti < len(bounds) && !bounds[ti].is_empty() {
+                b.push(" ")
+                b.push(bounds[ti])
+            }
+            ti = ct_step_inc(ti)
+        }
+        b.push("]")
+    }
+
     pub pure fn fmt_decl(
         arena syntax.AstArena,
         did syntax.DeclId,
@@ -765,6 +790,18 @@ impl ExpandFmt {
                 None => {}
             }
         }
+        if opts.show_spans && indent == 0 {
+            ExpandFmt.push_indent(b, indent)
+            b.push("// @span ")
+            b.push_int(d.span.line)
+            b.push(":")
+            b.push_int(d.span.col)
+            b.push(" [")
+            b.push_int(d.span.start.raw())
+            b.push("..")
+            b.push_int(d.span.end.raw())
+            b.push("]\n")
+        }
         ExpandFmt.push_doc(d.doc, b, indent)
         ExpandFmt.fmt_attrs(arena, d.attrs, b, indent)
         ExpandFmt.push_indent(b, indent)
@@ -788,16 +825,7 @@ impl ExpandFmt {
                 if d.is_pure { b.push("pure ") }
                 b.push("fn ")
                 b.push(d.name)
-                if len(d.type_params) > 0 {
-                    b.push("[")
-                    var ti = 0
-                    while ti < len(d.type_params) {
-                        if ti > 0 { b.push(", ") }
-                        b.push(d.type_params[ti])
-                        ti = ct_step_inc(ti)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
                 b.push("(")
                 var has_param_doc = false
                 var pd_i = 0
@@ -881,16 +909,7 @@ impl ExpandFmt {
                 if d.is_ghost { b.push("ghost ") }
                 b.push("record ")
                 b.push(d.name)
-                if len(d.type_params) > 0 {
-                    b.push("[")
-                    var ti = 0
-                    while ti < len(d.type_params) {
-                        if ti > 0 { b.push(", ") }
-                        b.push(d.type_params[ti])
-                        ti = ct_step_inc(ti)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
                 b.push(" {\n")
                 var fi = 0
                 while fi < len(d.fields) {
@@ -932,16 +951,7 @@ impl ExpandFmt {
             DkEnum => {
                 b.push("enum ")
                 b.push(d.name)
-                if len(d.type_params) > 0 {
-                    b.push("[")
-                    var ti = 0
-                    while ti < len(d.type_params) {
-                        if ti > 0 { b.push(", ") }
-                        b.push(d.type_params[ti])
-                        ti = ct_step_inc(ti)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
                 b.push(" {\n")
                 var vi = 0
                 while vi < len(d.variants) {
@@ -1014,6 +1024,16 @@ impl ExpandFmt {
             DkTrait => {
                 b.push("trait ")
                 b.push(d.name)
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                if len(d.supertraits) > 0 {
+                    b.push(": ")
+                    var si = 0
+                    while si < len(d.supertraits) {
+                        if si > 0 { b.push(" + ") }
+                        b.push(d.supertraits[si])
+                        si = ct_step_inc(si)
+                    }
+                }
                 b.push(" {\n")
                 var mi = 0
                 while mi < len(d.methods) {
@@ -1024,12 +1044,21 @@ impl ExpandFmt {
                 b.push("}\n")
             }
             DkImpl => {
-                b.push("impl ")
-                if !d.target_name.is_empty() {
+                b.push("impl")
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
+                b.push(" ")
+                if d.trait_ty.is_some() {
+                    ExpandFmt.fmt_type(arena, d.trait_ty, b, 0)
+                    b.push(" for ")
+                } else if !d.target_name.is_empty() {
                     b.push(d.target_name)
                     b.push(" for ")
                 }
-                b.push(d.name)
+                if d.ret_ty.is_some() {
+                    ExpandFmt.fmt_type(arena, d.ret_ty, b, 0)
+                } else {
+                    b.push(d.name)
+                }
                 if len(d.methods) == 0 {
                     b.push(" {}\n")
                 } else {
@@ -1054,16 +1083,7 @@ impl ExpandFmt {
             DkTypeAlias => {
                 b.push(if d.is_distinct { "type " } else { "alias " })
                 b.push(d.name)
-                if len(d.type_params) > 0 {
-                    b.push("[")
-                    var tpi = 0
-                    while tpi < len(d.type_params) {
-                        if tpi > 0 { b.push(", ") }
-                        b.push(d.type_params[tpi])
-                        tpi = ct_step_inc(tpi)
-                    }
-                    b.push("]")
-                }
+                ExpandFmt.fmt_type_params_with_bounds(d.type_params, d.type_param_bounds, b)
                 if len(d.supertraits) > 0 {
                     b.push(": ")
                     var bi = 0

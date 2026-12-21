@@ -137,14 +137,16 @@ impl ComptimeExpander {
         var deferred List[DeferredComptimeItem] = []
         var m1 = 0
         while m1 < len(modules) {
-            ctx.active_pkg = modules[m1].pkg_name
-            ctx.active_file = modules[m1].file_path
-            ctx.active_imports = modules[m1].imports
-            ctx.active_attr_scope = modules[m1].attr_scope
+            var cur_mod = modules[m1]
+            ctx.active_pkg = cur_mod.pkg_name
+            ctx.active_file = cur_mod.file_path
+            ctx.active_imports = cur_mod.imports
+            ctx.active_attr_scope = cur_mod.attr_scope
             var next_decls List[syntax.DeclId] = []
+            var stage1_imps List[syntax.DeclId] = []
             var di = 0
-            while di < len(modules[m1].decls) {
-                let did = modules[m1].decls[di]
+            while di < len(cur_mod.decls) {
+                let did = cur_mod.decls[di]
                 match ctx.get_decl(did) {
                     Some(d) => {
                         if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
@@ -158,10 +160,10 @@ impl ComptimeExpander {
                                         deferred.push(DeferredComptimeItem {
                                                 module_idx = m1
                                                 decl_id = did
-                                                origin_pkg = modules[m1].pkg_name
-                                                origin_file = modules[m1].file_path
-                                                origin_imports = modules[m1].imports
-                                                origin_attr_scope = modules[m1].attr_scope
+                                                origin_pkg = cur_mod.pkg_name
+                                                origin_file = cur_mod.file_path
+                                                origin_imports = cur_mod.imports
+                                                origin_attr_scope = cur_mod.attr_scope
                                                 span = d.span
                                         })
                                         next_decls.push(did)
@@ -175,8 +177,8 @@ impl ComptimeExpander {
                                                         gd.id,
                                                         "comptime_stage1",
                                                         "comptime",
-                                                        modules[m1].pkg_name,
-                                                        modules[m1].file_path,
+                                                        cur_mod.pkg_name,
+                                                        cur_mod.file_path,
                                                         d.span
                                                     )
                                                 }
@@ -185,7 +187,7 @@ impl ComptimeExpander {
                                             next_decls.push(gen[gi])
                                             gi = ct_step_inc(gi)
                                         }
-                                        modules[m1].erased_comptime_decls.push(did)
+                                        cur_mod.erased_comptime_decls.push(did)
                                     }
                                 }
                                 Err(_) => {
@@ -193,10 +195,10 @@ impl ComptimeExpander {
                                     deferred.push(DeferredComptimeItem {
                                             module_idx = m1
                                             decl_id = did
-                                            origin_pkg = modules[m1].pkg_name
-                                            origin_file = modules[m1].file_path
-                                            origin_imports = modules[m1].imports
-                                            origin_attr_scope = modules[m1].attr_scope
+                                            origin_pkg = cur_mod.pkg_name
+                                            origin_file = cur_mod.file_path
+                                            origin_imports = cur_mod.imports
+                                            origin_attr_scope = cur_mod.attr_scope
                                             span = d.span
                                     })
                                     next_decls.push(did)
@@ -206,18 +208,19 @@ impl ComptimeExpander {
                             // Try local top-level macro expansion in Stage 1; if it used whole-program
                             // reflection (e.g. `fns_with_attr`), defer to Stage 2 so Stage-1-generated items are visible!
                             var ev = ComptimeEvaluator.new(ctx)
-                            match ComptimeExpander.expand_top_level_macro(ev, modules[m1], d) {
-                                Ok(gen) => {
+                            match ComptimeExpander.expand_top_level_macro(ev, cur_mod, d) {
+                                Ok(out) => {
                                     if ev.used_whole_program_reflection {
                                         next_decls.push(did)
                                     } else {
                                         ctx = ev.ctx
+                                        ctx.apply_injected_quote_imports(cur_mod, out.injected, stage1_imps)
                                         var gi = 0
-                                        while gi < len(gen) {
-                                            next_decls.push(gen[gi])
+                                        while gi < len(out.decls) {
+                                            next_decls.push(out.decls[gi])
                                             gi = ct_step_inc(gi)
                                         }
-                                        modules[m1].erased_comptime_decls.push(did)
+                                        cur_mod.erased_comptime_decls.push(did)
                                     }
                                 }
                                 Err(_) => {
@@ -232,7 +235,8 @@ impl ComptimeExpander {
                 }
                 di = ct_step_inc(di)
             }
-            modules[m1].decls = next_decls
+            cur_mod.decls = prepend_decls(stage1_imps, next_decls)
+            modules[m1] = cur_mod
             m1 = ct_step_inc(m1)
         }
 
@@ -256,14 +260,16 @@ impl ComptimeExpander {
             var first_pending_err Option[ComptimeError] = None
             var m2 = 0
             while m2 < len(modules) {
-                ctx.active_pkg = modules[m2].pkg_name
-                ctx.active_file = modules[m2].file_path
-                ctx.active_imports = modules[m2].imports
-                ctx.active_attr_scope = modules[m2].attr_scope
+                var cur_mod2 = modules[m2]
+                ctx.active_pkg = cur_mod2.pkg_name
+                ctx.active_file = cur_mod2.file_path
+                ctx.active_imports = cur_mod2.imports
+                ctx.active_attr_scope = cur_mod2.attr_scope
                 var next_decls List[syntax.DeclId] = []
+                var stage2_imps List[syntax.DeclId] = []
                 var di = 0
-                while di < len(modules[m2].decls) {
-                    let did = modules[m2].decls[di]
+                while di < len(cur_mod2.decls) {
+                    let did = cur_mod2.decls[di]
                     match ctx.get_decl(did) {
                         Some(d) => {
                             if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
@@ -293,20 +299,20 @@ impl ComptimeExpander {
                                                         gd.id,
                                                         "comptime_stage2",
                                                         "comptime",
-                                                        modules[m2].pkg_name,
-                                                        modules[m2].file_path,
+                                                        cur_mod2.pkg_name,
+                                                        cur_mod2.file_path,
                                                         d.span
                                                     )
                                                 }
                                                 None => {}
                                             }
                                             // Immediately register generated `pub` items in `ctx.exports` (P0 #2)!
-                                            ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
+                                            ctx.index_decl(cur_mod2.pkg_name, cur_mod2.file_path, gdid, true)
                                             next_decls.push(gdid)
-                                            modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
+                                            cur_mod2.stage2_generated = ct_step_inc(cur_mod2.stage2_generated)
                                             gi = ct_step_inc(gi)
                                         }
-                                        modules[m2].erased_comptime_decls.push(did)
+                                        cur_mod2.erased_comptime_decls.push(did)
                                         expanded_any = true
                                     }
                                     Err(err) => {
@@ -326,18 +332,19 @@ impl ComptimeExpander {
                                 }
                             } else if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() {
                                 var ev = ComptimeEvaluator.new(ctx)
-                                match ComptimeExpander.expand_top_level_macro(ev, modules[m2], d) {
-                                    Ok(gen) => {
+                                match ComptimeExpander.expand_top_level_macro(ev, cur_mod2, d) {
+                                    Ok(out) => {
                                         ctx = ev.ctx
+                                        ctx.apply_injected_quote_imports(cur_mod2, out.injected, stage2_imps)
                                         var gi = 0
-                                        while gi < len(gen) {
-                                            let gdid = gen[gi]
-                                            ctx.index_decl(modules[m2].pkg_name, modules[m2].file_path, gdid, true)
+                                        while gi < len(out.decls) {
+                                            let gdid = out.decls[gi]
+                                            ctx.index_decl(cur_mod2.pkg_name, cur_mod2.file_path, gdid, true)
                                             next_decls.push(gdid)
-                                            modules[m2].stage2_generated = ct_step_inc(modules[m2].stage2_generated)
+                                            cur_mod2.stage2_generated = ct_step_inc(cur_mod2.stage2_generated)
                                             gi = ct_step_inc(gi)
                                         }
-                                        modules[m2].erased_comptime_decls.push(did)
+                                        cur_mod2.erased_comptime_decls.push(did)
                                         expanded_any = true
                                     }
                                     Err(err) => {
@@ -361,7 +368,8 @@ impl ComptimeExpander {
                     }
                     di = ct_step_inc(di)
                 }
-                modules[m2].decls = next_decls
+                cur_mod2.decls = prepend_decls(stage2_imps, next_decls)
+                modules[m2] = cur_mod2
                 m2 = ct_step_inc(m2)
             }
             if !expanded_any {
@@ -383,14 +391,16 @@ impl ComptimeExpander {
         if len(ctx.derive_impls) > 0 {
             var m3 = 0
             while m3 < len(modules) {
-                ctx.active_pkg = modules[m3].pkg_name
-                ctx.active_file = modules[m3].file_path
-                ctx.active_imports = modules[m3].imports
-                ctx.active_attr_scope = modules[m3].attr_scope
+                var cur_mod3 = modules[m3]
+                ctx.active_pkg = cur_mod3.pkg_name
+                ctx.active_file = cur_mod3.file_path
+                ctx.active_imports = cur_mod3.imports
+                ctx.active_attr_scope = cur_mod3.attr_scope
                 var derived_decls List[syntax.DeclId] = []
+                var derived_imps List[syntax.DeclId] = []
                 var di = 0
-                while di < len(modules[m3].decls) {
-                    let did = modules[m3].decls[di]
+                while di < len(cur_mod3.decls) {
+                    let did = cur_mod3.decls[di]
                     match ctx.get_decl(did) {
                         Some(d) => {
                             if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
@@ -405,76 +415,18 @@ impl ComptimeExpander {
                                                 Some(gen_ref) => {
                                                     match ctx.get_decl(gen_ref.decl_id) {
                                                         Some(gen_fn) => {
-                                                            var ev = ComptimeEvaluator.new(ctx)
-                                                            let ti = ev.ctx.build_type_info_checked(d.name, d.span)?
-                                                            let ti_val = ev.heap.box_type_info(ti)
-                                                            let outcome = ev.invoke_fn_with_writebacks(
-                                                                gen_fn,
-                                                                [ti_val],
-                                                                d.span
-                                                            )
-                                                            if !outcome.flow.is_normal() {
-                                                                return Err(outcome.flow.err)
-                                                            }
-                                                            let res_node = ev.heap.get(outcome.flow.val)
-                                                            if res_node.kind.tag() == CtValKind.CvQuoteItems.tag() {
-                                                                ctx = ev.ctx
-                                                                var gi = 0
-                                                                while gi < len(res_node.ast_decls) {
-                                                                    let gdid = res_node.ast_decls[gi]
-                                                                    match ctx.get_decl(gdid) {
-                                                                        Some(gd) => {
-                                                                            ctx.record_origin(
-                                                                                gd.id,
-                                                                                "derive_impl",
-                                                                                trait_name ++ "(" ++ d.name ++ ")",
-                                                                                modules[m3].pkg_name,
-                                                                                modules[m3].file_path,
-                                                                                d.span
-                                                                            )
-                                                                        }
-                                                                        None => {}
-                                                                    }
-                                                                    derived_decls.push(gdid)
-                                                                    gi = ct_step_inc(gi)
-                                                                }
-                                                            } else if res_node.kind.tag() == CtValKind.CvText.tag()
-                                                                && !res_node.text_val.trim().is_empty() {
-                                                                let parsed = match syntax.Parser.parse_source(res_node.text_val) {
-                                                                    Ok(p) => p
-                                                                    Err(se) => {
-                                                                        return Err(ComptimeError.parse_err(
-                                                                                "parse error in `@derive_impl(" ++ trait_name ++ ")`: " ++ se.message,
-                                                                                d.span
-                                                                        ))
-                                                                    }
-                                                                }
-                                                                ctx = ev.ctx
-                                                                let imp = AstCloner.import_program_decls(
-                                                                    parsed.arena,
-                                                                    parsed.program,
-                                                                    ctx.arena
-                                                                )?
-                                                                var gi = 0
-                                                                while gi < len(imp) {
-                                                                    match ctx.get_decl(imp[gi]) {
-                                                                        Some(gd) => {
-                                                                            ctx.record_origin(
-                                                                                gd.id,
-                                                                                "derive_impl",
-                                                                                trait_name ++ "(" ++ d.name ++ ")",
-                                                                                modules[m3].pkg_name,
-                                                                                modules[m3].file_path,
-                                                                                d.span
-                                                                            )
-                                                                        }
-                                                                        None => {}
-                                                                    }
-                                                                    derived_decls.push(imp[gi])
-                                                                    gi = ct_step_inc(gi)
-                                                                }
-                                                            } else {
-                                                                ctx = ev.ctx
+                                                            let gen_decls = ctx.invoke_derive_impl_hygienic(
+                                                                cur_mod3,
+                                                                derived_imps,
+                                                                d,
+                                                                trait_name,
+                                                                gen_ref,
+                                                                gen_fn
+                                                            )?
+                                                            var gi = 0
+                                                            while gi < len(gen_decls) {
+                                                                derived_decls.push(gen_decls[gi])
+                                                                gi = ct_step_inc(gi)
                                                             }
                                                         }
                                                         None => {}
@@ -493,12 +445,16 @@ impl ComptimeExpander {
                     }
                     di = ct_step_inc(di)
                 }
+                if len(derived_imps) > 0 {
+                    cur_mod3.decls = prepend_decls(derived_imps, cur_mod3.decls)
+                }
                 var ddi = 0
                 while ddi < len(derived_decls) {
-                    ctx.index_decl(modules[m3].pkg_name, modules[m3].file_path, derived_decls[ddi], true)
-                    modules[m3].decls.push(derived_decls[ddi])
+                    ctx.index_decl(cur_mod3.pkg_name, cur_mod3.file_path, derived_decls[ddi], true)
+                    cur_mod3.decls.push(derived_decls[ddi])
                     ddi = ct_step_inc(ddi)
                 }
+                modules[m3] = cur_mod3
                 m3 = ct_step_inc(m3)
             }
         }
@@ -713,7 +669,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         call_decl syntax.DeclNode
-    ) Result[List[syntax.DeclId], ComptimeError] {
+    ) Result[TopMacroExpandOut, ComptimeError] {
         if ev.macro_depth >= MAX_MACRO_DEPTH {
             return Err(ComptimeError.budget_exceeded("macro expansion recursion limit exceeded (`" ++ call_decl.name ++ "!`)", call_decl.span))
         }
@@ -785,6 +741,12 @@ impl ComptimeExpander {
         // Never rename comptime local variables inside a procedural macro's control-flow body (Case 8)!
         // Isolate defining-module scope & clear caller runtime locals for `comptime fn` invocations.
         let is_ct_fn = mdecl.kind.tag() == syntax.DeclKind.DkFn.tag() && mdecl.is_comptime
+        let prev_qt_pkg = ev.quote_target_pkg
+        let prev_qt_imps = ev.quote_target_imports
+        let prev_qt_inj = ev.quote_injected_imports
+        ev.quote_target_pkg = m.pkg_name
+        ev.quote_target_imports = m.imports
+        ev.quote_injected_imports = []
         let gen_res = ComptimeExpander.extract_macro_decls_isolated(
             ev,
             is_ct_fn,
@@ -794,6 +756,10 @@ impl ComptimeExpander {
             hyg_id,
             avoid
         )
+        let injected = ev.quote_injected_imports
+        ev.quote_target_pkg = prev_qt_pkg
+        ev.quote_target_imports = prev_qt_imps
+        ev.quote_injected_imports = prev_qt_inj
         ev.macro_depth = ct_step_dec(ev.macro_depth)
         let generated = gen_res?
         var gi = 0
@@ -813,7 +779,7 @@ impl ComptimeExpander {
             }
             gi = ct_step_inc(gi)
         }
-        Ok(generated)
+        Ok(TopMacroExpandOut { decls = generated, injected = injected })
     }
 
     /// Expands expression-level macro calls (`my_macro!(...)`, `pkg.my_macro!(...)`) hygienically (`P0-4`, `P1 #6`).
@@ -994,6 +960,16 @@ impl ComptimeExpander {
         depth Int
     ) Result[Bool, ComptimeError] {
         var env = CtEnv.new()
+        let (ntps, ntbnds) = ev.instantiate_type_params(
+            d.type_params,
+            d.type_param_bounds,
+            d.type_param_splices,
+            env,
+            d.span,
+            0
+        )?
+        let raw_trait_ty = ev.instantiate_type(d.trait_ty, env, 0)?
+        let ntrait_ty = ComptimeExpander.expand_in_type(ev, m, raw_trait_ty, ct_step_inc(depth))?
         let raw_params = ev.instantiate_params(d.params, env, 0)?
         // Expand macros/comptime inside parameter types & default expressions (P0-6 Case 32, R3 `array`)!
         var nparams List[syntax.ParamNode] = []
@@ -1125,6 +1101,10 @@ impl ComptimeExpander {
         if idx >= 0 && idx < len(ev.ctx.arena.decls) {
             var nd = ev.ctx.arena.decls[idx]
             nd.attrs = nattrs
+            nd.trait_ty = ntrait_ty
+            nd.type_params = ntps
+            nd.type_param_bounds = ntbnds
+            nd.type_param_splices = []
             nd.params = nparams
             nd.ret_ty = nret
             nd.fields = nfields

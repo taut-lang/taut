@@ -3,7 +3,7 @@
 //   tautc-pure check [--strict-overflow] [--json] [--std <dir>] <path>
 //   tautc-pure build <file.taut> -o <out_bin> [--opt O0|O2|O3] [--emit-kbc <out.kbc>] [--emit-obj <out.o>] [--strict-overflow] [--skip-verify]
 //   tautc-pure run <file.taut> [--opt O0|O2] [--strict-overflow] [--skip-verify]
-//   tautc-pure expand [--no-origins] [--std <dir>] <file|pkg>
+//   tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>
 //   tautc-pure fmt [--check] <file.taut>
 //   tautc-pure lsp [--stdio] [--std <dir>]
 //   tautc-pure verify-receipt <receipt.json>
@@ -42,7 +42,7 @@ impl TautcDriver {
         b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
         b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--std <dir>] [--skip-verify]")
-        b.push_line("  tautc-pure expand [--no-origins] [--std <dir>] <file|pkg>")
+        b.push_line("  tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc-pure fmt [--check] <file.taut>")
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
@@ -218,6 +218,10 @@ impl TautcDriver {
                 opts.fmt_check_only = true
             } else if a == "--no-origins" {
                 opts.no_origins = true
+            } else if a == "--show-erased" {
+                opts.show_erased = true
+            } else if a == "--spans" {
+                opts.show_spans = true
             } else if a == "--stdio" {
                 // default mode for `lsp`
             } else if a.match(

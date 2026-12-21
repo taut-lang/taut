@@ -457,7 +457,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 87
+    assert len(comp_imps) == 90
 
     // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
@@ -1333,4 +1333,85 @@ fn test_s3b_driver_per_property_root_id_receipt_endpoints_and_tamper_rejection()
     assert r_pf.audit_report.result.is_verified()
     match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "bad_fn::ensures::0") { Ok(Some(pe)) => { assert !pe.is_proved() && pe.endpoint_option().is_none() }, _ => { assert false } }
     match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "ok_fn::ensures::0") { Ok(Some(pe)) => { assert pe.is_proved() && pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Hir) }, _ => { assert false } }
+}
+
+@test
+fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
+    let derive_src = "pub alias Positive = Int where self > 0\n"
+        ++ "pub trait Eq { pure fn eq(self, other Self) Bool }\n"
+        ++ "pub trait JsonCheck { pure fn validate_fields(raw_id Int, raw_age Int) Bool }\n"
+        ++ "@derive_impl(Eq)\n"
+        ++ "pub comptime fn derive_eq(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    quote items {\n"
+        ++ "        impl Eq for Target {\n"
+        ++ "            pub pure fn eq(self, other Target) Bool {\n"
+        ++ "                var same = true\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    if same && self.unquote_ident(f.name) != other.unquote_ident(f.name) {\n"
+        ++ "                        same = false\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                same\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive_impl(JsonCheck)\n"
+        ++ "pub comptime fn derive_json_check(info TypeInfo) {\n"
+        ++ "    let Target = type_of(info.name)\n"
+        ++ "    quote items {\n"
+        ++ "        impl JsonCheck for Target {\n"
+        ++ "            pub pure fn validate_fields(\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    unquote_ident(\"raw_\" ++ f.name) unquote_path(f.base_ty)\n"
+        ++ "                }\n"
+        ++ "            ) Bool {\n"
+        ++ "                comptime for f in info.fields {\n"
+        ++ "                    comptime if let Some(pred) = f.refinement_ast {\n"
+        ++ "                        if !(unquote(rebind_ident(pred, \"self\", \"raw_\" ++ f.name))) {\n"
+        ++ "                            return false\n"
+        ++ "                        }\n"
+        ++ "                    }\n"
+        ++ "                }\n"
+        ++ "                true\n"
+        ++ "            }\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "@derive(Eq, JsonCheck)\n"
+        ++ "pub record Account {\n"
+        ++ "    pub id Positive\n"
+        ++ "    pub age Int where self >= 18 && self <= 120\n"
+        ++ "}\n"
+        ++ "pub pure fn check_account(a Account, b Account) Bool {\n"
+        ++ "    a.eq(b) && Account.validate_fields(1, 25)\n"
+        ++ "}\n"
+    let tmp_path = "/tmp/tautc_stage1_expand_dogfood.taut"
+    assert fs.write(tmp_path, derive_src).is_ok()
+
+    // 1. Expand with `--spans --show-erased` via `CompilerPipeline.expand_path` AND `TautcDriver.run_argv`
+    var exp_opts = CompileOptions.default()
+    exp_opts.show_spans = true
+    exp_opts.show_erased = true
+    match CompilerPipeline.expand_path(tmp_path, exp_opts) {
+        Ok(mods) => {
+            assert len(mods) == 1
+            let s = mods[0].source
+            assert s.contains("// @expanded-from derive_impl Eq(Account)")
+            assert s.contains("// @expanded-from derive_impl JsonCheck(Account)")
+            assert s.contains("// @span ")
+            assert s.contains("// [erased comptime: ")
+            assert s.contains("raw_id > 0")
+            assert s.contains("raw_age >= 18") && s.contains("raw_age <= 120")
+        }
+        Err(_) => { assert false }
+    }
+    assert TautcDriver.run_argv(["expand", "--spans", "--show-erased", tmp_path]) == 0
+
+    // 2. Full end-to-end typecheck + formal verification (`CompilerPipeline.check_source`) passes!
+    let vrep = CompilerPipeline.check_source(derive_src, false)
+    assert vrep.ok
+
+    discard fs.remove_file(tmp_path)
 }

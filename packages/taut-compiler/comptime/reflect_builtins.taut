@@ -1,0 +1,355 @@
+// packages/taut-compiler/comptime/reflect_builtins.taut
+// Stage-1 reflection & AST manipulation builtins for `ComptimeEvaluator`:
+//   - `type_alias_info`, `type_generic_parts`, `all_records`, `all_enums`, `all_impls`
+//   - `compile_error_at`, `extract_const_bounds`, `expr_to_source`
+//   - `rebind_ident` / `subst_ident_ast` & `rebind_idents` / `subst_ident_map_ast`
+
+import std.text
+import taut_compiler.syntax
+
+/// Splits a generic type expression (`Option[List[Positive[Int]]]`) into `(head, args)`
+/// respecting balanced `[...]` and `(...)` nesting.
+pub pure fn split_generic_type_parts(raw Text) (Text, List[Text]) {
+    let s = raw.trim()
+    let n = s.len()
+    var lbr = -1
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == b'[' {
+            lbr = i
+            break
+        }
+        if ch == b'(' {
+            return (s, [])
+        }
+        i = ct_step_inc(i)
+    }
+    if lbr < 0 || !s.ends_with("]") {
+        return (s, [])
+    }
+    let head = s[0..lbr].trim()
+    let inner_start = ct_step_inc(lbr)
+    let inner_end = n - 1
+    var args List[Text] = []
+    if inner_start >= inner_end {
+        return (head, args)
+    }
+    var seg_start = inner_start
+    var depth = 0
+    var p = inner_start
+    while p < inner_end {
+        let ch = s.byte_at(p)
+        if ch == b'[' || ch == b'(' {
+            depth = ct_step_inc(depth)
+        } else if ch == b']' || ch == b')' {
+            depth = ct_step_dec(depth)
+        } else if ch == b',' && depth == 0 {
+            let item = s[seg_start..p].trim()
+            if !item.is_empty() {
+                args.push(item)
+            }
+            seg_start = ct_step_inc(p)
+        }
+        p = ct_step_inc(p)
+    }
+    let tail = s[seg_start..inner_end].trim()
+    if !tail.is_empty() {
+        args.push(tail)
+    }
+    (head, args)
+}
+
+/// ASCII lowercase helper for `Text.to_lower()` comptime parity.
+pub pure fn ct_ascii_to_lower(s Text) Text {
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch >= b'A' && ch <= b'Z' {
+            tb.push_byte(ch + 32)
+        } else if ch >= 0 && ch <= 255 {
+            tb.push_byte(ch)
+        }
+        i = ct_step_inc(i)
+    }
+    tb.finish()
+}
+
+/// ASCII uppercase helper for `Text.to_upper()` comptime parity.
+pub pure fn ct_ascii_to_upper(s Text) Text {
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch >= b'a' && ch <= b'z' {
+            tb.push_byte(ch - 32)
+        } else if ch >= 0 && ch <= 255 {
+            tb.push_byte(ch)
+        }
+        i = ct_step_inc(i)
+    }
+    tb.finish()
+}
+
+impl ComptimeEvaluator {
+    /// Extracts a `syntax.ExprId` from either a `CvQuoteExpr` or `Option.Some(CvQuoteExpr)`,
+    /// failing closed with `E0900` on `None` or any non-AST value.
+    pub pure fn unwrap_ast_expr_arg(
+        self,
+        vid CtValId,
+        fn_name Text,
+        sp syntax.Span
+    ) Result[syntax.ExprId, ComptimeError] {
+        let vn = self.heap.get(vid)
+        if vn.kind.tag() == CtValKind.CvQuoteExpr.tag() && vn.ast_expr.is_some() {
+            return Ok(vn.ast_expr)
+        }
+        if vn.kind.tag() == CtValKind.CvEnum.tag() && vn.variant_name == "Some" && len(vn.items) == 1 {
+            let inner = self.heap.get(vn.items[0])
+            if inner.kind.tag() == CtValKind.CvQuoteExpr.tag() && inner.ast_expr.is_some() {
+                return Ok(inner.ast_expr)
+            }
+        }
+        Err(ComptimeError.eval_err(
+                "`" ++ fn_name ++ "` expects a quoted AST expression (`Expr` or `Some(Expr)`), got `" ++ vn.kind.name() ++ "`",
+                sp
+        ))
+    }
+
+    /// Converts a replacement argument (`Text` identifier OR `CvQuoteExpr`) into a cloned `ExprId`.
+    pure fn rebind_target_to_expr(
+        inout self,
+        vid CtValId,
+        sp syntax.Span
+    ) Result[syntax.ExprId, ComptimeError] {
+        let vn = self.heap.get(vid)
+        if vn.kind.tag() == CtValKind.CvQuoteExpr.tag() && vn.ast_expr.is_some() {
+            let snap = self.ctx.arena
+            return AstCloner.clone_expr(snap, self.ctx.arena, vn.ast_expr, 0)
+        }
+        if vn.kind.tag() == CtValKind.CvText.tag() {
+            let valid = validate_ident_strict(vn.text_val, sp)?
+            let nid = self.ctx.arena.alloc_node_id()
+            return Ok(self.ctx.arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, valid, sp)))
+        }
+        Err(ComptimeError.invalid_ident(
+                "`rebind_ident` replacement must be a valid identifier `Text` or quoted AST `Expr`, got `" ++ vn.kind.name() ++ "`",
+                sp
+        ))
+    }
+
+    pub pure fn eval_rebind_single(
+        inout self,
+        ast_vid CtValId,
+        from_vid CtValId,
+        to_vid CtValId,
+        fn_name Text,
+        sp syntax.Span
+    ) Result[CtValId, ComptimeError] {
+        let expr_id = self.unwrap_ast_expr_arg(ast_vid, fn_name, sp)?
+        let fn_node = self.heap.get(from_vid)
+        if fn_node.kind.tag() != CtValKind.CvText.tag() {
+            return Err(ComptimeError.invalid_ident("`" ++ fn_name ++ "` expects identifier `Text` as source name", sp))
+        }
+        let valid_from = validate_ident_strict(fn_node.text_val, sp)?
+        let to_eid = self.rebind_target_to_expr(to_vid, sp)?
+        let seed = self.ctx.fresh_hygiene_id().raw()
+        let rebound = AstRebinder.rebind_expr(self.ctx.arena, expr_id, [valid_from], [to_eid], seed)?
+        Ok(self.heap.alloc_quote_expr(rebound))
+    }
+
+    pub pure fn eval_rebind_many(
+        inout self,
+        ast_vid CtValId,
+        froms_vid CtValId,
+        tos_vid CtValId,
+        fn_name Text,
+        sp syntax.Span
+    ) Result[CtValId, ComptimeError] {
+        let expr_id = self.unwrap_ast_expr_arg(ast_vid, fn_name, sp)?
+        let fn_list = self.heap.get(froms_vid)
+        let to_list = self.heap.get(tos_vid)
+        if fn_list.kind.tag() != CtValKind.CvList.tag() || to_list.kind.tag() != CtValKind.CvList.tag() {
+            return Err(ComptimeError.eval_err("`" ++ fn_name ++ "` expects `List` arguments for source and target bindings", sp))
+        }
+        if len(fn_list.items) != len(to_list.items) {
+            return Err(ComptimeError.eval_err("`" ++ fn_name ++ "` source and target binding lists must have equal length", sp))
+        }
+        var froms List[Text] = []
+        var to_eids List[syntax.ExprId] = []
+        var i = 0
+        while i < len(fn_list.items) {
+            let fv = self.heap.get(fn_list.items[i])
+            if fv.kind.tag() != CtValKind.CvText.tag() {
+                return Err(ComptimeError.invalid_ident("`" ++ fn_name ++ "` source names must be `Text` identifiers", sp))
+            }
+            froms.push(validate_ident_strict(fv.text_val, sp)?)
+            to_eids.push(self.rebind_target_to_expr(to_list.items[i], sp)?)
+            i = ct_step_inc(i)
+        }
+        let seed = self.ctx.fresh_hygiene_id().raw()
+        let rebound = AstRebinder.rebind_expr(self.ctx.arena, expr_id, froms, to_eids, seed)?
+        Ok(self.heap.alloc_quote_expr(rebound))
+    }
+
+    pub pure fn format_ast_expr_to_text(self, eid syntax.ExprId) Text {
+        let b = text.TextBuilder.new()
+        ExpandFmt.fmt_expr(self.ctx.arena, eid, b, 0, 0)
+        b.finish()
+    }
+
+    /// Evaluates Stage-1 reflection & AST manipulation builtins (`type_alias_info`, `type_generic_parts`,
+    /// `all_records`, `all_enums`, `all_impls`, `compile_error_at`, `extract_const_bounds`,
+    /// `rebind_ident`/`subst_ident_ast`, `rebind_idents`/`subst_ident_map_ast`, `expr_to_source`).
+    pub pure fn eval_stage1_reflection_builtin(
+        inout self,
+        fname Text,
+        vals List[CtValId],
+        sp syntax.Span
+    ) Result[Option[CtValId], ComptimeError] {
+        let argc = len(vals)
+
+        if (fname == "rebind_ident" || fname == "subst_ident_ast") && argc == 3 {
+            let res = self.eval_rebind_single(vals[0], vals[1], vals[2], fname, sp)?
+            return Ok(Some(res))
+        }
+        if (fname == "rebind_idents" || fname == "subst_ident_map_ast") && argc == 3 {
+            let res = self.eval_rebind_many(vals[0], vals[1], vals[2], fname, sp)?
+            return Ok(Some(res))
+        }
+        if fname == "expr_to_source" && argc == 1 {
+            let eid = self.unwrap_ast_expr_arg(vals[0], "expr_to_source", sp)?
+            return Ok(Some(self.heap.alloc_text(self.format_ast_expr_to_text(eid))))
+        }
+        if fname == "type_generic_parts" && argc == 1 {
+            let ty = self.heap.get(vals[0]).text_val
+            let (head, args) = split_generic_type_parts(ty)
+            let vh = self.heap.alloc_text(head)
+            let va = self.heap.box_text_list(args)
+            return Ok(Some(self.heap.alloc_record("GenericParts", ["head", "args"], [vh, va])))
+        }
+        if fname == "type_alias_info" && argc == 1 {
+            let raw_ty = self.heap.get(vals[0]).text_val
+            let ai = self.ctx.build_alias_info_checked(raw_ty, sp)?
+            return Ok(Some(self.heap.box_alias_info(ai)))
+        }
+        if fname == "all_records" && argc == 0 {
+            self.used_whole_program_reflection = true
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(self.ctx.record_decls) {
+                let rec_e = self.ctx.record_decls[i]
+                match self.ctx.build_record_type_info_entry(rec_e, sp)? {
+                    Some(ti) => { out.push(self.heap.box_type_info(ti)) }
+                    None => {}
+                }
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "all_enums" && argc == 0 {
+            self.used_whole_program_reflection = true
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(self.ctx.enum_decls) {
+                let enum_e = self.ctx.enum_decls[i]
+                match self.ctx.build_enum_type_info_entry(enum_e, sp)? {
+                    Some(ti) => { out.push(self.heap.box_type_info(ti)) }
+                    None => {}
+                }
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "all_impls" && argc == 0 {
+            self.used_whole_program_reflection = true
+            var out List[CtValId] = []
+            var i = 0
+            while i < len(self.ctx.impl_decls) {
+                let ie = self.ctx.impl_decls[i]
+                match self.ctx.get_decl(ie.decl_id) {
+                    Some(d) => {
+                        var meths List[CtValId] = []
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            let mdid = d.methods[mi]
+                            match self.ctx.get_decl(mdid) {
+                                Some(md) => {
+                                    let entry = IndexedDecl {
+                                        pkg_name = ie.pkg_name
+                                        file_path = ie.file_path
+                                        decl_id = mdid
+                                        owner_type = d.name
+                                        name = md.name
+                                    }
+                                    meths.push(self.heap.box_fn_info(self.ctx.build_fn_info(entry), None))
+                                }
+                                None => {}
+                            }
+                            mi = ct_step_inc(mi)
+                        }
+                        let vt = self.heap.alloc_text(d.name)
+                        let vi = self.heap.alloc_text(d.target_name)
+                        let vm = self.heap.alloc_list(meths)
+                        out.push(self.heap.alloc_record("ImplInfo", ["target_ty", "interface", "methods"], [vt, vi, vm]))
+                    }
+                    None => {}
+                }
+                i = ct_step_inc(i)
+            }
+            return Ok(Some(self.heap.alloc_list(out)))
+        }
+        if fname == "extract_const_bounds" && argc == 1 {
+            let vn = self.heap.get(vals[0])
+            let cb = if vn.kind.tag() == CtValKind.CvText.tag() {
+                extract_const_bounds_text(vn.text_val)
+            } else {
+                let eid = self.unwrap_ast_expr_arg(vals[0], "extract_const_bounds", sp)?
+                extract_const_bounds_ast(self.ctx.arena, eid, 0)
+            }
+            let v0 = self.heap.alloc_bool(cb.has_min)
+            let v1 = self.heap.alloc_int(cb.min_val)
+            let v2 = self.heap.alloc_bool(cb.has_max)
+            let v3 = self.heap.alloc_int(cb.max_val)
+            return Ok(Some(self.heap.alloc_record(
+                        "ConstBounds",
+                        ["has_min", "min_val", "has_max", "max_val"],
+                        [v0, v1, v2, v3]
+            )))
+        }
+        if fname == "compile_error_at" && argc == 3 {
+            var diag_sp = sp
+            let sp_v = self.heap.get(vals[0])
+            if sp_v.kind.tag() == CtValKind.CvRecord.tag() {
+                let ln = match self.heap.record_get_field(vals[0], "line") {
+                    Some(v) => self.heap.get(v).int_val
+                    None => sp.line
+                }
+                let cl = match self.heap.record_get_field(vals[0], "col") {
+                    Some(v) => self.heap.get(v).int_val
+                    None => sp.col
+                }
+                let st = match self.heap.record_get_field(vals[0], "start") {
+                    Some(v) => self.heap.get(v).int_val
+                    None => sp.start.raw()
+                }
+                let en = match self.heap.record_get_field(vals[0], "end") {
+                    Some(v) => self.heap.get(v).int_val
+                    None => sp.end.raw()
+                }
+                diag_sp = syntax.Span.new(
+                    if st < 0 { 0 } else { st },
+                    if en < 0 { 0 } else { en },
+                    if ln < 1 { 1 } else { ln },
+                    if cl < 1 { 1 } else { cl }
+                )
+            }
+            let code = self.heap.get(vals[1]).text_val
+            let msg = self.heap.get(vals[2]).text_val
+            let eff_code = if code.is_empty() { "E0901" } else { code }
+            return Err(ComptimeError.make(eff_code, ComptimeErrKind.ErrCompileError, msg, diag_sp))
+        }
+        Ok(None)
+    }
+}

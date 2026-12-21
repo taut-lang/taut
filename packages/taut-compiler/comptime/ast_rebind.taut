@@ -1,0 +1,899 @@
+// packages/taut-compiler/comptime/ast_rebind.taut
+// Hygienic capture-avoiding AST-level variable rebinding (`rebind_ident` / `subst_ident_ast`,
+// `rebind_idents` / `subst_ident_map_ast`), predicate AST conjunction, and typed AST constant
+// bounds extraction (`extract_const_bounds_ast`). Kills fragile string substitution (`subst_ident_src`)!
+
+import std.text
+import taut_compiler.syntax
+
+pub record ConstBoundsInfo {
+    pub has_min Bool
+    pub min_val Int
+    pub has_max Bool
+    pub max_val Int
+}
+
+impl ConstBoundsInfo {
+    pub pure fn empty() ConstBoundsInfo {
+        ConstBoundsInfo {
+            has_min = false
+            min_val = 0
+            has_max = false
+            max_val = 0
+        }
+    }
+
+    pub pure fn merge(self, other ConstBoundsInfo) ConstBoundsInfo {
+        var hmin = self.has_min
+        var minv = self.min_val
+        if other.has_min && (!hmin || other.min_val > minv) {
+            hmin = true
+            minv = other.min_val
+        }
+        var hmax = self.has_max
+        var maxv = self.max_val
+        if other.has_max && (!hmax || other.max_val < maxv) {
+            hmax = true
+            maxv = other.max_val
+        }
+        ConstBoundsInfo {
+            has_min = hmin
+            min_val = minv
+            has_max = hmax
+            max_val = maxv
+        }
+    }
+}
+
+/// Conjoins two predicate AST expressions with `&&`, deep-cloning both operands into `arena`.
+pub pure fn conjoin_pred_exprs(
+    inout arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    sp syntax.Span
+) Result[syntax.ExprId, ComptimeError] {
+    if !lhs.is_some() {
+        return Ok(rhs)
+    }
+    if !rhs.is_some() {
+        return Ok(lhs)
+    }
+    let snap = arena
+    let cl = AstCloner.clone_expr(snap, arena, lhs, 0)?
+    let snap2 = arena
+    let cr = AstCloner.clone_expr(snap2, arena, rhs, 0)?
+    let nid = arena.alloc_node_id()
+    var bn = syntax.ExprNode.make(nid, syntax.ExprKind.ExBinary, "&&", sp)
+    bn.bin_op = syntax.BinOpKind.BinAnd
+    bn.lhs = cl
+    bn.rhs = cr
+    Ok(arena.alloc_expr(bn))
+}
+
+/// Evaluates a constant integer literal expression (including unary `-N`).
+pure fn ct_eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId) Option[Int] {
+    if !eid.is_some() {
+        return None
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return None
+    }
+    let e = arena.exprs[idx]
+    if e.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return Some(parse_int_lit_text(e.text))
+    }
+    if e.kind.tag() == syntax.ExprKind.ExUnary.tag() && e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match ct_eval_const_int_expr(arena, e.lhs) {
+            Some(v) => { return Some(wrapping { 0 - v }) }
+            None => { return None }
+        }
+    }
+    None
+}
+
+pure fn is_self_ident_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    if !eid.is_some() {
+        return false
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return false
+    }
+    let e = arena.exprs[idx]
+    e.kind.tag() == syntax.ExprKind.ExIdent.tag() && e.text == "self"
+}
+
+/// Extracts inclusive integer constant lower/upper bounds on `self` directly from a typed predicate AST
+/// (e.g. `self >= 0 && self <= 100`, `self > 0`, `1 <= self && self < 10`, `self == 42`).
+pub pure fn extract_const_bounds_ast(arena syntax.AstArena, eid syntax.ExprId, depth Int) ConstBoundsInfo {
+    if !eid.is_some() || depth > MAX_AST_DEPTH {
+        return ConstBoundsInfo.empty()
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return ConstBoundsInfo.empty()
+    }
+    let e = arena.exprs[idx]
+    if e.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return ConstBoundsInfo.empty()
+    }
+    if e.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        let lb = extract_const_bounds_ast(arena, e.lhs, ct_step_inc(depth))
+        let rb = extract_const_bounds_ast(arena, e.rhs, ct_step_inc(depth))
+        return lb.merge(rb)
+    }
+    let lhs_self = is_self_ident_expr(arena, e.lhs)
+    let rhs_self = is_self_ident_expr(arena, e.rhs)
+    if lhs_self {
+        match ct_eval_const_int_expr(arena, e.rhs) {
+            Some(c) => {
+                match e.bin_op {
+                    BinGe => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = false, max_val = 0 } }
+                    BinGt => {
+                        let lo = if c < MAX_COMPTIME_INT { c + 1 } else { c }
+                        return ConstBoundsInfo { has_min = true, min_val = lo, has_max = false, max_val = 0 }
+                    }
+                    BinLe => { return ConstBoundsInfo { has_min = false, min_val = 0, has_max = true, max_val = c } }
+                    BinLt => {
+                        let hi = if c > (0 - MAX_COMPTIME_INT) { c - 1 } else { c }
+                        return ConstBoundsInfo { has_min = false, min_val = 0, has_max = true, max_val = hi }
+                    }
+                    BinEq => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = true, max_val = c } }
+                    BinAdd | BinSub | BinMul | BinDiv | BinRem | BinMatMul | BinConcat | BinBitAnd | BinBitOr
+                        | BinBitXor | BinShl | BinShr | BinNe | BinAnd | BinOr | BinNone => {}
+                }
+            }
+            None => {}
+        }
+    } else if rhs_self {
+        match ct_eval_const_int_expr(arena, e.lhs) {
+            Some(c) => {
+                match e.bin_op {
+                    BinLe => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = false, max_val = 0 } }
+                    BinLt => {
+                        let lo = if c < MAX_COMPTIME_INT { c + 1 } else { c }
+                        return ConstBoundsInfo { has_min = true, min_val = lo, has_max = false, max_val = 0 }
+                    }
+                    BinGe => { return ConstBoundsInfo { has_min = false, min_val = 0, has_max = true, max_val = c } }
+                    BinGt => {
+                        let hi = if c > (0 - MAX_COMPTIME_INT) { c - 1 } else { c }
+                        return ConstBoundsInfo { has_min = false, min_val = 0, has_max = true, max_val = hi }
+                    }
+                    BinEq => { return ConstBoundsInfo { has_min = true, min_val = c, has_max = true, max_val = c } }
+                    BinAdd | BinSub | BinMul | BinDiv | BinRem | BinMatMul | BinConcat | BinBitAnd | BinBitOr
+                        | BinBitXor | BinShl | BinShr | BinNe | BinAnd | BinOr | BinNone => {}
+                }
+            }
+            None => {}
+        }
+    }
+    ConstBoundsInfo.empty()
+}
+
+/// Parses a `Text` predicate string and runs typed `extract_const_bounds_ast` (single source of truth).
+pub pure fn extract_const_bounds_text(pred Text) ConstBoundsInfo {
+    let trimmed = pred.trim()
+    if trimmed.is_empty() {
+        return ConstBoundsInfo.empty()
+    }
+    let wrapped = "const __cb = " ++ trimmed ++ "\n"
+    match syntax.Parser.parse_source(wrapped) {
+        Err(_) => ConstBoundsInfo.empty()
+        Ok(p) => {
+            if len(p.program.decls) != 1 {
+                return ConstBoundsInfo.empty()
+            }
+            let didx = p.program.decls[0].raw() - 1
+            if didx < 0 || didx >= len(p.arena.decls) {
+                return ConstBoundsInfo.empty()
+            }
+            extract_const_bounds_ast(p.arena, p.arena.decls[didx].expr, 0)
+        }
+    }
+}
+
+// ============================================================================
+// Capture-Avoiding Hygienic AST Variable Rebinder (`AstRebinder`)
+// ============================================================================
+
+pub record AstRebinder {
+    pub avoid_names List[Text]
+    pub renames     List[NameRename]
+    pub salt        Int
+}
+
+impl AstRebinder {
+    pub pure fn new(avoid List[Text], salt_seed Int) AstRebinder {
+        AstRebinder {
+            avoid_names = avoid
+            renames = []
+            salt = if salt_seed < 0 { 0 } else { salt_seed }
+        }
+    }
+
+    pure fn lookup_rename(self, name Text) Option[Text] {
+        var i = len(self.renames)
+        while i > 0 {
+            i = ct_step_dec(i)
+            if self.renames[i].from_name == name {
+                return Some(self.renames[i].to_name)
+            }
+        }
+        None
+    }
+
+    pure fn restore_renames(inout self, saved_len Int) {
+        var kept List[NameRename] = []
+        var i = 0
+        while i < saved_len && i < len(self.renames) {
+            kept.push(self.renames[i])
+            i = ct_step_inc(i)
+        }
+        self.renames = kept
+    }
+
+    pure fn alloc_fresh_binder(inout self, name Text) Text {
+        self.salt = ct_step_inc(self.salt)
+        var cand = "__hyg_rb_" ++ text.from_int(self.salt) ++ "_" ++ name
+        while list_contains_name(self.avoid_names, cand) {
+            self.salt = ct_step_inc(self.salt)
+            cand = "__hyg_rb_" ++ text.from_int(self.salt) ++ "_" ++ name
+        }
+        self.avoid_names.push(cand)
+        self.renames.push(NameRename { from_name = name, to_name = cand })
+        cand
+    }
+
+    /// Collects free identifier occurrences inside `eid`, respecting binder shadowing.
+    pub pure fn collect_free_vars_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        bound List[Text],
+        inout out List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return
+        }
+        let e = arena.exprs[idx]
+        match e.kind {
+            ExIdent => {
+                if !e.text.is_empty() && !list_contains_name(bound, e.text) && !list_contains_name(out, e.text) {
+                    out.push(e.text)
+                }
+            }
+            ExLambda => {
+                var inner_b = bound
+                var pi = 0
+                while pi < len(e.arg_names) {
+                    inner_b.push(e.arg_names[pi])
+                    pi = ct_step_inc(pi)
+                }
+                AstRebinder.collect_free_vars_expr(arena, e.lhs, inner_b, out, ct_step_inc(depth))
+            }
+            ExForall | ExExists => {
+                var bi = 0
+                while bi < len(e.args) {
+                    let bn = if bi < len(e.arg_names) { e.arg_names[bi] } else { "" }
+                    if bn.ends_with(" in") {
+                        AstRebinder.collect_free_vars_expr(arena, e.args[bi], bound, out, ct_step_inc(depth))
+                    }
+                    bi = ct_step_inc(bi)
+                }
+                var inner_b = bound
+                var qi = 0
+                while qi < len(e.arg_names) {
+                    let qv = quantifier_binder_var_name(e.arg_names[qi])
+                    if !qv.is_empty() {
+                        inner_b.push(qv)
+                    }
+                    qi = ct_step_inc(qi)
+                }
+                var ti = 0
+                while ti < len(e.args) {
+                    let bn = if ti < len(e.arg_names) { e.arg_names[ti] } else { "" }
+                    if bn.starts_with("@") {
+                        AstRebinder.collect_free_vars_expr(arena, e.args[ti], inner_b, out, ct_step_inc(depth))
+                    }
+                    ti = ct_step_inc(ti)
+                }
+                AstRebinder.collect_free_vars_expr(arena, e.lhs, inner_b, out, ct_step_inc(depth))
+            }
+            ExIf => {
+                AstRebinder.collect_free_vars_expr(arena, e.cond, bound, out, ct_step_inc(depth))
+                var then_b = bound
+                if e.pat.is_some() {
+                    collect_pat_binders(arena, e.pat, then_b, 0)
+                }
+                AstRebinder.collect_free_vars_stmts(arena, e.stmts, then_b, out, ct_step_inc(depth))
+                AstRebinder.collect_free_vars_expr(arena, e.rhs, bound, out, ct_step_inc(depth))
+            }
+            ExMatch => {
+                AstRebinder.collect_free_vars_expr(arena, e.lhs, bound, out, ct_step_inc(depth))
+                var mi = 0
+                while mi < len(e.arms) {
+                    var arm_b = bound
+                    collect_pat_binders(arena, e.arms[mi].pat, arm_b, 0)
+                    AstRebinder.collect_free_vars_expr(arena, e.arms[mi].guard, arm_b, out, ct_step_inc(depth))
+                    AstRebinder.collect_free_vars_expr(arena, e.arms[mi].body, arm_b, out, ct_step_inc(depth))
+                    mi = ct_step_inc(mi)
+                }
+            }
+            ExBlock | ExUnsafe | ExWrapping => {
+                AstRebinder.collect_free_vars_expr(arena, e.lhs, bound, out, ct_step_inc(depth))
+                AstRebinder.collect_free_vars_stmts(arena, e.stmts, bound, out, ct_step_inc(depth))
+            }
+            ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField
+                | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
+                | ExRecordLit | ExPackBits | ExOld | ExBreak | ExComptime | ExUnquote => {
+                AstRebinder.collect_free_vars_expr(arena, e.lhs, bound, out, ct_step_inc(depth))
+                AstRebinder.collect_free_vars_expr(arena, e.rhs, bound, out, ct_step_inc(depth))
+                AstRebinder.collect_free_vars_expr(arena, e.cond, bound, out, ct_step_inc(depth))
+                var ai = 0
+                while ai < len(e.args) {
+                    AstRebinder.collect_free_vars_expr(arena, e.args[ai], bound, out, ct_step_inc(depth))
+                    ai = ct_step_inc(ai)
+                }
+                AstRebinder.collect_free_vars_stmts(arena, e.stmts, bound, out, ct_step_inc(depth))
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExQuote | ExContinue => {}
+        }
+    }
+
+    pure fn collect_free_vars_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        base_bound List[Text],
+        inout out List[Text],
+        depth Int
+    ) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var bound = base_bound
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    AstRebinder.collect_free_vars_expr(arena, s.lhs, bound, out, ct_step_inc(depth))
+                    AstRebinder.collect_free_vars_expr(arena, s.expr, bound, out, ct_step_inc(depth))
+                    var body_b = bound
+                    if s.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(arena, s.pat, body_b, 0)
+                        } else {
+                            collect_for_binders(s.name, body_b)
+                        }
+                    } else if s.kind.tag() == syntax.StmtKind.StWhile.tag() && s.pat.is_some() {
+                        collect_pat_binders(arena, s.pat, body_b, 0)
+                    }
+                    AstRebinder.collect_free_vars_stmts(arena, s.body, body_b, out, ct_step_inc(depth))
+                    AstRebinder.collect_free_vars_stmts(arena, s.else_body, bound, out, ct_step_inc(depth))
+                    if s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(arena, s.pat, bound, 0)
+                        } else if !s.name.is_empty() {
+                            bound.push(s.name)
+                        }
+                    }
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn compute_active_repl_fvs(
+        arena syntax.AstArena,
+        active_to List[syntax.ExprId]
+    ) List[Text] {
+        var fvs List[Text] = []
+        var i = 0
+        while i < len(active_to) {
+            AstRebinder.collect_free_vars_expr(arena, active_to[i], [], fvs, 0)
+            i = ct_step_inc(i)
+        }
+        fvs
+    }
+
+    pure fn filter_shadowed_map(
+        froms List[Text],
+        tos List[syntax.ExprId],
+        shadowed List[Text]
+    ) (List[Text], List[syntax.ExprId]) {
+        var nf List[Text] = []
+        var nt List[syntax.ExprId] = []
+        var i = 0
+        while i < len(froms) && i < len(tos) {
+            if !list_contains_name(shadowed, froms[i]) {
+                nf.push(froms[i])
+                nt.push(tos[i])
+            }
+            i = ct_step_inc(i)
+        }
+        (nf, nt)
+    }
+
+    /// Renames any pattern binders that would capture a free variable of an active replacement,
+    /// returning all original binder names introduced by `pid`.
+    pure fn rebind_pat_binders(
+        inout self,
+        inout arena syntax.AstArena,
+        pid syntax.PatId,
+        repl_fvs List[Text],
+        inout bound_out List[Text],
+        depth Int
+    ) {
+        if !pid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = pid.raw() - 1
+        if idx < 0 || idx >= len(arena.pats) {
+            return
+        }
+        var p = arena.pats[idx]
+        match p.kind {
+            PatIdent => {
+                if !p.name.is_empty() && p.name != "_" {
+                    bound_out.push(p.name)
+                    if list_contains_name(repl_fvs, p.name) {
+                        p.name = self.alloc_fresh_binder(p.name)
+                        arena.pats[idx] = p
+                    } else {
+                        self.renames.push(NameRename { from_name = p.name, to_name = p.name })
+                    }
+                }
+            }
+            PatBind => {
+                if !p.name.is_empty() && p.name != "_" {
+                    bound_out.push(p.name)
+                    if list_contains_name(repl_fvs, p.name) {
+                        p.name = self.alloc_fresh_binder(p.name)
+                        arena.pats[idx] = p
+                    } else {
+                        self.renames.push(NameRename { from_name = p.name, to_name = p.name })
+                    }
+                }
+                var i = 0
+                while i < len(p.sub_pats) {
+                    self.rebind_pat_binders(arena, p.sub_pats[i], repl_fvs, bound_out, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatTuple | PatVariant | PatRecord | PatOr => {
+                var i = 0
+                while i < len(p.sub_pats) {
+                    self.rebind_pat_binders(arena, p.sub_pats[i], repl_fvs, bound_out, ct_step_inc(depth))
+                    i = ct_step_inc(i)
+                }
+            }
+            PatWild | PatInt | PatBool | PatStr | PatRange | PatUnquote => {}
+        }
+    }
+
+    pure fn rebind_stmts_m(
+        inout self,
+        inout arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        froms List[Text],
+        tos List[syntax.ExprId],
+        depth Int
+    ) Result[Bool, ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("AST rebind depth exceeded", syntax.Span.zero()))
+        }
+        var cur_froms = froms
+        var cur_tos = tos
+        let saved_renames = len(self.renames)
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(arena.stmts) {
+                    let s = arena.stmts[idx]
+                    match s.kind {
+                        StLet | StVar => {
+                            let nexpr = self.rebind_expr_m(arena, s.expr, cur_froms, cur_tos, ct_step_inc(depth))?
+                            let nelse_ok = self.rebind_stmts_m(
+                                arena,
+                                s.else_body,
+                                cur_froms,
+                                cur_tos,
+                                ct_step_inc(depth)
+                            )?
+                            discard nelse_ok
+                            var newly_bound List[Text] = []
+                            let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, cur_tos)
+                            var new_name = s.name
+                            if s.pat.is_some() {
+                                self.rebind_pat_binders(arena, s.pat, repl_fvs, newly_bound, 0)
+                            } else if !s.name.is_empty() && s.name != "_" {
+                                newly_bound.push(s.name)
+                                if list_contains_name(repl_fvs, s.name) {
+                                    new_name = self.alloc_fresh_binder(s.name)
+                                } else {
+                                    self.renames.push(NameRename { from_name = s.name, to_name = s.name })
+                                }
+                            }
+                            if idx < len(arena.stmts) {
+                                var ns = arena.stmts[idx]
+                                ns.name = new_name
+                                ns.expr = nexpr
+                                arena.stmts[idx] = ns
+                            }
+                            let filtered = AstRebinder.filter_shadowed_map(cur_froms, cur_tos, newly_bound)
+                            cur_froms = filtered.0
+                            cur_tos = filtered.1
+                        }
+                        StFor => {
+                            let nexpr = self.rebind_expr_m(arena, s.expr, cur_froms, cur_tos, ct_step_inc(depth))?
+                            let saved_loop_r = len(self.renames)
+                            var loop_bound List[Text] = []
+                            let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, cur_tos)
+                            var new_name = s.name
+                            if s.pat.is_some() {
+                                self.rebind_pat_binders(arena, s.pat, repl_fvs, loop_bound, 0)
+                            } else {
+                                match s.name.find(",") {
+                                    Some(cpos) => {
+                                        let a = s.name[0..cpos].trim()
+                                        let b = s.name[ct_step_inc(cpos)..s.name.len()].trim()
+                                        var na = a
+                                        var nb = b
+                                        if !a.is_empty() {
+                                            loop_bound.push(a)
+                                            if list_contains_name(repl_fvs, a) {
+                                                na = self.alloc_fresh_binder(a)
+                                            } else {
+                                                self.renames.push(NameRename { from_name = a, to_name = a })
+                                            }
+                                        }
+                                        if !b.is_empty() {
+                                            loop_bound.push(b)
+                                            if list_contains_name(repl_fvs, b) {
+                                                nb = self.alloc_fresh_binder(b)
+                                            } else {
+                                                self.renames.push(NameRename { from_name = b, to_name = b })
+                                            }
+                                        }
+                                        new_name = na ++ ", " ++ nb
+                                    }
+                                    None => {
+                                        if !s.name.is_empty() && s.name != "_" {
+                                            loop_bound.push(s.name)
+                                            if list_contains_name(repl_fvs, s.name) {
+                                                new_name = self.alloc_fresh_binder(s.name)
+                                            } else {
+                                                self.renames.push(NameRename { from_name = s.name, to_name = s.name })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if idx < len(arena.stmts) {
+                                var ns = arena.stmts[idx]
+                                ns.name = new_name
+                                ns.expr = nexpr
+                                arena.stmts[idx] = ns
+                            }
+                            let lf = AstRebinder.filter_shadowed_map(cur_froms, cur_tos, loop_bound)
+                            let body_res = self.rebind_stmts_m(arena, s.body, lf.0, lf.1, ct_step_inc(depth))
+                            self.restore_renames(saved_loop_r)
+                            discard body_res?
+                        }
+                        StWhile => {
+                            let nexpr = self.rebind_expr_m(arena, s.expr, cur_froms, cur_tos, ct_step_inc(depth))?
+                            let saved_loop_r = len(self.renames)
+                            var loop_bound List[Text] = []
+                            if s.pat.is_some() {
+                                let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, cur_tos)
+                                self.rebind_pat_binders(arena, s.pat, repl_fvs, loop_bound, 0)
+                            }
+                            if idx < len(arena.stmts) {
+                                var ns = arena.stmts[idx]
+                                ns.expr = nexpr
+                                arena.stmts[idx] = ns
+                            }
+                            let lf = AstRebinder.filter_shadowed_map(cur_froms, cur_tos, loop_bound)
+                            let body_res = self.rebind_stmts_m(arena, s.body, lf.0, lf.1, ct_step_inc(depth))
+                            self.restore_renames(saved_loop_r)
+                            discard body_res?
+                        }
+                        StAssign | StExpr | StReturn | StBreak | StAssert | StDiscard | StDefer | StGhost | StPhase => {
+                            let nlhs = self.rebind_expr_m(arena, s.lhs, cur_froms, cur_tos, ct_step_inc(depth))?
+                            let nexpr = self.rebind_expr_m(arena, s.expr, cur_froms, cur_tos, ct_step_inc(depth))?
+                            discard self.rebind_stmts_m(arena, s.body, cur_froms, cur_tos, ct_step_inc(depth))?
+                            discard self.rebind_stmts_m(arena, s.else_body, cur_froms, cur_tos, ct_step_inc(depth))?
+                            if idx < len(arena.stmts) {
+                                var ns = arena.stmts[idx]
+                                ns.lhs = nlhs
+                                ns.expr = nexpr
+                                arena.stmts[idx] = ns
+                            }
+                        }
+                        StContinue | StProof | StDecl => {}
+                    }
+                }
+            }
+            i = ct_step_inc(i)
+        }
+        self.restore_renames(saved_renames)
+        Ok(true)
+    }
+
+    pure fn rebind_expr_m(
+        inout self,
+        inout arena syntax.AstArena,
+        eid syntax.ExprId,
+        froms List[Text],
+        tos List[syntax.ExprId],
+        depth Int
+    ) Result[syntax.ExprId, ComptimeError] {
+        if !eid.is_some() {
+            return Ok(eid)
+        }
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("AST rebind depth exceeded", syntax.Span.zero()))
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(arena.exprs) {
+            return Ok(eid)
+        }
+        let e = arena.exprs[idx]
+        match e.kind {
+            ExIdent => {
+                match self.lookup_rename(e.text) {
+                    Some(fresh) => {
+                        if fresh != e.text {
+                            var ne = arena.exprs[idx]
+                            ne.text = fresh
+                            arena.exprs[idx] = ne
+                        }
+                        return Ok(eid)
+                    }
+                    None => {}
+                }
+                var pi = 0
+                while pi < len(froms) && pi < len(tos) {
+                    if froms[pi] == e.text {
+                        let snap = arena
+                        return AstCloner.clone_expr(snap, arena, tos[pi], 0)
+                    }
+                    pi = ct_step_inc(pi)
+                }
+                Ok(eid)
+            }
+            ExLambda => {
+                let saved_r = len(self.renames)
+                let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, tos)
+                var new_pnames List[Text] = []
+                var bound List[Text] = []
+                var pi = 0
+                while pi < len(e.arg_names) {
+                    let pn = e.arg_names[pi]
+                    bound.push(pn)
+                    if list_contains_name(repl_fvs, pn) {
+                        new_pnames.push(self.alloc_fresh_binder(pn))
+                    } else {
+                        self.renames.push(NameRename { from_name = pn, to_name = pn })
+                        new_pnames.push(pn)
+                    }
+                    pi = ct_step_inc(pi)
+                }
+                let filt = AstRebinder.filter_shadowed_map(froms, tos, bound)
+                let nlhs_res = self.rebind_expr_m(arena, e.lhs, filt.0, filt.1, ct_step_inc(depth))
+                self.restore_renames(saved_r)
+                let nlhs = nlhs_res?
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.arg_names = new_pnames
+                    ne.lhs = nlhs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExForall | ExExists => {
+                var nargs List[syntax.ExprId] = []
+                var ai = 0
+                while ai < len(e.args) {
+                    let bn = if ai < len(e.arg_names) { e.arg_names[ai] } else { "" }
+                    if bn.ends_with(" in") {
+                        nargs.push(self.rebind_expr_m(arena, e.args[ai], froms, tos, ct_step_inc(depth))?)
+                    } else {
+                        nargs.push(e.args[ai])
+                    }
+                    ai = ct_step_inc(ai)
+                }
+                let saved_r = len(self.renames)
+                let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, tos)
+                var new_arg_names List[Text] = []
+                var bound List[Text] = []
+                var qi = 0
+                while qi < len(e.arg_names) {
+                    let raw = e.arg_names[qi]
+                    let qv = quantifier_binder_var_name(raw)
+                    if !qv.is_empty() {
+                        bound.push(qv)
+                        if list_contains_name(repl_fvs, qv) {
+                            let fresh = self.alloc_fresh_binder(qv)
+                            let suffix = if raw.len() > qv.len() { raw[qv.len()..raw.len()] } else { "" }
+                            new_arg_names.push(fresh ++ suffix)
+                            if qi < len(nargs) && nargs[qi].is_some() && !raw.ends_with(" in") {
+                                let aidx = nargs[qi].raw() - 1
+                                if aidx >= 0 && aidx < len(arena.exprs) {
+                                    var ae = arena.exprs[aidx]
+                                    if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() && ae.text == qv {
+                                        ae.text = fresh
+                                        arena.exprs[aidx] = ae
+                                    }
+                                }
+                            }
+                        } else {
+                            self.renames.push(NameRename { from_name = qv, to_name = qv })
+                            new_arg_names.push(raw)
+                        }
+                    } else {
+                        new_arg_names.push(raw)
+                    }
+                    qi = ct_step_inc(qi)
+                }
+                let filt = AstRebinder.filter_shadowed_map(froms, tos, bound)
+                var ti = 0
+                while ti < len(nargs) {
+                    let bn = if ti < len(new_arg_names) { new_arg_names[ti] } else { "" }
+                    if bn.starts_with("@") {
+                        match self.rebind_expr_m(arena, nargs[ti], filt.0, filt.1, ct_step_inc(depth)) {
+                            Ok(nt) => { nargs[ti] = nt }
+                            Err(err) => {
+                                self.restore_renames(saved_r)
+                                return Err(err)
+                            }
+                        }
+                    }
+                    ti = ct_step_inc(ti)
+                }
+                let nlhs_res = self.rebind_expr_m(arena, e.lhs, filt.0, filt.1, ct_step_inc(depth))
+                self.restore_renames(saved_r)
+                let nlhs = nlhs_res?
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.arg_names = new_arg_names
+                    ne.args = nargs
+                    ne.lhs = nlhs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExIf => {
+                let ncond = self.rebind_expr_m(arena, e.cond, froms, tos, ct_step_inc(depth))?
+                let saved_r = len(self.renames)
+                var bound List[Text] = []
+                if e.pat.is_some() {
+                    let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, tos)
+                    self.rebind_pat_binders(arena, e.pat, repl_fvs, bound, 0)
+                }
+                let filt = AstRebinder.filter_shadowed_map(froms, tos, bound)
+                let st_res = self.rebind_stmts_m(arena, e.stmts, filt.0, filt.1, ct_step_inc(depth))
+                self.restore_renames(saved_r)
+                discard st_res?
+                let nrhs = self.rebind_expr_m(arena, e.rhs, froms, tos, ct_step_inc(depth))?
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.cond = ncond
+                    ne.rhs = nrhs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExMatch => {
+                let nlhs = self.rebind_expr_m(arena, e.lhs, froms, tos, ct_step_inc(depth))?
+                var narms List[syntax.MatchArmNode] = []
+                var mi = 0
+                while mi < len(e.arms) {
+                    let a = e.arms[mi]
+                    let saved_r = len(self.renames)
+                    var bound List[Text] = []
+                    let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, tos)
+                    self.rebind_pat_binders(arena, a.pat, repl_fvs, bound, 0)
+                    let filt = AstRebinder.filter_shadowed_map(froms, tos, bound)
+                    let ng_res = self.rebind_expr_m(arena, a.guard, filt.0, filt.1, ct_step_inc(depth))
+                    let ng = match ng_res {
+                        Ok(g) => g
+                        Err(err) => {
+                            self.restore_renames(saved_r)
+                            return Err(err)
+                        }
+                    }
+                    let nb_res = self.rebind_expr_m(arena, a.body, filt.0, filt.1, ct_step_inc(depth))
+                    self.restore_renames(saved_r)
+                    let nb = nb_res?
+                    narms.push(syntax.MatchArmNode { pat = a.pat, guard = ng, body = nb, span = a.span })
+                    mi = ct_step_inc(mi)
+                }
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.lhs = nlhs
+                    ne.arms = narms
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExBlock | ExUnsafe | ExWrapping => {
+                let nlhs = self.rebind_expr_m(arena, e.lhs, froms, tos, ct_step_inc(depth))?
+                discard self.rebind_stmts_m(arena, e.stmts, froms, tos, ct_step_inc(depth))?
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.lhs = nlhs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExField | ExTupleIdx => {
+                // NEVER rewrite field name `e.text`! Only rewrite receiver `e.lhs`!
+                let nlhs = self.rebind_expr_m(arena, e.lhs, froms, tos, ct_step_inc(depth))?
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.lhs = nlhs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExMethodCall | ExCall | ExRecordLit | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast
+                | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat | ExPackBits
+                | ExOld | ExBreak | ExComptime | ExUnquote => {
+                let nlhs = self.rebind_expr_m(arena, e.lhs, froms, tos, ct_step_inc(depth))?
+                let nrhs = self.rebind_expr_m(arena, e.rhs, froms, tos, ct_step_inc(depth))?
+                let ncond = self.rebind_expr_m(arena, e.cond, froms, tos, ct_step_inc(depth))?
+                var nargs List[syntax.ExprId] = []
+                var ai = 0
+                while ai < len(e.args) {
+                    nargs.push(self.rebind_expr_m(arena, e.args[ai], froms, tos, ct_step_inc(depth))?)
+                    ai = ct_step_inc(ai)
+                }
+                if idx < len(arena.exprs) {
+                    var ne = arena.exprs[idx]
+                    ne.lhs = nlhs
+                    ne.rhs = nrhs
+                    ne.cond = ncond
+                    ne.args = nargs
+                    arena.exprs[idx] = ne
+                }
+                Ok(eid)
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExQuote | ExContinue => Ok(eid)
+        }
+    }
+
+    /// Public entry point: deep-clones `expr_id` and performs simultaneous capture-avoiding
+    /// AST-level variable rebinding (`from_names[i] -> to_exprs[i]`).
+    pub pure fn rebind_expr(
+        inout arena syntax.AstArena,
+        expr_id syntax.ExprId,
+        from_names List[Text],
+        to_exprs List[syntax.ExprId],
+        salt_seed Int
+    ) Result[syntax.ExprId, ComptimeError] {
+        let snap = arena
+        let cloned = AstCloner.clone_expr(snap, arena, expr_id, 0)?
+        if len(from_names) == 0 {
+            return Ok(cloned)
+        }
+        var avoid List[Text] = []
+        Hygienizer.collect_names_expr(arena, cloned, avoid, 0)
+        var ti = 0
+        while ti < len(to_exprs) {
+            Hygienizer.collect_names_expr(arena, to_exprs[ti], avoid, 0)
+            ti = ct_step_inc(ti)
+        }
+        var rb = AstRebinder.new(avoid, salt_seed)
+        rb.rebind_expr_m(arena, cloned, from_names, to_exprs, 0)
+    }
+}
