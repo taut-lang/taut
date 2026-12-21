@@ -133,6 +133,10 @@ impl AstLowerer {
             return Ok(MirValId.none())
         }
         if any_val {
+            let sl_idx = res_slot.raw()
+            if sl_idx >= 0 && sl_idx < len(self.cur_fn.locals) {
+                self.cur_fn.locals[sl_idx].ty = res_ty
+            }
             let out_v = self.fresh_val(res_ty)
             var rld = MirInst.make(out_v, MirOpKind.OpLocalLoad, res_ty)
             rld.local_id = res_slot
@@ -759,9 +763,14 @@ impl AstLowerer {
                 } else {
                     iv = AstLowerer.parse_int_literal(p.name)
                 }
-                let cv = self.emit_const_int(iv)
+                let cv = if sty.kind.is_int() {
+                    self.emit_const_int_typed(iv, sty)
+                } else {
+                    self.emit_const_int(iv)
+                }
+                let cmp_ty = if sty.kind.is_int() { sty } else { MirType.int64() }
                 let eq = self.fresh_val(MirType.bool_ty())
-                var ins = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
+                var ins = MirInst.make_int_cmp(eq, MirOpKind.OpEq, cmp_ty)
                 ins.a0 = scrut
                 ins.a1 = cv
                 self.emit_inst(ins)
@@ -769,8 +778,9 @@ impl AstLowerer {
             }
             syntax.PatKind.PatBool => {
                 let cv = self.emit_const_bool(p.name == "true")
+                let cmp_ty = if sty.kind.is_int() { sty } else { MirType.int64() }
                 let eq = self.fresh_val(MirType.bool_ty())
-                var ins = MirInst.make(eq, MirOpKind.OpEq, MirType.bool_ty())
+                var ins = MirInst.make_int_cmp(eq, MirOpKind.OpEq, cmp_ty)
                 ins.a0 = scrut
                 ins.a1 = cv
                 self.emit_inst(ins)
@@ -805,16 +815,17 @@ impl AstLowerer {
                         hi_v = self.try_const_int_expr(self.arena.exprs[hi])
                     }
                 }
-                let lc = self.emit_const_int(lo_v)
-                let hc = self.emit_const_int(hi_v)
+                let lc = if sty.kind.is_int() { self.emit_const_int_typed(lo_v, sty) } else { self.emit_const_int(lo_v) }
+                let hc = if sty.kind.is_int() { self.emit_const_int_typed(hi_v, sty) } else { self.emit_const_int(hi_v) }
+                let cmp_ty = if sty.kind.is_int() { sty } else { MirType.int64() }
                 let ge = self.fresh_val(MirType.bool_ty())
-                var c1 = MirInst.make(ge, MirOpKind.OpGe, MirType.bool_ty())
+                var c1 = MirInst.make_int_cmp(ge, MirOpKind.OpGe, cmp_ty)
                 c1.a0 = scrut
                 c1.a1 = lc
                 self.emit_inst(c1)
                 let hi_op = if p.incl { MirOpKind.OpLe } else { MirOpKind.OpLt }
                 let le = self.fresh_val(MirType.bool_ty())
-                var c2 = MirInst.make(le, hi_op, MirType.bool_ty())
+                var c2 = MirInst.make_int_cmp(le, hi_op, cmp_ty)
                 c2.a0 = scrut
                 c2.a1 = hc
                 self.emit_inst(c2)

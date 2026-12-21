@@ -598,7 +598,7 @@ impl TypeTable {
             methods = []
             fns = []
         }
-        // Pre-intern primitive types at fixed indices 0..16
+        // Pre-intern primitive types at fixed indices 0..18
         discard tbl.intern_prim(TyKind.TyUnknown, "Any")
         discard tbl.intern_prim(TyKind.TyUnit, "Unit")
         discard tbl.intern_prim(TyKind.TyBool, "Bool")
@@ -616,6 +616,8 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyText, "Text")
         discard tbl.intern_prim(TyKind.TyBytes, "Bytes")
         discard tbl.intern_prim(TyKind.TyError, "<error>")
+        discard tbl.intern_prim(TyKind.TyInt64, "ISize")
+        discard tbl.intern_prim(TyKind.TyUInt64, "USize")
         tbl
     }
 
@@ -814,7 +816,8 @@ impl TypeTable {
 
     pub pure fn is_known_type_name(self, name Text) Bool {
         if name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64"
-            || name == "UInt8" || name == "UInt16" || name == "UInt32" || name == "UInt64"
+            || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
+            || name == "ISize" || name == "USize"
             || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
             || name == "Text" || name == "Bytes" || name == "Unit" || name == "List"
             || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
@@ -862,11 +865,13 @@ impl TypeTable {
         if name == "Int8" { return SemTypeId.from(4) }
         if name == "Int16" { return SemTypeId.from(5) }
         if name == "Int32" { return SemTypeId.from(6) }
-        if name == "Int64" || name == "ISize" { return SemTypeId.from(7) }
+        if name == "Int64" { return SemTypeId.from(7) }
+        if name == "ISize" { return SemTypeId.from(17) }
         if name == "UInt8" || name == "Byte" { return SemTypeId.from(8) }
         if name == "UInt16" { return SemTypeId.from(9) }
         if name == "UInt32" { return SemTypeId.from(10) }
-        if name == "UInt64" || name == "USize" { return SemTypeId.from(11) }
+        if name == "UInt64" { return SemTypeId.from(11) }
+        if name == "USize" { return SemTypeId.from(18) }
         if name == "Float" || name == "Float64" { return SemTypeId.from(12) }
         if name == "Float32" { return SemTypeId.from(13) }
         if name == "Text" { return SemTypeId.from(14) }

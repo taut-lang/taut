@@ -160,6 +160,308 @@ pub enum MirTypeKind {
     MtText = 9
     MtTuple = 10
     MtBytes = 11
+    MtInt8 = 12
+    MtUInt8 = 13
+    MtInt16 = 14
+    MtUInt16 = 15
+    MtUInt32 = 16
+    MtUInt64 = 17
+}
+
+/// Centralized total integer-width and signedness classification on `MirTypeKind` (zero `_ =>`).
+impl MirTypeKind {
+    pub pure fn is_int(self) Bool {
+        match self {
+            MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16
+                | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => false
+        }
+    }
+
+    pub pure fn int_bits(self) Int {
+        match self {
+            MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => 8
+            MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => 16
+            MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => 32
+            MirTypeKind.MtInt | MirTypeKind.MtUInt64 => 64
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => 0
+        }
+    }
+
+    pub pure fn is_signed_int(self) Bool {
+        match self {
+            MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 => true
+            MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes => false
+        }
+    }
+
+    pub pure fn is_unsigned_int(self) Bool {
+        match self {
+            MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
+            MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUnit
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => false
+        }
+    }
+
+    pub pure fn is_narrow_int(self) Bool {
+        match self {
+            MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16
+                | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
+            MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat
+                | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList
+                | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes => false
+        }
+    }
+
+    pub pure fn int_min_i64(self) Int {
+        match self {
+            MirTypeKind.MtInt8 => -128
+            MirTypeKind.MtInt16 => -32768
+            MirTypeKind.MtInt32 => -2147483648
+            MirTypeKind.MtInt => -9223372036854775808
+            MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes => 0
+        }
+    }
+
+    pub pure fn int_max_i64(self) Int {
+        match self {
+            MirTypeKind.MtInt8 => 127
+            MirTypeKind.MtUInt8 => 255
+            MirTypeKind.MtInt16 => 32767
+            MirTypeKind.MtUInt16 => 65535
+            MirTypeKind.MtInt32 => 2147483647
+            MirTypeKind.MtUInt32 => 4294967295
+            MirTypeKind.MtInt => 9223372036854775807
+            MirTypeKind.MtUInt64 => -1
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => 0
+        }
+    }
+}
+
+/// Explicit, non-droppable integer bit-width payload carried on every integer MIR op.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirIntWidth {
+    WNone = 0
+    W8 = 1
+    W16 = 2
+    W32 = 3
+    W64 = 4
+}
+
+impl MirIntWidth {
+    pub pure fn from_type_kind(k MirTypeKind) MirIntWidth {
+        match k {
+            MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => MirIntWidth.W8
+            MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => MirIntWidth.W16
+            MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => MirIntWidth.W32
+            MirTypeKind.MtInt | MirTypeKind.MtUInt64 => MirIntWidth.W64
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => MirIntWidth.WNone
+        }
+    }
+
+    pub pure fn bits(self) Int {
+        match self {
+            MirIntWidth.WNone => 0
+            MirIntWidth.W8 => 8
+            MirIntWidth.W16 => 16
+            MirIntWidth.W32 => 32
+            MirIntWidth.W64 => 64
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            MirIntWidth.WNone => "none"
+            MirIntWidth.W8 => "8"
+            MirIntWidth.W16 => "16"
+            MirIntWidth.W32 => "32"
+            MirIntWidth.W64 => "64"
+        }
+    }
+}
+
+/// Explicit, non-droppable integer signedness payload carried on every integer MIR op.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirIntSign {
+    SNone = 0
+    Signed = 1
+    Unsigned = 2
+}
+
+impl MirIntSign {
+    pub pure fn from_type_kind(k MirTypeKind) MirIntSign {
+        match k {
+            MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 => MirIntSign.Signed
+            MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => {
+                MirIntSign.Unsigned
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
+                | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
+                | MirTypeKind.MtBytes => MirIntSign.SNone
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            MirIntSign.SNone => "?"
+            MirIntSign.Signed => "i"
+            MirIntSign.Unsigned => "u"
+        }
+    }
+}
+
+/// Explicit, non-droppable overflow mode carried on every integer arithmetic & cast MIR op.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirArithMode {
+    AmNone = 0
+    AmChecked = 1
+    AmWrapping = 2
+}
+
+impl MirArithMode {
+    pub pure fn label(self) Text {
+        match self {
+            MirArithMode.AmNone => ""
+            MirArithMode.AmChecked => ".chk"
+            MirArithMode.AmWrapping => ".wrap"
+        }
+    }
+}
+
+/// Explicit, non-droppable integer semantics payload (`width`, `sign`, `mode`) on `MirInst`.
+pub record MirIntMeta {
+    pub width MirIntWidth
+    pub sign  MirIntSign
+    pub mode  MirArithMode
+}
+
+impl MirIntMeta {
+    pub pure fn none() MirIntMeta {
+        MirIntMeta { width = MirIntWidth.WNone, sign = MirIntSign.SNone, mode = MirArithMode.AmNone }
+    }
+
+    pub pure fn from_type(ty MirType, mode MirArithMode) MirIntMeta {
+        let w = MirIntWidth.from_type_kind(ty.kind)
+        let s = MirIntSign.from_type_kind(ty.kind)
+        if w.tag() == MirIntWidth.WNone.tag() || s.tag() == MirIntSign.SNone.tag() {
+            MirIntMeta.none()
+        } else {
+            MirIntMeta { width = w, sign = s, mode = mode }
+        }
+    }
+
+    pub pure fn for_op(op MirOpKind, ty MirType) MirIntMeta {
+        match op {
+            MirOpKind.OpConstInt | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
+                | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
+                | MirOpKind.OpBitNot | MirOpKind.OpIntCast => {
+                MirIntMeta.from_type(ty, MirArithMode.AmWrapping)
+            }
+            MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpDiv
+                | MirOpKind.OpRem | MirOpKind.OpIntCastChecked => {
+                MirIntMeta.from_type(ty, MirArithMode.AmChecked)
+            }
+            MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam
+                | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpNot | MirOpKind.OpEq | MirOpKind.OpNe
+                | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc
+                | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet
+                | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload
+                | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+                | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpListNew | MirOpKind.OpListPush
+                | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesNew
+                | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen
+                | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
+                | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+                | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
+                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+                | MirOpKind.OpTextFromFloat => MirIntMeta.none()
+        }
+    }
+
+    pub pure fn is_present(self) Bool {
+        self.width.tag() != MirIntWidth.WNone.tag() && self.sign.tag() != MirIntSign.SNone.tag()
+    }
+
+    pub pure fn min_i64(self) Int {
+        match self.sign {
+            MirIntSign.SNone | MirIntSign.Unsigned => 0
+            MirIntSign.Signed => {
+                match self.width {
+                    MirIntWidth.WNone => 0
+                    MirIntWidth.W8 => -128
+                    MirIntWidth.W16 => -32768
+                    MirIntWidth.W32 => -2147483648
+                    MirIntWidth.W64 => -9223372036854775808
+                }
+            }
+        }
+    }
+
+    pub pure fn max_i64(self) Int {
+        match self.sign {
+            MirIntSign.SNone => 0
+            MirIntSign.Signed => {
+                match self.width {
+                    MirIntWidth.WNone => 0
+                    MirIntWidth.W8 => 127
+                    MirIntWidth.W16 => 32767
+                    MirIntWidth.W32 => 2147483647
+                    MirIntWidth.W64 => 9223372036854775807
+                }
+            }
+            MirIntSign.Unsigned => {
+                match self.width {
+                    MirIntWidth.WNone => 0
+                    MirIntWidth.W8 => 255
+                    MirIntWidth.W16 => 65535
+                    MirIntWidth.W32 => 4294967295
+                    MirIntWidth.W64 => -1
+                }
+            }
+        }
+    }
+
+    pub pure fn dump_suffix(self) Text {
+        if !self.is_present() {
+            return ""
+        }
+        "." ++ self.sign.label() ++ self.width.label() ++ self.mode.label()
+    }
+}
+
+/// Truncates a 64-bit integer constant to exact `(bits, signed)` two's-complement value.
+pub pure fn mir_int_trunc_bits(v Int, bits Int, signed Bool) Int {
+    if bits == 8 {
+        let u = v & 255
+        if signed && u >= 128 && u <= 255 { u - 256 } else { u }
+    } else if bits == 16 {
+        let u = v & 65535
+        if signed && u >= 32768 && u <= 65535 { u - 65536 } else { u }
+    } else if bits == 32 {
+        let u = v & 4294967295
+        if signed && u >= 2147483648 && u <= 4294967295 { u - 4294967296 } else { u }
+    } else {
+        v
+    }
 }
 
 @ffi.repr(UInt8)
@@ -236,6 +538,8 @@ pub enum MirOpKind {
     OpFloatFromF32Bits = 68
     OpTextFromFloat = 69
     OpFloatToF32Bits = 70
+    OpIntCast = 71
+    OpIntCastChecked = 72
 }
 
 /// Centralized total classification methods on `MirOpKind` (zero `_ =>` wildcards):
@@ -260,7 +564,7 @@ impl MirOpKind {
                 | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
-                | MirOpKind.OpFloatToF32Bits => false
+                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => false
         }
     }
 
@@ -282,7 +586,8 @@ impl MirOpKind {
                 | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop
                 | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits => false
+                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+                | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => false
         }
     }
 
@@ -306,7 +611,7 @@ impl MirOpKind {
                 | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
                 | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTbPushStr
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
-                | MirOpKind.OpFloatToF32Bits => false
+                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => false
         }
     }
 
@@ -329,7 +634,7 @@ impl MirOpKind {
                 | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
-                | MirOpKind.OpFloatToF32Bits => false
+                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked => false
         }
     }
 
@@ -352,7 +657,8 @@ impl MirOpKind {
                 | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
-                | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits => false
+                | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
+                | MirOpKind.OpIntCastChecked => false
         }
     }
 }
@@ -389,8 +695,62 @@ impl MirType {
         MirType { kind = MirTypeKind.MtInt, name = "Int", word_len = 1, elem_name = "", err_name = "" }
     }
 
+    pub pure fn int8() MirType {
+        MirType { kind = MirTypeKind.MtInt8, name = "Int8", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn uint8() MirType {
+        MirType { kind = MirTypeKind.MtUInt8, name = "UInt8", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn int16() MirType {
+        MirType { kind = MirTypeKind.MtInt16, name = "Int16", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn uint16() MirType {
+        MirType { kind = MirTypeKind.MtUInt16, name = "UInt16", word_len = 1, elem_name = "", err_name = "" }
+    }
+
     pub pure fn int32() MirType {
         MirType { kind = MirTypeKind.MtInt32, name = "Int32", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn uint32() MirType {
+        MirType { kind = MirTypeKind.MtUInt32, name = "UInt32", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn uint64() MirType {
+        MirType { kind = MirTypeKind.MtUInt64, name = "UInt64", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pub pure fn isize_ty(ptr_bits Int) MirType {
+        if ptr_bits == 32 {
+            MirType { kind = MirTypeKind.MtInt32, name = "ISize", word_len = 1, elem_name = "", err_name = "" }
+        } else {
+            MirType { kind = MirTypeKind.MtInt, name = "ISize", word_len = 1, elem_name = "", err_name = "" }
+        }
+    }
+
+    pub pure fn usize_ty(ptr_bits Int) MirType {
+        if ptr_bits == 32 {
+            MirType { kind = MirTypeKind.MtUInt32, name = "USize", word_len = 1, elem_name = "", err_name = "" }
+        } else {
+            MirType { kind = MirTypeKind.MtUInt64, name = "USize", word_len = 1, elem_name = "", err_name = "" }
+        }
+    }
+
+    pub pure fn target_ptr_bits(target_triple Text) Int {
+        if target_triple.is_empty() {
+            return 64
+        }
+        if target_triple.contains("wasm32") || target_triple.contains("i686") || target_triple.contains("i386")
+            || target_triple.contains("armv7") || target_triple.contains("arm32") || target_triple.contains("thumb")
+            || target_triple.contains("cortex-m") || target_triple.contains("riscv32")
+            || target_triple.contains("xtensa") {
+            32
+        } else {
+            64
+        }
     }
 
     pub pure fn bool_ty() MirType {
@@ -485,8 +845,9 @@ impl MirType {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple => true
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt32 | MirTypeKind.MtBool | MirTypeKind.MtFloat
-                | MirTypeKind.MtPtr => false
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => false
         }
     }
 }
@@ -495,6 +856,7 @@ pub record MirInst {
     pub dst      MirValId
     pub op       MirOpKind
     pub ty       MirType
+    pub int_meta MirIntMeta
     pub imm_int  Int
     pub imm_str  Text
     pub local_id MirLocalId
@@ -509,6 +871,22 @@ impl MirInst {
             dst = dst
             op = op
             ty = ty
+            int_meta = MirIntMeta.for_op(op, ty)
+            imm_int = 0
+            imm_str = ""
+            local_id = MirLocalId.zero()
+            a0 = MirValId.none()
+            a1 = MirValId.none()
+            args = []
+        }
+    }
+
+    pub pure fn make_int_cmp(dst MirValId, op MirOpKind, cmp_ty MirType) MirInst {
+        MirInst {
+            dst = dst
+            op = op
+            ty = MirType.bool_ty()
+            int_meta = MirIntMeta.from_type(cmp_ty, MirArithMode.AmWrapping)
             imm_int = 0
             imm_str = ""
             local_id = MirLocalId.zero()
@@ -799,6 +1177,7 @@ impl MirFunc {
 
 pub record MirModule {
     pub name       Text
+    pub ptr_bits   Int
     pub records    List[MirRecordDef]
     pub enums      List[MirEnumDef]
     pub distincts  List[MirDistinctDef]
@@ -809,8 +1188,13 @@ pub record MirModule {
 
 impl MirModule {
     pub pure fn new(name Text) MirModule {
+        MirModule.new_for_target(name, 64)
+    }
+
+    pub pure fn new_for_target(name Text, ptr_bits Int) MirModule {
         MirModule {
             name = name
+            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
             records = []
             enums = []
             distincts = []

@@ -14,6 +14,81 @@ import taut_compiler.syntax
 pub record PureVerifier {}
 
 impl PureVerifier {
+    /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules pipeline
+    /// on an already-parsed `syntax.ParseOutput` (avoiding re-parsing and preserving exact `ExprId`s for MIR!).
+    pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow Bool) VerifyReport {
+        var diags List[Diag] = []
+        var pe = 0
+        while pe < len(parsed.errors) {
+            let se = parsed.errors[pe]
+            diags.push(Diag {
+                    code = DiagCode.E0001
+                    message = "syntax error: " ++ se.message
+                    hint = ""
+                    line = se.span.line
+                    col = se.span.col
+            })
+            pe = v_inc(pe)
+        }
+
+        // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
+        var resolver = Resolver.new()
+        var hir = resolver.resolve_program(parsed.arena, parsed.program)
+        var ri = 0
+        while ri < len(resolver.diagnostics) {
+            diags.push(resolver.diagnostics[ri])
+            ri = v_inc(ri)
+        }
+
+        // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
+        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        hir.frames = frames
+
+        // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
+        var l0 = L0Verifier.with_source(strict_overflow, src)
+        l0.with_frames(frames)
+        l0.verify_program(parsed.arena, parsed.program, hir.types)
+        var li = 0
+        while li < len(l0.diagnostics) {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+
+        // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
+        var safety = SafetyChecker.new()
+        safety.check_program(parsed.arena, parsed.program, hir)
+        var si = 0
+        while si < len(safety.diagnostics) {
+            diags.push(safety.diagnostics[si])
+            si = v_inc(si)
+        }
+
+        // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
+        var eff_analyzer = EffectAnalyzer.with_source(src)
+        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        hir.effects = eff_analyzer.summaries
+        var ei = 0
+        while ei < len(eff_analyzer.diagnostics) {
+            diags.push(eff_analyzer.diagnostics[ei])
+            ei = v_inc(ei)
+        }
+
+        let all_clauses_ok = l0.all_clauses_proved()
+        VerifyReport {
+            ok = len(diags) == 0 && all_clauses_ok
+            diagnostics = diags
+            proofs = l0.proofs
+            clause_outcomes = l0.clause_outcomes
+            l0_proofs = l0.l0_proofs
+            farkas_certified = l0.farkas_certified
+            bv_certified = l0.bv_certified
+            clauses_proved = l0.clauses_proved
+            clauses_refuted = l0.clauses_refuted
+            clauses_unsupported = l0.clauses_unsupported
+            hir = hir
+        }
+    }
+
     /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
     pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport {
         match syntax.Parser.parse_source(src) {
@@ -39,78 +114,7 @@ impl PureVerifier {
                     hir = VerifiedHir.new(TypeTable.new())
                 }
             }
-            Ok(parsed) => {
-                var diags List[Diag] = []
-                var pe = 0
-                while pe < len(parsed.errors) {
-                    let se = parsed.errors[pe]
-                    diags.push(Diag {
-                            code = DiagCode.E0001
-                            message = "syntax error: " ++ se.message
-                            hint = ""
-                            line = se.span.line
-                            col = se.span.col
-                    })
-                    pe = v_inc(pe)
-                }
-
-                // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
-                var resolver = Resolver.new()
-                var hir = resolver.resolve_program(parsed.arena, parsed.program)
-                var ri = 0
-                while ri < len(resolver.diagnostics) {
-                    diags.push(resolver.diagnostics[ri])
-                    ri = v_inc(ri)
-                }
-
-                // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
-                let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
-                hir.frames = frames
-
-                // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
-                var l0 = L0Verifier.with_source(strict_overflow, src)
-                l0.with_frames(frames)
-                l0.verify_program(parsed.arena, parsed.program, hir.types)
-                var li = 0
-                while li < len(l0.diagnostics) {
-                    diags.push(l0.diagnostics[li])
-                    li = v_inc(li)
-                }
-
-                // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
-                var safety = SafetyChecker.new()
-                safety.check_program(parsed.arena, parsed.program, hir)
-                var si = 0
-                while si < len(safety.diagnostics) {
-                    diags.push(safety.diagnostics[si])
-                    si = v_inc(si)
-                }
-
-                // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
-                var eff_analyzer = EffectAnalyzer.with_source(src)
-                eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
-                hir.effects = eff_analyzer.summaries
-                var ei = 0
-                while ei < len(eff_analyzer.diagnostics) {
-                    diags.push(eff_analyzer.diagnostics[ei])
-                    ei = v_inc(ei)
-                }
-
-                let all_clauses_ok = l0.all_clauses_proved()
-                VerifyReport {
-                    ok = len(diags) == 0 && all_clauses_ok
-                    diagnostics = diags
-                    proofs = l0.proofs
-                    clause_outcomes = l0.clause_outcomes
-                    l0_proofs = l0.l0_proofs
-                    farkas_certified = l0.farkas_certified
-                    bv_certified = l0.bv_certified
-                    clauses_proved = l0.clauses_proved
-                    clauses_refuted = l0.clauses_refuted
-                    clauses_unsupported = l0.clauses_unsupported
-                    hir = hir
-                }
-            }
+            Ok(parsed) => PureVerifier.check_parsed(parsed, src, strict_overflow)
         }
     }
 

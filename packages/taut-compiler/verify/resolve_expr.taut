@@ -5,6 +5,40 @@
 import std.text
 import taut_compiler.syntax
 
+pure fn int_lit_suffix_type_head(raw Text) Text {
+    if raw.ends_with("isize") {
+        return "ISize"
+    }
+    if raw.ends_with("usize") {
+        return "USize"
+    }
+    if raw.ends_with("i64") {
+        return "Int64"
+    }
+    if raw.ends_with("u64") {
+        return "UInt64"
+    }
+    if raw.ends_with("i32") {
+        return "Int32"
+    }
+    if raw.ends_with("u32") {
+        return "UInt32"
+    }
+    if raw.ends_with("i16") {
+        return "Int16"
+    }
+    if raw.ends_with("u16") {
+        return "UInt16"
+    }
+    if raw.ends_with("i8") {
+        return "Int8"
+    }
+    if raw.ends_with("u8") {
+        return "UInt8"
+    }
+    ""
+}
+
 impl Resolver {
     pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
@@ -16,7 +50,8 @@ impl Resolver {
         }
         var res = self.types.ty_unknown()
         if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-            res = self.types.ty_int()
+            let suf = int_lit_suffix_type_head(en.text)
+            res = if !suf.is_empty() { self.types.lookup_named_type(suf) } else { self.types.ty_int() }
         } else if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
             res = self.types.ty_float()
         } else if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
@@ -90,7 +125,20 @@ impl Resolver {
                         en.span
                     )
                 }
-                res = lt
+                let is_shift = op == syntax.BinOpKind.BinShl.tag() || op == syntax.BinOpKind.BinShr.tag()
+                let lt_info = self.types.get(lt)
+                let rt_info = self.types.get(rt)
+                let lhs_is_unsuffixed_lit = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => ln.kind.tag() == syntax.ExprKind.ExInt.tag()
+                        && int_lit_suffix_type_head(ln.text).is_empty()
+                    None => false
+                }
+                if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
+                    && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
+                    res = rt
+                } else {
+                    res = lt
+                }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
             // Comptime `.type` and `.type.{size, align, name, size_bytes, align_bytes}` (`D-76`)
@@ -185,7 +233,13 @@ impl Resolver {
                 )
             }
             let tgt_t = self.types.get(tgt_id)
-            res = if tgt_t.kind.tag() == TyKind.TyList.tag() { tgt_t.elem } else { self.types.ty_unknown() }
+            res = if tgt_t.kind.tag() == TyKind.TyList.tag() {
+                tgt_t.elem
+            } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
+                self.types.lookup_named_type("UInt8")
+            } else {
+                self.types.ty_unknown()
+            }
         } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
             match self.types.find_record(en.text) {
                 Some(rec) => {
@@ -538,6 +592,13 @@ impl Resolver {
         }
         if en.text == "byte_at" || en.text == "read_u32_le" {
             return self.types.ty_int()
+        }
+        if recv_t.is_int_scalar()
+            && en.text.match(
+            "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub" | "saturating_mul"
+        ) {
+            return recv_id
         }
         // Check `impl` methods on receiver type — enforce DEF-137!
         match self.types.find_method(recv_t.name, en.text) {

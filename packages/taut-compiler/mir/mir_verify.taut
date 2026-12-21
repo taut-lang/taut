@@ -25,6 +25,7 @@ impl MirModule {
             let max_v = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
             var def_pos = List.filled(max_v, -1)
             var def_block = List.filled(max_v, -1)
+            var def_tys = List.filled(max_v, MirType.unit())
             var cursor = 0
             var pi = 0
             while pi < len(f.params) {
@@ -37,6 +38,9 @@ impl MirModule {
                 }
                 def_pos[pv] = cursor
                 def_block[pv] = 0
+                if pv < len(def_tys) {
+                    def_tys[pv] = f.params[pi].ty
+                }
                 cursor = mir_inc(cursor)
                 pi = mir_inc(pi)
             }
@@ -58,6 +62,9 @@ impl MirModule {
                     }
                     def_pos[bpv] = cursor
                     def_block[bpv] = bi
+                    if bpv < len(def_tys) {
+                        def_tys[bpv] = blk.params[bpi].ty
+                    }
                     cursor = mir_inc(cursor)
                     bpi = mir_inc(bpi)
                 }
@@ -74,6 +81,9 @@ impl MirModule {
                         }
                         def_pos[dv] = cursor
                         def_block[dv] = bi
+                        if dv < len(def_tys) {
+                            def_tys[dv] = ins.ty
+                        }
                     }
                     cursor = mir_inc(cursor)
                     ii = mir_inc(ii)
@@ -141,6 +151,22 @@ impl MirModule {
                         && (ins.imm_int < 0 || ins.imm_int > 100000) {
                         return Err("SSA error in `" ++ f.name ++ "`: field slot index out of range")
                     }
+                    if (ins.op.tag() == MirOpKind.OpIntCast.tag() || ins.op.tag() == MirOpKind.OpIntCastChecked.tag())
+                        && (!ins.ty.kind.is_int() && ins.ty.kind.tag() != MirTypeKind.MtBool.tag()
+                        && ins.ty.kind.tag() != MirTypeKind.MtFloat.tag()) {
+                        return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, or float")
+                    }
+                    let a0_ty = if ins.a0.is_some() && ins.a0.raw() < len(def_tys) {
+                        def_tys[ins.a0.raw()]
+                    } else {
+                        MirType.unit()
+                    }
+                    let a1_ty = if ins.a1.is_some() && ins.a1.raw() < len(def_tys) {
+                        def_tys[ins.a1.raw()]
+                    } else {
+                        MirType.unit()
+                    }
+                    discard MirModule.validate_inst_int_meta(f.name, ins, a0_ty, a1_ty)?
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)
                 }
@@ -217,6 +243,97 @@ impl MirModule {
         Ok(true)
     }
 
+    pure fn check_int_meta_matches_ty(
+        fn_name Text,
+        ins MirInst,
+        expected_mode MirArithMode
+    ) Result[Bool, Text] {
+        if !ins.ty.kind.is_int() {
+            return Err("SSA error in `" ++ fn_name ++ "`: integer op `" ++ ins.op.name() ++ "` has non-int result type `" ++ ins.ty.name ++ "`")
+        }
+        let exp_w = MirIntWidth.from_type_kind(ins.ty.kind)
+        let exp_s = MirIntSign.from_type_kind(ins.ty.kind)
+        if !ins.int_meta.is_present() {
+            return Err("SSA error in `" ++ fn_name ++ "`: missing explicit MirIntWidth/MirIntSign payload on `" ++ ins.op.name() ++ "`")
+        }
+        if ins.int_meta.width.tag() != exp_w.tag() || ins.int_meta.sign.tag() != exp_s.tag() {
+            return Err("SSA error in `" ++ fn_name ++ "`: MirIntMeta width/sign mismatch on `" ++ ins.op.name() ++ "`")
+        }
+        if ins.int_meta.mode.tag() != expected_mode.tag() {
+            return Err("SSA error in `" ++ fn_name ++ "`: MirIntMeta overflow mode mismatch on `" ++ ins.op.name() ++ "`")
+        }
+        Ok(true)
+    }
+
+    /// Fail-closed validation that every integer MIR instruction carries an explicit, non-droppable
+    /// `(MirIntWidth, MirIntSign, MirArithMode)` payload matching its opcode & result/operand types.
+    pure fn validate_inst_int_meta(
+        fn_name Text,
+        ins MirInst,
+        a0_ty MirType,
+        a1_ty MirType
+    ) Result[Bool, Text] {
+        match ins.op {
+            MirOpKind.OpConstInt | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
+                | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpBitNot => {
+                MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmWrapping)
+            }
+            MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+                    Ok(true)
+                } else {
+                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmWrapping)
+                }
+            }
+            MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
+                | MirOpKind.OpDiv | MirOpKind.OpRem => {
+                if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+                    Ok(true)
+                } else {
+                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmChecked)
+                }
+            }
+            MirOpKind.OpIntCast => {
+                if ins.ty.kind.is_int() {
+                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmWrapping)
+                } else {
+                    Ok(true)
+                }
+            }
+            MirOpKind.OpIntCastChecked => {
+                if ins.ty.kind.is_int() {
+                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmChecked)
+                } else {
+                    Ok(true)
+                }
+            }
+            MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe => {
+                let is_float_cmp = a0_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+                    || a1_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+                if is_float_cmp {
+                    Ok(true)
+                } else if !ins.int_meta.is_present() {
+                    Err("SSA error in `" ++ fn_name ++ "`: integer comparison `" ++ ins.op.name() ++ "` missing explicit MirIntWidth/MirIntSign payload")
+                } else {
+                    Ok(true)
+                }
+            }
+            MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam
+                | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpNot | MirOpKind.OpEq | MirOpKind.OpNe
+                | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord
+                | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag
+                | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpListNew
+                | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
+                | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
+                | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
+                | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet
+                | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
+                | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
+                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpTextFromFloat => Ok(true)
+        }
+    }
+
     /// Canonical deterministic text printer for golden comparison & debugging.
     pub pure fn dump(self) Text {
         let b = text.TextBuilder.new()
@@ -280,6 +397,9 @@ impl MirModule {
                         b.push(" = ")
                     }
                     b.push(ins.op.name())
+                    if ins.int_meta.is_present() {
+                        b.push(ins.int_meta.dump_suffix())
+                    }
                     if ins.op.is_const_imm() {
                         b.push(" ")
                         b.push_int(ins.imm_int)

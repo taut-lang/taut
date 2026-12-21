@@ -11,6 +11,7 @@ pub const KBC_FLAG_EXT_META Int = 1
 pub const K_TY_VOID Int = 0
 pub const K_TY_I1   Int = 1
 pub const K_TY_I8   Int = 2
+pub const K_TY_I16  Int = 3
 pub const K_TY_I32  Int = 4
 pub const K_TY_I64  Int = 5
 pub const K_TY_F32  Int = 8
@@ -28,7 +29,9 @@ pub const K_OP_ADD        Int = 10
 pub const K_OP_SUB        Int = 11
 pub const K_OP_MUL        Int = 12
 pub const K_OP_SDIV       Int = 13
+pub const K_OP_UDIV       Int = 14
 pub const K_OP_SREM       Int = 15
+pub const K_OP_UREM       Int = 16
 pub const K_OP_NEG        Int = 17
 pub const K_OP_AND        Int = 20
 pub const K_OP_OR         Int = 21
@@ -38,6 +41,7 @@ pub const K_OP_LSHR       Int = 24
 pub const K_OP_ASHR       Int = 25
 pub const K_OP_ICMP       Int = 30
 pub const K_OP_ZEXT       Int = 35
+pub const K_OP_SEXT       Int = 36
 pub const K_OP_TRUNC      Int = 37
 pub const K_OP_STACK_SLOT Int = 40
 pub const K_OP_PTR_ADD    Int = 41
@@ -59,6 +63,8 @@ pub const K_OP_SITOFP     Int = 76
 pub const K_OP_FPTOSI     Int = 77
 pub const K_OP_FEXT       Int = 78
 pub const K_OP_FTRUNC     Int = 79
+pub const K_OP_UITOFP     Int = 85
+pub const K_OP_FPTOUI     Int = 86
 pub const K_OP_BITCAST    Int = 87
 
 pub const K_ICMP_EQ  Int = 0
@@ -67,6 +73,10 @@ pub const K_ICMP_SLT Int = 2
 pub const K_ICMP_SLE Int = 3
 pub const K_ICMP_SGT Int = 4
 pub const K_ICMP_SGE Int = 5
+pub const K_ICMP_ULT Int = 6
+pub const K_ICMP_ULE Int = 7
+pub const K_ICMP_UGT Int = 8
+pub const K_ICMP_UGE Int = 9
 
 pub const MK_RAW       Int = 0
 pub const MK_A0_VID    Int = 1
@@ -289,10 +299,12 @@ pure fn kbc_type_of_mir(ty MirType) Int {
     match ty.kind {
         MirTypeKind.MtUnit => K_TY_VOID
         MirTypeKind.MtBool => K_TY_I1
-        MirTypeKind.MtInt32 => K_TY_I32
+        MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => K_TY_I8
+        MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => K_TY_I16
+        MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => K_TY_I32
         MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
             | MirTypeKind.MtList | MirTypeKind.MtBytes => K_TY_PTR
-        MirTypeKind.MtInt | MirTypeKind.MtFloat => K_TY_I64
+        MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat => K_TY_I64
     }
 }
 

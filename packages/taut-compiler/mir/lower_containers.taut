@@ -510,8 +510,8 @@ impl AstLowerer {
             Err(err) => { return Err(err) }
         }
         if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
-            let dst = self.fresh_val(MirType.int64())
-            var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.int64())
+            let dst = self.fresh_val(MirType.uint8())
+            var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
             ins.a0 = base
             ins.a1 = idx
             self.emit_inst(ins)
@@ -679,9 +679,10 @@ impl AstLowerer {
         let op = match aty.kind {
             MirTypeKind.MtBytes => MirOpKind.OpBytesLen
             MirTypeKind.MtText => MirOpKind.OpTextLen
-            MirTypeKind.MtList | MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt32 | MirTypeKind.MtBool
-                | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple => MirOpKind.OpListLen
+            MirTypeKind.MtList | MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
+                | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple => MirOpKind.OpListLen
         }
         let dst = self.fresh_val(MirType.int64())
         var ins = MirInst.make(dst, op, MirType.int64())
@@ -834,7 +835,7 @@ impl AstLowerer {
         if dd.has_lo {
             let lo_c = self.emit_const_int(dd.lo)
             let ge = self.fresh_val(MirType.bool_ty())
-            var g_ins = MirInst.make(ge, MirOpKind.OpGe, MirType.bool_ty())
+            var g_ins = MirInst.make_int_cmp(ge, MirOpKind.OpGe, MirType.int64())
             g_ins.a0 = v
             g_ins.a1 = lo_c
             self.emit_inst(g_ins)
@@ -843,7 +844,7 @@ impl AstLowerer {
         if dd.has_hi {
             let hi_c = self.emit_const_int(dd.hi)
             let le = self.fresh_val(MirType.bool_ty())
-            var l_ins = MirInst.make(le, MirOpKind.OpLe, MirType.bool_ty())
+            var l_ins = MirInst.make_int_cmp(le, MirOpKind.OpLe, MirType.int64())
             l_ins.a0 = v
             l_ins.a1 = hi_c
             self.emit_inst(l_ins)
@@ -997,17 +998,20 @@ impl AstLowerer {
         }
         if (method_name == "wrapping_add" || method_name == "wrapping_sub" || method_name == "wrapping_mul")
             && len(arg_vals) == 1 {
-            let wop = if method_name == "wrapping_add" {
-                MirOpKind.OpAdd
-            } else if method_name == "wrapping_sub" {
-                MirOpKind.OpSub
-            } else {
-                MirOpKind.OpMul
-            }
-            let dst = self.fresh_val(MirType.int64())
-            var ins = MirInst.make(dst, wop, MirType.int64())
+            let wop = if method_name == "wrapping_add" { MirOpKind.OpAdd } else if method_name == "wrapping_sub" { MirOpKind.OpSub } else { MirOpKind.OpMul }
+            let wty = if rty.kind.is_int() { rty } else { MirType.int64() }
+            let rhs_w = self.coerce_mir_int(arg_vals[0], wty)
+            let dst = self.fresh_val(wty)
+            var ins = MirInst.make(dst, wop, wty)
             ins.a0 = recv
-            ins.a1 = arg_vals[0]
+            ins.a1 = rhs_w
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if method_name == "wrapping_neg" && len(arg_vals) == 0 && rty.kind.is_int() {
+            let dst = self.fresh_val(rty)
+            var ins = MirInst.make(dst, MirOpKind.OpNeg, rty)
+            ins.a0 = recv
             self.emit_inst(ins)
             return Ok(dst)
         }
@@ -1167,8 +1171,8 @@ impl AstLowerer {
                 return Ok(dst)
             }
             if method_name == "get" && len(arg_vals) == 1 {
-                let dst = self.fresh_val(MirType.int64())
-                var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.int64())
+                let dst = self.fresh_val(MirType.uint8())
+                var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
@@ -1202,7 +1206,7 @@ impl AstLowerer {
 
                 self.cur_bb = loop_bb
                 let lt = self.fresh_val(MirType.bool_ty())
-                var cmp = MirInst.make(lt, MirOpKind.OpLt, MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(lt, MirOpKind.OpLt, MirType.int64())
                 cmp.a0 = iv
                 cmp.a1 = slen
                 self.emit_inst(cmp)
@@ -1290,7 +1294,7 @@ impl AstLowerer {
                 nl_ins.a0 = needle
                 self.emit_inst(nl_ins)
                 let ge = self.fresh_val(MirType.bool_ty())
-                var cmp = MirInst.make(ge, MirOpKind.OpGe, MirType.bool_ty())
+                var cmp = MirInst.make_int_cmp(ge, MirOpKind.OpGe, MirType.int64())
                 cmp.a0 = slen
                 cmp.a1 = nlen
                 self.emit_inst(cmp)
