@@ -37,17 +37,17 @@ impl TautcDriver {
         let b = text.TextBuilder.new()
         b.push_line("tautc-pure — Unified 100% Pure-Taut Self-Hosting Compiler Driver (D-75 Stage 3)")
         b.push_line("")
-        b.push_line("Usage:")
-        b.push_line("  tautc-pure check [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--require-full-coverage] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
-        b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
-        b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
-        b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--std <dir>] [--skip-verify]")
+        b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
+        b.push_line("  tautc-pure check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--export-lean4 <dir>] [--json] [--std <dir>] <path>")
+        b.push_line("  tautc-pure build <file|pkg> -o <out> [--opt O0|O2|O3] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc-pure run <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--skip-verify]")
+        b.push_line("  tautc-pure test <file|pkg> [--opt O0|O2] [--allow-partial-coverage|--unproved] [--std <dir>] [--skip-verify]")
         b.push_line("  tautc-pure expand [--no-origins] [--show-erased] [--spans] [--std <dir>] <file|pkg>")
         b.push_line("  tautc-pure fmt [--check] <file.taut>")
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
         b.push_line("  tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4] [--json]")
-        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--opt O0|O2]")
+        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--allow-partial-coverage|--unproved] [--opt O0|O2]")
         b.push_line("  tautc-pure --self-test")
         b.push_line("  tautc-pure --help")
         b.finish()
@@ -206,8 +206,17 @@ impl TautcDriver {
                 opts.proof_coverage = true
                 opts.proof_coverage_json = true
             } else if a == "--require-full-coverage" {
-                opts.proof_coverage = true
+                opts.explicit_require_full_coverage = true
                 opts.require_full_coverage = true
+                opts.coverage_policy = CoveragePolicy.FullRequired
+            } else if a == "--allow-partial-coverage" {
+                opts.explicit_allow_partial = true
+                opts.require_full_coverage = false
+                opts.coverage_policy = CoveragePolicy.PartialAllowed
+            } else if a == "--unproved" {
+                opts.explicit_unproved = true
+                opts.require_full_coverage = false
+                opts.coverage_policy = CoveragePolicy.UnprovedOptOut
             } else if a == "--verify-pcc" {
                 opts.verify_pcc = true
             } else if a == "--verbose-pcc" {
@@ -349,6 +358,25 @@ impl TautcDriver {
             i = d_inc(i)
         }
 
+        // Fail-closed validation of conflicting proof-coverage policy flags (`rc = 2`).
+        if opts.explicit_require_full_coverage
+            && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
+            io.eprintln("error: conflicting flags: `--require-full-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`")
+            return 2
+        }
+        if opts.explicit_allow_partial && opts.explicit_unproved {
+            io.eprintln("error: conflicting flags: `--allow-partial-coverage` and `--unproved` are mutually exclusive")
+            return 2
+        }
+        if opts.strict_coverage && (opts.explicit_allow_partial || opts.explicit_unproved || opts.skip_verify) {
+            io.eprintln("error: conflicting flags: `--strict-coverage` cannot be combined with `--allow-partial-coverage`, `--unproved`, or `--skip-verify`")
+            return 2
+        }
+        if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
+            opts.coverage_policy = CoveragePolicy.UnprovedOptOut
+            opts.require_full_coverage = false
+        }
+
         match cmd {
             CmdHelp => {
                 io.print(TautcDriver.usage())
@@ -374,7 +402,34 @@ impl TautcDriver {
                 if opts.verify_pcc || opts.spec_mutate || opts.diff_oracle || opts.emit_cex_test {
                     return PccCliRunner.run_check_pcc_modes(target, opts)
                 }
-                if opts.proof_coverage || opts.require_full_coverage {
+                if opts.proof_coverage || opts.proof_coverage_json || !opts.proof_coverage_out.is_empty() {
+                    if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
+                        let use_json = opts.proof_coverage_json || opts.json_output
+                        let out_text = if use_json {
+                            json.JsonValue.object()
+                            .set("format", json.JStr("taut-proof-coverage-v1"))
+                            .set("target", json.JStr(target))
+                            .set("coverage_mode", json.JStr("Unproved"))
+                            .set("full_coverage_certified", json.JBool(false))
+                            .set("full_coverage_ok", json.JBool(false))
+                            .stringify()
+                        } else {
+                            "UNPROVED OPT-OUT (`--unproved`): full proof coverage skipped for `" ++ target ++ "`"
+                        }
+                        if !opts.receipt_out_path.is_empty() {
+                            match CompilerPipeline.check_file_with_receipt(target, opts) {
+                                Ok(res) => { if !res.0.ok { return 1 } }
+                                Err(e) => {
+                                    io.eprintln(e)
+                                    return 1
+                                }
+                            }
+                        } else {
+                            io.eprintln(ProofCoverageReporter.format_unproved_warning(target))
+                        }
+                        io.println(out_text)
+                        return 0
+                    }
                     match ProofCoverageReporter.analyze_file(target, opts) {
                         Ok(cov) => {
                             let use_json = opts.proof_coverage_json || opts.json_output
@@ -407,8 +462,10 @@ impl TautcDriver {
                                         return 1
                                     }
                                 }
+                            } else if opts.coverage_policy == CoveragePolicy.PartialAllowed {
+                                io.eprintln(cov.format_partial_warning())
                             }
-                            if opts.require_full_coverage {
+                            if opts.coverage_policy == CoveragePolicy.FullRequired {
                                 if cov.full_coverage_ok { 0 } else { 1 }
                             } else {
                                 0
@@ -459,12 +516,28 @@ impl TautcDriver {
                             1
                         }
                     }
-                } else {
-                    let summary = CompilerPipeline.check_path(target, opts.strict_overflow, opts.std_override)
+                } else if fs.is_dir(target) {
+                    let (summary, warn) = CompilerPipeline.check_workspace_or_package_with_policy(target, opts)
+                    if !warn.is_empty() { io.eprintln(warn) }
                     if opts.json_output {
                         io.println(summary.json_body)
                     } else {
                         io.println(summary.format_human())
+                    }
+                    if summary.ok { 0 } else { 1 }
+                } else {
+                    let (summary, cov_opt, warn) = CompilerPipeline.check_file_with_policy(target, opts)
+                    if !warn.is_empty() { io.eprintln(warn) }
+                    if opts.json_output {
+                        io.println(summary.json_body)
+                    } else {
+                        io.println(summary.format_human())
+                        if summary.ok {
+                            match cov_opt {
+                                Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
+                                None => {}
+                            }
+                        }
                     }
                     if summary.ok { 0 } else { 1 }
                 }
@@ -491,6 +564,10 @@ impl TautcDriver {
                         b.push_int(art.fn_count)
                         b.push(", gate=")
                         b.push(art.gate.name())
+                        if !art.coverage_mode.is_empty() {
+                            b.push(", coverage=")
+                            b.push(art.coverage_mode)
+                        }
                         if art.zero_c_rt_linked {
                             b.push(", zero_c_rt=")
                             b.push_int(art.zero_c_obj_bytes.raw())

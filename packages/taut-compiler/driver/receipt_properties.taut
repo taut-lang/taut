@@ -194,3 +194,246 @@ pure fn push_uniq_prop(inout dst List[taut_kernel.PropertyEndpoint], e taut_kern
     }
     dst.push(e)
 }
+
+// ============================================================================
+// Endgame #80: Cryptographic Receipt Coverage Stamp & Summary Helpers
+// ============================================================================
+
+/// Carries proof-coverage certification metadata into `ReceiptEmitter` so every
+/// sealed `taut-receipt-v1` cryptographically distinguishes `FullCertified` from
+/// `--allow-partial-coverage` (`PartialCoverage`) and `--unproved` (`Unproved`).
+pub record ReceiptCoverageStamp {
+    pub active                  Bool
+    pub mode                    taut_kernel.ReceiptCoverageMode
+    pub full_coverage_certified Bool
+    pub auto_proved             Int
+    pub external_lean           Int
+    pub needs_proof             Int
+    pub proved_fns              List[Text]
+}
+
+impl ReceiptCoverageStamp {
+    pub pure fn none() ReceiptCoverageStamp {
+        ReceiptCoverageStamp {
+            active = false
+            mode = taut_kernel.ReceiptCoverageMode.FullCertified
+            full_coverage_certified = false
+            auto_proved = 0
+            external_lean = 0
+            needs_proof = 0
+            proved_fns = []
+        }
+    }
+
+    pub pure fn unproved() ReceiptCoverageStamp {
+        ReceiptCoverageStamp {
+            active = true
+            mode = taut_kernel.ReceiptCoverageMode.Unproved
+            full_coverage_certified = false
+            auto_proved = 0
+            external_lean = 0
+            needs_proof = 0
+            proved_fns = []
+        }
+    }
+
+    pub pure fn from_report(policy CoveragePolicy, cov ProofCoverageReport) ReceiptCoverageStamp {
+        var pfns List[Text] = []
+        var i = 0
+        while i < len(cov.entries) {
+            let e = cov.entries[i]
+            if e.bucket.tag() != ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                pfns.push(e.fn_name)
+            }
+            i = d_inc(i)
+        }
+        let mode = match policy {
+            CoveragePolicy.UnprovedOptOut => taut_kernel.ReceiptCoverageMode.Unproved
+            CoveragePolicy.PartialAllowed => taut_kernel.ReceiptCoverageMode.PartialCoverage
+            CoveragePolicy.FullRequired => if cov.full_coverage_ok {
+                taut_kernel.ReceiptCoverageMode.FullCertified
+            } else {
+                taut_kernel.ReceiptCoverageMode.PartialCoverage
+            }
+        }
+        let cert = mode.is_full_certified()
+        ReceiptCoverageStamp {
+            active = true
+            mode = mode
+            full_coverage_certified = cert
+            auto_proved = cov.auto_proved
+            external_lean = cov.external_lean
+            needs_proof = cov.needs_proof
+            proved_fns = pfns
+        }
+    }
+
+    /// Excludes genuinely proved functions (e.g. `TransparentPureDef` or verified Lean pins)
+    /// from `unspec_pub_fns` ONLY when `full_coverage_certified == true`.
+    pub pure fn filter_unspec_pub_fns(self, raw_unspec List[Text]) List[Text] {
+        if !self.active || !self.full_coverage_certified {
+            return raw_unspec
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < len(raw_unspec) {
+            let fnm = raw_unspec[i]
+            var covered = false
+            var j = 0
+            while j < len(self.proved_fns) {
+                if self.proved_fns[j] == fnm {
+                    covered = true
+                    break
+                }
+                j = d_inc(j)
+            }
+            if !covered {
+                out.push(fnm)
+            }
+            i = d_inc(i)
+        }
+        out
+    }
+
+    pub pure fn opt_out_taint_reason(self) Option[Text] {
+        if !self.active || self.full_coverage_certified {
+            return None
+        }
+        if self.mode == taut_kernel.ReceiptCoverageMode.Unproved {
+            Some("unproved_opt_out")
+        } else {
+            Some("partial_coverage")
+        }
+    }
+
+    pub pure fn apply_to_doc(self, doc json.JsonValue) json.JsonValue {
+        if !self.active {
+            return doc
+        }
+        doc
+        .set("coverage_mode", json.JStr(self.mode.label()))
+        .set("full_coverage_certified", json.JBool(self.full_coverage_certified))
+        .set("coverage_auto_proved", json.JInt(self.auto_proved))
+        .set("coverage_external_lean", json.JInt(self.external_lean))
+        .set("coverage_needs_proof", json.JInt(self.needs_proof))
+    }
+
+    pub pure fn adjust_zero_obl(self, base_cnt Int, rep_ok Bool) Int
+        requires base_cnt >= 0
+        ensures result >= 0
+    {
+        let cov_proved = d_add(self.auto_proved, self.external_lean)
+        if base_cnt == 0 && self.active && self.full_coverage_certified && rep_ok && cov_proved > 0 {
+            cov_proved
+        } else {
+            base_cnt
+        }
+    }
+
+    /// Converts a passing `CheckSummary` into a fail-closed `E0791` coverage failure summary
+    /// with exact per-function gap diagnostics and structured JSON metadata.
+    pub pure fn fail_summary_for_coverage(
+        base CheckSummary,
+        target Text,
+        cov ProofCoverageReport,
+        stamp ReceiptCoverageStamp
+    ) CheckSummary {
+        var msgs = base.messages
+        var diag_arr List[json.JsonValue] = []
+        var mi = 0
+        while mi < len(msgs) {
+            diag_arr.push(
+                json.JsonValue.object()
+                .set("code", json.JStr("E0414"))
+                .set("message", json.JStr(msgs[mi]))
+            )
+            mi = d_inc(mi)
+        }
+        if cov.total_fns == 0 {
+            let m0 = target ++ ": error[E0791]: " ++ cov.gate_detail
+            msgs.push(m0)
+            diag_arr.push(
+                json.JsonValue.object()
+                .set("code", json.JStr("E0791"))
+                .set("message", json.JStr(m0))
+            )
+        } else {
+            var ei = 0
+            while ei < len(cov.entries) {
+                let e = cov.entries[ei]
+                if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    let gm = e.file ++ ":" ++ text.from_int(e.line)
+                        ++ ": error[E0791]: `" ++ e.fn_name ++ "` in `NeedsProofOrSpec` ("
+                        ++ e.gap_reason.slug() ++ "): " ++ e.detail
+                    msgs.push(gm)
+                    diag_arr.push(
+                        json.JsonValue.object()
+                        .set("code", json.JStr("E0791"))
+                        .set("fn_name", json.JStr(e.fn_name))
+                        .set("line", json.JInt(e.line))
+                        .set("gap_reason", json.JStr(e.gap_reason.slug()))
+                        .set("message", json.JStr(gm))
+                    )
+                }
+                ei = d_inc(ei)
+            }
+        }
+        msgs.push(cov.format_concise_summary())
+        msgs.push("hint: add `ensures`/`invariant` contracts for 100% certification, or opt out explicitly with `--allow-partial-coverage` or `--unproved`")
+        let jbody = json.JsonValue.object()
+        .set("ok", json.JBool(false))
+        .set("full_coverage_failed", json.JBool(true))
+        .set("coverage_mode", json.JStr(stamp.mode.label()))
+        .set("full_coverage_certified", json.JBool(false))
+        .set("coverage_auto_proved", json.JInt(stamp.auto_proved))
+        .set("coverage_external_lean", json.JInt(stamp.external_lean))
+        .set("coverage_needs_proof", json.JInt(stamp.needs_proof))
+        .set("l0_proofs", json.JInt(base.l0_proofs.raw()))
+        .set("farkas_certified", json.JInt(base.farkas_certified.raw()))
+        .set("bv_certified", json.JInt(base.bv_certified.raw()))
+        .set("clauses_proved", json.JInt(base.clauses_proved.raw()))
+        .set("clauses_refuted", json.JInt(base.clauses_refuted.raw()))
+        .set("clauses_unsupported", json.JInt(base.clauses_unsupported.raw()))
+        .set("diagnostics", json.JArr(diag_arr))
+        .stringify()
+        CheckSummary {
+            ok = false
+            files_checked = base.files_checked
+            modules_loaded = base.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = DiagTotal.from(len(msgs))
+            messages = msgs
+            json_body = jbody
+        }
+    }
+
+    /// Stamps `coverage_mode` and counts into `summary.json_body` when `stamp.active`.
+    pub pure fn attach_to_summary(base CheckSummary, stamp ReceiptCoverageStamp) CheckSummary {
+        if !stamp.active {
+            return base
+        }
+        let jb = match json.JsonValue.parse(base.json_body) {
+            Ok(jv) => stamp.apply_to_doc(jv).stringify()
+            Err(_) => base.json_body
+        }
+        CheckSummary {
+            ok = base.ok
+            files_checked = base.files_checked
+            modules_loaded = base.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = base.diag_count
+            messages = base.messages
+            json_body = jb
+        }
+    }
+}

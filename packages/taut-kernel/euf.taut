@@ -291,47 +291,68 @@ impl EufGraph {
         }
     }
 
-    pure fn parse_term_at(inout self, src Text, pos Int, depth Int) Result[(TermId, Int), KernelErr] {
+    pure fn parse_term_at(inout self, src Text, pos Int, depth Int) Result[(TermId, Int), KernelErr]
+        requires pos >= 0 && depth >= 0
+        ensures match result {
+        Ok(_) => depth <= 64
+        Err(_) => true
+    }
+    {
         if depth > 64 {
             return Err(KernelErr.new(MalformedTerm, "EUF term nesting depth exceeds 64"))
         }
         let n = src.len()
         var p = pos
-        while p < n && euf_is_ws(src.byte_at(p)) {
+        while p < n && euf_is_ws(src.byte_at(p))
+            invariant p >= 0
+        {
             p = step_inc(p)
         }
         let start = p
-        while p < n && euf_is_ident_byte(src.byte_at(p)) {
+        while p < n && euf_is_ident_byte(src.byte_at(p))
+            invariant p >= start && start >= 0
+        {
             p = step_inc(p)
         }
         if p == start {
             return Err(KernelErr.new(MalformedTerm, "expected EUF term identifier in `" ++ src ++ "`"))
         }
         let sym = src[start..p]
-        while p < n && euf_is_ws(src.byte_at(p)) {
+        while p < n && euf_is_ws(src.byte_at(p))
+            invariant p >= 0
+        {
             p = step_inc(p)
         }
         var args List[TermId] = []
         if p < n && src.byte_at(p) == 40 {
             p = step_inc(p)
-            while p < n && euf_is_ws(src.byte_at(p)) {
+            while p < n && euf_is_ws(src.byte_at(p))
+                invariant p >= 0
+            {
                 p = step_inc(p)
             }
             if p < n && src.byte_at(p) == 41 {
                 p = step_inc(p)
             } else {
                 var parsing_args = true
-                while parsing_args {
+                while parsing_args
+                    invariant p >= 0
+                {
                     match self.parse_term_at(src, p, step_inc(depth)) {
                         Err(e) => {
                             return Err(e)
                         }
                         Ok((arg_id, next_p)) => {
+                            if next_p < 0 {
+                                return Err(KernelErr.new(MalformedTerm, "negative EUF parse offset"))
+                            }
                             args.push(arg_id)
                             p = next_p
                         }
                     }
-                    while p < n && euf_is_ws(src.byte_at(p)) {
+                    while p < n && euf_is_ws(src.byte_at(p))
+                        invariant p >= 0
+                    {
                         p = step_inc(p)
                     }
                     if p < n && src.byte_at(p) == 44 {
@@ -350,29 +371,37 @@ impl EufGraph {
     }
 
     /// Parses a complete ground EUF term string and interns it. Fail-closed on trailing tokens.
-    pub pure fn parse_term(inout self, src Text) Result[TermId, KernelErr] {
+    pub pure fn parse_term(inout self, src Text) Result[TermId, KernelErr]
+        ensures match result {
+        Ok(_) => src.len() > 0
+        Err(_) => true
+    }
+    {
         let n = src.len()
         if n == 0 {
             return Err(KernelErr.new(MalformedTerm, "empty EUF term"))
         }
-        match self.parse_term_at(src, 0, 0) {
-            Err(e) => Err(e)
-            Ok((tid, end_pos)) => {
-                var p = end_pos
-                while p < n && euf_is_ws(src.byte_at(p)) {
-                    p = step_inc(p)
-                }
-                if p != n {
-                    return Err(KernelErr.new(MalformedTerm, "trailing characters in EUF term `" ++ src ++ "`"))
-                }
-                Ok(tid)
-            }
+        let (tid, end_pos) = self.parse_term_at(src, 0, 0)?
+        if end_pos < 0 {
+            return Err(KernelErr.new(MalformedTerm, "negative EUF parse offset"))
         }
+        var p = end_pos
+        while p < n && euf_is_ws(src.byte_at(p))
+            invariant p >= 0
+        {
+            p = step_inc(p)
+        }
+        if p != n {
+            return Err(KernelErr.new(MalformedTerm, "trailing characters in EUF term `" ++ src ++ "`"))
+        }
+        Ok(tid)
     }
 
     /// Checks whether two interned terms are directly congruent (same symbol, equal non-zero arity,
     /// pairwise equivalent argument classes).
-    pub pure fn check_direct_congruence(inout self, a TermId, b TermId) Result[Bool, KernelErr] {
+    pub pure fn check_direct_congruence(inout self, a TermId, b TermId) Result[Bool, KernelErr]
+        ensures self.nodes.len() == old(self.nodes.len())
+    {
         let n = self.nodes.len()
         let ia = a.raw()
         let ib = b.raw()
@@ -389,7 +418,9 @@ impl EufGraph {
         }
         let arity = na.args.len()
         var k = 0
-        while k < arity {
+        while k < arity
+            invariant self.nodes.len() == old(self.nodes.len())
+        {
             if !self.are_equal(na.args[k], nb.args[k]) {
                 return Err(KernelErr.new(
                         DiseqNotContradicted,

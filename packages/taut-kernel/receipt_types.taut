@@ -241,6 +241,50 @@ impl LeanReceiptStateKind {
     }
 }
 
+/// Closed 3-state proof-coverage certification mode stamped into `taut-receipt-v1` (`Endgame #80`).
+/// `PartialCoverage` and `Unproved` receipts MUST NEVER pass strict full-coverage audit.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ReceiptCoverageMode {
+    FullCertified   = 0
+    PartialCoverage = 1
+    Unproved        = 2
+}
+
+impl ReceiptCoverageMode {
+    pub pure fn parse(s Text) Option[ReceiptCoverageMode] {
+        match s {
+            "FullCertified" => Some(ReceiptCoverageMode.FullCertified)
+            "PartialCoverage" => Some(ReceiptCoverageMode.PartialCoverage)
+            "Unproved" => Some(ReceiptCoverageMode.Unproved)
+            _ => None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            ReceiptCoverageMode.FullCertified => "FullCertified"
+            ReceiptCoverageMode.PartialCoverage => "PartialCoverage"
+            ReceiptCoverageMode.Unproved => "Unproved"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_full_certified(self) Bool
+        ensures result == (self.tag() == ReceiptCoverageMode.FullCertified.tag())
+    {
+        self.tag() == ReceiptCoverageMode.FullCertified.tag()
+    }
+
+    @deny(wildcard_match)
+    pub pure fn blocks_strict_gate(self) Bool
+        ensures result == (self.tag() != ReceiptCoverageMode.FullCertified.tag())
+    {
+        self.tag() != ReceiptCoverageMode.FullCertified.tag()
+    }
+}
+
 /// Fail-closed per-layer coverage verdict (`0/0` ALWAYS yields `NoObligations`, NEVER `Covered`).
 @ffi.repr(UInt8)
 @derive(Eq)

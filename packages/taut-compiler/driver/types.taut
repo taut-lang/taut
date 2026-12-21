@@ -119,6 +119,49 @@ impl PccSolver {
 }
 
 // ============================================================================
+// Default-ON Full Proof Coverage Policy (`Endgame #80`)
+// ============================================================================
+
+/// Closed 3-state proof-coverage policy for `tautc-pure check` and `tautc-pure build`.
+/// Defaults to `FullRequired` (100% proof coverage, fail-closed on gaps or vacuous `0/0`).
+/// Developers may explicitly opt out with `--allow-partial-coverage` or `--unproved`,
+/// which stamps `PartialCoverage`/`Unproved` (`full_coverage_certified=false`) into receipts.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum CoveragePolicy {
+    FullRequired   = 0
+    PartialAllowed = 1
+    UnprovedOptOut = 2
+}
+
+impl CoveragePolicy {
+    @deny(wildcard_match)
+    pub pure fn receipt_mode_label(self) Text {
+        match self {
+            CoveragePolicy.FullRequired => "FullCertified"
+            CoveragePolicy.PartialAllowed => "PartialCoverage"
+            CoveragePolicy.UnprovedOptOut => "Unproved"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_full_required(self) Bool {
+        match self {
+            CoveragePolicy.FullRequired => true
+            CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_opt_out(self) Bool {
+        match self {
+            CoveragePolicy.FullRequired => false
+            CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => true
+        }
+    }
+}
+
+// ============================================================================
 // Core Driver Configuration & Result Records
 // ============================================================================
 
@@ -146,12 +189,16 @@ pub record CompileOptions {
     pub diff_oracle_fn        Text
     pub emit_cex_test         Bool
     pub emit_cex_test_path    Text
-    pub strict_overflow       Bool
-    pub strict_coverage       Bool
-    pub proof_coverage        Bool
-    pub proof_coverage_json   Bool
-    pub require_full_coverage Bool
-    pub zero_c_rt             Bool
+    pub strict_overflow                Bool
+    pub strict_coverage                Bool
+    pub proof_coverage                 Bool
+    pub proof_coverage_json            Bool
+    pub require_full_coverage          Bool
+    pub coverage_policy                CoveragePolicy
+    pub explicit_require_full_coverage Bool
+    pub explicit_allow_partial         Bool
+    pub explicit_unproved              Bool
+    pub zero_c_rt                      Bool
     pub skip_verify           Bool
     pub json_output           Bool
     pub fmt_check_only        Bool
@@ -190,7 +237,11 @@ impl CompileOptions {
             strict_coverage = false
             proof_coverage = false
             proof_coverage_json = false
-            require_full_coverage = false
+            require_full_coverage = true
+            coverage_policy = CoveragePolicy.FullRequired
+            explicit_require_full_coverage = false
+            explicit_allow_partial = false
+            explicit_unproved = false
             zero_c_rt = false
             skip_verify = false
             json_output = false
@@ -290,6 +341,7 @@ pub record BuildArtifact {
     pub zero_c_obj_bytes  ArtifactBytes
     pub zero_c_obj_sha256 Text
     pub receipt_path      Text
+    pub coverage_mode     Text
 }
 
 pub record DdcReport {

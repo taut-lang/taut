@@ -402,10 +402,16 @@ pure fn collect_record_where_preconds(
 ) Bool {
     match types.find_record(rec_name) {
         Some(ri) => {
+            var fnames List[Text] = []
+            var fi = 0
+            while fi < len(ri.fields) {
+                fnames.push(ri.fields[fi].name)
+                fi = v_inc(fi)
+            }
             var wi = 0
             while wi < len(ri.where_exprs) {
                 let wid = ri.where_exprs[wi]
-                if !emit_self_where_precond(arena, wid, rec_name, param_idx, prefix, state, preconds, 0) {
+                if !emit_self_where_precond(arena, wid, rec_name, fnames, param_idx, prefix, state, preconds, 0) {
                     return false
                 }
                 wi = v_inc(wi)
@@ -419,6 +425,7 @@ pure fn collect_record_where_preconds(
 pure fn eval_self_where_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
+    rec_fields List[Text],
     param_idx Int,
     prefix Text,
     state SymState,
@@ -435,6 +442,14 @@ pure fn eval_self_where_lin(
         return match parse_int_lit(en.text) {
             Some(v) => Some(LinExpr.constant(v))
             None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && list_has_text(rec_fields, en.text) {
+        let full_rel = if prefix.is_empty() { en.text } else { prefix ++ "." ++ en.text }
+        let pfkey = "pfield:" ++ text.from_int(param_idx) ++ ":" ++ full_rel
+        return match SymState.lookup_slot(state.pfields, pfkey) {
+            Some(fv) => Some(fv)
+            None => Some(LinExpr.var_term(pfkey))
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -456,17 +471,17 @@ pure fn eval_self_where_lin(
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-        return match eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, v_inc(depth)) {
+        return match eval_self_where_lin(arena, en.lhs, rec_fields, param_idx, prefix, state, v_inc(depth)) {
             Some(inner) => inner.neg()
             None => None
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-        let la = match eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, v_inc(depth)) {
+        let la = match eval_self_where_lin(arena, en.lhs, rec_fields, param_idx, prefix, state, v_inc(depth)) {
             Some(v) => v
             None => { return None }
         }
-        let rb = match eval_self_where_lin(arena, en.rhs, param_idx, prefix, state, v_inc(depth)) {
+        let rb = match eval_self_where_lin(arena, en.rhs, rec_fields, param_idx, prefix, state, v_inc(depth)) {
             Some(v) => v
             None => { return None }
         }
@@ -480,6 +495,7 @@ pure fn emit_self_where_precond(
     arena syntax.AstArena,
     eid syntax.ExprId,
     rec_name Text,
+    rec_fields List[Text],
     param_idx Int,
     prefix Text,
     state SymState,
@@ -497,12 +513,32 @@ pure fn emit_self_where_precond(
         return false
     }
     if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-        let ok_l = emit_self_where_precond(arena, en.lhs, rec_name, param_idx, prefix, state, preconds, v_inc(depth))
-        let ok_r = emit_self_where_precond(arena, en.rhs, rec_name, param_idx, prefix, state, preconds, v_inc(depth))
+        let ok_l = emit_self_where_precond(
+            arena,
+            en.lhs,
+            rec_name,
+            rec_fields,
+            param_idx,
+            prefix,
+            state,
+            preconds,
+            v_inc(depth)
+        )
+        let ok_r = emit_self_where_precond(
+            arena,
+            en.rhs,
+            rec_name,
+            rec_fields,
+            param_idx,
+            prefix,
+            state,
+            preconds,
+            v_inc(depth)
+        )
         return ok_l && ok_r
     }
-    let l_opt = eval_self_where_lin(arena, en.lhs, param_idx, prefix, state, 0)
-    let r_opt = eval_self_where_lin(arena, en.rhs, param_idx, prefix, state, 0)
+    let l_opt = eval_self_where_lin(arena, en.lhs, rec_fields, param_idx, prefix, state, 0)
+    let r_opt = eval_self_where_lin(arena, en.rhs, rec_fields, param_idx, prefix, state, 0)
     match l_opt {
         Some(ll) => match r_opt {
             Some(rl) => match ll.sub(rl) {

@@ -109,13 +109,25 @@ impl ReceiptEmitter {
 
     /// Zero-reparse receipt emitter reusing the pipeline's already-parsed `syntax.ParseOutput`.
     pub pure fn emit_parsed_receipt(
-        target Text,
-        src Text,
-        parsed syntax.ParseOutput,
-        rep taut_verify_pure.VerifyReport,
-        mir_verified Bool,
-        strict_coverage Bool,
-        skip_verify Bool
+        target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
+        mir_verified Bool, strict_coverage Bool, skip_verify Bool
+    ) DriverReceiptResult {
+        ReceiptEmitter.emit_parsed_receipt_stamped(
+            target,
+            src,
+            parsed,
+            rep,
+            mir_verified,
+            strict_coverage,
+            skip_verify,
+            ReceiptCoverageStamp.none()
+        )
+    }
+
+    /// Zero-reparse receipt emitter stamping `ReceiptCoverageStamp` (`FullCertified` / `PartialCoverage` / `Unproved`).
+    pub pure fn emit_parsed_receipt_stamped(
+        target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
+        mir_verified Bool, strict_coverage Bool, skip_verify Bool, cov_stamp ReceiptCoverageStamp
     ) DriverReceiptResult {
         var syms List[ReceiptSymInfo] = []
         var direct_assumps List[ReceiptAssumpRec] = []
@@ -637,18 +649,15 @@ impl ReceiptEmitter {
         } else {
             0
         }
-        let expected_obl = if skip_verify {
-            0
-        } else {
-            d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 })
+        let expected_obl = if skip_verify { 0 } else {
+            cov_stamp.adjust_zero_obl(d_add(d_add(total_clauses, extra_safety), if c_refuted == 0 { raw_failed } else { 0 }), rep.ok)
         }
         let generated_obl = expected_obl
-        let verified_obl = if skip_verify {
-            0
-        } else {
-            let v_raw = d_add(c_proved, extra_safety)
-            if v_raw > generated_obl { generated_obl } else { v_raw }
+        let verified_obl = if skip_verify { 0 } else {
+            let v_eff = cov_stamp.adjust_zero_obl(d_add(c_proved, extra_safety), rep.ok)
+            if v_eff > generated_obl { generated_obl } else { v_eff }
         }
+        unspec_pub_fns = cov_stamp.filter_unspec_pub_fns(unspec_pub_fns)
 
         let front_layer = taut_kernel.CanonicalLayer.FrontendSmt
         let front_layer_name = ReceiptEmitter.canonical_layer_label(front_layer)
@@ -701,6 +710,10 @@ impl ReceiptEmitter {
         }
         if !receipt_failed && strict_coverage && len(unspec_pub_fns) > 0 {
             taint_reasons.push("unspecified_public_functions")
+        }
+        match cov_stamp.opt_out_taint_reason() {
+            Some(tr) => { taint_reasons.push(tr) }
+            None => {}
         }
 
         let verdict = if receipt_failed {
@@ -794,6 +807,7 @@ impl ReceiptEmitter {
         if len(prop_eps) > 0 {
             raw_doc = raw_doc.set("property_endpoints", ReceiptPropertyBuilder.to_json_array(prop_eps))
         }
+        raw_doc = cov_stamp.apply_to_doc(raw_doc)
 
         let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
         let sealed_json = sealed.stringify()
@@ -808,6 +822,7 @@ impl ReceiptEmitter {
             && ep_summary.is_functional_spec_covered()
             && ep_summary.is_safety_lowering_covered()
             && len(unspec_pub_fns) == 0
+            && (!cov_stamp.active || cov_stamp.full_coverage_certified)
             && auditor.audit_json_strict(sealed_json).status() == taut_kernel.AuditStatus.Verified
 
         DriverReceiptResult {

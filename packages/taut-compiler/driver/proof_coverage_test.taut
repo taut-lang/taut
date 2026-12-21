@@ -1,11 +1,14 @@
 // packages/taut-compiler/driver/proof_coverage_test.taut
 // Focused positive, negative-control, CLI-flag, and 8-module empirical tests for PR-B.
 
+import std.encoding.json
 import std.os.env
 import std.os.fs
 import std.os.io
+import std.os.process
 import std.text
 import taut_compiler.loader
+import taut_kernel
 
 fn cov_test_repo_root() Text {
     var cur = env.Env.cwd()
@@ -133,7 +136,8 @@ pub pure fn broken_pin_sorry(x Int) Int ensures result == x { x }
     assert TautcDriver.run_argv(["check", ok_file, "--proof-coverage", "--require-full-coverage", "--proof-coverage-out", out_json]) == 0
     let written = match fs.read(out_json) { Ok(s) => s, Err(_) => "" }
     assert written.contains("taut-proof-coverage-v1") && written.contains("\"full_coverage_ok\":true")
-    assert TautcDriver.run_argv(["check", mixed_file, "--proof-coverage-json"]) == 0
+    assert TautcDriver.run_argv(["check", mixed_file, "--proof-coverage-json"]) == 1
+    assert TautcDriver.run_argv(["check", mixed_file, "--proof-coverage-json", "--allow-partial-coverage"]) == 0
     assert TautcDriver.run_argv(["check", mixed_file, "--require-full-coverage"]) == 1
     assert TautcDriver.run_argv(["check", vac_file, "--require-full-coverage"]) == 1
     remove_temp_dir_best_effort(tmp)
@@ -185,7 +189,7 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
         ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
     )
-    assert tot_fns >= 226 && tot_ext >= 35 && tot_tr >= 120 && tot_cov >= 205
+    assert tot_fns >= 229 && tot_ext >= 37 && tot_tr >= 130 && tot_cov == tot_fns && tot_need == 0
 
     // §8 Zero-Friction Counted-Loop Coverage Upgrade + Growing-Container Negative Control
     let s8_src = """
@@ -379,4 +383,281 @@ pub pure fn bad_opt_ensures_neg(x Int) Option[Int]
     assert cov_neg.entries[12].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
     assert cov_neg.entries[13].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
     assert cov_neg.entries[14].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+}
+
+@test
+fn test_endgame80_default_on_full_coverage_and_receipt_stamping() {
+    let aud = taut_kernel.ReceiptAuditor.new()
+    let tmp = match make_unique_temp_dir("tautc_endgame80") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // Usage advertises default-ON full coverage + explicit opt-outs
+    let usage = TautcDriver.usage()
+    assert usage.contains("--allow-partial-coverage") && usage.contains("--unproved")
+        && usage.contains("--require-full-coverage")
+
+    // =========================================================================
+    // Pos 1: Ordinary well-typed contracted Taut program (`clamp`, `abs_val`,
+    // `safe_div`, helper fn, constructor, clean `main`) passes `check` & `build`
+    // WITH ZERO EXTRA FLAGS and emits a `FullCertified` receipt!
+    // =========================================================================
+    let pos_file = loader.PathUtil.join(tmp, "ordinary_verified.taut")
+    let pos_src = """
+import std.text
+
+pub record Bounds {
+    pub lo Int
+    pub hi Int
+}
+
+impl Bounds {
+    pub pure fn new(lo Int, hi Int) Bounds {
+        Bounds { lo, hi }
+    }
+}
+
+pure fn double_bounded(x Int) Int
+    requires x >= 0 && x <= 1000
+{
+    x + x
+}
+
+pub pure fn clamp(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn abs_val(x Int) Int
+    requires x >= -10000 && x <= 10000
+    ensures result >= 0
+{
+    if x < 0 { -x } else { x }
+}
+
+pub pure fn safe_div(a Int, b Int) Int
+    requires a >= 0 && a <= 10000 && b >= 1 && b <= 100
+    ensures result >= 0
+{
+    a / b
+}
+
+pub fn main() Int {
+    let b = Bounds.new(0, 100)
+    let c = clamp(abs_val(-42), 0, 100)
+    let d = double_bounded(c)
+    let q = safe_div(c, 2)
+    println("ENDGAME80_POS_OK=" ++ text.from_int(q) ++ " d=" ++ text.from_int(d) ++ " hi=" ++ text.from_int(b.hi))
+    0
+}
+"""
+    assert fs.write(pos_file, pos_src).is_ok()
+    let pos_chk_rec = loader.PathUtil.join(tmp, "pos_check.receipt.json")
+    let pos_bld_rec = loader.PathUtil.join(tmp, "pos_build.receipt.json")
+    let pos_bin = loader.PathUtil.join(tmp, "pos_bin")
+
+    // Default-ON `check` with ZERO extra flags!
+    assert TautcDriver.run_argv(["check", pos_file]) == 0
+    assert TautcDriver.run_argv(["check", pos_file, "--receipt-out", pos_chk_rec]) == 0
+    let pos_chk_json = match fs.read(pos_chk_rec) { Ok(s) => s, Err(_) => "" }
+    assert pos_chk_json.contains("\"coverage_mode\":\"FullCertified\"")
+    assert pos_chk_json.contains("\"full_coverage_certified\":true")
+    assert pos_chk_json.contains("\"coverage_needs_proof\":0")
+    assert aud.audit_json(pos_chk_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(pos_chk_json).status() == taut_kernel.AuditStatus.Verified
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", pos_chk_rec]) == 0
+
+    // Default-ON `build` with ZERO extra flags -> native binary executes + FullCertified receipt!
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova == "kova" || fs.is_file(kova) {
+        assert TautcDriver.run_argv(["build", pos_file, "-o", pos_bin, "--receipt-out", pos_bld_rec]) == 0
+        assert fs.is_file(pos_bin)
+        let ex = process.Process.spawn_capture(pos_bin, [])
+        assert ex.exit_code == 0 && ex.stdout.contains("ENDGAME80_POS_OK=21 d=84 hi=100")
+        let pos_bld_json = match fs.read(pos_bld_rec) { Ok(s) => s, Err(_) => "" }
+        assert pos_bld_json.contains("\"coverage_mode\":\"FullCertified\"")
+        assert pos_bld_json.contains("\"full_coverage_certified\":true")
+        assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", pos_bld_rec]) == 0
+        // Tampering stamped coverage_mode breaks cryptographic SHA-256 seal (`Tampered`)
+        let tamp_pos = pos_bld_json.replace_all("\"FullCertified\"", "\"Unproved\"")
+        assert aud.audit_json(tamp_pos).status() == taut_kernel.AuditStatus.Tampered
+    }
+
+    // =========================================================================
+    // Neg 1: Incomplete program (uncontracted `pub` algorithmic fn + unverified loop)
+    // FAILS BY DEFAULT on BOTH `check` and `build` with actionable diagnostics!
+    // =========================================================================
+    let neg_file = loader.PathUtil.join(tmp, "incomplete_neg.taut")
+    let neg_src = """
+pub pure fn clamp_ok(x Int, lo Int, hi Int) Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub pure fn uncontracted_step(x Int) Int
+    requires x >= 0 && x <= 100
+{
+    x + 1
+}
+
+pub pure fn unverified_loop(n Int) Int
+    requires n >= 0 && n <= 100
+{
+    var k = n
+    while k > 0 {
+        k = k - 1
+    }
+    k
+}
+
+pub fn main() Int {
+    uncontracted_step(clamp_ok(5, 0, 10)) + unverified_loop(3)
+}
+"""
+    assert fs.write(neg_file, neg_src).is_ok()
+    let neg_bin_fail = loader.PathUtil.join(tmp, "neg_should_not_exist")
+
+    // Default-ON `check` fails closed with actionable fn + line diagnostics
+    assert TautcDriver.run_argv(["check", neg_file]) == 1
+    let (neg_sum, neg_cov_opt, _) = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
+    assert !neg_sum.ok && neg_sum.json_body.contains("\"full_coverage_failed\":true")
+    let neg_human = neg_sum.format_human()
+    assert neg_human.contains("E0791") && neg_human.contains("uncontracted_step")
+        && neg_human.contains("unverified_loop") && neg_human.contains("NeedsProofOrSpec")
+        && neg_human.contains(":8:") && neg_human.contains(":14:")
+    assert neg_cov_opt.is_some()
+
+    // Default-ON `build` fails closed and does NOT produce a binary!
+    assert TautcDriver.run_argv(["build", neg_file, "-o", neg_bin_fail]) == 1
+    assert !fs.is_file(neg_bin_fail)
+
+    // =========================================================================
+    // Neg 2: `--allow-partial-coverage` succeeds with prominent warning AND
+    // stamps `PartialCoverage` / `full_coverage_certified=false` + exact counts
+    // into receipt (REJECTED by strict audit; tampering caught as `Tampered`)!
+    // =========================================================================
+    let part_chk_rec = loader.PathUtil.join(tmp, "partial_check.receipt.json")
+    let part_bld_rec = loader.PathUtil.join(tmp, "partial_build.receipt.json")
+    let part_bin = loader.PathUtil.join(tmp, "partial_bin")
+
+    var part_opts = CompileOptions.default()
+    part_opts.coverage_policy = CoveragePolicy.PartialAllowed
+    let (part_sum, _, part_warn) = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
+    assert part_sum.ok && part_warn.contains("WARNING [PartialCoverage]")
+        && part_warn.contains("uncontracted_step") && part_warn.contains("unverified_loop")
+        && part_sum.json_body.contains("\"coverage_mode\":\"PartialCoverage\"")
+        && part_sum.json_body.contains("\"full_coverage_certified\":false")
+
+    assert TautcDriver.run_argv(["check", neg_file, "--allow-partial-coverage", "--receipt-out", part_chk_rec]) == 0
+    let part_chk_json = match fs.read(part_chk_rec) { Ok(s) => s, Err(_) => "" }
+    assert part_chk_json.contains("\"coverage_mode\":\"PartialCoverage\"")
+    assert part_chk_json.contains("\"full_coverage_certified\":false")
+    assert part_chk_json.contains("\"coverage_auto_proved\":1")
+    assert part_chk_json.contains("\"coverage_external_lean\":0")
+    assert part_chk_json.contains("\"coverage_needs_proof\":2")
+    assert part_chk_json.contains("\"partial_coverage\"")
+    // Passes standard receipt audit, ALWAYS REJECTED by strict full-coverage receipt audit!
+    assert aud.audit_json(part_chk_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(part_chk_json).status() == taut_kernel.AuditStatus.Rejected
+    assert TautcDriver.run_argv(["verify-receipt", part_chk_rec]) == 0
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", part_chk_rec]) == 1
+    // Attempting to forge `FullCertified` on a `PartialCoverage` receipt -> `Tampered`!
+    assert aud.audit_json(part_chk_json.replace_all("\"PartialCoverage\"", "\"FullCertified\"")).status()
+    == taut_kernel.AuditStatus.Tampered
+
+    if kova == "kova" || fs.is_file(kova) {
+        assert TautcDriver.run_argv(["build", neg_file, "--allow-partial-coverage", "-o", part_bin, "--receipt-out", part_bld_rec]) == 0
+        assert fs.is_file(part_bin)
+        let part_bld_json = match fs.read(part_bld_rec) { Ok(s) => s, Err(_) => "" }
+        assert part_bld_json.contains("\"coverage_mode\":\"PartialCoverage\"")
+        assert part_bld_json.contains("\"full_coverage_certified\":false")
+        assert TautcDriver.run_argv(["verify-receipt", part_bld_rec]) == 0
+        assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", part_bld_rec]) == 1
+    }
+
+    // =========================================================================
+    // Neg 3: `--unproved` succeeds with prominent warning AND stamps
+    // `Unproved` / `full_coverage_certified=false` (REJECTED by strict audit)!
+    // =========================================================================
+    let unp_chk_rec = loader.PathUtil.join(tmp, "unproved_check.receipt.json")
+    let unp_bld_rec = loader.PathUtil.join(tmp, "unproved_build.receipt.json")
+    let unp_bin = loader.PathUtil.join(tmp, "unproved_bin")
+
+    var unp_opts = CompileOptions.default()
+    unp_opts.coverage_policy = CoveragePolicy.UnprovedOptOut
+    let (unp_sum, _, unp_warn) = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
+    assert unp_sum.ok && unp_warn.contains("WARNING [Unproved]")
+        && unp_sum.json_body.contains("\"coverage_mode\":\"Unproved\"")
+        && unp_sum.json_body.contains("\"full_coverage_certified\":false")
+
+    assert TautcDriver.run_argv(["check", neg_file, "--unproved", "--receipt-out", unp_chk_rec]) == 0
+    let unp_chk_json = match fs.read(unp_chk_rec) { Ok(s) => s, Err(_) => "" }
+    assert unp_chk_json.contains("\"coverage_mode\":\"Unproved\"")
+    assert unp_chk_json.contains("\"full_coverage_certified\":false")
+    assert unp_chk_json.contains("\"unproved_opt_out\"")
+    assert aud.audit_json(unp_chk_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json_strict(unp_chk_json).status() == taut_kernel.AuditStatus.Rejected
+    assert TautcDriver.run_argv(["verify-receipt", unp_chk_rec]) == 0
+    assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", unp_chk_rec]) == 1
+
+    if kova == "kova" || fs.is_file(kova) {
+        assert TautcDriver.run_argv(["build", neg_file, "--unproved", "-o", unp_bin, "--receipt-out", unp_bld_rec]) == 0
+        assert fs.is_file(unp_bin)
+        let unp_bld_json = match fs.read(unp_bld_rec) { Ok(s) => s, Err(_) => "" }
+        assert unp_bld_json.contains("\"coverage_mode\":\"Unproved\"")
+        assert unp_bld_json.contains("\"full_coverage_certified\":false")
+        assert TautcDriver.run_argv(["verify-receipt", unp_bld_rec]) == 0
+        assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", unp_bld_rec]) == 1
+    }
+
+    // =========================================================================
+    // Neg 4: Conflicting CLI flags fail closed with exit code `2`!
+    // =========================================================================
+    assert TautcDriver.run_argv(["check", "--require-full-coverage", "--unproved", pos_file]) == 2
+    assert TautcDriver.run_argv(["check", "--require-full-coverage", "--allow-partial-coverage", pos_file]) == 2
+    assert TautcDriver.run_argv(["check", "--allow-partial-coverage", "--unproved", pos_file]) == 2
+    assert TautcDriver.run_argv(["check", "--strict-coverage", "--unproved", pos_file]) == 2
+    assert TautcDriver.run_argv(["check", "--strict-coverage", "--allow-partial-coverage", pos_file]) == 2
+    assert TautcDriver.run_argv(["build", "--require-full-coverage", "--unproved", pos_file, "-o", neg_bin_fail]) == 2
+
+    // =========================================================================
+    // Neg 5: Vacuous `0/0` files (constants-only AND trivial `main`-only) FAIL BY DEFAULT!
+    // =========================================================================
+    let vac_const_file = loader.PathUtil.join(tmp, "vac_const.taut")
+    assert fs.write(vac_const_file, "pub const ONLY_CONST Int = 42\n").is_ok()
+    assert TautcDriver.run_argv(["check", vac_const_file]) == 1
+
+    let vac_main_file = loader.PathUtil.join(tmp, "vac_main.taut")
+    assert fs.write(vac_main_file, "pub fn main() Int { 0 }\n").is_ok()
+    assert TautcDriver.run_argv(["check", vac_main_file]) == 1
+    assert TautcDriver.run_argv(["build", vac_main_file, "-o", neg_bin_fail]) == 1
+
+    // =========================================================================
+    // Neg 6: Sneaky `unsafe` or unverified loop hidden inside `fn main()` FAILS BY DEFAULT!
+    // =========================================================================
+    let sneaky_unsafe_main = loader.PathUtil.join(tmp, "sneaky_unsafe_main.taut")
+    assert fs.write(
+        sneaky_unsafe_main,
+        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { unsafe { id_ok(0) } }\n"
+    ).is_ok()
+    assert TautcDriver.run_argv(["check", sneaky_unsafe_main]) == 1
+    assert TautcDriver.run_argv(["build", sneaky_unsafe_main, "-o", neg_bin_fail]) == 1
+
+    let sneaky_loop_main = loader.PathUtil.join(tmp, "sneaky_loop_main.taut")
+    assert fs.write(
+        sneaky_loop_main,
+        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { var k = 10; while k > 0 { k = k - 1 }; id_ok(k) }\n"
+    ).is_ok()
+    assert TautcDriver.run_argv(["check", sneaky_loop_main]) == 1
+    assert TautcDriver.run_argv(["build", sneaky_loop_main, "-o", neg_bin_fail]) == 1
+
+    remove_temp_dir_best_effort(tmp)
 }
