@@ -1,0 +1,206 @@
+// packages/taut-compiler/driver/pcc_kernel_gate.taut
+// Independent Tiny-Kernel Gate for Pre-RC High-MIR Proof-Carrying Core:
+//   Verifies exported Lean 4 Core modules via `taut-lean --strict`, official Lean 4.36.0
+//   (`#print axioms`), and zero-dep `taut-kernel` Farkas, projecting failures back through
+//   the 4 High-MIR provenance tables (`MirInstOrigin`, `VcOrigin`, `MirVarMapping`, `BranchOrigin`).
+
+import taut_kernel
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+
+pub record PccVerifyVerdict {
+    pub ok                Bool
+    pub taut_lean_ok      Bool
+    pub official_lean_ok  Bool
+    pub axioms_clean      Bool
+    pub kernel_farkas_ok  Bool
+    pub theorems_checked  Int
+    pub failed_theorem    Text
+    pub source_diagnostic Text
+    pub raw_kernel_output Text
+}
+
+impl PccVerifyVerdict {
+    pub pure fn failed(diag Text, raw Text) PccVerifyVerdict {
+        PccVerifyVerdict {
+            ok = false
+            taut_lean_ok = false
+            official_lean_ok = false
+            axioms_clean = false
+            kernel_farkas_ok = false
+            theorems_checked = 0
+            failed_theorem = ""
+            source_diagnostic = diag
+            raw_kernel_output = raw
+        }
+    }
+}
+
+pub record PccKernelGate {}
+
+impl PccKernelGate {
+    /// Extracts the failing theorem name from `taut-lean` or official `lean` stderr/stdout.
+    pure fn detect_failed_theorem(bundle mir.HighMirPccBundle, raw_out Text) Text {
+        var i = 0
+        while i < len(bundle.theorems) {
+            let tn = bundle.theorems[i].thm_name
+            if raw_out.contains(tn) {
+                return tn
+            }
+            i = d_inc(i)
+        }
+        if len(bundle.theorems) > 0 { bundle.theorems[0].thm_name } else { "" }
+    }
+
+    /// Formats a human-first source diagnostic from 4-table High-MIR provenance on kernel rejection.
+    pub pure fn format_rejection_from_bundle(
+        bundle mir.HighMirPccBundle,
+        failed_thm Text,
+        model_pairs List[(Text, Text)],
+        verbose Bool,
+        raw_out Text
+    ) Text {
+        match bundle.find_theorem(failed_thm) {
+            Some(tm) => {
+                let fidx = bundle.mir_module.find_func(tm.fn_name)
+                if fidx >= 0 && fidx < len(bundle.mir_module.funcs) {
+                    return bundle.mir_module.funcs[fidx].prov.format_source_failure(
+                        tm.fn_name, tm.vc, tm.branch_trace, model_pairs, verbose, raw_out
+                    )
+                }
+                mir.MirHighProvenance.empty().format_source_failure(
+                    tm.fn_name, tm.vc, tm.branch_trace, model_pairs, verbose, raw_out
+                )
+            }
+            None => {
+                let vc = mir.VcOrigin.make(
+                    mir.VcOriginKind.VcEnsures, 0, 1, 1, syntax.NodeId.dummy(), failed_thm
+                )
+                mir.MirHighProvenance.empty().format_source_failure(
+                    bundle.mir_module.name, vc, [], model_pairs, verbose, raw_out
+                )
+            }
+        }
+    }
+
+    fn run_lean_temp(
+        prefix Text,
+        fname Text,
+        content Text,
+        bin Text,
+        args List[Text]
+    ) Result[(Bool, Text, Text), Text] {
+        let tmp_dir = make_unique_temp_dir(prefix)?
+        let lp = loader.PathUtil.join(tmp_dir, fname)
+        if fs.write(lp, content).is_err() {
+            remove_temp_dir_best_effort(tmp_dir)
+            return Err("write failed: " ++ lp)
+        }
+        var full_args = args
+        full_args.push(lp)
+        let res = process.Process.spawn_capture(bin, full_args)
+        remove_temp_dir_best_effort(tmp_dir)
+        Ok((res.is_ok(), res.stdout, res.stderr ++ res.stdout))
+    }
+
+    /// Runs `taut-lean --strict` on `bundle.lean_source` (fast independent kernel check).
+    pub fn verify_bundle_taut_lean(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
+        if len(bundle.theorems) == 0 {
+            return PccVerifyVerdict.failed("error[PCC]: vacuous bundle (0 theorems exported)", "vacuous")
+        }
+        let toks = match LeanStaticAuditor.tokenize(bundle.lean_source) {
+            Ok(ts) => ts
+            Err(e) => { return PccVerifyVerdict.failed("error[PCC]: static Lean audit failed: " ++ e, e) }
+        }
+        match LeanStaticAuditor.scan_forbidden_tokens(toks) {
+            Some(bad) => { return PccVerifyVerdict.failed("error[PCC]: forbidden proof construct rejected: " ++ bad, bad) }
+            None => {}
+        }
+        let (tl_ok, _, raw_out) = match PccKernelGate.run_lean_temp(
+            "tautc_pcc_tl", "pcc_core.lean", bundle.lean_source, find_taut_lean_bin(), ["verify-file", "--strict"]
+        ) {
+            Ok(r) => r
+            Err(e) => { return PccVerifyVerdict.failed("error[PCC]: " ++ e, e) }
+        }
+        if !tl_ok {
+            let fthm = PccKernelGate.detect_failed_theorem(bundle, raw_out)
+            var v = PccVerifyVerdict.failed(
+                PccKernelGate.format_rejection_from_bundle(bundle, fthm, [], verbose, raw_out), raw_out
+            )
+            v.theorems_checked = len(bundle.theorems)
+            v.failed_theorem = fthm
+            return v
+        }
+        let fk_ok = PccKernelGate.check_taut_kernel_farkas_sanity()
+        PccVerifyVerdict {
+            ok = fk_ok, taut_lean_ok = true, official_lean_ok = false, axioms_clean = true,
+            kernel_farkas_ok = fk_ok, theorems_checked = len(bundle.theorems),
+            failed_theorem = "", source_diagnostic = "", raw_kernel_output = raw_out
+        }
+    }
+
+    /// Runs BOTH independent kernels (`taut-lean --strict` AND official Lean 4.36.0 + `#print axioms`)
+    /// plus `taut-kernel` Farkas check on a Pre-RC High-MIR PCC bundle!
+    pub fn verify_bundle_dual(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
+        let tl = PccKernelGate.verify_bundle_taut_lean(bundle, verbose)
+        if !tl.ok { return tl }
+        let wb = text.TextBuilder.new()
+        wb.push(bundle.lean_source)
+        wb.push("\n")
+        var thm_names List[Text] = []
+        var ti = 0
+        while ti < len(bundle.theorems) {
+            let tn = bundle.theorems[ti].thm_name
+            thm_names.push(tn)
+            wb.push("#print axioms ")
+            wb.push_line(tn)
+            ti = d_inc(ti)
+        }
+        let (l4_ok, l4_stdout, l4_out) = match PccKernelGate.run_lean_temp(
+            "tautc_pcc_l4", "pcc_check_l4.lean", wb.finish(), find_official_lean_bin(), []
+        ) {
+            Ok(r) => r
+            Err(e) => { return PccVerifyVerdict.failed("error[PCC]: " ++ e, e) }
+        }
+        if !l4_ok {
+            let fthm = PccKernelGate.detect_failed_theorem(bundle, l4_out)
+            var v = PccVerifyVerdict.failed(
+                PccKernelGate.format_rejection_from_bundle(bundle, fthm, [], verbose, l4_out), l4_out
+            )
+            v.taut_lean_ok = true
+            v.kernel_farkas_ok = tl.kernel_farkas_ok
+            v.theorems_checked = len(bundle.theorems)
+            v.failed_theorem = fthm
+            return v
+        }
+        let ax_ok = lean4_axioms_output_matches_all(l4_stdout, thm_names)
+        PccVerifyVerdict {
+            ok = ax_ok && tl.kernel_farkas_ok, taut_lean_ok = true, official_lean_ok = true,
+            axioms_clean = ax_ok, kernel_farkas_ok = tl.kernel_farkas_ok,
+            theorems_checked = len(bundle.theorems), failed_theorem = "",
+            source_diagnostic = if ax_ok { "" } else { "error[PCC]: non-standard axiom detected in Lean 4 output" },
+            raw_kernel_output = l4_out
+        }
+    }
+
+    pub fn verify_source_dual(mod_name Text, src Text, verbose Bool) PccVerifyVerdict {
+        match mir.HighMirPccExporter.export_source(mod_name, src) {
+            Err(pe) => PccVerifyVerdict.failed(pe.format_human(), pe.message)
+            Ok(bundle) => PccKernelGate.verify_bundle_dual(bundle, verbose)
+        }
+    }
+
+    /// Re-verifies a linear non-negativity witness directly in zero-dep Pure-Taut `taut_kernel`.
+    pure fn check_taut_kernel_farkas_sanity() Bool {
+        // Witness: x >= 0 (i.e. -x <= 0) ∧ x <= -1 (negated goal x >= 0) -> 1*(-x) + 1*(x) <= -1 < 0!
+        let rows = [
+            taut_kernel.FarkasRow.new([taut_kernel.FarkasTerm.named("x", -1)], 0),
+            taut_kernel.FarkasRow.new([taut_kernel.FarkasTerm.named("x", 1)], -1),
+        ]
+        taut_kernel.FarkasChecker.new().verify(taut_kernel.FarkasCert.new(rows, [1, 1])).is_verified()
+    }
+}

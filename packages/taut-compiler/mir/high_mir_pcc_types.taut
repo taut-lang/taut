@@ -1,0 +1,772 @@
+// packages/taut-compiler/mir/high_mir_pcc.taut
+// Pre-RC High-MIR -> Lean 4 Proof-Carrying Core (PCC) Exporter.
+//
+// Single-Source-of-Truth Architecture:
+//   - Consumes Pre-RC `MirModule` (`AstLowerer` output BEFORE `PerceusPlanner`, fail-closed on
+//     any `OpRcInc`/`OpRcDec`/`OpRcDropLocal`).
+//   - Translates the REAL lowered `MirFunc` CFG (basic blocks, SSA values, `MirIntMeta` width/
+//     signedness/wrapping payloads, `inout` record state transitions via `OpLocalAddr`/
+//     `OpCowEnsureUnique`/`OpFieldSet`/`OpCall`, and `MirLoopSpec` `invariant`+`decreases` loops)
+//     into an independent Lean 4 Core module verifiable by `taut-lean --strict` AND official Lean 4.36.0.
+//   - Uses exact truncating division `Int.tdiv` and remainder `Int.tmod` (matching Kova & LLVM `sdiv`/`srem`
+//     bit-for-bit on negative dividends such as `-7 / 2 == -3`).
+//   - Removes L0 from the TCB: ignores `AmProvedNsw`/`AmProvedNuw` hints when emitting Core bodies and VCs,
+//     and binds every emitted Lean theorem via `PccTheoremMeta` to the 4 High-MIR provenance tables
+//     (`MirInstOrigin`, `VcOrigin`, `MirVarMapping`, `BranchOrigin`) for human-first source diagnostics.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Metadata binding one emitted Lean 4 kernel theorem back to its exact High-MIR source provenance.
+pub record PccTheoremMeta {
+    pub fn_name      Text
+    pub thm_name     Text
+    pub vc           VcOrigin
+    pub branch_trace List[BranchOrigin]
+    pub param_names  List[Text]
+    pub is_loop_vc   Bool
+}
+
+/// Summary of a single function exported into the Proof-Carrying Core Lean 4 module.
+pub record PccFnExport {
+    pub fn_name      Text
+    pub lean_fn_name Text
+    pub has_loop     Bool
+    pub is_inout     Bool
+    pub inout_record Text
+    pub inout_idx    Int
+    pub returns_unit Bool
+    pub param_names  List[Text]
+    pub param_tys    List[MirType]
+    pub req_props    List[Text]
+    pub ens_props    List[Text]
+    pub has_tdiv     Bool
+    pub has_narrow   Bool
+}
+
+/// Structured fail-closed export error carrying source-level `VcOrigin` provenance.
+pub record PccExportError {
+    pub fn_name Text
+    pub vc      VcOrigin
+    pub message Text
+}
+
+impl PccExportError {
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("error[PCC]: `")
+        b.push(self.fn_name)
+        b.push("` (line ")
+        b.push_int(self.vc.line)
+        b.push(":")
+        b.push_int(self.vc.col)
+        b.push("): ")
+        b.push(self.message)
+        b.finish()
+    }
+}
+
+/// Complete Pre-RC High-MIR Proof-Carrying Core export bundle.
+pub record HighMirPccBundle {
+    pub lean_source      Text
+    pub eval_lean_source Text
+    pub theorems         List[PccTheoremMeta]
+    pub functions        List[PccFnExport]
+    pub mir_module       MirModule
+    pub has_tdiv         Bool
+    pub has_narrow       Bool
+}
+
+impl HighMirPccBundle {
+    pub pure fn find_theorem(self, thm_name Text) Option[PccTheoremMeta] {
+        var i = 0
+        while i < len(self.theorems) {
+            if self.theorems[i].thm_name == thm_name {
+                return Some(self.theorems[i])
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_fn_export(self, fn_name Text) Option[PccFnExport] {
+        var i = 0
+        while i < len(self.functions) {
+            if self.functions[i].fn_name == fn_name {
+                return Some(self.functions[i])
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+}
+
+record PccSymVc {
+    vc           VcOrigin
+    path_cond    Text
+    prop         Text
+    branch_trace List[BranchOrigin]
+}
+
+record PccTdivSite {
+    num_expr Text
+    den_expr Text
+}
+
+@ffi.repr(UInt8)
+enum LoopPathKind {
+    LpBackEdge = 0
+    LpBreak = 1
+    LpEarlyRet = 2
+}
+
+record LoopStepPath {
+    kind         LoopPathKind
+    path_cond    Text
+    branch_trace List[BranchOrigin]
+    next_locals  List[Text]
+    ret_expr     Text
+}
+
+record SymMirEnv {
+    vals         List[Text]
+    val_prop     List[Text]
+    val_has_prop List[Bool]
+    locals       List[Text]
+    local_ptr_of List[Int]
+    cow_local_of List[Int]
+}
+
+impl SymMirEnv {
+    pure fn clone_env(self) SymMirEnv {
+        var vs List[Text] = []
+        var i = 0
+        while i < len(self.vals) {
+            vs.push(self.vals[i])
+            i = mir_inc(i)
+        }
+        var vp List[Text] = []
+        i = 0
+        while i < len(self.val_prop) {
+            vp.push(self.val_prop[i])
+            i = mir_inc(i)
+        }
+        var vhp List[Bool] = []
+        i = 0
+        while i < len(self.val_has_prop) {
+            vhp.push(self.val_has_prop[i])
+            i = mir_inc(i)
+        }
+        var locs List[Text] = []
+        i = 0
+        while i < len(self.locals) {
+            locs.push(self.locals[i])
+            i = mir_inc(i)
+        }
+        var lptr List[Int] = []
+        i = 0
+        while i < len(self.local_ptr_of) {
+            lptr.push(self.local_ptr_of[i])
+            i = mir_inc(i)
+        }
+        var cptr List[Int] = []
+        i = 0
+        while i < len(self.cow_local_of) {
+            cptr.push(self.cow_local_of[i])
+            i = mir_inc(i)
+        }
+        SymMirEnv {
+            vals = vs
+            val_prop = vp
+            val_has_prop = vhp
+            locals = locs
+            local_ptr_of = lptr
+            cow_local_of = cptr
+        }
+    }
+
+    pure fn set_val(inout self, vid MirValId, expr Text, prop_expr Text, has_prop Bool) {
+        let idx = vid.raw()
+        if idx < 0 {
+            return
+        }
+        while len(self.vals) <= idx {
+            self.vals.push("(0 : Int)")
+            self.val_prop.push("True")
+            self.val_has_prop.push(false)
+            self.local_ptr_of.push(-1)
+            self.cow_local_of.push(-1)
+        }
+        if idx >= 0 && idx < len(self.vals) && idx < len(self.val_prop) && idx < len(self.val_has_prop) {
+            self.vals[idx] = expr
+            self.val_prop[idx] = prop_expr
+            self.val_has_prop[idx] = has_prop
+        }
+    }
+
+    pure fn get_val(self, vid MirValId) Text {
+        let idx = vid.raw()
+        if idx >= 0 && idx < len(self.vals) {
+            self.vals[idx]
+        } else {
+            "(0 : Int)"
+        }
+    }
+
+    pure fn get_prop(self, vid MirValId) Text {
+        let idx = vid.raw()
+        if idx >= 0 && idx < len(self.val_prop) && idx < len(self.val_has_prop) && self.val_has_prop[idx] {
+            self.val_prop[idx]
+        } else {
+            "(" ++ self.get_val(vid) ++ " = true)"
+        }
+    }
+
+    pure fn set_local_ptr(inout self, vid MirValId, lid Int) {
+        let idx = vid.raw()
+        if idx < 0 {
+            return
+        }
+        while len(self.local_ptr_of) <= idx {
+            self.vals.push("(0 : Int)")
+            self.val_prop.push("True")
+            self.val_has_prop.push(false)
+            self.local_ptr_of.push(-1)
+            self.cow_local_of.push(-1)
+        }
+        if idx >= 0 && idx < len(self.local_ptr_of) {
+            self.local_ptr_of[idx] = lid
+        }
+    }
+
+    pure fn set_cow_local(inout self, vid MirValId, lid Int) {
+        let idx = vid.raw()
+        if idx < 0 {
+            return
+        }
+        while len(self.cow_local_of) <= idx {
+            self.vals.push("(0 : Int)")
+            self.val_prop.push("True")
+            self.val_has_prop.push(false)
+            self.local_ptr_of.push(-1)
+            self.cow_local_of.push(-1)
+        }
+        if idx >= 0 && idx < len(self.cow_local_of) {
+            self.cow_local_of[idx] = lid
+        }
+    }
+}
+
+pure fn pcc_sanitize_ident(raw Text) Text {
+    if raw.is_empty() {
+        return "v_anon"
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < raw.len() {
+        let ch = raw.byte_at(i)
+        if (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_' {
+            b.push(raw[i..mir_inc(i)])
+        } else {
+            b.push("_")
+        }
+        i = mir_inc(i)
+    }
+    let s = b.finish()
+    if s.match("def" | "theorem" | "let" | "in" | "if" | "then" | "else" | "match" | "with" | "end" | "fun" | "by" |
+        "do" | "where" | "structure") {
+        "t_" ++ s
+    } else {
+        s
+    }
+}
+
+pure fn pcc_is_ascii_ident_byte(ch Int) Bool {
+    (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
+}
+
+pure fn pcc_expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth Int) Int {
+    if depth > 24 || !eid.is_some() {
+        return 0
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return 0
+    }
+    let e = arena.exprs[idx]
+    var best = e.span.start.raw()
+    if e.lhs.is_some() {
+        let ls = pcc_expr_leftmost_start(arena, e.lhs, mir_inc(depth))
+        if ls > 0 && (best == 0 || ls < best) {
+            best = ls
+        }
+    }
+    best
+}
+
+/// Classifies a `DeclNode.clauses` expression as `"requires"`, `"ensures"`, `"decreases"`, or `""`.
+pure fn pcc_classify_clause_kw(src Text, arena syntax.AstArena, cid syntax.ExprId) Text {
+    let slen = src.len()
+    let st = pcc_expr_leftmost_start(arena, cid, 0)
+    if slen <= 0 || st <= 0 || st > slen {
+        return ""
+    }
+    var p = st
+    while p > 0 {
+        let prev = p - 1
+        let ch = src.byte_at(prev)
+        if ch.match(b' ' | b'\t' | b'\n' | b'\r' | b'(') {
+            p = prev
+        } else {
+            break
+        }
+    }
+    let word_end = p
+    while p > 0 {
+        let prev = p - 1
+        if pcc_is_ascii_ident_byte(src.byte_at(prev)) {
+            p = prev
+        } else {
+            break
+        }
+    }
+    if p >= 0 && word_end > p && word_end <= slen {
+        src[p..word_end]
+    } else {
+        ""
+    }
+}
+
+pure fn pcc_wrap_helper_for_meta(im MirIntMeta) Text {
+    if !im.is_present() {
+        return ""
+    }
+    match im.sign {
+        MirIntSign.Unsigned => match im.width {
+            MirIntWidth.W8 => "taut_wrap_u8"
+            MirIntWidth.W16 => "taut_wrap_u16"
+            MirIntWidth.W32 => "taut_wrap_u32"
+            MirIntWidth.W64 | MirIntWidth.WNone => ""
+        }
+        MirIntSign.Signed => match im.width {
+            MirIntWidth.W8 => "taut_wrap_i8"
+            MirIntWidth.W16 => "taut_wrap_i16"
+            MirIntWidth.W32 => "taut_wrap_i32"
+            MirIntWidth.W64 | MirIntWidth.WNone => ""
+        }
+        MirIntSign.SNone => ""
+    }
+}
+
+pure fn pcc_mir_type_to_lean(ty MirType) Option[Text] {
+    match ty.kind {
+        MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => Some("Int")
+        MirTypeKind.MtBool => Some("Bool")
+        MirTypeKind.MtUnit => Some("Unit")
+        MirTypeKind.MtRecord => Some(pcc_sanitize_ident(ty.name))
+        MirTypeKind.MtList => Some("List Int")
+        MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtEnum | MirTypeKind.MtText
+            | MirTypeKind.MtTuple | MirTypeKind.MtBytes => None
+    }
+}
+
+pure fn pcc_narrow_bounds_for_type(ty MirType, var_name Text) Option[(Text, Text)] {
+    if !ty.kind.is_narrow_int() {
+        return None
+    }
+    let lo = ty.kind.int_min_i64()
+    let hi = ty.kind.int_max_i64()
+    Some((
+            "(" ++ var_name ++ " >= (" ++ text.from_int(lo) ++ " : Int))",
+            "(" ++ var_name ++ " <= (" ++ text.from_int(hi) ++ " : Int))"
+    ))
+}
+
+pure fn pcc_combine_cond(a Text, b Text) Text {
+    if a.is_empty() || a == "True" {
+        b
+    } else if b.is_empty() || b == "True" {
+        a
+    } else {
+        "(" ++ a ++ " ∧ " ++ b ++ ")"
+    }
+}
+
+pure fn pcc_clone_branch_trace(xs List[BranchOrigin]) List[BranchOrigin] {
+    var out List[BranchOrigin] = []
+    var i = 0
+    while i < len(xs) {
+        out.push(xs[i])
+        i = mir_inc(i)
+    }
+    out
+}
+
+pure fn pcc_find_decl_for_mir_fn(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    mir_fn_name Text
+) Option[syntax.DeclNode] {
+    var di = 0
+    while di < len(prog.decls) {
+        let did = prog.decls[di]
+        if did.is_some() {
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < len(arena.decls) {
+                let d = arena.decls[idx]
+                match d.kind {
+                    syntax.DeclKind.DkFn => {
+                        if d.name == mir_fn_name {
+                            return Some(d)
+                        }
+                    }
+                    syntax.DeclKind.DkImpl => {
+                        let pfx = if !d.target_name.is_empty() {
+                            d.name ++ "__" ++ d.target_name ++ "__"
+                        } else {
+                            d.name ++ "__"
+                        }
+                        var mi = 0
+                        while mi < len(d.methods) {
+                            let mdid = d.methods[mi]
+                            if mdid.is_some() {
+                                let midx = mdid.raw() - 1
+                                if midx >= 0 && midx < len(arena.decls) {
+                                    let md = arena.decls[midx]
+                                    if pfx ++ md.name == mir_fn_name {
+                                        return Some(md)
+                                    }
+                                }
+                            }
+                            mi = mir_inc(mi)
+                        }
+                    }
+                    syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                        | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                        | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                        | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                        | syntax.DeclKind.DkMacroCall => {}
+                }
+            }
+        }
+        di = mir_inc(di)
+    }
+    None
+}
+
+/// Translates a contract expression (`requires`, `ensures`, `invariant`, `decreases`) into Lean 4.
+/// Supports `old(x)`, `old(x.f)`, `result`, `len(xs)`, `xs[i]`, exact `Int.tdiv`/`Int.tmod`,
+/// `==>` implication, arithmetic/comparison/boolean ops. Fails closed (`None`) on unsupported forms.
+pure fn pcc_emit_contract_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    as_prop Bool,
+    inout_param Text,
+    in_post Bool,
+    in_old Bool,
+    list_params List[Text],
+    depth Int
+) Option[Text] {
+    if depth > 28 || !eid.is_some() {
+        return None
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= len(arena.exprs) {
+        return None
+    }
+    let e = arena.exprs[idx]
+    match e.kind {
+        syntax.ExprKind.ExInt => {
+            match AstLowerer.parse_int_literal_bits(e.text) {
+                Ok(v) => Some("(" ++ text.from_int(v) ++ " : Int)")
+                Err(_) => None
+            }
+        }
+        syntax.ExprKind.ExBool => {
+            if as_prop {
+                Some(if e.text == "true" { "True" } else { "False" })
+            } else {
+                Some(e.text)
+            }
+        }
+        syntax.ExprKind.ExIdent => {
+            let nm = if !inout_param.is_empty() && e.text == inout_param && in_post && !in_old {
+                pcc_sanitize_ident(inout_param) ++ "_post"
+            } else {
+                pcc_sanitize_ident(e.text)
+            }
+            if as_prop { Some("(" ++ nm ++ " = true)") } else { Some(nm) }
+        }
+        syntax.ExprKind.ExOld => {
+            let inner = if len(e.args) > 0 { e.args[0] } else { e.lhs }
+            pcc_emit_contract_expr(arena, inner, as_prop, inout_param, in_post, true, list_params, mir_inc(depth))
+        }
+        syntax.ExprKind.ExField => {
+            match pcc_emit_contract_expr(
+                arena,
+                e.lhs,
+                false,
+                inout_param,
+                in_post,
+                in_old,
+                list_params,
+                mir_inc(depth)
+            ) {
+                Some(bs) => Some("(" ++ bs ++ ")." ++ pcc_sanitize_ident(e.text))
+                None => None
+            }
+        }
+        syntax.ExprKind.ExIndex => {
+            match pcc_emit_contract_expr(
+                arena,
+                e.lhs,
+                false,
+                inout_param,
+                in_post,
+                in_old,
+                list_params,
+                mir_inc(depth)
+            ) {
+                Some(bs) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(ix) => Some("(" ++ bs ++ "_at (" ++ ix ++ "))")
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExCall => {
+            if e.lhs.is_some() {
+                let ci = e.lhs.raw() - 1
+                if ci >= 0 && ci < len(arena.exprs) {
+                    let cn = arena.exprs[ci]
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" && len(e.args) == 1 {
+                        let a0 = e.args[0]
+                        let a0_idx = a0.raw() - 1
+                        if a0.is_some() && a0_idx >= 0 && a0_idx < len(arena.exprs) {
+                            let an = arena.exprs[a0_idx]
+                            if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                return Some(pcc_sanitize_ident(an.text) ++ "_len")
+                            }
+                        }
+                    }
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "old" && len(e.args) == 1 {
+                        return pcc_emit_contract_expr(
+                            arena, e.args[0], as_prop, inout_param, in_post, true, list_params, mir_inc(depth)
+                        )
+                    }
+                }
+            }
+            None
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if e.text == "len" && len(e.args) == 0 && e.lhs.is_some() {
+                let li = e.lhs.raw() - 1
+                if li >= 0 && li < len(arena.exprs) {
+                    let ln = arena.exprs[li]
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        return Some(pcc_sanitize_ident(ln.text) ++ "_len")
+                    }
+                }
+            }
+            None
+        }
+        syntax.ExprKind.ExUnary => match e.un_op {
+            syntax.UnOpKind.UnNeg => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(s) => Some("(-(" ++ s ++ "))")
+                None => None
+            }
+            syntax.UnOpKind.UnNot => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(s) => Some(if as_prop { "(¬" ++ s ++ ")" } else { "(!" ++ s ++ ")" })
+                None => None
+            }
+            syntax.UnOpKind.UnBitNot | syntax.UnOpKind.UnAwait => None
+        }
+        syntax.ExprKind.ExImplies => {
+            if !as_prop {
+                return None
+            }
+            match pcc_emit_contract_expr(
+                arena,
+                e.lhs,
+                true,
+                inout_param,
+                in_post,
+                in_old,
+                list_params,
+                mir_inc(depth)
+            ) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, true, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " → " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExBinary => match e.bin_op {
+            syntax.BinOpKind.BinAdd => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " + " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinSub => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " - " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinMul => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ " * " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinDiv => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(Int.tdiv " ++ ls ++ " " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinRem => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(Int.tmod " ++ ls ++ " " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinAnd => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∧ " } else { " && " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinOr => match pcc_emit_contract_expr(arena, e.lhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ∨ " } else { " || " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinEq => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " = " } else { " == " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinNe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some("(" ++ ls ++ (if as_prop { " ≠ " } else { " != " }) ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinLt => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " < " ++ rs ++ ")" } else { "decide (" ++ ls ++ " < " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinLe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≤ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≤ " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinGt => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " > " ++ rs ++ ")" } else { "decide (" ++ ls ++ " > " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinGe => match pcc_emit_contract_expr(arena, e.lhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                Some(ls) => match pcc_emit_contract_expr(arena, e.rhs, false, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(rs) => Some(if as_prop { "(" ++ ls ++ " ≥ " ++ rs ++ ")" } else { "decide (" ++ ls ++ " ≥ " ++ rs ++ ")" })
+                    None => None
+                }
+                None => None
+            }
+            syntax.BinOpKind.BinNone | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr
+                | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
+        }
+        syntax.ExprKind.ExIf => {
+            if len(e.stmts) != 1 || !e.rhs.is_some() {
+                return None
+            }
+            let s0_idx = e.stmts[0].raw() - 1
+            if s0_idx < 0 || s0_idx >= len(arena.stmts) {
+                return None
+            }
+            let st0 = arena.stmts[s0_idx]
+            if st0.kind.tag() != syntax.StmtKind.StExpr.tag() {
+                return None
+            }
+            match pcc_emit_contract_expr(
+                arena,
+                e.cond,
+                true,
+                inout_param,
+                in_post,
+                in_old,
+                list_params,
+                mir_inc(depth)
+            ) {
+                Some(cs) => match pcc_emit_contract_expr(arena, st0.expr, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                    Some(ts) => match pcc_emit_contract_expr(arena, e.rhs, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)) {
+                        Some(es) => Some("(if " ++ cs ++ " then " ++ ts ++ " else " ++ es ++ ")")
+                        None => None
+                    }
+                    None => None
+                }
+                None => None
+            }
+        }
+        syntax.ExprKind.ExBlock => {
+            if len(e.stmts) == 1 {
+                let s0_idx = e.stmts[0].raw() - 1
+                if s0_idx >= 0 && s0_idx < len(arena.stmts) {
+                    let st0 = arena.stmts[s0_idx]
+                    if st0.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        return pcc_emit_contract_expr(
+                            arena, st0.expr, as_prop, inout_param, in_post, in_old, list_params, mir_inc(depth)
+                        )
+                    }
+                }
+            }
+            None
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+            | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Pre-RC High-MIR Proof-Carrying Core Exporter.
+pub record HighMirPccExporter {
+    module       MirModule
+    arena        syntax.AstArena
+    prog         syntax.ProgramNode
+    src          Text
+    exported_fns List[PccFnExport]
+    theorems     List[PccTheoremMeta]
+    has_tdiv     Bool
+    has_narrow   Bool
+}

@@ -1,0 +1,1118 @@
+// packages/taut-compiler/mir/high_mir_pcc.taut
+// Pre-RC High-MIR -> Lean 4 Proof-Carrying Core theorem & `#eval` emitter.
+
+import std.text
+import taut_compiler.syntax
+
+impl HighMirPccExporter {
+    pure fn emit_tdiv_proof_hints(
+        b text.TextBuilder,
+        tdivs List[PccTdivSite],
+        rewrite_to_ediv Bool
+    ) {
+        var i = 0
+        while i < len(tdivs) {
+            let td = tdivs[i]
+            let is_const_div = td.den_expr.match("(2 : Int)" | "(4 : Int)" | "(8 : Int)")
+            if rewrite_to_ediv || is_const_div {
+                b.push("  have _h_tdeq_")
+                b.push_int(i)
+                b.push(" : Int.tdiv ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push(" = ")
+                b.push(td.num_expr)
+                b.push(" / ")
+                b.push(td.den_expr)
+                b.push(" := taut_int_tdiv_eq_ediv ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push_line(" (by omega) (by omega)")
+                b.push("  rw [_h_tdeq_")
+                b.push_int(i)
+                b.push_line("]")
+            } else {
+                b.push("  have _h_tdnn_")
+                b.push_int(i)
+                b.push(" : Int.tdiv ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push(" >= (0 : Int) := taut_int_tdiv_nonneg ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push_line(" (by omega) (by omega)")
+                b.push("  have _h_tdle_")
+                b.push_int(i)
+                b.push(" : Int.tdiv ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push(" <= ")
+                b.push(td.num_expr)
+                b.push(" := taut_int_tdiv_le_self ")
+                b.push(td.num_expr)
+                b.push(" ")
+                b.push(td.den_expr)
+                b.push_line(" (by omega) (by omega)")
+            }
+            i = mir_inc(i)
+        }
+    }
+
+    pure fn build_initial_env(f MirFunc) SymMirEnv {
+        var vals List[Text] = []
+        var vp List[Text] = []
+        var vhp List[Bool] = []
+        var lptr List[Int] = []
+        var cptr List[Int] = []
+        var locs List[Text] = []
+        var li = 0
+        while li < len(f.locals) {
+            locs.push(pcc_sanitize_ident(f.locals[li].name))
+            li = mir_inc(li)
+        }
+        var env = SymMirEnv {
+            vals = vals
+            val_prop = vp
+            val_has_prop = vhp
+            locals = locs
+            local_ptr_of = lptr
+            cow_local_of = cptr
+        }
+        var pi = 0
+        while pi < len(f.params) {
+            let pm = f.params[pi]
+            let sn = pcc_sanitize_ident(pm.name)
+            env.set_val(pm.val, sn, "(" ++ sn ++ " = true)", pm.ty.kind.tag() == MirTypeKind.MtBool.tag())
+            pi = mir_inc(pi)
+        }
+        env
+    }
+
+    pure fn emit_param_binders(f MirFunc, b text.TextBuilder, include_list_hyps Bool) (List[Text], List[Text], Text) {
+        var pnames List[Text] = []
+        var list_params List[Text] = []
+        let call_b = text.TextBuilder.new()
+        var pi = 0
+        while pi < len(f.params) {
+            let pm = f.params[pi]
+            let sn = pcc_sanitize_ident(pm.name)
+            pnames.push(sn)
+            if pm.ty.kind.tag() == MirTypeKind.MtList.tag() {
+                list_params.push(sn)
+                b.push(" (")
+                b.push(sn)
+                b.push("_len : Int)")
+                if include_list_hyps {
+                    b.push(" (_h_")
+                    b.push(sn)
+                    b.push("_len : ")
+                    b.push(sn)
+                    b.push("_len >= (0 : Int))")
+                }
+                b.push(" (")
+                b.push(sn)
+                b.push("_at : Int -> Int)")
+                if pi > 0 { call_b.push(" ") }
+                call_b.push(sn ++ "_len " ++ sn ++ "_at")
+            } else {
+                let lty = pcc_mir_type_to_lean(pm.ty) ?? "Int"
+                b.push(" (")
+                b.push(sn)
+                b.push(" : ")
+                b.push(lty)
+                b.push(")")
+                if include_list_hyps {
+                    match pcc_narrow_bounds_for_type(pm.ty, sn) {
+                        Some((lo_p, hi_p)) => {
+                            b.push(" (_h_")
+                            b.push(sn)
+                            b.push("_lo : ")
+                            b.push(lo_p)
+                            b.push(") (_h_")
+                            b.push(sn)
+                            b.push("_hi : ")
+                            b.push(hi_p)
+                            b.push(")")
+                        }
+                        None => {}
+                    }
+                }
+                if pi > 0 { call_b.push(" ") }
+                call_b.push(sn)
+            }
+            pi = mir_inc(pi)
+        }
+        (pnames, list_params, call_b.finish())
+    }
+
+    pure fn substitute_locals_in_prop(
+        prop Text,
+        f MirFunc,
+        vals List[Text]
+    ) Text {
+        // Bind via Lean `let` expressions for exact capture-avoiding substitution!
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(f.locals) && i < len(vals) {
+            let loc = f.locals[i]
+            let sn = pcc_sanitize_ident(loc.name)
+            if loc.is_mut && !loc.is_inout && vals[i] != sn {
+                b.push("let ")
+                b.push(sn)
+                b.push(" := ")
+                b.push(vals[i])
+                b.push("; ")
+            }
+            i = mir_inc(i)
+        }
+        b.push(prop)
+        b.finish()
+    }
+
+    /// Exports one loop-bearing Pre-RC High-MIR function via Hoare/Dijkstra VCs + fuel `#eval`.
+    pure fn export_loop_fn(
+        inout self,
+        f MirFunc,
+        d syntax.DeclNode,
+        lspec MirLoopSpec,
+        req_props List[Text],
+        ens_props List[Text],
+        ens_lines List[Int],
+        body_b text.TextBuilder,
+        eval_b text.TextBuilder
+    ) Result[Bool, PccExportError] {
+        // Case 1 -> Case 2 honest fail-closed boundary: loop without `invariant` is rejected cleanly!
+        if len(lspec.invariant_ids) == 0 {
+            return Err(PccExportError {
+                    fn_name = f.name
+                    vc = VcOrigin.make(
+                        VcOriginKind.VcInvariantInit,
+                        0,
+                        lspec.line,
+                        lspec.col,
+                        lspec.node_id,
+                        "loop missing invariant"
+                    )
+                    message = "loop at line " ++ text.from_int(lspec.line)
+                    ++ ": unable to auto-infer loop invariant for `ensures`; add `invariant ...` (and optional `decreases ...`) clause"
+            })
+        }
+        let lean_fn = pcc_sanitize_ident(f.name)
+        var list_params List[Text] = []
+        var pnames List[Text] = []
+        var ptys List[MirType] = []
+        var pi = 0
+        while pi < len(f.params) {
+            let pm = f.params[pi]
+            pnames.push(pcc_sanitize_ident(pm.name))
+            ptys.push(pm.ty)
+            if pm.ty.kind.tag() == MirTypeKind.MtList.tag() {
+                list_params.push(pcc_sanitize_ident(pm.name))
+            }
+            pi = mir_inc(pi)
+        }
+
+        // 1. Symbolically execute pre-loop entry `bb0` up to `lspec.cond_bb`
+        var pre_env = HighMirPccExporter.build_initial_env(f)
+        var pre_vcs List[PccSymVc] = []
+        var pre_tdivs List[PccTdivSite] = []
+        discard self.sym_exec_block_insts(f, MirBlockId.entry(), pre_env, "True", [], pre_vcs, pre_tdivs)?
+
+        // 2. Collect mutable loop-carried locals
+        var mut_lids List[Int] = []
+        var li = 0
+        while li < len(f.locals) {
+            if f.locals[li].is_mut && !f.locals[li].is_inout {
+                mut_lids.push(li)
+            }
+            li = mir_inc(li)
+        }
+
+        // 3. Symbolically execute `cond_bb` on fresh loop-state variable names
+        var loop_env = pre_env.clone_env()
+        var mi = 0
+        while mi < len(mut_lids) {
+            let lid = mut_lids[mi]
+            if lid >= 0 && lid < len(loop_env.locals) && lid < len(f.locals) {
+                loop_env.locals[lid] = pcc_sanitize_ident(f.locals[lid].name)
+            }
+            mi = mir_inc(mi)
+        }
+        var cond_vcs List[PccSymVc] = []
+        var cond_tdivs List[PccTdivSite] = []
+        discard self.sym_exec_block_insts(f, lspec.cond_bb, loop_env, "True", [], cond_vcs, cond_tdivs)?
+        let cbi = lspec.cond_bb.raw()
+        if cbi < 0 || cbi >= len(f.blocks) {
+            return Err(PccExportError {
+                    fn_name = f.name
+                    vc = VcOrigin.make(VcOriginKind.VcInvariantInit, 0, lspec.line, lspec.col, lspec.node_id, "cond_bb")
+                    message = "invalid loop cond block index"
+            })
+        }
+        let cond_tm = f.blocks[cbi].term
+        let loop_cond = loop_env.get_prop(cond_tm.cond)
+
+        // 4. Symbolically execute `body_bb` collecting all paths (BackEdge / Break / EarlyRet) + VCs
+        var body_paths List[LoopStepPath] = []
+        var body_vcs List[PccSymVc] = []
+        var body_tdivs List[PccTdivSite] = []
+        var enter_trace List[BranchOrigin] = []
+        match f.prov.find_branch_origin(lspec.cond_bb, lspec.body_bb) {
+            Some(bo) => { enter_trace.push(bo) }
+            None => {}
+        }
+        discard self.sym_collect_loop_paths(
+            f, lspec.body_bb, lspec, loop_env, "True", enter_trace, body_paths, body_vcs, body_tdivs, 0
+        )?
+
+        // 5. Translate loop `invariant` clauses & optional `decreases` (`StmtNode.decreases`!)
+        let inv_b = text.TextBuilder.new()
+        var ivi = 0
+        while ivi < len(lspec.invariant_ids) {
+            match pcc_emit_contract_expr(self.arena, lspec.invariant_ids[ivi], true, "", false, false, list_params, 0) {
+                Some(ip) => {
+                    if ivi > 0 { inv_b.push(" ∧ ") }
+                    inv_b.push(ip)
+                }
+                None => {
+                    return Err(PccExportError {
+                            fn_name = f.name
+                            vc = VcOrigin.make(
+                                VcOriginKind.VcInvariantInit,
+                                ivi,
+                                lspec.line,
+                                lspec.col,
+                                lspec.node_id,
+                                "invariant_translate"
+                            )
+                            message = "unsupported loop `invariant` expression #" ++ text.from_int(mir_inc(ivi))
+                    })
+                }
+            }
+            ivi = mir_inc(ivi)
+        }
+        let inv_prop = inv_b.finish()
+
+        var dec_expr = ""
+        if lspec.decreases_id.is_some() {
+            match pcc_emit_contract_expr(self.arena, lspec.decreases_id, false, "", false, false, list_params, 0) {
+                Some(de) => { dec_expr = de }
+                None => {
+                    return Err(PccExportError {
+                            fn_name = f.name
+                            vc = VcOrigin.make(
+                                VcOriginKind.VcDecreases,
+                                0,
+                                lspec.line,
+                                lspec.col,
+                                lspec.node_id,
+                                "decreases_translate"
+                            )
+                            message = "unsupported loop `decreases` expression"
+                    })
+                }
+            }
+        }
+
+        // Build shared parameter + requires header for theorems
+        let hdr_b = text.TextBuilder.new()
+        discard HighMirPccExporter.emit_param_binders(f, hdr_b, true)
+        var ri = 0
+        while ri >= 0 && ri < len(req_props) {
+            let rp = req_props[ri]
+            hdr_b.push(" (_h_req_")
+            hdr_b.push_int(ri)
+            hdr_b.push(" : ")
+            hdr_b.push(rp)
+            hdr_b.push(")")
+            ri = mir_inc(ri)
+        }
+        let param_req_hdr = hdr_b.finish()
+
+        let state_b = text.TextBuilder.new()
+        mi = 0
+        while mi < len(mut_lids) {
+            let mlid = mut_lids[mi]
+            if mlid >= 0 && mlid < len(f.locals) {
+                let loc = f.locals[mlid]
+                state_b.push(" (")
+                state_b.push(pcc_sanitize_ident(loc.name))
+                state_b.push(" : ")
+                state_b.push(pcc_mir_type_to_lean(loc.ty) ?? "Int")
+                state_b.push(")")
+            }
+            mi = mir_inc(mi)
+        }
+        let state_hdr = state_b.finish()
+
+        // 6a. VC: Loop invariant holds on entry (`VcInvariantInit`)
+        let init_thm = lean_fn ++ "_loop_init"
+        body_b.push("theorem ")
+        body_b.push(init_thm)
+        body_b.push(param_req_hdr)
+        body_b.push_line(" :")
+        body_b.push("    ")
+        body_b.push(HighMirPccExporter.substitute_locals_in_prop(inv_prop, f, pre_env.locals))
+        body_b.push_line(" := by")
+        body_b.push_line("  omega")
+        body_b.push_line("")
+        self.theorems.push(PccTheoremMeta {
+                fn_name = f.name
+                thm_name = init_thm
+                vc = VcOrigin.make(VcOriginKind.VcInvariantInit, 0, lspec.line, lspec.col, lspec.node_id, "loop_init")
+                branch_trace = []
+                param_names = pnames
+                is_loop_vc = true
+        })
+
+        // 6b. VCs: Body safety VCs (`VcBounds` / `VcDivZero` / `VcOverflow`)
+        var vi = 0
+        while vi < len(body_vcs) {
+            let bvc = body_vcs[vi]
+            let vthm = lean_fn ++ "_loop_vc_" ++ text.from_int(vi)
+            body_b.push("theorem ")
+            body_b.push(vthm)
+            body_b.push(param_req_hdr)
+            body_b.push(state_hdr)
+            body_b.push(" (_h_inv : ")
+            body_b.push(inv_prop)
+            body_b.push(") (_h_cond : ")
+            body_b.push(loop_cond)
+            body_b.push(")")
+            if !bvc.path_cond.is_empty() && bvc.path_cond != "True" {
+                body_b.push(" (_h_path : ")
+                body_b.push(bvc.path_cond)
+                body_b.push(")")
+            }
+            body_b.push_line(" :")
+            body_b.push("    ")
+            body_b.push(bvc.prop)
+            body_b.push_line(" := by")
+            if bvc.vc.kind.tag() != VcOriginKind.VcDivZero.tag() {
+                HighMirPccExporter.emit_tdiv_proof_hints(body_b, body_tdivs, true)
+            }
+            body_b.push_line("  omega")
+            body_b.push_line("")
+            self.theorems.push(PccTheoremMeta {
+                    fn_name = f.name
+                    thm_name = vthm
+                    vc = bvc.vc
+                    branch_trace = bvc.branch_trace
+                    param_names = pnames
+                    is_loop_vc = true
+            })
+            vi = mir_inc(vi)
+        }
+
+        // 6c. VCs: Invariant preservation + `decreases` termination + early-return `ensures`
+        var bp_idx = 0
+        var path_i = 0
+        while path_i < len(body_paths) {
+            let p = body_paths[path_i]
+            match p.kind {
+                LoopPathKind.LpBackEdge => {
+                    let pthm = lean_fn ++ "_loop_preserve_" ++ text.from_int(bp_idx)
+                    body_b.push("theorem ")
+                    body_b.push(pthm)
+                    body_b.push(param_req_hdr)
+                    body_b.push(state_hdr)
+                    body_b.push(" (_h_inv : ")
+                    body_b.push(inv_prop)
+                    body_b.push(") (_h_cond : ")
+                    body_b.push(loop_cond)
+                    body_b.push(")")
+                    if !p.path_cond.is_empty() && p.path_cond != "True" {
+                        body_b.push(" (_h_path : ")
+                        body_b.push(p.path_cond)
+                        body_b.push(")")
+                    }
+                    body_b.push_line(" :")
+                    body_b.push("    ")
+                    body_b.push(HighMirPccExporter.substitute_locals_in_prop(inv_prop, f, p.next_locals))
+                    body_b.push_line(" := by")
+                    HighMirPccExporter.emit_tdiv_proof_hints(body_b, body_tdivs, true)
+                    body_b.push_line("  omega")
+                    body_b.push_line("")
+                    self.theorems.push(PccTheoremMeta {
+                            fn_name = f.name
+                            thm_name = pthm
+                            vc = VcOrigin.make(
+                                VcOriginKind.VcInvariantPreserve,
+                                bp_idx,
+                                lspec.line,
+                                lspec.col,
+                                lspec.node_id,
+                                "back_edge"
+                            )
+                            branch_trace = p.branch_trace
+                            param_names = pnames
+                            is_loop_vc = true
+                    })
+                    if !dec_expr.is_empty() {
+                        let dthm = lean_fn ++ "_loop_decreases_" ++ text.from_int(bp_idx)
+                        let next_dec = HighMirPccExporter.substitute_locals_in_prop(dec_expr, f, p.next_locals)
+                        body_b.push("theorem ")
+                        body_b.push(dthm)
+                        body_b.push(param_req_hdr)
+                        body_b.push(state_hdr)
+                        body_b.push(" (_h_inv : ")
+                        body_b.push(inv_prop)
+                        body_b.push(") (_h_cond : ")
+                        body_b.push(loop_cond)
+                        body_b.push(")")
+                        if !p.path_cond.is_empty() && p.path_cond != "True" {
+                            body_b.push(" (_h_path : ")
+                            body_b.push(p.path_cond)
+                            body_b.push(")")
+                        }
+                        body_b.push_line(" :")
+                        body_b.push("    ((0 : Int) ≤ ")
+                        body_b.push(dec_expr)
+                        body_b.push(") ∧ ((")
+                        body_b.push(next_dec)
+                        body_b.push(") < ")
+                        body_b.push(dec_expr)
+                        body_b.push_line(") := by")
+                        HighMirPccExporter.emit_tdiv_proof_hints(body_b, body_tdivs, true)
+                        body_b.push_line("  dsimp only")
+                        body_b.push_line("  omega")
+                        body_b.push_line("")
+                        self.theorems.push(PccTheoremMeta {
+                                fn_name = f.name
+                                thm_name = dthm
+                                vc = VcOrigin.make(
+                                    VcOriginKind.VcDecreases,
+                                    bp_idx,
+                                    lspec.line,
+                                    lspec.col,
+                                    lspec.node_id,
+                                    "decreases"
+                                )
+                                branch_trace = p.branch_trace
+                                param_names = pnames
+                                is_loop_vc = true
+                        })
+                    }
+                    bp_idx = mir_inc(bp_idx)
+                }
+                LoopPathKind.LpEarlyRet => {
+                    var ei = 0
+                    while ei < len(ens_props) {
+                        let ethm = lean_fn ++ "_loop_ret_" ++ text.from_int(path_i) ++ "_ensures_" ++ text.from_int(ei)
+                        body_b.push("theorem ")
+                        body_b.push(ethm)
+                        body_b.push(param_req_hdr)
+                        body_b.push(state_hdr)
+                        body_b.push(" (_h_inv : ")
+                        body_b.push(inv_prop)
+                        body_b.push(") (_h_cond : ")
+                        body_b.push(loop_cond)
+                        body_b.push(")")
+                        if !p.path_cond.is_empty() && p.path_cond != "True" {
+                            body_b.push(" (_h_path : ")
+                            body_b.push(p.path_cond)
+                            body_b.push(")")
+                        }
+                        body_b.push_line(" :")
+                        body_b.push("    let result := ")
+                        body_b.push_line(p.ret_expr)
+                        body_b.push("    ")
+                        body_b.push(ens_props[ei])
+                        body_b.push_line(" := by")
+                        HighMirPccExporter.emit_tdiv_proof_hints(body_b, body_tdivs, true)
+                        body_b.push_line("  omega")
+                        body_b.push_line("")
+                        let eline = if ei < len(ens_lines) { ens_lines[ei] } else { d.span.line }
+                        self.theorems.push(PccTheoremMeta {
+                                fn_name = f.name
+                                thm_name = ethm
+                                vc = VcOrigin.make(VcOriginKind.VcEnsures, ei, eline, 1, d.id, "early_return")
+                                branch_trace = p.branch_trace
+                                param_names = pnames
+                                is_loop_vc = true
+                        })
+                        ei = mir_inc(ei)
+                    }
+                }
+                LoopPathKind.LpBreak => {}
+            }
+            path_i = mir_inc(path_i)
+        }
+
+        // 6d. Post-loop exit block -> normal `ensures`
+        var exit_vcs List[PccSymVc] = []
+        var exit_tdivs List[PccTdivSite] = []
+        var exit_trace List[BranchOrigin] = []
+        match f.prov.find_branch_origin(lspec.cond_bb, lspec.exit_bb) {
+            Some(bo) => { exit_trace.push(bo) }
+            None => {}
+        }
+        let exit_ret = self.sym_eval_acyclic_cfg(
+            f, lspec.exit_bb, loop_env, -1, f.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag(),
+            "(¬" ++ loop_cond ++ ")", exit_trace, exit_vcs, exit_tdivs, 0
+        )?
+        var ei2 = 0
+        while ei2 < len(ens_props) {
+            let ethm = lean_fn ++ "_ensures_" ++ text.from_int(ei2)
+            body_b.push("theorem ")
+            body_b.push(ethm)
+            body_b.push(param_req_hdr)
+            body_b.push(state_hdr)
+            body_b.push(" (_h_inv : ")
+            body_b.push(inv_prop)
+            body_b.push(") (_h_exit : ¬")
+            body_b.push(loop_cond)
+            body_b.push_line(") :")
+            body_b.push("    let result := ")
+            body_b.push_line(exit_ret)
+            body_b.push("    ")
+            body_b.push(ens_props[ei2])
+            body_b.push_line(" := by")
+            body_b.push_line("  omega")
+            body_b.push_line("")
+            let eline = if ei2 < len(ens_lines) { ens_lines[ei2] } else { d.span.line }
+            self.theorems.push(PccTheoremMeta {
+                    fn_name = f.name
+                    thm_name = ethm
+                    vc = VcOrigin.make(VcOriginKind.VcEnsures, ei2, eline, 1, d.id, "loop_exit")
+                    branch_trace = exit_trace
+                    param_names = pnames
+                    is_loop_vc = true
+            })
+            ei2 = mir_inc(ei2)
+        }
+
+        // 7. Emit executable fuel-bounded Lean `#eval` reference function from the SAME MIR loop transition!
+        self.emit_loop_eval_lean(f, lean_fn, mut_lids, pre_env.locals, loop_cond, body_paths, exit_ret, eval_b)
+
+        self.exported_fns.push(PccFnExport {
+                fn_name = f.name
+                lean_fn_name = lean_fn
+                has_loop = true
+                is_inout = false
+                inout_record = ""
+                inout_idx = -1
+                returns_unit = f.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag()
+                param_names = pnames
+                param_tys = ptys
+                req_props = req_props
+                ens_props = ens_props
+                has_tdiv = len(body_tdivs) > 0 || len(pre_tdivs) > 0
+                has_narrow = false
+        })
+        Ok(true)
+    }
+
+    pure fn emit_loop_eval_lean(
+        self,
+        f MirFunc,
+        lean_fn Text,
+        mut_lids List[Int],
+        init_locals List[Text],
+        loop_cond Text,
+        body_paths List[LoopStepPath],
+        exit_ret Text,
+        eval_b text.TextBuilder
+    ) {
+        let rty = pcc_mir_type_to_lean(f.ret_ty) ?? "Int"
+        eval_b.push("def ")
+        eval_b.push(lean_fn)
+        eval_b.push("_step (fuel : Nat)")
+        let step_p_b = text.TextBuilder.new()
+        let (_, _, call_p) = HighMirPccExporter.emit_param_binders(f, step_p_b, false)
+        eval_b.push(step_p_b.finish())
+        var mi = 0
+        while mi < len(mut_lids) {
+            let mlid = mut_lids[mi]
+            if mlid >= 0 && mlid < len(f.locals) {
+                let loc = f.locals[mlid]
+                eval_b.push(" (")
+                eval_b.push(pcc_sanitize_ident(loc.name))
+                eval_b.push(" : ")
+                eval_b.push(pcc_mir_type_to_lean(loc.ty) ?? "Int")
+                eval_b.push(")")
+            }
+            mi = mir_inc(mi)
+        }
+        eval_b.push(" : ")
+        eval_b.push(rty)
+        eval_b.push_line(" :=")
+        eval_b.push_line("  match fuel with")
+        eval_b.push("  | 0 => ")
+        eval_b.push_line(exit_ret)
+        eval_b.push_line("  | fuel' + 1 =>")
+        eval_b.push("    if ")
+        eval_b.push(loop_cond)
+        eval_b.push_line(" then")
+        // Build nested `if ... then ... else if ... then ... else ...` over body_paths
+        var pi = 0
+        while pi < len(body_paths) {
+            let p = body_paths[pi]
+            let is_last = mir_inc(pi) == len(body_paths)
+            if pi > 0 {
+                eval_b.push("      else ")
+            } else {
+                eval_b.push("      ")
+            }
+            if !is_last && !p.path_cond.is_empty() && p.path_cond != "True" {
+                eval_b.push("if ")
+                eval_b.push(p.path_cond)
+                eval_b.push(" then ")
+            }
+            match p.kind {
+                LoopPathKind.LpEarlyRet => {
+                    eval_b.push_line(p.ret_expr)
+                }
+                LoopPathKind.LpBreak => {
+                    eval_b.push_line(exit_ret)
+                }
+                LoopPathKind.LpBackEdge => {
+                    eval_b.push(lean_fn)
+                    eval_b.push("_step fuel' ")
+                    eval_b.push(call_p)
+                    var si = 0
+                    while si < len(mut_lids) {
+                        let lid = mut_lids[si]
+                        eval_b.push(" (")
+                        eval_b.push(if lid >= 0 && lid < len(p.next_locals) { p.next_locals[lid] } else { "(0 : Int)" })
+                        eval_b.push(")")
+                        si = mir_inc(si)
+                    }
+                    eval_b.push_line("")
+                }
+            }
+            pi = mir_inc(pi)
+        }
+        eval_b.push("    else ")
+        eval_b.push_line(exit_ret)
+        eval_b.push_line("")
+
+        // Public entry wrapper accepting concrete `List Int` for list parameters!
+        eval_b.push("def ")
+        eval_b.push(lean_fn)
+        eval_b.push("_eval")
+        var fpi = 0
+        while fpi < len(f.params) {
+            let pm = f.params[fpi]
+            let sn = pcc_sanitize_ident(pm.name)
+            eval_b.push(" (")
+            eval_b.push(sn)
+            eval_b.push(" : ")
+            eval_b.push(pcc_mir_type_to_lean(pm.ty) ?? "Int")
+            eval_b.push(")")
+            fpi = mir_inc(fpi)
+        }
+        eval_b.push(" : ")
+        eval_b.push(rty)
+        eval_b.push_line(" :=")
+        fpi = 0
+        while fpi < len(f.params) {
+            let pm = f.params[fpi]
+            if pm.ty.kind.tag() == MirTypeKind.MtList.tag() {
+                let sn = pcc_sanitize_ident(pm.name)
+                eval_b.push("  let ")
+                eval_b.push(sn)
+                eval_b.push("_len : Int := Int.ofNat ")
+                eval_b.push(sn)
+                eval_b.push_line(".length")
+                eval_b.push("  let ")
+                eval_b.push(sn)
+                eval_b.push("_at : Int -> Int := fun i => if i < 0 then 0 else ")
+                eval_b.push(sn)
+                eval_b.push_line(".getD i.toNat 0")
+            }
+            fpi = mir_inc(fpi)
+        }
+        eval_b.push("  ")
+        eval_b.push(lean_fn)
+        eval_b.push("_step 256 ")
+        eval_b.push(call_p)
+        mi = 0
+        while mi < len(mut_lids) {
+            let lid = mut_lids[mi]
+            eval_b.push(" (")
+            eval_b.push(if lid >= 0 && lid < len(init_locals) { init_locals[lid] } else { "(0 : Int)" })
+            eval_b.push(")")
+            mi = mir_inc(mi)
+        }
+        eval_b.push_line("")
+        eval_b.push_line("")
+    }
+
+    /// Exports one acyclic / branching / `inout`-record / helper-calling Pre-RC High-MIR function.
+    pure fn export_acyclic_fn(
+        inout self,
+        f MirFunc,
+        d syntax.DeclNode,
+        req_props List[Text],
+        ens_props List[Text],
+        ens_lines List[Int],
+        body_b text.TextBuilder,
+        eval_b text.TextBuilder
+    ) Result[Bool, PccExportError] {
+        let lean_fn = pcc_sanitize_ident(f.name)
+        var inout_idx = -1
+        var inout_name = ""
+        var inout_rec = ""
+        var ptys List[MirType] = []
+        var pi = 0
+        while pi < len(f.params) {
+            let pm = f.params[pi]
+            ptys.push(pm.ty)
+            if pm.is_inout && inout_idx < 0 {
+                inout_idx = pi
+                inout_name = pm.name
+                inout_rec = pm.ty.name
+            }
+            pi = mir_inc(pi)
+        }
+        let returns_unit = f.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag()
+        let lean_ret_ty = if inout_idx >= 0 {
+            let r_s = pcc_sanitize_ident(inout_rec)
+            if returns_unit { r_s } else { "(" ++ r_s ++ " × " ++ (pcc_mir_type_to_lean(f.ret_ty) ?? "Int") ++ ")" }
+        } else {
+            pcc_mir_type_to_lean(f.ret_ty) ?? "Int"
+        }
+
+        // Find local slot for `inout` parameter if present
+        var inout_local = -1
+        if inout_idx >= 0 {
+            var li = 0
+            while li < len(f.locals) {
+                if f.locals[li].name == inout_name && f.locals[li].is_inout {
+                    inout_local = li
+                    break
+                }
+                li = mir_inc(li)
+            }
+        }
+
+        let env0 = HighMirPccExporter.build_initial_env(f)
+        var vcs List[PccSymVc] = []
+        var tdivs List[PccTdivSite] = []
+        let body_expr = self.sym_eval_acyclic_cfg(
+            f, MirBlockId.entry(), env0, inout_local, returns_unit, "True", [], vcs, tdivs, 0
+        )?
+
+        let def_b = text.TextBuilder.new()
+        def_b.push("def ")
+        def_b.push(lean_fn)
+        let (pnames, _, call_str) = HighMirPccExporter.emit_param_binders(f, def_b, false)
+        def_b.push(" : ")
+        def_b.push(lean_ret_ty)
+        def_b.push_line(" :=")
+        def_b.push("  ")
+        def_b.push_line(body_expr)
+        def_b.push_line("")
+        let def_txt = def_b.finish()
+        body_b.push(def_txt)
+        eval_b.push(def_txt)
+
+        // Build theorem parameter + requires header
+        let hdr_b = text.TextBuilder.new()
+        discard HighMirPccExporter.emit_param_binders(f, hdr_b, true)
+        var ri = 0
+        while ri >= 0 && ri < len(req_props) {
+            let rp = req_props[ri]
+            hdr_b.push(" (_h_req_")
+            hdr_b.push_int(ri)
+            hdr_b.push(" : ")
+            hdr_b.push(rp)
+            hdr_b.push(")")
+            ri = mir_inc(ri)
+        }
+        let thm_hdr = hdr_b.finish()
+
+        // Collect all helper defs to unfold cleanly in `dsimp only [...]`
+        let unfold_b = text.TextBuilder.new()
+        unfold_b.push(lean_fn)
+        var ef_i = 0
+        while ef_i < len(self.exported_fns) {
+            if !self.exported_fns[ef_i].has_loop {
+                unfold_b.push(", ")
+                unfold_b.push(self.exported_fns[ef_i].lean_fn_name)
+            }
+            ef_i = mir_inc(ef_i)
+        }
+        if self.has_narrow {
+            unfold_b.push(", taut_wrap_u8, taut_wrap_i8, taut_wrap_u16, taut_wrap_i16, taut_wrap_u32, taut_wrap_i32")
+        }
+        let unfold_list = unfold_b.finish()
+
+        // Emit safety VCs (`VcDivZero`, `VcOverflow`, `VcBounds`)
+        var vi = 0
+        while vi < len(vcs) {
+            let svc = vcs[vi]
+            let vthm = lean_fn ++ "_vc_" ++ text.from_int(vi)
+            body_b.push("theorem ")
+            body_b.push(vthm)
+            body_b.push(thm_hdr)
+            if !svc.path_cond.is_empty() && svc.path_cond != "True" {
+                body_b.push(" (_h_path : ")
+                body_b.push(svc.path_cond)
+                body_b.push(")")
+            }
+            body_b.push_line(" :")
+            body_b.push("    ")
+            body_b.push(svc.prop)
+            body_b.push_line(" := by")
+            body_b.push_line("  omega")
+            body_b.push_line("")
+            self.theorems.push(PccTheoremMeta {
+                    fn_name = f.name
+                    thm_name = vthm
+                    vc = svc.vc
+                    branch_trace = svc.branch_trace
+                    param_names = pnames
+                    is_loop_vc = false
+            })
+            vi = mir_inc(vi)
+        }
+
+        // Emit `ensures` contract theorems checking the REAL `def <lean_fn>` body!
+        var ei = 0
+        while ei < len(ens_props) {
+            let ethm = lean_fn ++ "_ensures_" ++ text.from_int(ei)
+            body_b.push("theorem ")
+            body_b.push(ethm)
+            body_b.push(thm_hdr)
+            body_b.push_line(" :")
+            if inout_idx >= 0 {
+                let io_s = pcc_sanitize_ident(inout_name)
+                if returns_unit {
+                    body_b.push("    let ")
+                    body_b.push(io_s)
+                    body_b.push("_post := ")
+                    body_b.push(lean_fn)
+                    body_b.push(" ")
+                    body_b.push_line(call_str)
+                } else {
+                    body_b.push("    let _pcc_pair := ")
+                    body_b.push(lean_fn)
+                    body_b.push(" ")
+                    body_b.push_line(call_str)
+                    body_b.push("    let ")
+                    body_b.push(io_s)
+                    body_b.push_line("_post := _pcc_pair.1")
+                    body_b.push_line("    let result := _pcc_pair.2")
+                }
+            } else {
+                body_b.push("    let result := ")
+                body_b.push(lean_fn)
+                body_b.push(" ")
+                body_b.push_line(call_str)
+            }
+            body_b.push("    ")
+            body_b.push(ens_props[ei])
+            body_b.push_line(" := by")
+            let need_tdiv_hints = len(tdivs) > 0 && !ens_props[ei].contains("= (Int.tdiv")
+                && !ens_props[ei].contains("= Int.tdiv")
+            if need_tdiv_hints {
+                body_b.push("  dsimp only [")
+                body_b.push(unfold_list)
+                body_b.push_line("]")
+                HighMirPccExporter.emit_tdiv_proof_hints(body_b, tdivs, false)
+                if body_expr.contains("if ") {
+                    body_b.push_line("  split <;> omega")
+                } else {
+                    body_b.push_line("  omega")
+                }
+            } else if body_expr.contains("if ") {
+                body_b.push("  dsimp only [")
+                body_b.push(unfold_list)
+                body_b.push_line("] <;> split <;> omega")
+            } else {
+                body_b.push("  dsimp only [")
+                body_b.push(unfold_list)
+                body_b.push_line("] <;> omega")
+            }
+            body_b.push_line("")
+            let eline = if ei < len(ens_lines) { ens_lines[ei] } else { d.span.line }
+            self.theorems.push(PccTheoremMeta {
+                    fn_name = f.name
+                    thm_name = ethm
+                    vc = VcOrigin.make(VcOriginKind.VcEnsures, ei, eline, 1, d.id, "ensures_" ++ text.from_int(ei))
+                    branch_trace = []
+                    param_names = pnames
+                    is_loop_vc = false
+            })
+            ei = mir_inc(ei)
+        }
+
+        self.exported_fns.push(PccFnExport {
+                fn_name = f.name
+                lean_fn_name = lean_fn
+                has_loop = false
+                is_inout = inout_idx >= 0
+                inout_record = inout_rec
+                inout_idx = inout_idx
+                returns_unit = returns_unit
+                param_names = pnames
+                param_tys = ptys
+                req_props = req_props
+                ens_props = ens_props
+                has_tdiv = len(tdivs) > 0
+                has_narrow = self.has_narrow
+        })
+        Ok(true)
+    }
+
+    pure fn run_export(inout self) Result[HighMirPccBundle, PccExportError] {
+        let body_b = text.TextBuilder.new()
+        let eval_b = text.TextBuilder.new()
+        var fi = 0
+        while fi < len(self.module.funcs) {
+            let f = self.module.funcs[fi]
+            if f.is_extern || len(f.blocks) == 0 || f.name == "main" || f.name.starts_with("Text__") {
+                fi = mir_inc(fi)
+                continue
+            }
+            // Pre-RC Gate (Fail-Closed): reject any post-RC MIR!
+            if !f.is_strict_pre_rc() {
+                return Err(PccExportError {
+                        fn_name = f.name
+                        vc = VcOrigin.make(
+                            VcOriginKind.VcFrame,
+                            0,
+                            f.prov.decl_span.line,
+                            f.prov.decl_span.col,
+                            f.prov.decl_node_id,
+                            "pre_rc_gate"
+                        )
+                        message = "FAIL-CLOSED: function `" ++ f.name ++ "` contains post-RC instructions; PCC requires Pre-RC High-MIR"
+                })
+            }
+            let decl_opt = pcc_find_decl_for_mir_fn(self.arena, self.prog, f.name)
+            let d = match decl_opt {
+                Some(dn) => dn
+                None => {
+                    fi = mir_inc(fi)
+                    continue
+                }
+            }
+            if d.is_ghost || d.is_proof {
+                fi = mir_inc(fi)
+                continue
+            }
+
+            // Determine inout param & list params for contract translation
+            var inout_param = ""
+            var list_params List[Text] = []
+            var pi = 0
+            while pi < len(f.params) {
+                if f.params[pi].is_inout && inout_param.is_empty() {
+                    inout_param = f.params[pi].name
+                }
+                if f.params[pi].ty.kind.tag() == MirTypeKind.MtList.tag() {
+                    list_params.push(pcc_sanitize_ident(f.params[pi].name))
+                }
+                if f.params[pi].ty.kind.is_narrow_int() {
+                    self.has_narrow = true
+                }
+                pi = mir_inc(pi)
+            }
+            if f.ret_ty.kind.is_narrow_int() {
+                self.has_narrow = true
+            }
+
+            // Translate `requires` & `ensures` clauses (fail-closed on any untranslatable clause!)
+            var req_props List[Text] = []
+            var ens_props List[Text] = []
+            var ens_lines List[Int] = []
+            var ci = 0
+            while ci < len(d.clauses) {
+                let cid = d.clauses[ci]
+                let kw = pcc_classify_clause_kw(self.src, self.arena, cid)
+                let c_idx = cid.raw() - 1
+                let c_line = if cid.is_some() && c_idx >= 0 && c_idx < len(self.arena.exprs) {
+                    self.arena.exprs[c_idx].span.line
+                } else {
+                    d.span.line
+                }
+                if kw == "requires" {
+                    match pcc_emit_contract_expr(self.arena, cid, true, inout_param, false, false, list_params, 0) {
+                        Some(rp) => { req_props.push(rp) }
+                        None => {
+                            return Err(PccExportError {
+                                    fn_name = f.name
+                                    vc = VcOrigin.make(
+                                        VcOriginKind.VcEnsures,
+                                        ci,
+                                        c_line,
+                                        1,
+                                        d.id,
+                                        "requires_translate"
+                                    )
+                                    message = "untranslatable `requires` clause at line " ++ text.from_int(c_line)
+                            })
+                        }
+                    }
+                } else if kw == "ensures" {
+                    match pcc_emit_contract_expr(self.arena, cid, true, inout_param, true, false, list_params, 0) {
+                        Some(ep) => {
+                            if ep.contains("Int.tdiv") || ep.contains("Int.tmod") {
+                                self.has_tdiv = true
+                            }
+                            ens_props.push(ep)
+                            ens_lines.push(c_line)
+                        }
+                        None => {
+                            return Err(PccExportError {
+                                    fn_name = f.name
+                                    vc = VcOrigin.make(
+                                        VcOriginKind.VcEnsures,
+                                        len(ens_props),
+                                        c_line,
+                                        1,
+                                        d.id,
+                                        "ensures_translate"
+                                    )
+                                    message = "untranslatable `ensures` clause at line " ++ text.from_int(c_line)
+                            })
+                        }
+                    }
+                }
+                ci = mir_inc(ci)
+            }
+
+            if len(f.prov.loop_specs) > 0 {
+                discard self.export_loop_fn(
+                    f,
+                    d,
+                    f.prov.loop_specs[0],
+                    req_props,
+                    ens_props,
+                    ens_lines,
+                    body_b,
+                    eval_b
+                )?
+            } else {
+                discard self.export_acyclic_fn(f, d, req_props, ens_props, ens_lines, body_b, eval_b)?
+            }
+            fi = mir_inc(fi)
+        }
+
+        let full_b = text.TextBuilder.new()
+        self.emit_preamble_lean(full_b)
+        full_b.push(body_b.finish())
+
+        let full_eval_b = text.TextBuilder.new()
+        self.emit_preamble_lean(full_eval_b)
+        full_eval_b.push(eval_b.finish())
+
+        Ok(HighMirPccBundle {
+                lean_source = full_b.finish()
+                eval_lean_source = full_eval_b.finish()
+                theorems = self.theorems
+                functions = self.exported_fns
+                mir_module = self.module
+                has_tdiv = self.has_tdiv
+                has_narrow = self.has_narrow
+        })
+    }
+}

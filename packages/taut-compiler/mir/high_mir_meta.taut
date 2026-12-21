@@ -1,0 +1,605 @@
+// packages/taut-compiler/mir/high_mir_meta.taut
+// Pre-RC High-MIR 4-Table Source-Provenance Architecture for Proof-Carrying Core (PCC):
+//   Table 1: `MirInstOrigin`  — `NodeId` + `MirSrcSpan` per MIR instruction / VC
+//   Table 2: `VcOrigin`       — typed verification-condition tag (`VcBounds`, `VcOverflow`,
+//                               `VcDivZero`, `VcEnsures`, `VcInvariantInit`,
+//                               `VcInvariantPreserve`, `VcDecreases`, `VcFrame`)
+//   Table 3: `MirVarMapping`  — `MirValId -> SrcVar` (`param`, `local`, `old(x)`, `result`)
+//   Table 4: `BranchOrigin`   — CFG branch edge -> source `if`/`else`/`while`/`match` polarity
+//   + `MirLoopSpec`           — attaches `StmtNode.invariants` & `StmtNode.decreases` to loop headers
+//   + Human-first diagnostic formatter hiding raw Lean/SSA internals unless `verbose = true`.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub record MirSrcSpan {
+    pub line  Int
+    pub col   Int
+    pub start Int
+    pub end   Int
+}
+
+impl MirSrcSpan {
+    pub pure fn zero() MirSrcSpan {
+        MirSrcSpan { line = 1, col = 1, start = 0, end = 0 }
+    }
+
+    pub pure fn from_span(sp syntax.Span) MirSrcSpan {
+        MirSrcSpan {
+            line = if sp.line < 1 { 1 } else { sp.line }
+            col = if sp.col < 1 { 1 } else { sp.col }
+            start = sp.start.raw()
+            end = sp.end.raw()
+        }
+    }
+}
+
+/// Table 1: Maps a lowered MIR SSA value / instruction back to its AST `NodeId` & source span.
+pub record MirInstOrigin {
+    pub inst_val MirValId
+    pub block_id MirBlockId
+    pub node_id  syntax.NodeId
+    pub span     MirSrcSpan
+}
+
+/// Table 2 kind: Typed provenance classification for every proof obligation / VC.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum VcOriginKind {
+    VcBounds = 0
+    VcOverflow = 1
+    VcDivZero = 2
+    VcEnsures = 3
+    VcInvariantInit = 4
+    VcInvariantPreserve = 5
+    VcDecreases = 6
+    VcFrame = 7
+}
+
+impl VcOriginKind {
+    pub pure fn human_title(self) Text {
+        match self {
+            VcOriginKind.VcBounds => "array/list bounds check"
+            VcOriginKind.VcOverflow => "integer overflow / range check"
+            VcOriginKind.VcDivZero => "division/remainder by zero check"
+            VcOriginKind.VcEnsures => "postcondition (`ensures`)"
+            VcOriginKind.VcInvariantInit => "loop invariant entry (`invariant`)"
+            VcOriginKind.VcInvariantPreserve => "loop invariant preservation (`invariant`)"
+            VcOriginKind.VcDecreases => "loop termination measure (`decreases`)"
+            VcOriginKind.VcFrame => "inout parameter frame preservation"
+        }
+    }
+}
+
+/// Table 2: Typed source provenance for an individual Verification Condition (VC).
+pub record VcOrigin {
+    pub kind    VcOriginKind
+    pub index   Int
+    pub line    Int
+    pub col     Int
+    pub node_id syntax.NodeId
+    pub label   Text
+}
+
+impl VcOrigin {
+    pub pure fn make(
+        kind VcOriginKind,
+        index Int,
+        line Int,
+        col Int,
+        node_id syntax.NodeId,
+        label Text
+    ) VcOrigin {
+        VcOrigin {
+            kind = kind
+            index = index
+            line = if line < 1 { 1 } else { line }
+            col = if col < 1 { 1 } else { col }
+            node_id = node_id
+            label = label
+        }
+    }
+
+    pub pure fn describe(self) Text {
+        let b = text.TextBuilder.new()
+        b.push(self.kind.human_title())
+        match self.kind {
+            VcOriginKind.VcEnsures => {
+                b.push(" #")
+                b.push_int(mir_inc(self.index))
+            }
+            VcOriginKind.VcInvariantInit | VcOriginKind.VcInvariantPreserve => {
+                b.push(" #")
+                b.push_int(mir_inc(self.index))
+            }
+            VcOriginKind.VcBounds | VcOriginKind.VcOverflow | VcOriginKind.VcDivZero
+                | VcOriginKind.VcDecreases | VcOriginKind.VcFrame => {}
+        }
+        if !self.label.is_empty() {
+            b.push(" [")
+            b.push(self.label)
+            b.push("]")
+        }
+        b.finish()
+    }
+}
+
+/// Table 3 role: Source-level role of a MIR SSA value for counterexample projection.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum SrcVarRole {
+    SvParam = 0
+    SvLocal = 1
+    SvOldParam = 2
+    SvResult = 3
+    SvFieldProj = 4
+}
+
+/// Table 3: Maps a MIR SSA `MirValId` back to its human-readable source variable / `old(x)` / `result`.
+pub record MirVarMapping {
+    pub mir_val  MirValId
+    pub src_name Text
+    pub role     SrcVarRole
+    pub line     Int
+}
+
+impl MirVarMapping {
+    pub pure fn display_name(self) Text {
+        match self.role {
+            SrcVarRole.SvOldParam => "old(" ++ self.src_name ++ ")"
+            SrcVarRole.SvResult => "result"
+            SrcVarRole.SvParam | SrcVarRole.SvLocal | SrcVarRole.SvFieldProj => self.src_name
+        }
+    }
+}
+
+/// Table 4 polarity: Source branch polarity of a MIR conditional CFG edge.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum BranchPolarity {
+    BpThen = 0
+    BpElse = 1
+    BpLoopEnter = 2
+    BpLoopExit = 3
+    BpMatchArm = 4
+}
+
+impl BranchPolarity {
+    pub pure fn label(self) Text {
+        match self {
+            BranchPolarity.BpThen => "then"
+            BranchPolarity.BpElse => "else"
+            BranchPolarity.BpLoopEnter => "loop-enter"
+            BranchPolarity.BpLoopExit => "loop-exit"
+            BranchPolarity.BpMatchArm => "match-arm"
+        }
+    }
+}
+
+/// Table 4: Maps a conditional CFG edge `(from_bb -> to_bb)` back to source branch polarity & condition.
+pub record BranchOrigin {
+    pub from_bb    MirBlockId
+    pub to_bb      MirBlockId
+    pub cond_val   MirValId
+    pub polarity   BranchPolarity
+    pub cond_label Text
+    pub line       Int
+    pub node_id    syntax.NodeId
+}
+
+impl BranchOrigin {
+    pub pure fn format_step(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("line ")
+        b.push_int(self.line)
+        b.push(" (")
+        if !self.cond_label.is_empty() {
+            b.push(self.cond_label)
+            b.push(" -> ")
+        }
+        b.push(self.polarity.label())
+        b.push(")")
+        b.finish()
+    }
+}
+
+/// Loop specification metadata attached to a Pre-RC High-MIR loop header (`cond_bb`).
+pub record MirLoopSpec {
+    pub cond_bb       MirBlockId
+    pub body_bb       MirBlockId
+    pub exit_bb       MirBlockId
+    pub line          Int
+    pub col           Int
+    pub node_id       syntax.NodeId
+    pub cond_expr     syntax.ExprId
+    pub invariant_ids List[syntax.ExprId]
+    pub decreases_id  syntax.ExprId
+}
+
+/// Compact 4-table source-provenance sidecar carried on every Pre-RC `MirFunc` (0 bytes in KBC!).
+pub record MirHighProvenance {
+    pub decl_node_id   syntax.NodeId
+    pub decl_span      MirSrcSpan
+    pub inst_origins   List[MirInstOrigin]
+    pub vc_origins     List[VcOrigin]
+    pub var_map        List[MirVarMapping]
+    pub branch_origins List[BranchOrigin]
+    pub loop_specs     List[MirLoopSpec]
+    pub is_pre_rc      Bool
+}
+
+impl MirHighProvenance {
+    pub pure fn empty() MirHighProvenance {
+        MirHighProvenance {
+            decl_node_id = syntax.NodeId.dummy()
+            decl_span = MirSrcSpan.zero()
+            inst_origins = []
+            vc_origins = []
+            var_map = []
+            branch_origins = []
+            loop_specs = []
+            is_pre_rc = true
+        }
+    }
+
+    pub pure fn find_inst_origin(self, val MirValId) Option[MirInstOrigin] {
+        var i = len(self.inst_origins) - 1
+        while i >= 0 && i < len(self.inst_origins) {
+            if self.inst_origins[i].inst_val.raw() == val.raw() {
+                return Some(self.inst_origins[i])
+            }
+            i = i - 1
+        }
+        None
+    }
+
+    pub pure fn resolve_src_var(self, val MirValId) Option[MirVarMapping] {
+        var i = len(self.var_map) - 1
+        while i >= 0 && i < len(self.var_map) {
+            if self.var_map[i].mir_val.raw() == val.raw() {
+                return Some(self.var_map[i])
+            }
+            i = i - 1
+        }
+        None
+    }
+
+    pub pure fn find_branch_origin(self, from_bb MirBlockId, to_bb MirBlockId) Option[BranchOrigin] {
+        var i = 0
+        while i < len(self.branch_origins) {
+            let bo = self.branch_origins[i]
+            if bo.from_bb.raw() == from_bb.raw() && bo.to_bb.raw() == to_bb.raw() {
+                return Some(bo)
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_loop_spec(self, cond_bb MirBlockId) Option[MirLoopSpec] {
+        var i = 0
+        while i < len(self.loop_specs) {
+            if self.loop_specs[i].cond_bb.raw() == cond_bb.raw() {
+                return Some(self.loop_specs[i])
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_vc_origin(self, kind VcOriginKind, index Int) Option[VcOrigin] {
+        var i = 0
+        while i < len(self.vc_origins) {
+            let vc = self.vc_origins[i]
+            if vc.kind.tag() == kind.tag() && vc.index == index {
+                return Some(vc)
+            }
+            i = mir_inc(i)
+        }
+        None
+    }
+
+    /// Formats a human-first source-level verification failure from the 4 High-MIR provenance tables.
+    /// Hides raw Lean 4 / SSA internals unless `verbose == true`.
+    pub pure fn format_source_failure(
+        self,
+        fn_name Text,
+        vc VcOrigin,
+        branch_trace List[BranchOrigin],
+        model_pairs List[(Text, Text)],
+        verbose Bool,
+        raw_kernel_msg Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push("error[PCC]: `")
+        b.push(fn_name)
+        b.push("` (line ")
+        b.push_int(vc.line)
+        b.push(":")
+        b.push_int(vc.col)
+        b.push("): ")
+        b.push(vc.describe())
+        b.push(" could not be proved by the independent kernel")
+        if len(branch_trace) > 0 {
+            b.push("\n  branch path: ")
+            var bi = 0
+            while bi < len(branch_trace) {
+                if bi > 0 {
+                    b.push(" -> ")
+                }
+                b.push(branch_trace[bi].format_step())
+                bi = mir_inc(bi)
+            }
+        }
+        if len(model_pairs) > 0 {
+            b.push("\n  counterexample: ")
+            var mi = 0
+            while mi < len(model_pairs) {
+                if mi > 0 {
+                    b.push(", ")
+                }
+                let (k, v) = model_pairs[mi]
+                b.push(k)
+                b.push(" = ")
+                b.push(v)
+                mi = mir_inc(mi)
+            }
+        }
+        if verbose && !raw_kernel_msg.is_empty() {
+            b.push("\n  [kernel detail]: ")
+            b.push(raw_kernel_msg)
+        }
+        b.finish()
+    }
+}
+
+impl MirFunc {
+    /// Checks fail-closed that `self` is genuinely Pre-RC `High-MIR` (zero `OpRcInc`/`OpRcDec`/`OpRcDropLocal`).
+    pub pure fn is_strict_pre_rc(self) Bool {
+        if !self.prov.is_pre_rc {
+            return false
+        }
+        var bi = 0
+        while bi < len(self.blocks) {
+            let blk = self.blocks[bi]
+            var ii = 0
+            while ii < len(blk.insts) {
+                let op = blk.insts[ii].op
+                if op.match(MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal) {
+                    return false
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        true
+    }
+}
+
+impl AstLowerer {
+    /// Produces a short source-level expression summary for `BranchOrigin` / `VcOrigin` labels.
+    pub pure fn prov_short_expr_label(self, eid syntax.ExprId) Text {
+        if !eid.is_some() {
+            return ""
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return ""
+        }
+        let e = self.arena.exprs[idx]
+        match e.kind {
+            syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExBool => e.text
+            syntax.ExprKind.ExBinary => {
+                let ls = self.prov_short_atom(e.lhs)
+                let rs = self.prov_short_atom(e.rhs)
+                let op_s = match e.bin_op {
+                    syntax.BinOpKind.BinAdd => "+"
+                    syntax.BinOpKind.BinSub => "-"
+                    syntax.BinOpKind.BinMul => "*"
+                    syntax.BinOpKind.BinDiv => "/"
+                    syntax.BinOpKind.BinRem => "%"
+                    syntax.BinOpKind.BinLt => "<"
+                    syntax.BinOpKind.BinLe => "<="
+                    syntax.BinOpKind.BinGt => ">"
+                    syntax.BinOpKind.BinGe => ">="
+                    syntax.BinOpKind.BinEq => "=="
+                    syntax.BinOpKind.BinNe => "!="
+                    syntax.BinOpKind.BinAnd => "&&"
+                    syntax.BinOpKind.BinOr => "||"
+                    syntax.BinOpKind.BinBitAnd => "&"
+                    syntax.BinOpKind.BinBitOr => "|"
+                    syntax.BinOpKind.BinBitXor => "^"
+                    syntax.BinOpKind.BinShl => "<<"
+                    syntax.BinOpKind.BinShr => ">>"
+                    syntax.BinOpKind.BinConcat => "++"
+                    syntax.BinOpKind.BinMatMul => "@"
+                    syntax.BinOpKind.BinNone => "?"
+                }
+                ls ++ " " ++ op_s ++ " " ++ rs
+            }
+            syntax.ExprKind.ExUnary => match e.un_op {
+                syntax.UnOpKind.UnNot => "!" ++ self.prov_short_atom(e.lhs)
+                syntax.UnOpKind.UnNeg => "-" ++ self.prov_short_atom(e.lhs)
+                syntax.UnOpKind.UnBitNot => "~" ++ self.prov_short_atom(e.lhs)
+                syntax.UnOpKind.UnAwait => self.prov_short_atom(e.lhs) ++ ".await"
+            }
+            syntax.ExprKind.ExField => self.prov_short_atom(e.lhs) ++ "." ++ e.text
+            syntax.ExprKind.ExIndex => self.prov_short_atom(e.lhs) ++ "[" ++ self.prov_short_atom(e.rhs) ++ "]"
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => e.text
+        }
+    }
+
+    pure fn prov_short_atom(self, eid syntax.ExprId) Text {
+        if !eid.is_some() {
+            return "_"
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return "_"
+        }
+        let e = self.arena.exprs[idx]
+        if e.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExInt | syntax.ExprKind.ExBool) {
+            e.text
+        } else if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+            self.prov_short_atom(e.lhs) ++ "." ++ e.text
+        } else {
+            "..."
+        }
+    }
+
+    /// Populates declaration span, parameter `MirVarMapping` (`SvParam` / `SvOldParam`), and `VcFrame` seeds.
+    pub pure fn record_fn_entry_prov(inout self, d syntax.DeclNode) {
+        self.cur_fn.prov.decl_node_id = d.id
+        self.cur_fn.prov.decl_span = MirSrcSpan.from_span(d.span)
+        var pi = 0
+        while pi < len(self.cur_fn.params) {
+            let pm = self.cur_fn.params[pi]
+            self.cur_fn.prov.var_map.push(MirVarMapping {
+                    mir_val = pm.val
+                    src_name = pm.name
+                    role = SrcVarRole.SvParam
+                    line = d.span.line
+            })
+            if pm.is_inout {
+                self.cur_fn.prov.var_map.push(MirVarMapping {
+                        mir_val = pm.val
+                        src_name = pm.name
+                        role = SrcVarRole.SvOldParam
+                        line = d.span.line
+                })
+                self.cur_fn.prov.vc_origins.push(
+                    VcOrigin.make(VcOriginKind.VcFrame, pi, d.span.line, d.span.col, d.id, pm.name)
+                )
+            }
+            pi = mir_inc(pi)
+        }
+    }
+
+    pub pure fn record_inst_origin(inout self, val MirValId, nid syntax.NodeId, sp syntax.Span) {
+        if !val.is_some() {
+            return
+        }
+        self.cur_fn.prov.inst_origins.push(MirInstOrigin {
+                inst_val = val
+                block_id = self.cur_bb
+                node_id = nid
+                span = MirSrcSpan.from_span(sp)
+        })
+    }
+
+    pub pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line Int) {
+        if !val.is_some() || src_name.is_empty() {
+            return
+        }
+        self.cur_fn.prov.var_map.push(MirVarMapping {
+                mir_val = val
+                src_name = src_name
+                role = role
+                line = if line < 1 { 1 } else { line }
+        })
+    }
+
+    pub pure fn record_branch_pair(
+        inout self,
+        from_bb MirBlockId,
+        cond_val MirValId,
+        then_bb MirBlockId,
+        else_bb MirBlockId,
+        cond_eid syntax.ExprId,
+        sp syntax.Span,
+        nid syntax.NodeId,
+        is_loop Bool
+    ) {
+        let lbl = self.prov_short_expr_label(cond_eid)
+        let ln = if sp.line < 1 { 1 } else { sp.line }
+        self.cur_fn.prov.branch_origins.push(BranchOrigin {
+                from_bb = from_bb
+                to_bb = then_bb
+                cond_val = cond_val
+                polarity = if is_loop { BranchPolarity.BpLoopEnter } else { BranchPolarity.BpThen }
+                cond_label = lbl
+                line = ln
+                node_id = nid
+        })
+        self.cur_fn.prov.branch_origins.push(BranchOrigin {
+                from_bb = from_bb
+                to_bb = else_bb
+                cond_val = cond_val
+                polarity = if is_loop { BranchPolarity.BpLoopExit } else { BranchPolarity.BpElse }
+                cond_label = lbl
+                line = ln
+                node_id = nid
+        })
+    }
+
+    pub pure fn record_loop_spec(
+        inout self,
+        cond_bb MirBlockId,
+        body_bb MirBlockId,
+        exit_bb MirBlockId,
+        s syntax.StmtNode
+    ) {
+        let ln = if s.span.line < 1 { 1 } else { s.span.line }
+        let cl = if s.span.col < 1 { 1 } else { s.span.col }
+        self.cur_fn.prov.loop_specs.push(MirLoopSpec {
+                cond_bb = cond_bb
+                body_bb = body_bb
+                exit_bb = exit_bb
+                line = ln
+                col = cl
+                node_id = s.id
+                cond_expr = s.expr
+                invariant_ids = s.invariants
+                decreases_id = s.decreases
+        })
+        var ii = 0
+        while ii < len(s.invariants) {
+            let lbl = self.prov_short_expr_label(s.invariants[ii])
+            self.cur_fn.prov.vc_origins.push(
+                VcOrigin.make(VcOriginKind.VcInvariantInit, ii, ln, cl, s.id, lbl)
+            )
+            self.cur_fn.prov.vc_origins.push(
+                VcOrigin.make(VcOriginKind.VcInvariantPreserve, ii, ln, cl, s.id, lbl)
+            )
+            ii = mir_inc(ii)
+        }
+        if s.decreases.is_some() {
+            let dlbl = self.prov_short_expr_label(s.decreases)
+            self.cur_fn.prov.vc_origins.push(
+                VcOrigin.make(VcOriginKind.VcDecreases, 0, ln, cl, s.id, dlbl)
+            )
+        }
+    }
+
+    pub pure fn record_arith_vc(inout self, eid syntax.ExprId, ins MirInst, sp syntax.Span, nid syntax.NodeId) {
+        let lbl = self.prov_short_expr_label(eid)
+        if ins.op.match(MirOpKind.OpDiv | MirOpKind.OpRem) {
+            self.cur_fn.prov.vc_origins.push(
+                VcOrigin.make(VcOriginKind.VcDivZero, ins.dst.raw(), sp.line, sp.col, nid, lbl)
+            )
+        } else if ins.op.match(MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf) {
+            self.cur_fn.prov.vc_origins.push(
+                VcOrigin.make(VcOriginKind.VcOverflow, ins.dst.raw(), sp.line, sp.col, nid, lbl)
+            )
+        }
+    }
+
+    pub pure fn record_bounds_vc(inout self, eid syntax.ExprId, sp syntax.Span, nid syntax.NodeId) {
+        let lbl = self.prov_short_expr_label(eid)
+        self.cur_fn.prov.vc_origins.push(
+            VcOrigin.make(VcOriginKind.VcBounds, eid.raw(), sp.line, sp.col, nid, lbl)
+        )
+    }
+}

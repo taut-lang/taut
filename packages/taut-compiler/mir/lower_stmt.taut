@@ -59,6 +59,8 @@ impl AstLowerer {
                     let raw_v = self.lower_expr(s.expr)?
                     let fn_ret_ty = self.cur_fn.ret_ty
                     let v = self.coerce_mir_int(raw_v, fn_ret_ty)
+                    self.record_inst_origin(v, s.id, s.span)
+                    self.record_var_binding(v, "result", SrcVarRole.SvResult, s.span.line)
                     self.emit_term(MirTerm.ret(v))
                 } else {
                     self.emit_term(MirTerm.ret(MirValId.none()))
@@ -204,6 +206,7 @@ impl AstLowerer {
         st.local_id = lid
         st.a0 = store_rhs
         self.emit_inst(st)
+        self.record_var_binding(store_rhs, s.name, SrcVarRole.SvLocal, s.span.line)
         Ok(true)
     }
 
@@ -579,6 +582,8 @@ impl AstLowerer {
             Ok(v) => v
             Err(e) => { return Err(e) }
         }
+        self.record_loop_spec(cond_bb, body_bb, exit_bb, s)
+        self.record_branch_pair(cond_bb, cond_val, body_bb, exit_bb, s.expr, s.span, s.id, true)
         self.emit_term(MirTerm.branch(cond_val, body_bb, [], exit_bb, []))
         self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = cond_bb })
         self.cur_bb = body_bb
@@ -641,6 +646,8 @@ impl AstLowerer {
         cmp.a0 = cur_i
         cmp.a1 = hi_val
         self.emit_inst(cmp)
+        self.record_loop_spec(cond_bb, body_bb, exit_bb, s)
+        self.record_branch_pair(cond_bb, cond_v, body_bb, exit_bb, s.expr, s.span, s.id, true)
         self.emit_term(MirTerm.branch(cond_v, body_bb, [], exit_bb, []))
 
         self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
