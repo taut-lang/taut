@@ -4,9 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/**'
       - 'std/**'
       - 'api/**'
       - 'packages/taut-rt/**'
@@ -16,8 +13,10 @@ on:
       - 'packages/taut-evolve/**'
       - 'packages/taut-wasm/**'
       - 'packages/taut-gpu/**'
-      - 'packages/taut-compiler/syntax/**'
-      - 'scripts/stage0_input_hash.py'
+      - 'packages/taut-compiler/**'
+      - 'scripts/fetch_stage0.py'
+      - '.github/actions/setup-stage0/**'
+      - '.github/actions/setup-kova/**'
       - '.github/workflows/nightly-bin.yml'
   workflow_dispatch:
 
@@ -28,12 +27,11 @@ concurrency:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  # Stage 1: Fast Linux & Windows builds (~1m on Stage-0 binary cache hit, ~5m on cold crates/ build)
-  # published immediately so downstream repos never suffer a source-rebuild blackout.
+  # Stage 1: Fast Linux & Windows packages (~1m; zero local Rust compilation!)
+  # Consumes the SHA-256-pinned frozen Stage-0 seed (`taut-lang/taut-stage0`),
+  # overlays latest `std/`, `api/`, and Pure-Taut `packages/`, and compiles
+  # standalone Pure-Taut `bin/tautc-pure` via Kova on Unix hosts.
   build-nightly-fast:
     name: Build Nightly (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -59,45 +57,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Compute Stage-0 compile-time & toolchain fingerprint
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
-        shell: bash
-        run: |
-          set -euo pipefail
-          PY="python3"
-          if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
-          BIN_HASH=$("$PY" scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked --short 16)
-          echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
-          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache"
-          echo "Stage-0 bin_hash=${BIN_HASH}"
-
-      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
-        id: stage0_bin
-        uses: actions/cache@v4
+        uses: ./.github/actions/setup-stage0
         with:
-          path: ${{ runner.temp }}/stage0-bin-cache
-          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+          target: ${{ matrix.target }}
 
-      - name: Cache Cargo artifacts (on Stage-0 cache miss)
-        if: steps.stage0_bin.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: nightly-bin-${{ matrix.target }}
+      - name: Setup Prebuilt Kova Backend (Unix, for standalone Pure-Taut `tautc-pure`)
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-kova
 
-      - name: Install Linux build & prewarm dependencies
+      - name: Install Linux prewarm & native link dependencies
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
-          if [ "${{ steps.stage0_bin.outputs.cache-hit }}" = "true" ]; then
-            sudo apt-get install -y -qq --no-install-recommends z3
-          else
-            sudo apt-get install -y -qq --no-install-recommends z3 libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
-          fi
+          sudo apt-get install -y -qq --no-install-recommends z3 clang lld
 
       - name: Cache Z3 binary (Windows)
         if: runner.os == 'Windows'
@@ -106,51 +82,11 @@ jobs:
           path: C:\taut-ci-z3
           key: windows-z3-bin-v1-${{ runner.arch }}
 
-      - name: Ensure release taut binary (Unix)
+      - name: Package, build Pure-Taut `tautc-pure` & smoke-test nightly archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: |
-          set -euo pipefail
-          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
-          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache"
-          if [ -f "$CACHE_BIN" ]; then
-            chmod +x "$CACHE_BIN"
-          fi
-          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
-            cp "$CACHE_BIN" target/release/taut
-            chmod +x target/release/taut
-            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
-          else
-            cargo build --release --locked --bin taut
-            cp target/release/taut "$CACHE_BIN"
-            chmod +x "$CACHE_BIN"
-          fi
-
-      - name: Ensure release taut binary (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $CacheDir = "${{ runner.temp }}\stage0-bin-cache"
-          $CacheBin = Join-Path $CacheDir "taut.exe"
-          New-Item -ItemType Directory -Force -Path "target\release", $CacheDir | Out-Null
-          $reuse = $false
-          if (Test-Path $CacheBin) {
-            & $CacheBin --version | Out-Null
-            if ($LASTEXITCODE -eq 0) { $reuse = $true }
-          }
-          if ($reuse) {
-            Copy-Item $CacheBin "target\release\taut.exe" -Force
-            Write-Host "Reusing cached Stage-0 release taut.exe for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
-          } else {
-            cargo build --release --locked --bin taut
-            if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-            Copy-Item "target\release\taut.exe" $CacheBin -Force
-          }
-
-      - name: Package & smoke-test nightly archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
+        env:
+          TAUT_KOVA_JOBS: "1"
         run: |
           set -euo pipefail
           TARGET="${{ matrix.target }}"
@@ -162,20 +98,24 @@ jobs:
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
           fi
-          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu taut-compiler; do
             if [ -d "packages/${tool_pkg}" ]; then
               cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
             fi
           done
-          if [ -d packages/taut-compiler/syntax ]; then
-            mkdir -p "${PKG_DIR}/share/taut/packages/taut-compiler"
-            cp -R packages/taut-compiler/syntax "${PKG_DIR}/share/taut/packages/taut-compiler/syntax"
-            if [ -f packages/taut-compiler/taut.toml ]; then
-              cp packages/taut-compiler/taut.toml "${PKG_DIR}/share/taut/packages/taut-compiler/taut.toml"
-            fi
-          fi
           test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
+          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
+
+          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+          # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
+          # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
+          env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+            ./target/release/taut build --backend kova --opt O2 \
+            packages/taut-compiler/driver/cli.taut \
+            -o "${PKG_DIR}/bin/tautc-pure"
+          chmod +x "${PKG_DIR}/bin/tautc-pure"
+          "${PKG_DIR}/bin/tautc-pure" --self-test
 
           if command -v z3 >/dev/null 2>&1; then
             TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
@@ -219,22 +159,16 @@ jobs:
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
           }
-          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu")) {
+          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu", "taut-compiler")) {
             if (Test-Path "packages\$toolPkg") {
               Copy-Item -Recurse "packages\$toolPkg" "$PkgDir\share\taut\packages\$toolPkg"
-            }
-          }
-          if (Test-Path "packages\taut-compiler\syntax") {
-            New-Item -ItemType Directory -Force -Path "$PkgDir\share\taut\packages\taut-compiler" | Out-Null
-            Copy-Item -Recurse "packages\taut-compiler\syntax" "$PkgDir\share\taut\packages\taut-compiler\syntax"
-            if (Test-Path "packages\taut-compiler\taut.toml") {
-              Copy-Item "packages\taut-compiler\taut.toml" "$PkgDir\share\taut\packages\taut-compiler\taut.toml"
             }
           }
           if (-not (Test-Path "$PkgDir\share\taut\packages\taut-kernel\main.taut")) {
             throw "missing bundled share/taut/packages/taut-kernel/main.taut"
           }
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
+          Set-Content -Path "$PkgDir\STAGE0_TAG" -Value "${{ steps.stage0.outputs.stage0-tag }}" -NoNewline
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
@@ -330,7 +264,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt \`taut\` CLI binaries from \`main\` commit \`${GITHUB_SHA}\`."
+          NOTES="Rolling prebuilt \`taut\` + Pure-Taut \`tautc-pure\` binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \
@@ -347,8 +281,7 @@ jobs:
           fi
           gh release upload nightly dist/* --clobber
 
-  # Stage 2: Scarce macOS ARM64 runner builds in parallel and merges its tarball into the
-  # same rolling nightly manifest as soon as it finishes without delaying Linux/Windows.
+  # Stage 2: macOS ARM64 builds in parallel and merges into the same rolling nightly manifest.
   build-nightly-macos:
     name: Build Nightly (aarch64-apple-darwin)
     runs-on: macos-latest
@@ -357,58 +290,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Compute Stage-0 compile-time & toolchain fingerprint
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
         id: stage0
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN_HASH=$(python3 scripts/stage0_input_hash.py --mode bin --with-env --profile release --features default --locked --short 16)
-          echo "bin_hash=${BIN_HASH}" >> "$GITHUB_OUTPUT"
-          mkdir -p "${RUNNER_TEMP}/stage0-bin-cache"
-          echo "Stage-0 bin_hash=${BIN_HASH}"
-
-      - name: Restore cached Stage-0 release `taut` binary (outside `target/`)
-        id: stage0_bin
-        uses: actions/cache@v4
+        uses: ./.github/actions/setup-stage0
         with:
-          path: ${{ runner.temp }}/stage0-bin-cache
-          key: stage0-taut-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.bin_hash }}
+          target: aarch64-apple-darwin
 
-      - name: Cache Cargo artifacts (on Stage-0 cache miss)
-        if: steps.stage0_bin.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: nightly-bin-aarch64-apple-darwin
+      - name: Setup Prebuilt Kova Backend (for standalone Pure-Taut `tautc-pure`)
+        uses: ./.github/actions/setup-kova
 
       - name: Install macOS Z3 for std_meta prewarm
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         shell: bash
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
-      - name: Ensure release taut binary
+      - name: Package, build Pure-Taut `tautc-pure` & smoke-test nightly archive (macOS ARM64)
         shell: bash
-        run: |
-          set -euo pipefail
-          CACHE_BIN="${RUNNER_TEMP}/stage0-bin-cache/taut"
-          mkdir -p target/release "${RUNNER_TEMP}/stage0-bin-cache"
-          if [ -f "$CACHE_BIN" ]; then
-            chmod +x "$CACHE_BIN"
-          fi
-          if [ -x "$CACHE_BIN" ] && "$CACHE_BIN" --version >/dev/null 2>&1; then
-            cp "$CACHE_BIN" target/release/taut
-            chmod +x target/release/taut
-            echo "Reusing cached Stage-0 release taut ($(./target/release/taut --version)) for bin_hash=${{ steps.stage0.outputs.bin_hash }}"
-          else
-            cargo build --release --locked --bin taut
-            cp target/release/taut "$CACHE_BIN"
-            chmod +x "$CACHE_BIN"
-          fi
-
-      - name: Package & smoke-test nightly archive (macOS ARM64)
-        shell: bash
+        env:
+          TAUT_KOVA_JOBS: "1"
         run: |
           set -euo pipefail
           TARGET="aarch64-apple-darwin"
@@ -420,20 +322,24 @@ jobs:
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
           fi
-          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu taut-compiler; do
             if [ -d "packages/${tool_pkg}" ]; then
               cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
             fi
           done
-          if [ -d packages/taut-compiler/syntax ]; then
-            mkdir -p "${PKG_DIR}/share/taut/packages/taut-compiler"
-            cp -R packages/taut-compiler/syntax "${PKG_DIR}/share/taut/packages/taut-compiler/syntax"
-            if [ -f packages/taut-compiler/taut.toml ]; then
-              cp packages/taut-compiler/taut.toml "${PKG_DIR}/share/taut/packages/taut-compiler/taut.toml"
-            fi
-          fi
           test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
+          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
+
+          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc-pure) via Kova..."
+          # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
+          # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
+          env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+            ./target/release/taut build --backend kova --opt O2 \
+            packages/taut-compiler/driver/cli.taut \
+            -o "${PKG_DIR}/bin/tautc-pure"
+          chmod +x "${PKG_DIR}/bin/tautc-pure"
+          "${PKG_DIR}/bin/tautc-pure" --self-test
 
           if command -v z3 >/dev/null 2>&1; then
             TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
@@ -538,7 +444,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt \`taut\` CLI binaries from \`main\` commit \`${GITHUB_SHA}\`."
+          NOTES="Rolling prebuilt \`taut\` + Pure-Taut \`tautc-pure\` binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \

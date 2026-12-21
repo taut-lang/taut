@@ -26,6 +26,13 @@ record PalPollFdPair16 {
     w1 Int
 }
 
+@ffi.repr(C)
+record PalEnvKey24 {
+    w0 Int
+    w1 Int
+    w2 Int
+}
+
 @static_global var g_pal_active_os_threads Int = 0
 @static_global var g_pal_thread_limit_override Int = 0
 
@@ -73,7 +80,13 @@ fn pal_parse_positive_thread_cap(s CStr) Int {
 fn pal_os_thread_max_limit() Int {
     let ov = unsafe { atomic_load_raw(static_addr(g_pal_thread_limit_override), 4) }
     if ov > 0 { return ov }
-    let env_v = unsafe { getenv(c"TAUT_MAX_OS_THREADS") }
+    // Pack "TAUT_MAX_OS_THREADS\0" in a 24-byte stack struct (zero .rodata globals in freestanding PAL IR)
+    var key = PalEnvKey24 {
+        w0 = 0x58414D5F54554154,
+        w1 = 0x455248545F534F5F,
+        w2 = 0x0000000000534441,
+    }
+    let env_v = unsafe { getenv(mut_ptr_of(key).as(CStr)) }
     let parsed = pal_parse_positive_thread_cap(env_v)
     if parsed > 0 { parsed } else { pal_default_max_os_threads() }
 }

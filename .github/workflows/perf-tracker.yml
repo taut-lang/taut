@@ -34,17 +34,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: perf-tracker-macos-latest
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+        uses: ./.github/actions/setup-stage0
       - name: Install LLVM, Z3, and Go
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install llvm z3 go
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-      - name: Build release Taut compiler
-        run: cargo build --release --bin taut --locked
       - name: Run unified reproducible benchmark suite
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
