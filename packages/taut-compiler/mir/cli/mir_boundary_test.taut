@@ -1,0 +1,426 @@
+// packages/taut-compiler/mir/cli/mir_boundary_test.taut
+// Boundary & fail-closed soundness regression suite for:
+//   1. Cross-block CFG dominator SSA validation (`MirModule.validate_ssa`)
+//   2. CFG edge-argument arity & type consistency (`TermJump`, `TermBranch`, `TermReturn`)
+//   3. `TermSwitch` validation + width/sign-preserving native Kova KBC emission (`O0` & `O2`)
+//   4. `kbc_buf` fail-closed bounds / Int32 / u16 / unmapped-vid checks
+
+import std.crypto
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+
+pure fn bytes_equal_exact(a Bytes, b Bytes) Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = mir.mir_inc(i)
+    }
+    true
+}
+
+pure fn bytes_hex_short(bs Bytes) Text {
+    let hex = "0123456789abcdef"
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < len(bs) {
+        let v = bs[i].as(Int)
+        let hi = (v >> 4) & 15
+        let lo = v & 15
+        tb.push_byte(hex.byte_at(hi))
+        tb.push_byte(hex.byte_at(lo))
+        i = mir.mir_inc(i)
+    }
+    tb.finish()
+}
+
+pure fn mk_const_int(dst mir.MirValId, ty mir.MirType, v Int) mir.MirInst {
+    var ins = mir.MirInst.make(dst, mir.MirOpKind.OpConstInt, ty)
+    ins.imm_int = v
+    ins
+}
+
+pure fn mk_const_bool(dst mir.MirValId, v Bool) mir.MirInst {
+    var ins = mir.MirInst.make(dst, mir.MirOpKind.OpConstBool, mir.MirType.bool_ty())
+    ins.imm_int = if v { 1 } else { 0 }
+    ins
+}
+
+fn run_kbc_native_opt(tag Text, kbc Bytes, opt_flag Text) (Int, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let rnd = match crypto.random_bytes(6) {
+        Ok(bs) => bytes_hex_short(bs)
+        Err(_) => "000000"
+    }
+    let dir = "/tmp/taut_mir_bndry_" ++ tag ++ "_" ++ rnd
+    assert fs.mkdir_all(dir)
+    let kbc_p = dir ++ "/mod.kbc"
+    let obj_p = dir ++ "/mod.o"
+    let bin_p = dir ++ "/mod.bin"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, opt_flag])
+    if !kr.is_ok() {
+        io.println("kova compile failed (" ++ opt_flag ++ "): " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let lr = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p])
+    if !lr.is_ok() {
+        io.println("cc failed: " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(bin_p)
+    discard process.Process.spawn_capture("rmdir", [dir])
+    (rr.exit_code, rr.stdout)
+}
+
+pure fn make_switch_dispatch_module(
+    scrut_ty mir.MirType,
+    scrut_val Int,
+    case_keys List[Int],
+    default_ret Int,
+    case_rets List[Int]
+) mir.MirModule {
+    var m = mir.MirModule.new("switch_mod")
+    var f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let b0 = mir.MirBlockId.entry()
+    let sv = f.alloc_val()
+    if scrut_ty.kind.tag() == mir.MirTypeKind.MtBool.tag() {
+        f.push_inst(b0, mk_const_bool(sv, scrut_val != 0))
+    } else {
+        f.push_inst(b0, mk_const_int(sv, scrut_ty, scrut_val))
+    }
+    let b_def = f.new_block("bb_default")
+    let def_v = f.alloc_val()
+    f.push_inst(b_def, mk_const_int(def_v, mir.MirType.int64(), default_ret))
+    f.set_term(b_def, mir.MirTerm.ret(def_v))
+
+    var built_cases List[mir.MirSwitchCase] = []
+    var ci = 0
+    while ci < len(case_keys) && ci < len(case_rets) {
+        let bc = f.new_block("bb_case_" ++ text.from_int(ci))
+        let cv = f.alloc_val()
+        f.push_inst(bc, mk_const_int(cv, mir.MirType.int64(), case_rets[ci]))
+        f.set_term(bc, mir.MirTerm.ret(cv))
+        built_cases.push(mir.MirSwitchCase { tag = case_keys[ci], target = bc })
+        ci = mir.mir_inc(ci)
+    }
+    f.set_term(b0, mir.MirTerm.switch_term(sv, b_def, built_cases))
+    m.funcs.push(f)
+    m
+}
+
+@test
+fn test_mir_cfg_dominator_rejects_cross_block_undominated_value() {
+    // 1. Exact diamond-sibling bug: bb1 defines `%v1`, bb2 skips bb1, bb3 returns `%v1`
+    var m = mir.MirModule.new("bad_dom")
+    var f = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let b0 = mir.MirBlockId.entry()
+    let b1 = f.new_block("bb1")
+    let b2 = f.new_block("bb2")
+    let b3 = f.new_block("bb3")
+    let vc = f.alloc_val()
+    f.push_inst(b0, mk_const_bool(vc, false))
+    f.set_term(b0, mir.MirTerm.branch(vc, b1, [], b2, []))
+    let v1 = f.alloc_val()
+    f.push_inst(b1, mk_const_int(v1, mir.MirType.int64(), 7))
+    f.set_term(b1, mir.MirTerm.jump(b3, []))
+    f.set_term(b2, mir.MirTerm.jump(b3, []))
+    f.set_term(b3, mir.MirTerm.ret(v1))
+    m.funcs.push(f)
+    match m.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("not dominated by defining block") }
+    }
+    let emitter = mir.KbcEmitter.new()
+    assert emitter.emit_module(m).is_err()
+
+    // 2. Sibling value used inside an instruction in merge block (not just terminator)
+    var m2 = mir.MirModule.new("bad_dom_inst")
+    var f2 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let d0 = mir.MirBlockId.entry()
+    let d1 = f2.new_block("bb1")
+    let d2 = f2.new_block("bb2")
+    let d3 = f2.new_block("bb3")
+    let dc = f2.alloc_val()
+    let d_base = f2.alloc_val()
+    f2.push_inst(d0, mk_const_bool(dc, true))
+    f2.push_inst(d0, mk_const_int(d_base, mir.MirType.int64(), 1))
+    f2.set_term(d0, mir.MirTerm.branch(dc, d1, [], d2, []))
+    let dv1 = f2.alloc_val()
+    f2.push_inst(d1, mk_const_int(dv1, mir.MirType.int64(), 10))
+    f2.set_term(d1, mir.MirTerm.jump(d3, []))
+    f2.set_term(d2, mir.MirTerm.jump(d3, []))
+    let dsum = f2.alloc_val()
+    var add_i = mir.MirInst.make(dsum, mir.MirOpKind.OpAdd, mir.MirType.int64())
+    add_i.a0 = d_base
+    add_i.a1 = dv1
+    f2.push_inst(d3, add_i)
+    f2.set_term(d3, mir.MirTerm.ret(dsum))
+    m2.funcs.push(f2)
+    match m2.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("not dominated by defining block") }
+    }
+
+    // 3. Positive control: value defined in entry bb0 dominates bb1, bb2, and merge bb3
+    var m_ok = mir.MirModule.new("good_dom")
+    var f_ok = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let g0 = mir.MirBlockId.entry()
+    let g1 = f_ok.new_block("bb1")
+    let g2 = f_ok.new_block("bb2")
+    let g3 = f_ok.new_block("bb3")
+    let gc = f_ok.alloc_val()
+    let gv0 = f_ok.alloc_val()
+    f_ok.push_inst(g0, mk_const_bool(gc, false))
+    f_ok.push_inst(g0, mk_const_int(gv0, mir.MirType.int64(), 42))
+    f_ok.set_term(g0, mir.MirTerm.branch(gc, g1, [], g2, []))
+    f_ok.set_term(g1, mir.MirTerm.jump(g3, []))
+    f_ok.set_term(g2, mir.MirTerm.jump(g3, []))
+    f_ok.set_term(g3, mir.MirTerm.ret(gv0))
+    m_ok.funcs.push(f_ok)
+    assert m_ok.validate_ssa().is_ok()
+
+    // 4. Unreachable block using value from another unreachable block MUST fail closed
+    var m_unreach = mir.MirModule.new("bad_unreach")
+    var f_u = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let u0 = mir.MirBlockId.entry()
+    let u1 = f_u.new_block("dead1")
+    let u2 = f_u.new_block("dead2")
+    let uz = f_u.alloc_val()
+    f_u.push_inst(u0, mk_const_int(uz, mir.MirType.int64(), 0))
+    f_u.set_term(u0, mir.MirTerm.ret(uz))
+    let ud1 = f_u.alloc_val()
+    f_u.push_inst(u1, mk_const_int(ud1, mir.MirType.int64(), 9))
+    f_u.set_term(u1, mir.MirTerm.jump(u2, []))
+    f_u.set_term(u2, mir.MirTerm.ret(ud1))
+    m_unreach.funcs.push(f_u)
+    assert m_unreach.validate_ssa().is_err()
+}
+
+@test
+fn test_mir_edge_arg_types_branch_cond_and_return_type_fail_closed() {
+    // 1. TermJump edge-arg type mismatch: Int passed to Bool block param
+    var m1 = mir.MirModule.new("bad_jmp_ty")
+    var f1 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let b0 = mir.MirBlockId.entry()
+    let b1 = f1.new_block("bb1")
+    let v_int = f1.alloc_val()
+    f1.push_inst(b0, mk_const_int(v_int, mir.MirType.int64(), 1))
+    discard f1.add_block_param(b1, mir.MirType.bool_ty())
+    f1.set_term(b0, mir.MirTerm.jump(b1, [v_int]))
+    f1.set_term(b1, mir.MirTerm.ret(v_int))
+    m1.funcs.push(f1)
+    match m1.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("arg type mismatch") }
+    }
+
+    // 2. TermBranch width/sign mismatch on else edge: UInt8 passed to Int8 block param
+    var m2 = mir.MirModule.new("bad_br_width")
+    var f2 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let c0 = mir.MirBlockId.entry()
+    let c1 = f2.new_block("bb_join")
+    let cc = f2.alloc_val()
+    let vi8 = f2.alloc_val()
+    let vu8 = f2.alloc_val()
+    f2.push_inst(c0, mk_const_bool(cc, true))
+    f2.push_inst(c0, mk_const_int(vi8, mir.MirType.int8(), -1))
+    f2.push_inst(c0, mk_const_int(vu8, mir.MirType.uint8(), 255))
+    discard f2.add_block_param(c1, mir.MirType.int8())
+    f2.set_term(c0, mir.MirTerm.branch(cc, c1, [vi8], c1, [vu8]))
+    let cr = f2.alloc_val()
+    f2.push_inst(c1, mk_const_int(cr, mir.MirType.int64(), 0))
+    f2.set_term(c1, mir.MirTerm.ret(cr))
+    m2.funcs.push(f2)
+    match m2.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("branch else arg type mismatch") }
+    }
+
+    // 3. TermBranch non-Bool condition MUST fail closed
+    var m3 = mir.MirModule.new("bad_br_cond")
+    var f3 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let e0 = mir.MirBlockId.entry()
+    let e1 = f3.new_block("bb1")
+    let ev = f3.alloc_val()
+    f3.push_inst(e0, mk_const_int(ev, mir.MirType.int64(), 1))
+    f3.set_term(e0, mir.MirTerm.branch(ev, e1, [], e1, []))
+    f3.set_term(e1, mir.MirTerm.ret(ev))
+    m3.funcs.push(f3)
+    match m3.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("branch condition must have Bool type") }
+    }
+
+    // 4. TermReturn mismatched value type (Bool returned from Int function) MUST fail closed
+    var m4 = mir.MirModule.new("bad_ret_ty")
+    var f4 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let r0 = mir.MirBlockId.entry()
+    let rb = f4.alloc_val()
+    f4.push_inst(r0, mk_const_bool(rb, true))
+    f4.set_term(r0, mir.MirTerm.ret(rb))
+    m4.funcs.push(f4)
+    match m4.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("return value type mismatch") }
+    }
+
+    // 5. Nominal record edge mismatch (`RecA` passed to `RecB` block param) MUST fail closed
+    var m5 = mir.MirModule.new("bad_rec_edge")
+    var f5 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.unit(), false)
+    let n0 = mir.MirBlockId.entry()
+    let n1 = f5.new_block("bb1")
+    let pa = f5.alloc_val()
+    f5.params.push(mir.MirParam { name = "a", val = pa, ty = mir.MirType.record_ty("RecA", 1), is_inout = false })
+    discard f5.add_block_param(n1, mir.MirType.record_ty("RecB", 1))
+    f5.set_term(n0, mir.MirTerm.jump(n1, [pa]))
+    f5.set_term(n1, mir.MirTerm.ret(mir.MirValId.none()))
+    m5.funcs.push(f5)
+    match m5.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("arg type mismatch") }
+    }
+}
+
+@test
+fn test_mir_term_switch_validation_and_live_kova_execution() {
+    let emitter = mir.KbcEmitter.new()
+
+    // 1. Swapped case/default targets MUST emit strictly distinct KBC bytes AND distinct exit codes
+    let sw_a = make_switch_dispatch_module(mir.MirType.int64(), 1, [1], 22, [11])
+    let sw_b = make_switch_dispatch_module(mir.MirType.int64(), 1, [1], 11, [22])
+    let kbc_a = match emitter.emit_module(sw_a) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kbc_b = match emitter.emit_module(sw_b) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !bytes_equal_exact(kbc_a, kbc_b)
+    let (rc_a0, _) = run_kbc_native_opt("sw_a_o0", kbc_a, "-O0")
+    let (rc_a2, _) = run_kbc_native_opt("sw_a_o2", kbc_a, "-O2")
+    let (rc_b2, _) = run_kbc_native_opt("sw_b_o2", kbc_b, "-O2")
+    assert rc_a0 == 11
+    assert rc_a2 == 11
+    assert rc_b2 == 22
+
+    // 2. Multi-case + default + negative keys + wide 64-bit key (4294967297 = 2^32 + 1)
+    let wide_keys = [-10, 1, 4294967297]
+    let wide_rets = [31, 32, 33]
+    let m_neg = make_switch_dispatch_module(mir.MirType.int64(), -10, wide_keys, 99, wide_rets)
+    let m_one = make_switch_dispatch_module(mir.MirType.int64(), 1, wide_keys, 99, wide_rets)
+    let m_wide = make_switch_dispatch_module(mir.MirType.int64(), 4294967297, wide_keys, 99, wide_rets)
+    let m_def = make_switch_dispatch_module(mir.MirType.int64(), 777, wide_keys, 99, wide_rets)
+    let k_neg = match emitter.emit_module(m_neg) { Ok(b) => b Err(_) => { assert false return } }
+    let k_one = match emitter.emit_module(m_one) { Ok(b) => b Err(_) => { assert false return } }
+    let k_wide = match emitter.emit_module(m_wide) { Ok(b) => b Err(_) => { assert false return } }
+    let k_def = match emitter.emit_module(m_def) { Ok(b) => b Err(_) => { assert false return } }
+    assert run_kbc_native_opt("sw_neg", k_neg, "-O2").0 == 31
+    assert run_kbc_native_opt("sw_one", k_one, "-O2").0 == 32
+    assert run_kbc_native_opt("sw_wide_o0", k_wide, "-O0").0 == 33
+    assert run_kbc_native_opt("sw_wide_o2", k_wide, "-O2").0 == 33
+    assert run_kbc_native_opt("sw_def", k_def, "-O2").0 == 99
+
+    // 3. Narrow Int8 (-128, -1, 127) & UInt8 (0, 255) & Bool exact sign/zero-extension dispatch
+    let m_i8 = make_switch_dispatch_module(mir.MirType.int8(), -1, [-128, -1, 127], 50, [51, 52, 53])
+    let k_i8 = match emitter.emit_module(m_i8) { Ok(b) => b Err(_) => { assert false return } }
+    assert run_kbc_native_opt("sw_i8", k_i8, "-O2").0 == 52
+
+    let m_u8 = make_switch_dispatch_module(mir.MirType.uint8(), 255, [0, 255], 60, [61, 62])
+    let k_u8 = match emitter.emit_module(m_u8) { Ok(b) => b Err(_) => { assert false return } }
+    assert run_kbc_native_opt("sw_u8", k_u8, "-O2").0 == 62
+
+    let m_bool = make_switch_dispatch_module(mir.MirType.bool_ty(), 1, [0, 1], 70, [71, 72])
+    let k_bool = match emitter.emit_module(m_bool) { Ok(b) => b Err(_) => { assert false return } }
+    assert run_kbc_native_opt("sw_bool", k_bool, "-O2").0 == 72
+
+    // 4. Negative controls: out-of-range narrow key, duplicate key, bad target, param-bearing target
+    let bad_u8_neg = make_switch_dispatch_module(mir.MirType.uint8(), 0, [-1], 1, [2])
+    assert bad_u8_neg.validate_ssa().is_err()
+    assert emitter.emit_module(bad_u8_neg).is_err()
+
+    let bad_i8_hi = make_switch_dispatch_module(mir.MirType.int8(), 0, [200], 1, [2])
+    assert bad_i8_hi.validate_ssa().is_err()
+    assert emitter.emit_module(bad_i8_hi).is_err()
+
+    let bad_dup = make_switch_dispatch_module(mir.MirType.int64(), 5, [5, 5], 1, [2, 3])
+    match bad_dup.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("duplicate switch case key") }
+    }
+    assert emitter.emit_module(bad_dup).is_err()
+
+    var bad_tgt = make_switch_dispatch_module(mir.MirType.int64(), 0, [], 1, [])
+    bad_tgt.funcs[0].blocks[0].term.target = mir.MirBlockId.from(77)
+    assert bad_tgt.validate_ssa().is_err()
+    assert emitter.emit_module(bad_tgt).is_err()
+
+    var bad_param_tgt = make_switch_dispatch_module(mir.MirType.int64(), 0, [], 1, [])
+    discard bad_param_tgt.funcs[0].add_block_param(mir.MirBlockId.from(1), mir.MirType.int64())
+    assert bad_param_tgt.validate_ssa().is_err()
+    assert emitter.emit_module(bad_param_tgt).is_err()
+}
+
+@test
+fn test_kbc_buf_bounds_and_vmap_fail_closed() {
+    // 1. Checked u16 packing rejects negative and >= 65536
+    assert mir.kbc_pack_u16_checked(0, 65535, "ok").is_ok()
+    assert mir.kbc_pack_u16_checked(-1, 0, "neg_lo").is_err()
+    assert mir.kbc_pack_u16_checked(0, 65536, "ovf_hi").is_err()
+
+    // 2. Checked little-endian u16/u32 pushers reject out-of-range values
+    var buf = Bytes.with_capacity(16)
+    assert mir.kbc_push_u16_le_checked(buf, 65535, "ok16").is_ok()
+    assert mir.kbc_push_u16_le_checked(buf, 65536, "bad16_hi").is_err()
+    assert mir.kbc_push_u16_le_checked(buf, -1, "bad16_lo").is_err()
+    assert mir.kbc_push_u32_le_checked(buf, 4294967295, "ok32").is_ok()
+    assert mir.kbc_push_u32_le_checked(buf, 4294967296, "bad32_hi").is_err()
+    assert mir.kbc_push_u32_le_checked(buf, -2147483649, "bad32_lo").is_err()
+
+    // 3. Checked virtual-to-flat vmap lookup rejects `-1` sentinel & OOB indices
+    let vmap = [-1, 0, 1]
+    assert mir.kbc_map_v_checked(vmap, 1, "mapped").is_ok()
+    assert mir.kbc_map_v_checked(vmap, 0, "unmapped_sentinel").is_err()
+    assert mir.kbc_map_v_checked(vmap, -1, "neg_vid").is_err()
+    assert mir.kbc_map_v_checked(vmap, 99, "oob_vid").is_err()
+
+    // 4. Out-of-range KbcFnBuf mutations fail closed in `encode_checked()`
+    var fb1 = mir.KbcFnBuf.new_defined("bad_sw", [], [])
+    fb1.switch_to(99)
+    assert fb1.encode_checked().is_err()
+
+    var fb2 = mir.KbcFnBuf.new_defined("bad_bp", [], [])
+    discard fb2.add_bb_param(42, 4)
+    assert fb2.encode_checked().is_err()
+
+    var fb3 = mir.KbcFnBuf.new_defined("bad_jmp", [], [])
+    fb3.emit_jmp(77, [])
+    assert fb3.encode_checked().is_err()
+
+    var fb4 = mir.KbcFnBuf.new_defined("bad_br", [1], [])
+    fb4.emit_br(0, 0, [], 88, [])
+    assert fb4.encode_checked().is_err()
+
+    var fb5 = mir.KbcFnBuf.new_defined("bad_pool_vid", [], [])
+    discard fb5.push_pool([3000000000])
+    assert fb5.encode_checked().is_err()
+}

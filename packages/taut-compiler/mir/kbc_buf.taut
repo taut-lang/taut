@@ -137,7 +137,7 @@ record KbcBrDesc {
     fcnt   Int32
 }
 
-record KbcFnBuf {
+pub record KbcFnBuf {
     name           Text
     is_extern      Bool
     param_tys      List[Int]
@@ -151,10 +151,11 @@ record KbcFnBuf {
     blk_sealed     List[Bool]
     cur_bb         KirBlockId
     next_vid       KirValId
+    encode_err     Text
 }
 
 impl KbcFnBuf {
-    pure fn new_defined(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
+    pub pure fn new_defined(name Text, param_tys List[Int], ret_tys List[Int]) KbcFnBuf {
         var b = KbcFnBuf {
             name = name
             is_extern = false
@@ -169,6 +170,7 @@ impl KbcFnBuf {
             blk_sealed = [false]
             cur_bb = KirBlockId.entry()
             next_vid = KirValId.zero()
+            encode_err = ""
         }
         var pi = 0
         while pi < len(param_tys) {
@@ -198,10 +200,17 @@ impl KbcFnBuf {
             blk_sealed = []
             cur_bb = KirBlockId.entry()
             next_vid = KirValId.zero()
+            encode_err = ""
         }
     }
 
-    pure fn alloc_bb(inout self) Int {
+    pure fn record_err(inout self, msg Text) {
+        if self.encode_err.is_empty() {
+            self.encode_err = msg
+        }
+    }
+
+    pub pure fn alloc_bb(inout self) Int {
         let bid = len(self.blk_insts)
         self.blk_param_tys.push([])
         self.blk_param_vids.push([])
@@ -210,27 +219,36 @@ impl KbcFnBuf {
         bid
     }
 
-    pure fn add_bb_param(inout self, bid Int, ty Int) Int {
+    pub pure fn add_bb_param(inout self, bid Int, ty Int) Int {
         let vid = self.next_vid.raw()
         self.next_vid = KirValId.from(mir_inc(vid))
         if bid >= 0 && bid < len(self.blk_param_tys) && bid < len(self.blk_param_vids) {
             self.blk_param_tys[bid].push(ty)
             self.blk_param_vids[bid].push(vid)
+        } else {
+            self.record_err("KBC buf fail-closed: add_bb_param block id out of range")
         }
         vid
     }
 
-    pure fn switch_to(inout self, bid Int) {
+    pub pure fn switch_to(inout self, bid Int) {
         if bid >= 0 && bid < len(self.blk_insts) {
             self.cur_bb = KirBlockId.from(bid)
+        } else {
+            self.record_err("KBC buf fail-closed: switch_to block id out of range")
         }
     }
 
-    pure fn push_pool(inout self, vids List[Int]) Int {
+    pub pure fn push_pool(inout self, vids List[Int]) Int {
         let st = len(self.pool_vids)
         var i = 0
         while i < len(vids) {
-            self.pool_vids.push(vids[i].as!(Int32))
+            let v = vids[i]
+            if !kbc_fits_i32(v) {
+                self.record_err("KBC buf fail-closed: pool vid overflows Int32")
+                return st
+            }
+            self.pool_vids.push(v.as!(Int32))
             i = mir_inc(i)
         }
         st
@@ -240,20 +258,27 @@ impl KbcFnBuf {
         let vid = self.next_vid.raw()
         self.next_vid = KirValId.from(mir_inc(vid))
         let bb = self.cur_bb.raw()
-        if bb >= 0 && bb < len(self.blk_insts) {
-            self.blk_insts[bb].push(KbcInst {
-                    vid = vid.as!(Int32)
-                    op = op.as!(Int32)
-                    flags = flags.as!(Int32)
-                    ty = ty.as!(Int32)
-                    extra = extra.as!(Int32)
-                    a0 = a0.as!(Int32)
-                    a1 = a1.as!(Int32)
-                    mode = mk.as!(Int32)
-            })
-            if kbc_is_terminator_op(op) && bb < len(self.blk_sealed) {
-                self.blk_sealed[bb] = true
-            }
+        if bb < 0 || bb >= len(self.blk_insts) {
+            self.record_err("KBC buf fail-closed: emit current block id out of range")
+            return vid
+        }
+        if !kbc_fits_i32(vid) || !kbc_fits_i32(op) || !kbc_fits_i32(flags) || !kbc_fits_i32(ty)
+            || !kbc_fits_i32(extra) || !kbc_fits_i32(a0) || !kbc_fits_i32(a1) || !kbc_fits_i32(mk) {
+            self.record_err("KBC buf fail-closed: instruction field overflows Int32")
+            return vid
+        }
+        self.blk_insts[bb].push(KbcInst {
+                vid = vid.as!(Int32)
+                op = op.as!(Int32)
+                flags = flags.as!(Int32)
+                ty = ty.as!(Int32)
+                extra = extra.as!(Int32)
+                a0 = a0.as!(Int32)
+                a1 = a1.as!(Int32)
+                mode = mk.as!(Int32)
+        })
+        if kbc_is_terminator_op(op) && bb < len(self.blk_sealed) {
+            self.blk_sealed[bb] = true
         }
         vid
     }
@@ -264,14 +289,27 @@ impl KbcFnBuf {
         self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
     }
 
-    pure fn emit_jmp(inout self, tbb Int, args List[Int]) {
+    pub pure fn emit_jmp(inout self, tbb Int, args List[Int]) {
+        if tbb < 0 || tbb >= len(self.blk_insts) {
+            self.record_err("KBC buf fail-closed: emit_jmp target block out of range")
+            return
+        }
         let st = self.push_pool(args)
         discard self.emit(K_OP_JMP, K_FLAG_NONE, K_TY_VOID, tbb, st, len(args), MK_JMP)
     }
 
-    pure fn emit_br(inout self, cond Int, tbb Int, targs List[Int], fbb Int, fargs List[Int]) {
+    pub pure fn emit_br(inout self, cond Int, tbb Int, targs List[Int], fbb Int, fargs List[Int]) {
+        if tbb < 0 || tbb >= len(self.blk_insts) || fbb < 0 || fbb >= len(self.blk_insts) {
+            self.record_err("KBC buf fail-closed: emit_br target block out of range")
+            return
+        }
         let ts = self.push_pool(targs)
         let fs = self.push_pool(fargs)
+        if !kbc_fits_i32(tbb) || !kbc_fits_i32(ts) || !kbc_fits_i32(len(targs))
+            || !kbc_fits_i32(fbb) || !kbc_fits_i32(fs) || !kbc_fits_i32(len(fargs)) {
+            self.record_err("KBC buf fail-closed: emit_br descriptor overflows Int32")
+            return
+        }
         let di = len(self.br_descs)
         self.br_descs.push(KbcBrDesc {
                 tbb = tbb.as!(Int32)
@@ -284,9 +322,13 @@ impl KbcFnBuf {
         discard self.emit(K_OP_BR, K_FLAG_NONE, K_TY_VOID, 0, cond, di, MK_BR)
     }
 
-    pure fn emit_ret(inout self, vals List[Int]) {
+    pub pure fn emit_ret(inout self, vals List[Int]) {
         let st = self.push_pool(vals)
         discard self.emit(K_OP_RET, K_FLAG_NONE, K_TY_VOID, 0, st, len(vals), MK_POOL)
+    }
+
+    pub pure fn encode_checked(inout self) Result[Bytes, Text] {
+        encode_fn_buf(self)
     }
 
     pure fn emit_call(inout self, callee_idx Int, ret_ty Int, args List[Int]) Int {
@@ -308,59 +350,97 @@ pure fn kbc_type_of_mir(ty MirType) Int {
     }
 }
 
-pure fn kbc_push_u16_le(inout buf Bytes, v Int) {
-    buf.push((v & 255).as(UInt8))
-    buf.push(((v >> 8) & 255).as(UInt8))
+pub pure fn kbc_fits_i32(v Int) Bool {
+    v >= -2147483648 && v <= 2147483647
 }
 
-pure fn kbc_push_u32_le(inout buf Bytes, v Int) {
+pub pure fn kbc_pack_u16_checked(lo Int, hi Int, ctx Text) Result[Int, Text] {
+    if lo < 0 || lo > 65535 || hi < 0 || hi > 65535 {
+        return Err("KBC buf fail-closed: 16-bit field overflow in " ++ ctx)
+    }
+    Ok(kbc_pack_u16_pair(lo, hi))
+}
+
+pub pure fn kbc_push_u16_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text] {
+    if v < 0 || v > 65535 {
+        return Err("KBC buf fail-closed: u16 wire value out of range in " ++ ctx)
+    }
+    buf.push((v & 255).as(UInt8))
+    buf.push(((v >> 8) & 255).as(UInt8))
+    Ok(true)
+}
+
+pub pure fn kbc_push_u32_le_checked(inout buf Bytes, v Int, ctx Text) Result[Bool, Text] {
+    if v < -2147483648 || v > 4294967295 {
+        return Err("KBC buf fail-closed: u32 wire value out of range in " ++ ctx)
+    }
     buf.push((v & 255).as(UInt8))
     buf.push(((v >> 8) & 255).as(UInt8))
     buf.push(((v >> 16) & 255).as(UInt8))
     buf.push(((v >> 24) & 255).as(UInt8))
+    Ok(true)
 }
 
-pure fn kbc_push_lp(inout buf Bytes, s Text) {
+pub pure fn kbc_push_lp_checked(inout buf Bytes, s Text, ctx Text) Result[Bool, Text] {
     let raw = s.to_bytes()
-    kbc_push_u32_le(buf, len(raw))
+    discard kbc_push_u32_le_checked(buf, len(raw), ctx)?
     buf.append(raw)
+    Ok(true)
 }
 
 pure fn kbc_push_u64_le(inout buf Bytes, v UInt64) {
-    kbc_push_u32_le(buf, (v & 0xFFFFFFFFu64).as(Int))
-    kbc_push_u32_le(buf, ((v >> 32u64) & 0xFFFFFFFFu64).as(Int))
+    let lo = (v & 0xFFFFFFFFu64).as(Int)
+    let hi = ((v >> 32u64) & 0xFFFFFFFFu64).as(Int)
+    buf.push((lo & 255).as(UInt8))
+    buf.push(((lo >> 8) & 255).as(UInt8))
+    buf.push(((lo >> 16) & 255).as(UInt8))
+    buf.push(((lo >> 24) & 255).as(UInt8))
+    buf.push((hi & 255).as(UInt8))
+    buf.push(((hi >> 8) & 255).as(UInt8))
+    buf.push(((hi >> 16) & 255).as(UInt8))
+    buf.push(((hi >> 24) & 255).as(UInt8))
 }
 
-pure fn kbc_pack_clamped(lo Int, hi Int) Int {
-    kbc_pack_u16_pair(lo & 65535, hi & 65535)
+pub pure fn kbc_map_v_checked(vmap List[Int], v Int, ctx Text) Result[Int, Text] {
+    if v < 0 || v >= len(vmap) {
+        return Err("KBC buf fail-closed: virtual value id out of range in " ++ ctx)
+    }
+    let mapped = vmap[v]
+    if mapped < 0 {
+        return Err("KBC buf fail-closed: unmapped virtual value id in " ++ ctx)
+    }
+    Ok(mapped)
 }
 
 pure fn kbc_map_v(vmap List[Int], v Int) Int {
     if v >= 0 && v < len(vmap) { vmap[v] } else { 0 }
 }
 
-pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
+pure fn encode_fn_buf(inout fb KbcFnBuf) Result[Bytes, Text] {
+    if !fb.encode_err.is_empty() {
+        return Err(fb.encode_err)
+    }
     if fb.is_extern {
         var eb = Bytes.with_capacity(64)
-        kbc_push_lp(eb, fb.name)
-        kbc_push_u32_le(eb, K_CC_C | 65536)
-        kbc_push_u32_le(eb, len(fb.param_tys))
+        discard kbc_push_lp_checked(eb, fb.name, "extern fn name")?
+        discard kbc_push_u32_le_checked(eb, K_CC_C | 65536, "extern fn cc")?
+        discard kbc_push_u32_le_checked(eb, len(fb.param_tys), "extern param count")?
         var pi = 0
         while pi < len(fb.param_tys) {
-            kbc_push_u16_le(eb, fb.param_tys[pi])
+            discard kbc_push_u16_le_checked(eb, fb.param_tys[pi], "extern param ty")?
             pi = mir_inc(pi)
         }
-        kbc_push_u32_le(eb, len(fb.ret_tys))
+        discard kbc_push_u32_le_checked(eb, len(fb.ret_tys), "extern ret count")?
         var ri = 0
         while ri < len(fb.ret_tys) {
-            kbc_push_u16_le(eb, fb.ret_tys[ri])
+            discard kbc_push_u16_le_checked(eb, fb.ret_tys[ri], "extern ret ty")?
             ri = mir_inc(ri)
         }
-        kbc_push_u32_le(eb, 0)
-        kbc_push_u32_le(eb, 0)
-        kbc_push_u32_le(eb, 0)
-        kbc_push_u32_le(eb, 0)
-        return eb
+        discard kbc_push_u32_le_checked(eb, 0, "extern consts")?
+        discard kbc_push_u32_le_checked(eb, 0, "extern pool")?
+        discard kbc_push_u32_le_checked(eb, 0, "extern blocks")?
+        discard kbc_push_u32_le_checked(eb, 0, "extern insts")?
+        return Ok(eb)
     }
     let nb = len(fb.blk_insts)
     var bi = 0
@@ -371,14 +451,17 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
         }
         bi = mir_inc(bi)
     }
+    if !fb.encode_err.is_empty() {
+        return Err(fb.encode_err)
+    }
     let vcap = mir_inc(fb.next_vid.raw())
-    var vmap = List.filled(if vcap > 0 { vcap } else { 1 }, 0)
+    var vmap = List.filled(if vcap > 0 { vcap } else { 1 }, -1)
     var b_starts List[Int] = []
     var b_counts List[Int] = []
     var b_pcounts List[Int] = []
     var flat_n = 0
     bi = 0
-    while bi < nb && bi < len(fb.blk_param_vids) {
+    while bi < nb && bi < len(fb.blk_param_vids) && bi < len(fb.blk_insts) {
         let start_n = flat_n
         b_starts.push(start_n)
         let pvs = fb.blk_param_vids[bi]
@@ -386,9 +469,10 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
         var k = 0
         while k < pc {
             let pv = pvs[k]
-            if pv >= 0 && pv < len(vmap) {
-                vmap[pv] = flat_n
+            if pv < 0 || pv >= len(vmap) {
+                return Err("KBC buf fail-closed: block param vid out of range")
             }
+            vmap[pv] = flat_n
             flat_n = mir_inc(flat_n)
             k = mir_inc(k)
         }
@@ -398,9 +482,10 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
         k = 0
         while k < ic {
             let iv = binsts[k].vid.as(Int)
-            if iv >= 0 && iv < len(vmap) {
-                vmap[iv] = flat_n
+            if iv < 0 || iv >= len(vmap) {
+                return Err("KBC buf fail-closed: inst vid out of range")
             }
+            vmap[iv] = flat_n
             flat_n = mir_inc(flat_n)
             k = mir_inc(k)
         }
@@ -413,14 +498,16 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     let icap = if flat_n > 0 && flat_n <= 1000000 { flat_n * 16 } else { 16 }
     var ibytes = Bytes.with_capacity(icap)
     bi = 0
-    while bi < nb && bi < len(fb.blk_param_tys) {
+    while bi < nb && bi < len(fb.blk_param_tys) && bi < len(fb.blk_insts) {
         let ptys = fb.blk_param_tys[bi]
         var pi = 0
         while pi < len(ptys) {
-            kbc_push_u32_le(ibytes, kbc_pack_clamped(K_OP_PARAM, K_FLAG_NONE))
-            kbc_push_u32_le(ibytes, kbc_pack_clamped(ptys[pi], 0))
-            kbc_push_u32_le(ibytes, pi)
-            kbc_push_u32_le(ibytes, bi)
+            let w0 = kbc_pack_u16_checked(K_OP_PARAM, K_FLAG_NONE, "param op/flags")?
+            let w1 = kbc_pack_u16_checked(ptys[pi], 0, "param ty/extra")?
+            discard kbc_push_u32_le_checked(ibytes, w0, "param w0")?
+            discard kbc_push_u32_le_checked(ibytes, w1, "param w1")?
+            discard kbc_push_u32_le_checked(ibytes, pi, "param idx")?
+            discard kbc_push_u32_le_checked(ibytes, bi, "param bb")?
             pi = mir_inc(pi)
         }
         let binsts = fb.blk_insts[bi]
@@ -435,111 +522,149 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
             var a1 = ins.a1.as(Int)
             let mk = ins.mode.as(Int)
             if mk == MK_A0_VID {
-                a0 = kbc_map_v(vmap, a0)
+                a0 = kbc_map_v_checked(vmap, a0, "MK_A0_VID a0")?
             } else if mk == MK_A0_A1_VID {
-                a0 = kbc_map_v(vmap, a0)
-                a1 = kbc_map_v(vmap, a1)
+                a0 = kbc_map_v_checked(vmap, a0, "MK_A0_A1_VID a0")?
+                a1 = kbc_map_v_checked(vmap, a1, "MK_A0_A1_VID a1")?
             } else if mk == MK_POOL || mk == MK_JMP {
+                if mk == MK_JMP && (ex < 0 || ex >= nb) {
+                    return Err("KBC buf fail-closed: jmp target block out of range")
+                }
+                if a0 < 0 || a1 < 0 || a0 > len(fb.pool_vids) || a1 > len(fb.pool_vids) - a0 {
+                    return Err("KBC buf fail-closed: pool arg slice out of range")
+                }
                 let ps = len(flat_pool)
                 var k = 0
                 while k < a1
                     invariant k >= 0
                 {
-                    let pidx = if a0 >= 0 && a0 <= MIR_MAX_INT - k { a0 + k } else { -1 }
-                    if pidx >= 0 && pidx < len(fb.pool_vids) {
-                        flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
+                    let pidx = a0 + k
+                    if pidx < 0 || pidx >= len(fb.pool_vids) {
+                        return Err("KBC buf fail-closed: pool vid index out of range")
                     }
+                    let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(Int), "MK_POOL arg")?
+                    if !kbc_fits_i32(mv) {
+                        return Err("KBC buf fail-closed: mapped pool vid overflows Int32")
+                    }
+                    flat_pool.push(mv.as!(Int32))
                     k = mir_inc(k)
                 }
                 a0 = ps
             } else if mk == MK_BR {
-                a0 = kbc_map_v(vmap, a0)
-                if a1 >= 0 && a1 < len(fb.br_descs) {
-                    let bd = fb.br_descs[a1]
-                    let t_ps = len(flat_pool)
-                    var tk = 0
-                    let tc = bd.tcnt.as(Int)
-                    let ts = bd.tstart.as(Int)
-                    while tk < tc
-                        invariant tk >= 0
-                    {
-                        let pidx = if ts >= 0 && ts <= MIR_MAX_INT - tk { ts + tk } else { -1 }
-                        if pidx >= 0 && pidx < len(fb.pool_vids) {
-                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
-                        }
-                        tk = mir_inc(tk)
-                    }
-                    let f_ps = len(flat_pool)
-                    var fk = 0
-                    let fc = bd.fcnt.as(Int)
-                    let fs = bd.fstart.as(Int)
-                    while fk < fc
-                        invariant fk >= 0
-                    {
-                        let pidx = if fs >= 0 && fs <= MIR_MAX_INT - fk { fs + fk } else { -1 }
-                        if pidx >= 0 && pidx < len(fb.pool_vids) {
-                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
-                        }
-                        fk = mir_inc(fk)
-                    }
-                    let dp = len(flat_pool)
-                    flat_pool.push(bd.tbb)
-                    flat_pool.push(t_ps.as!(Int32))
-                    flat_pool.push(bd.tcnt)
-                    flat_pool.push(bd.fbb)
-                    flat_pool.push(f_ps.as!(Int32))
-                    flat_pool.push(bd.fcnt)
-                    a1 = dp
+                a0 = kbc_map_v_checked(vmap, a0, "MK_BR cond")?
+                if a1 < 0 || a1 >= len(fb.br_descs) {
+                    return Err("KBC buf fail-closed: br_desc index out of range")
                 }
+                let bd = fb.br_descs[a1]
+                let tbb_i = bd.tbb.as(Int)
+                let fbb_i = bd.fbb.as(Int)
+                if tbb_i < 0 || tbb_i >= nb || fbb_i < 0 || fbb_i >= nb {
+                    return Err("KBC buf fail-closed: br target block out of range")
+                }
+                let tc = bd.tcnt.as(Int)
+                let ts = bd.tstart.as(Int)
+                if ts < 0 || tc < 0 || ts > len(fb.pool_vids) || tc > len(fb.pool_vids) - ts {
+                    return Err("KBC buf fail-closed: br then-arg pool slice out of range")
+                }
+                let t_ps = len(flat_pool)
+                var tk = 0
+                while tk < tc
+                    invariant tk >= 0
+                {
+                    let pidx = ts + tk
+                    if pidx < 0 || pidx >= len(fb.pool_vids) {
+                        return Err("KBC buf fail-closed: br then-arg pool index out of range")
+                    }
+                    let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(Int), "MK_BR then arg")?
+                    if !kbc_fits_i32(mv) {
+                        return Err("KBC buf fail-closed: mapped br then arg overflows Int32")
+                    }
+                    flat_pool.push(mv.as!(Int32))
+                    tk = mir_inc(tk)
+                }
+                let fc = bd.fcnt.as(Int)
+                let fs = bd.fstart.as(Int)
+                if fs < 0 || fc < 0 || fs > len(fb.pool_vids) || fc > len(fb.pool_vids) - fs {
+                    return Err("KBC buf fail-closed: br else-arg pool slice out of range")
+                }
+                let f_ps = len(flat_pool)
+                var fk = 0
+                while fk < fc
+                    invariant fk >= 0
+                {
+                    let pidx = fs + fk
+                    if pidx < 0 || pidx >= len(fb.pool_vids) {
+                        return Err("KBC buf fail-closed: br else-arg pool index out of range")
+                    }
+                    let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(Int), "MK_BR else arg")?
+                    if !kbc_fits_i32(mv) {
+                        return Err("KBC buf fail-closed: mapped br else arg overflows Int32")
+                    }
+                    flat_pool.push(mv.as!(Int32))
+                    fk = mir_inc(fk)
+                }
+                let dp = len(flat_pool)
+                if !kbc_fits_i32(t_ps) || !kbc_fits_i32(f_ps) || !kbc_fits_i32(dp) {
+                    return Err("KBC buf fail-closed: br pool offset overflows Int32")
+                }
+                flat_pool.push(bd.tbb)
+                flat_pool.push(t_ps.as!(Int32))
+                flat_pool.push(bd.tcnt)
+                flat_pool.push(bd.fbb)
+                flat_pool.push(f_ps.as!(Int32))
+                flat_pool.push(bd.fcnt)
+                a1 = dp
             }
-            kbc_push_u32_le(ibytes, kbc_pack_clamped(op, fl))
-            kbc_push_u32_le(ibytes, kbc_pack_clamped(ty, ex))
-            kbc_push_u32_le(ibytes, a0)
-            kbc_push_u32_le(ibytes, a1)
+            let w0 = kbc_pack_u16_checked(op, fl, "inst op/flags")?
+            let w1 = kbc_pack_u16_checked(ty, ex, "inst ty/extra")?
+            discard kbc_push_u32_le_checked(ibytes, w0, "inst w0")?
+            discard kbc_push_u32_le_checked(ibytes, w1, "inst w1")?
+            discard kbc_push_u32_le_checked(ibytes, a0, "inst a0")?
+            discard kbc_push_u32_le_checked(ibytes, a1, "inst a1")?
             ii = mir_inc(ii)
         }
         bi = mir_inc(bi)
     }
 
     var out = Bytes.with_capacity(256)
-    kbc_push_lp(out, fb.name)
-    kbc_push_u32_le(out, K_CC_C)
-    kbc_push_u32_le(out, len(fb.param_tys))
+    discard kbc_push_lp_checked(out, fb.name, "fn name")?
+    discard kbc_push_u32_le_checked(out, K_CC_C, "fn cc")?
+    discard kbc_push_u32_le_checked(out, len(fb.param_tys), "fn param count")?
     var pi = 0
     while pi < len(fb.param_tys) {
-        kbc_push_u16_le(out, fb.param_tys[pi])
+        discard kbc_push_u16_le_checked(out, fb.param_tys[pi], "fn param ty")?
         pi = mir_inc(pi)
     }
-    kbc_push_u32_le(out, len(fb.ret_tys))
+    discard kbc_push_u32_le_checked(out, len(fb.ret_tys), "fn ret count")?
     var ri = 0
     while ri < len(fb.ret_tys) {
-        kbc_push_u16_le(out, fb.ret_tys[ri])
+        discard kbc_push_u16_le_checked(out, fb.ret_tys[ri], "fn ret ty")?
         ri = mir_inc(ri)
     }
-    kbc_push_u32_le(out, len(fb.consts))
+    discard kbc_push_u32_le_checked(out, len(fb.consts), "fn const count")?
     var ci = 0
     while ci < len(fb.consts) {
         kbc_push_u64_le(out, fb.consts[ci])
         ci = mir_inc(ci)
     }
-    kbc_push_u32_le(out, len(flat_pool))
+    discard kbc_push_u32_le_checked(out, len(flat_pool), "fn pool count")?
     var fpi = 0
     while fpi < len(flat_pool) {
-        kbc_push_u32_le(out, flat_pool[fpi].as(Int))
+        discard kbc_push_u32_le_checked(out, flat_pool[fpi].as(Int), "fn pool entry")?
         fpi = mir_inc(fpi)
     }
-    kbc_push_u32_le(out, nb)
+    discard kbc_push_u32_le_checked(out, nb, "fn block count")?
     bi = 0
     while bi < nb && bi < len(b_starts) && bi < len(b_counts) && bi < len(b_pcounts) {
-        kbc_push_u32_le(out, b_starts[bi])
-        kbc_push_u32_le(out, b_counts[bi])
-        kbc_push_u32_le(out, b_pcounts[bi])
-        kbc_push_u32_le(out, 0)
+        discard kbc_push_u32_le_checked(out, b_starts[bi], "bb start")?
+        discard kbc_push_u32_le_checked(out, b_counts[bi], "bb count")?
+        discard kbc_push_u32_le_checked(out, b_pcounts[bi], "bb pcount")?
+        discard kbc_push_u32_le_checked(out, 0, "bb pad")?
         bi = mir_inc(bi)
     }
-    kbc_push_u32_le(out, flat_n)
+    discard kbc_push_u32_le_checked(out, flat_n, "fn inst count")?
     out.append(ibytes)
-    out
+    Ok(out)
 }
 
 /// Builds a self-contained decimal integer printer `__taut_print_int(val: i64, nl: i64)`
@@ -594,4 +719,95 @@ pure fn build_print_int_helper(putchar_idx Int, self_idx Int) KbcFnBuf {
     fb.switch_to(bb_done)
     fb.emit_ret([])
     fb
+}
+
+pure fn kbc_width_ty(w MirIntWidth, ctx Text) Result[Int, Text] {
+    match w {
+        MirIntWidth.W8 => Ok(K_TY_I8)
+        MirIntWidth.W16 => Ok(K_TY_I16)
+        MirIntWidth.W32 => Ok(K_TY_I32)
+        MirIntWidth.W64 => Ok(K_TY_I64)
+        MirIntWidth.WNone => Err("KBC emit fail-closed: missing MirIntWidth on " ++ ctx)
+    }
+}
+
+pure fn kbc_width_bits(w MirIntWidth, ctx Text) Result[Int, Text] {
+    match w {
+        MirIntWidth.W8 => Ok(8)
+        MirIntWidth.W16 => Ok(16)
+        MirIntWidth.W32 => Ok(32)
+        MirIntWidth.W64 => Ok(64)
+        MirIntWidth.WNone => Err("KBC emit fail-closed: missing MirIntWidth on " ++ ctx)
+    }
+}
+
+pure fn kbc_mask_imm(w MirIntWidth, v Int, ctx Text) Result[Int, Text] {
+    match w {
+        MirIntWidth.W8 => Ok(v & 255)
+        MirIntWidth.W16 => Ok(v & 65535)
+        MirIntWidth.W32 => Ok(v & 4294967295)
+        MirIntWidth.W64 => Ok(v)
+        MirIntWidth.WNone => Err("KBC emit fail-closed: missing MirIntWidth on " ++ ctx)
+    }
+}
+
+pure fn kbc_sign_is_signed(s MirIntSign, ctx Text) Result[Bool, Text] {
+    match s {
+        MirIntSign.Signed => Ok(true)
+        MirIntSign.Unsigned => Ok(false)
+        MirIntSign.SNone => Err("KBC emit fail-closed: missing MirIntSign on " ++ ctx)
+    }
+}
+
+pure fn kbc_require_mode(actual MirArithMode, expected MirArithMode, ctx Text) Result[Bool, Text] {
+    match actual {
+        MirArithMode.AmNone => Err("KBC emit fail-closed: missing MirArithMode on " ++ ctx)
+        MirArithMode.AmChecked | MirArithMode.AmWrapping => {
+            if actual.tag() == expected.tag() {
+                Ok(true)
+            } else {
+                Err("KBC emit fail-closed: mismatched MirArithMode on " ++ ctx)
+            }
+        }
+    }
+}
+
+pure fn kbc_require_cow_guard(guard MirCowGuard, ctx Text) Result[Bool, Text] {
+    match guard {
+        MirCowGuard.CgGuarded | MirCowGuard.CgUnique => Ok(true)
+        MirCowGuard.CgNone | MirCowGuard.CgUnguarded => {
+            Err("KBC emit fail-closed: unguarded MVS mutation on " ++ ctx)
+        }
+    }
+}
+
+pure fn kbc_emit_float_neg(inout fb KbcFnBuf, is_f32 Bool, v0 Int) Int {
+    if is_f32 {
+        let s32 = fb.const_int(K_TY_I64, 2147483648)
+        let xr = fb.emit(K_OP_XOR, K_FLAG_NONE, K_TY_I64, 0, v0, s32, MK_A0_A1_VID)
+        let i32_v = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, xr, 0, MK_A0_VID)
+        return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
+    }
+    let f0 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
+    let fr = fb.emit(K_OP_FNEG, K_FLAG_NONE, K_TY_F64, 0, f0, 0, MK_A0_VID)
+    fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fr, 0, MK_A0_VID)
+}
+
+pure fn kbc_emit_float_binop(inout fb KbcFnBuf, is_f32 Bool, kop Int, v0 Int, v1 Int) Int {
+    if is_f32 {
+        let i0 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, v0, 0, MK_A0_VID)
+        let f0_32 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i0, 0, MK_A0_VID)
+        let f0 = fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f0_32, 0, MK_A0_VID)
+        let i1 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, v1, 0, MK_A0_VID)
+        let f1_32 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i1, 0, MK_A0_VID)
+        let f1 = fb.emit(K_OP_FEXT, K_FLAG_NONE, K_TY_F64, 0, f1_32, 0, MK_A0_VID)
+        let fr = fb.emit(kop, K_FLAG_NONE, K_TY_F64, 0, f0, f1, MK_A0_A1_VID)
+        let fr32 = fb.emit(K_OP_FTRUNC, K_FLAG_NONE, K_TY_F32, 0, fr, 0, MK_A0_VID)
+        let ir = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, fr32, 0, MK_A0_VID)
+        return fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, ir, 0, MK_A0_VID)
+    }
+    let f0 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v0, 0, MK_A0_VID)
+    let f1 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F64, 0, v1, 0, MK_A0_VID)
+    let fr = fb.emit(kop, K_FLAG_NONE, K_TY_F64, 0, f0, f1, MK_A0_A1_VID)
+    fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fr, 0, MK_A0_VID)
 }

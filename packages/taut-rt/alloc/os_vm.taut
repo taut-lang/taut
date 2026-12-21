@@ -40,6 +40,114 @@ pub const NULL_OBJ ObjHandle = ObjHandle.from(0)
 pub const NULL_WORKER WorkerThread = WorkerThread.from(0)
 pub const SLAB_GRANULARITY Int = 65536
 
+extern "C" fn getenv(name CStr) CStr
+
+@static_global var g_vm_active_workers Int = 0
+@static_global var g_vm_worker_limit_override Int = 0
+
+@target(os = "macos")
+@mem.no_heap
+pub pure fn os_worker_default_max_threads() Int
+    ensures result == 256
+{
+    256
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub pure fn os_worker_default_max_threads() Int
+    ensures result == 1024
+{
+    1024
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn os_worker_default_max_threads() Int
+    ensures result == 1024
+{
+    1024
+}
+
+@mem.no_heap
+pub fn os_worker_parse_positive_cap(s CStr) Int {
+    let base = s.as(Int)
+    if base == 0 { return 0 }
+    var acc = 0
+    var i = 0
+    while i < 10
+        invariant 0 <= i && i <= 10
+        invariant 0 <= acc && acc <= 65536
+    {
+        let ch = vm_rd8(vm_ptr_add(base, i))
+        if ch == 0 {
+            return if i > 0 { acc } else { 0 }
+        }
+        if ch < 48 || ch > 57 {
+            return 0
+        }
+        let d = ch - 48
+        if acc > 6553 {
+            return 65536
+        }
+        let next = acc * 10 + d
+        acc = if next > 65536 { 65536 } else { next }
+        i = i + 1
+    }
+    acc
+}
+
+/// Active OS worker thread hard cap (override -> `TAUT_MAX_OS_THREADS` -> OS default:
+/// 256 on macOS; 1024 on Linux/Windows).
+@mem.no_heap
+pub fn os_worker_max_limit() Int {
+    let ov = unsafe { atomic_load_raw(static_addr(g_vm_worker_limit_override), 4) }
+    if ov > 0 { return ov }
+    let env_v = unsafe { getenv(c"TAUT_MAX_OS_THREADS") }
+    let parsed = os_worker_parse_positive_cap(env_v)
+    if parsed > 0 { parsed } else { os_worker_default_max_threads() }
+}
+
+@mem.no_heap
+pub fn os_worker_set_limit_override(limit Int) {
+    let clamped = if limit <= 0 { 0 } else if limit > 65536 { 65536 } else { limit }
+    unsafe { atomic_store_raw(static_addr(g_vm_worker_limit_override), clamped, 4) }
+}
+
+@mem.no_heap
+pub fn os_worker_active_count() Int {
+    unsafe { atomic_load_raw(static_addr(g_vm_active_workers), 4) }
+}
+
+@mem.no_heap
+fn os_worker_try_acquire_slot() Bool {
+    let cap = os_worker_max_limit()
+    let p = unsafe { static_addr(g_vm_active_workers) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur >= cap || cur >= 65536 {
+            return false
+        }
+        let next = if cur < 0 { 1 } else { cur + 1 }
+        if unsafe { atomic_cas_raw(p, cur, next, 4, 4) } {
+            return true
+        }
+    }
+    false
+}
+
+@mem.no_heap
+fn os_worker_release_slot() {
+    let p = unsafe { static_addr(g_vm_active_workers) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur <= 0 { return }
+        if unsafe { atomic_cas_raw(p, cur, cur - 1, 4, 4) } {
+            return
+        }
+    }
+}
+
 // =========================================================================
 // Verified Pure Alignment & `DEF-59` Layout Math (0 E0412, Mirrored in Lean 4)
 // =========================================================================
@@ -205,16 +313,22 @@ pub fn os_aligned_free(ptr Int) {
 
 @target(os = "macos")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    if !os_worker_try_acquire_slot() { return NULL_WORKER }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
-    if rc != 0i32 { return NULL_WORKER }
-    WorkerThread.from(tid.raw().as(Int))
+    let raw_id = tid.raw().as(Int)
+    if rc != 0i32 || raw_id == 0 {
+        os_worker_release_slot()
+        return NULL_WORKER
+    }
+    WorkerThread.from(raw_id)
 }
 
 @target(os = "macos")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
         unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+        os_worker_release_slot()
     }
 }
 
@@ -295,16 +409,22 @@ pub fn os_aligned_free(ptr Int) {
 
 @target(os = "linux")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    if !os_worker_try_acquire_slot() { return NULL_WORKER }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
-    if rc != 0i32 { return NULL_WORKER }
-    WorkerThread.from(tid.raw().as(Int))
+    let raw_id = tid.raw().as(Int)
+    if rc != 0i32 || raw_id == 0 {
+        os_worker_release_slot()
+        return NULL_WORKER
+    }
+    WorkerThread.from(raw_id)
 }
 
 @target(os = "linux")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
         unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+        os_worker_release_slot()
     }
 }
 
@@ -380,8 +500,14 @@ pub fn os_aligned_free(ptr Int) {
 
 @target(os = "windows")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
+    if !os_worker_try_acquire_slot() { return NULL_WORKER }
     let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
-    WorkerThread.from(h.raw().as(Int))
+    let raw_id = h.raw().as(Int)
+    if raw_id == 0 {
+        os_worker_release_slot()
+        return NULL_WORKER
+    }
+    WorkerThread.from(raw_id)
 }
 
 @target(os = "windows")
@@ -392,5 +518,6 @@ pub fn os_worker_join(h WorkerThread) {
             discard WaitForSingleObject(wh, 4294967295u32)
             discard CloseHandle(wh)
         }
+        os_worker_release_slot()
     }
 }

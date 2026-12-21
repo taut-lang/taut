@@ -153,7 +153,9 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
     match CompilerPipeline.bootstrap_check_target(kernel_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
-            assert rep.is_bit_exact()
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
             assert rep.stage_reached.raw() == 3
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
@@ -180,7 +182,9 @@ fn test_live_zero_llvm_native_compile_exec_and_ddc_bootstrap_check() {
     match CompilerPipeline.bootstrap_check_target(lex_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
-            assert rep.is_bit_exact()
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
             assert rep.stage_reached.raw() == 3
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
@@ -397,7 +401,9 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
     match CompilerPipeline.bootstrap_check_target(coro_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
-            assert rep.is_bit_exact()
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
             assert rep.stage_reached.raw() == 3
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
@@ -412,7 +418,9 @@ fn test_w2_stackless_coro_lowering_obs_compression_native_exec_and_ddc() {
     match CompilerPipeline.bootstrap_check_target(parity_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
-            assert rep.is_bit_exact()
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
             assert rep.stage_reached.raw() == 3
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b
@@ -473,7 +481,9 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     match CompilerPipeline.bootstrap_check_target(comp_path, opts) {
         Err(_) => { assert false }
         Ok(rep) => {
-            assert rep.is_bit_exact()
+            assert !rep.is_bit_exact()
+            assert rep.is_deterministic_same_driver()
+            assert rep.evidence_kind.tag() == spec.BootstrapEvidenceKind.SameDriverDoubleBuild.tag()
             assert rep.stage_reached.raw() == 3
             assert rep.kbc_sha256_s2a == rep.kbc_sha256_s2b
             assert rep.obj_sha256_s2a == rep.obj_sha256_s2b

@@ -46,7 +46,7 @@ impl TautcDriver {
         b.push_line("  tautc-pure lsp [--stdio] [--std <dir>]")
         b.push_line("  tautc-pure verify-receipt [--strict-coverage] <receipt.json>")
         b.push_line("  tautc-pure verify-proofs <dir> [--solver kernel|taut-lean|lean4] [--json]")
-        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--opt O0|O2]")
+        b.push_line("  tautc-pure bootstrap-check <target.taut> [--peer-compiler <bin>] [--s2-compiler <bin>] [--opt O0|O2]")
         b.push_line("  tautc-pure --self-test")
         b.push_line("  tautc-pure --help")
         b.finish()
@@ -92,6 +92,14 @@ impl TautcDriver {
             || spec.proof_bundle_gate_ok(true, true, false, true, true)
             || spec.proof_bundle_gate_ok(true, true, true, true, false) {
             return Err("proof_bundle_gate_ok invariant failed")
+        }
+        if spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.EvUntested, true, true, true).tag()
+        != spec.DdcStatus.DdcUnchecked.tag()
+            || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.SameDriverDoubleBuild, true, true, true).tag()
+        != spec.DdcStatus.DdcSameDriverOnly.tag()
+            || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap, true, true, true).tag()
+        != spec.DdcStatus.DdcBitExact.tag() {
+            return Err("ddc_status_from_evidence invariant failed")
         }
 
         // 2. Positive verify -> MIR -> Perceus RC -> KBC v1 deterministic SHA-256
@@ -205,7 +213,7 @@ impl TautcDriver {
                 // default mode for `lsp`
             } else if a.match(
                 "-o" | "--receipt-out" | "--export-lean4" | "--solver" | "--rt-dir" | "--opt"
-                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--target"
+                | "--emit-kbc" | "--emit-obj" | "--std" | "--peer-compiler" | "--s2-compiler" | "--target"
             ) {
                 let next_i = d_inc(i)
                 if next_i >= len(argv) {
@@ -246,6 +254,8 @@ impl TautcDriver {
                     opts.std_override = val
                 } else if a == "--peer-compiler" {
                     opts.peer_compiler = val
+                } else if a == "--s2-compiler" {
+                    opts.s2_compiler = val
                 } else if a == "--target" {
                     opts.target_override = val
                 }
@@ -446,14 +456,32 @@ impl TautcDriver {
                     io.eprintln("error: `bootstrap-check` requires <target.taut>")
                     return 2
                 }
-                match CompilerPipeline.bootstrap_check_target(target, opts) {
-                    Ok(rep) => {
-                        io.print(rep.format_human())
-                        if rep.is_bit_exact() { 0 } else { 1 }
+                if !opts.s2_compiler.is_empty() {
+                    match CompilerPipeline.bootstrap_s2_to_s3(opts.s2_compiler, target, opts) {
+                        Ok(rep) => {
+                            io.print(rep.format_human())
+                            if rep.is_bit_exact() { 0 } else { 1 }
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            1
+                        }
                     }
-                    Err(e) => {
-                        io.eprintln(e)
-                        1
+                } else {
+                    match CompilerPipeline.bootstrap_check_target(target, opts) {
+                        Ok(rep) => {
+                            io.print(rep.format_human())
+                            if rep.is_bit_exact()
+                                || (opts.peer_compiler.is_empty() && rep.is_deterministic_same_driver()) {
+                                0
+                            } else {
+                                1
+                            }
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            1
+                        }
                     }
                 }
             }

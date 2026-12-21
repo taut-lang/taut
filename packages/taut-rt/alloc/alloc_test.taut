@@ -218,3 +218,47 @@ fn test_multithreaded_concurrent_slab_and_rc_stress() {
     testing.assert_eq_int(vm_rd64(vm_ptr_add(res_buf, 24)), 1, "worker 3 exact pass")
     os_aligned_free(res_buf)
 }
+
+fn worker_cap_gate_fn(gate_addr Int) Int {
+    while unsafe { atomic_load_raw(gate_addr.as(MutPtr[Int]), 4) } == 0 {
+        // spin briefly until test releases gate
+    }
+    1
+}
+
+@test
+fn test_os_worker_hard_cap_enforced_and_reclaimed() {
+    os_worker_set_limit_override(0)
+    let def_cap = os_worker_default_max_threads()
+    testing.assert_true(def_cap == 256 || def_cap == 1024, "default worker cap is 256 (macOS) or 1024")
+    testing.assert_eq_int(os_worker_parse_positive_cap(c"64"), 64, "parse valid worker cap")
+    testing.assert_eq_int(os_worker_parse_positive_cap(c"0"), 0, "reject zero worker cap")
+    testing.assert_eq_int(os_worker_active_count(), 0, "0 active workers before cap test")
+
+    os_worker_set_limit_override(2)
+    testing.assert_eq_int(os_worker_max_limit(), 2, "override worker limit == 2")
+    let gate = os_aligned_alloc_zero(8, 8)
+    let entry = unsafe { c_fn_ptr(worker_cap_gate_fn).as(Int) }
+    let w0 = os_worker_spawn(entry, gate)
+    let w1 = os_worker_spawn(entry, gate)
+    testing.assert_true(w0 != NULL_WORKER, "worker 0 spawned")
+    testing.assert_true(w1 != NULL_WORKER, "worker 1 spawned")
+    testing.assert_eq_int(os_worker_active_count(), 2, "active workers == 2")
+
+    let w2_blocked = os_worker_spawn(entry, gate)
+    testing.assert_true(w2_blocked == NULL_WORKER, "3rd worker fail-closed at hard cap")
+    testing.assert_eq_int(os_worker_active_count(), 2, "active count unchanged on rejection")
+
+    unsafe { atomic_store_raw(gate.as(MutPtr[Int]), 1, 4) }
+    os_worker_join(w0)
+    os_worker_join(w1)
+    testing.assert_eq_int(os_worker_active_count(), 0, "active workers == 0 after join")
+
+    let w3 = os_worker_spawn(entry, gate)
+    testing.assert_true(w3 != NULL_WORKER, "worker spawns again after reclamation")
+    os_worker_join(w3)
+    testing.assert_eq_int(os_worker_active_count(), 0, "active workers == 0 after final join")
+
+    os_aligned_free(gate)
+    os_worker_set_limit_override(0)
+}

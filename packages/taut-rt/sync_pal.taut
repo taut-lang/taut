@@ -26,14 +26,99 @@ record PalPollFdPair16 {
     w1 Int
 }
 
+@static_global var g_pal_active_os_threads Int = 0
+@static_global var g_pal_thread_limit_override Int = 0
+
+@target(os = "macos")
+@mem.no_heap
+pure fn pal_default_max_os_threads() Int { 256 }
+
+@target(os = "linux")
+@mem.no_heap
+pure fn pal_default_max_os_threads() Int { 1024 }
+
+@target(os = "windows")
+@mem.no_heap
+pure fn pal_default_max_os_threads() Int { 1024 }
+
+@mem.no_heap
+fn pal_parse_positive_thread_cap(s CStr) Int {
+    let base = s.as(Int)
+    if base == 0 { return 0 }
+    var acc = 0
+    var i = 0
+    while i < 10
+        invariant 0 <= i && i <= 10
+        invariant 0 <= acc && acc <= 65536
+    {
+        let ch = unsafe { ptr_read(wrapping { base + i }.as(Ptr[UInt8])) }.as(Int)
+        if ch == 0 {
+            return if i > 0 { acc } else { 0 }
+        }
+        if ch < 48 || ch > 57 {
+            return 0
+        }
+        let d = ch - 48
+        if acc > 6553 {
+            return 65536
+        }
+        let next = acc * 10 + d
+        acc = if next > 65536 { 65536 } else { next }
+        i = i + 1
+    }
+    acc
+}
+
+@mem.no_heap
+fn pal_os_thread_max_limit() Int {
+    let ov = unsafe { atomic_load_raw(static_addr(g_pal_thread_limit_override), 4) }
+    if ov > 0 { return ov }
+    let env_v = unsafe { getenv(c"TAUT_MAX_OS_THREADS") }
+    let parsed = pal_parse_positive_thread_cap(env_v)
+    if parsed > 0 { parsed } else { pal_default_max_os_threads() }
+}
+
+@mem.no_heap
+fn pal_os_thread_try_acquire_slot() Bool {
+    let cap = pal_os_thread_max_limit()
+    let p = unsafe { static_addr(g_pal_active_os_threads) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur >= cap || cur >= 65536 {
+            return false
+        }
+        let next = if cur < 0 { 1 } else { cur + 1 }
+        if unsafe { atomic_cas_raw(p, cur, next, 4, 4) } {
+            return true
+        }
+    }
+    false
+}
+
+@mem.no_heap
+fn pal_os_thread_release_slot() {
+    let p = unsafe { static_addr(g_pal_active_os_threads) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur <= 0 { return }
+        if unsafe { atomic_cas_raw(p, cur, cur - 1, 4, 4) } {
+            return
+        }
+    }
+}
+
 fn pal_os_detach_trampoline(arg_box Int) Int {
-    if arg_box == 0 { return 0 }
+    if arg_box == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     let fn_ptr = unsafe { ptr_read(arg_box.as(Ptr[Int])) }
     let arg = unsafe { ptr_read((arg_box + 8).as(Ptr[Int])) }
     unsafe { free(arg_box.as(MutPtr[CVoid])) }
     if fn_ptr != 0 {
         discard unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
     }
+    pal_os_thread_release_slot()
     0
 }
 
@@ -180,8 +265,12 @@ fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
 }
 @target(os = "macos")
 fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -190,6 +279,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     let entry = unsafe { c_fn_ptr(pal_os_detach_trampoline) }
     if unsafe { pthread_create(mut_ptr_of(th), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     unsafe { discard pthread_detach(th) }
@@ -197,8 +287,12 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
 }
 @target(os = "macos")
 fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -206,6 +300,7 @@ fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
     let entry = unsafe { c_fn_ptr(pal_os_join_trampoline) }
     if unsafe { pthread_create((bx + 16).as(MutPtr[PthreadHandle]), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     bx
@@ -218,6 +313,7 @@ fn pal_os_thread_join(h Int) {
         discard pthread_join(th, 0.as(MutPtr[MutPtr[CVoid]]))
         free(h.as(MutPtr[CVoid]))
     }
+    pal_os_thread_release_slot()
 }
 @target(os = "macos")
 fn pal_os_yield() { unsafe { discard sched_yield() } }
@@ -504,8 +600,12 @@ fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
 }
 @target(os = "linux")
 fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -514,6 +614,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     let entry = unsafe { c_fn_ptr(pal_os_detach_trampoline) }
     if unsafe { pthread_create(mut_ptr_of(th), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     unsafe { discard pthread_detach(th) }
@@ -521,8 +622,12 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
 }
 @target(os = "linux")
 fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -530,6 +635,7 @@ fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
     let entry = unsafe { c_fn_ptr(pal_os_join_trampoline) }
     if unsafe { pthread_create((bx + 16).as(MutPtr[PthreadHandle]), 0.as(Ptr[CVoid]), entry, bx.as(MutPtr[CVoid])) != 0i32 } {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     bx
@@ -542,6 +648,7 @@ fn pal_os_thread_join(h Int) {
         discard pthread_join(th, 0.as(MutPtr[MutPtr[CVoid]]))
         free(h.as(MutPtr[CVoid]))
     }
+    pal_os_thread_release_slot()
 }
 @target(os = "linux")
 fn pal_os_yield() { unsafe { discard sched_yield() } }
@@ -825,8 +932,12 @@ fn pal_os_cv_timedwait_dl_ms(cv Int, mu Int, dl_ms Int) Int {
 }
 @target(os = "windows")
 fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { malloc(16usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -835,6 +946,7 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
     let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry, bx.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
     if (h.raw().as(Int)) == 0 {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     unsafe { discard CloseHandle(h) }
@@ -842,8 +954,12 @@ fn pal_os_spawn_detached(fn_ptr Int, arg Int) Int {
 }
 @target(os = "windows")
 fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
+    if !pal_os_thread_try_acquire_slot() { return 0 }
     let bx = unsafe { calloc(1usize, 24usize).as(Int) }
-    if bx == 0 { return 0 }
+    if bx == 0 {
+        pal_os_thread_release_slot()
+        return 0
+    }
     unsafe {
         ptr_write(bx.as(MutPtr[Int]), fn_ptr)
         ptr_write((bx + 8).as(MutPtr[Int]), arg)
@@ -852,6 +968,7 @@ fn pal_os_thread_spawn_joinable(fn_ptr Int, arg Int) Int {
     let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry, bx.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
     if (h.raw().as(Int)) == 0 {
         unsafe { free(bx.as(MutPtr[CVoid])) }
+        pal_os_thread_release_slot()
         return 0
     }
     unsafe { ptr_write((bx + 16).as(MutPtr[Int]), h.raw().as(Int)) }
@@ -866,6 +983,7 @@ fn pal_os_thread_join(h Int) {
         discard CloseHandle(th)
         free(h.as(MutPtr[CVoid]))
     }
+    pal_os_thread_release_slot()
 }
 @target(os = "windows")
 fn pal_os_yield() { unsafe { discard SwitchToThread() } }
