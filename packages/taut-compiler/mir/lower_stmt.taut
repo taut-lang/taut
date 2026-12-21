@@ -785,4 +785,73 @@ impl AstLowerer {
         self.cur_bb = exit_bb
         Ok(true)
     }
+
+    /// Strict fail-closed query for a `VerifiedHir` proved-safe bit on `eid`.
+    /// ALWAYS returns `false` when `!self.has_hir` or `eid` is `ExprId(0)` (`DUMMY`).
+    pub pure fn expr_has_proved(self, eid syntax.ExprId, bit Int) Bool {
+        if !self.has_hir || !eid.is_some() {
+            return false
+        }
+        let raw = eid.raw()
+        if raw > 0 && raw < len(self.proved_masks) {
+            (self.proved_masks[raw] & bit) != 0
+        } else {
+            false
+        }
+    }
+
+    /// Upgrades a checked arithmetic `MirInst` to `AmProvedNsw`/`AmProvedNuw` strictly when
+    /// `VerifiedHir` proved it overflow-free for its exact width and signedness.
+    pub pure fn apply_proved_arith_mode(self, eid syntax.ExprId, inout ins MirInst) {
+        if self.in_wrapping || !ins.ty.kind.is_int() {
+            return
+        }
+        if ins.int_meta.sign.tag() == MirIntSign.Signed.tag() && self.expr_has_proved(eid, MirProvedFlag.MpfNsw.bit()) {
+            ins.int_meta.mode = MirArithMode.AmProvedNsw
+        } else if ins.int_meta.sign.tag() == MirIntSign.Unsigned.tag()
+            && self.expr_has_proved(eid, MirProvedFlag.MpfNuw.bit()) {
+            ins.int_meta.mode = MirArithMode.AmProvedNuw
+        }
+    }
+
+    /// Upgrades a checked `OpDiv`/`OpRem` `MirInst` to `AmProvedNsw`/`AmProvedNuw` strictly when
+    /// `VerifiedHir` proved both non-zero divisor and (for signed) no `MIN / -1` overflow.
+    pub pure fn apply_proved_div_mode(self, eid syntax.ExprId, inout ins MirInst) {
+        if !ins.ty.kind.is_int() {
+            return
+        }
+        if ins.int_meta.sign.tag() == MirIntSign.Signed.tag()
+            && self.expr_has_proved(eid, MirProvedFlag.MpfDivNz.bit())
+            && self.expr_has_proved(eid, MirProvedFlag.MpfDivNoOvf.bit()) {
+            ins.int_meta.mode = MirArithMode.AmProvedNsw
+        } else if ins.int_meta.sign.tag() == MirIntSign.Unsigned.tag()
+            && self.expr_has_proved(eid, MirProvedFlag.MpfDivNz.bit()) {
+            ins.int_meta.mode = MirArithMode.AmProvedNuw
+        }
+    }
+
+    /// Upgrades a checked `.as!` `OpIntCastChecked` `MirInst` strictly when `VerifiedHir` proved it safe.
+    pub pure fn apply_proved_cast_mode(self, eid syntax.ExprId, inout ins MirInst) {
+        if !ins.ty.kind.is_int() || !self.expr_has_proved(eid, MirProvedFlag.MpfCast.bit()) {
+            return
+        }
+        if ins.int_meta.sign.tag() == MirIntSign.Signed.tag() {
+            ins.int_meta.mode = MirArithMode.AmProvedNsw
+        } else if ins.int_meta.sign.tag() == MirIntSign.Unsigned.tag() {
+            ins.int_meta.mode = MirArithMode.AmProvedNuw
+        }
+    }
+
+    /// Returns `(kind_tag, target, owner_type)` from `VerifiedHir.resolved_calls` (`MirCallHintKind.MchNone` if absent).
+    pub pure fn hint_resolved_call(self, eid syntax.ExprId) (Int, Text, Text) {
+        if !self.has_hir || !eid.is_some() {
+            return (MirCallHintKind.MchNone.code(), "", "")
+        }
+        let raw = eid.raw()
+        if raw > 0 && raw < len(self.call_kinds) && raw < len(self.call_targets) && raw < len(self.call_owners) {
+            (self.call_kinds[raw], self.call_targets[raw], self.call_owners[raw])
+        } else {
+            (MirCallHintKind.MchNone.code(), "", "")
+        }
+    }
 }

@@ -130,7 +130,7 @@ pub pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], T
     var out List[(Text, Text)] = []
     var pi = 0
     while pi < len(parts) {
-        let seg = parts[pi].trim()
+        let seg = strip_outer_parens_lean(parts[pi].trim())
         match seg.find(" = ") {
             Some(eq_pos) => {
                 let lhs = canon_lean_term_str(seg[0..eq_pos])

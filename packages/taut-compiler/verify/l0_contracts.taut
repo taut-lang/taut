@@ -834,7 +834,10 @@ impl L0Verifier {
         let lin_int_ok = expr_is_proven_int_for_lin(arena, en.lhs, lin_env, ret_is_int_dom, 0)
             && expr_is_proven_int_for_lin(arena, en.rhs, lin_env, ret_is_int_dom, 0)
         let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
-            expr_to_lin(arena, ret_eid, env, None, false, 0)
+            match expr_to_lin(arena, ret_eid, env, None, false, 0) {
+                Some(rl) => Some(rl)
+                None => env.get_sym_lin("$result")
+            }
         } else {
             None
         }

@@ -934,3 +934,222 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
 
     discard process.Process.spawn_capture("rm", ["-rf", base_dir])
 }
+
+@test
+fn test_ir1d_hir_to_mir_proved_flags_and_s2_stock_compositional_lean4_3_solvers() {
+    let base_dir = "/tmp/tautc_ir1d_s2_gate_test"
+    discard process.Process.spawn_capture("rm", ["-rf", base_dir])
+    discard fs.mkdir_all(base_dir)
+
+    // 1. IR-1D End-to-End: Verified `VerifiedHir` propagates `.nsw`/`.nuw`/`.proved` into MIR & KBC,
+    //    whereas `--skip-verify` stays strictly fail-closed (`AmChecked`, 0 `.nsw`/`.nuw`/`.proved`)!
+    let ir1d_src = """
+pub pure fn safe_compute(a Int, b Int, u UInt8, v UInt8, d Int, sh Int) Int
+    requires a >= 0 && a <= 100
+    requires b >= 0 && b <= 100
+    requires u <= 100u8 && v <= 100u8
+    requires d >= 1 && d <= 10
+    requires sh >= 0 && sh < 64
+    ensures result >= 0
+{
+    let s = a + b
+    let w = u + v
+    let q = s / d
+    let shv = a << sh
+    let c = a.as!(UInt8)
+    let t = q + w.as(Int) + c.as(Int)
+    wrapping { t + (shv & 255) }
+}
+pub fn main() Int {
+    let r = safe_compute(10, 20, 5u8, 7u8, 3, 2)
+    if r == 72 { 0 } else { 1 }
+}
+"""
+    let full_v = match CompilerPipeline.compile_source_to_kbc_full("ir1d_verified", ir1d_src, false, false, "") {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert full_v.gate.tag() == spec.GateVerdict.GatePassed.tag()
+    assert full_v.has_report && len(full_v.report.hir.proved_sites) >= 5
+    let m_v = match CompilerPipeline.lower_parsed_with_hir("ir1d_verified", full_v.parsed, full_v.report.hir, 64) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let dump_v = m_v.dump()
+    assert dump_v.contains(".nsw")
+    assert dump_v.contains(".nuw")
+    assert dump_v.contains(".proved")
+
+    let full_skip = match CompilerPipeline.compile_source_to_kbc_full("ir1d_skipped", ir1d_src, false, true, "") {
+        Ok(o) => o
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !full_skip.has_report
+    let m_skip = match mir.AstLowerer.lower_program("ir1d_skipped", full_skip.parsed.arena, full_skip.parsed.program) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let dump_skip = m_skip.dump()
+    assert !dump_skip.contains(".nsw") && !dump_skip.contains(".nuw") && !dump_skip.contains(".proved")
+    assert CompilerPipeline.sha256_hex_bytes(full_v.kbc) != CompilerPipeline.sha256_hex_bytes(full_skip.kbc)
+
+    // Execute native Kova `-O2` binary built from the verified `.nsw`/`.nuw`/`.proved` pipeline
+    let ir1d_path = loader.PathUtil.join(base_dir, "ir1d_verified.taut")
+    assert fs.write(ir1d_path, ir1d_src).is_ok()
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova == "kova" || fs.is_file(kova) {
+        var ropts = CompileOptions.default()
+        ropts.opt_level = spec.OptLevel.OptO2
+        match CompilerPipeline.run_file(ir1d_path, ropts) {
+            Ok(ex) => { assert ex.exit_code == 0 }
+            Err(_) => { assert false }
+        }
+    }
+
+    // 2. Narrow Slice S-2 + D-82 Slice 4/5 Positive: Canonical `Stock` `reserve` -> private `take`
+    //    Zero handwritten proofs on `take`, 100% Lean 4 postcondition + frame coverage (`0 sorry`),
+    //    ALL 3 solvers (`kernel`, `taut-lean`, `lean4`) PASS + `--strict-coverage` PASS!
+    let stock_src = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+
+fn take(inout s Stock, qty Positive[Int]) {
+    s.available = s.available - qty
+}
+
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let stock_path = loader.PathUtil.join(base_dir, "stock_s2.taut")
+    let stock_out = loader.PathUtil.join(base_dir, "stock_lean4_out")
+    let stock_rec = loader.PathUtil.join(base_dir, "stock.receipt.json")
+    assert fs.write(stock_path, stock_src).is_ok()
+
+    var sopts = CompileOptions.default()
+    sopts.export_lean4_dir = stock_out
+    sopts.strict_coverage = true
+    sopts.receipt_out_path = stock_rec
+    let sexp = match CompilerPipeline.check_and_export_lean4(stock_path, sopts) {
+        Ok(pair) => {
+            assert pair.0.ok
+            pair.1
+        }
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert sexp.obligation_count == 4
+    assert sexp.frame_theorem_count == 1
+    assert sexp.contract_theorem_count == 3
+    let spec_txt = match fs.read(sexp.spec_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    assert !spec_txt.contains("sorry")
+    assert spec_txt.contains("theorem take_spec")
+    assert spec_txt.contains("theorem reserve_ensures_1")
+    assert spec_txt.contains("theorem reserve_ensures_2")
+    assert spec_txt.contains("theorem reserve_contract")
+
+    // Verify exported Stock proof bundle with ALL THREE independent solvers!
+    let rk = CompilerPipeline.verify_proofs_dir(stock_out, spec.ProofSolver.SolverKernel)
+    assert rk.ok && rk.obligations_verified == 4 && rk.manifest_ok && rk.hashes_ok && rk.axioms_clean && rk.solver_ok
+
+    let rtl = CompilerPipeline.verify_proofs_dir(stock_out, spec.ProofSolver.SolverTautLean)
+    assert rtl.ok && rtl.obligations_verified == 4 && rtl.axioms_clean && rtl.solver_ok
+
+    let rl4 = CompilerPipeline.verify_proofs_dir(stock_out, spec.ProofSolver.SolverLean4)
+    assert rl4.ok && rl4.obligations_verified == 4 && rl4.axioms_clean && rl4.solver_ok
+
+    // Confirm taut-kernel receipt passes strict audit cleanly with 0 unspec_pub_fns
+    let rec_txt = match fs.read(stock_rec) { Ok(s) => s, Err(_) => { assert false; "" } }
+    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(rec_txt).status() == taut_kernel.AuditStatus.Verified
+
+    // 3. Negative Control (a): Reversed subtraction `s.available = qty - s.available` -> E0414 + export refused!
+    let rev_src = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+fn take(inout s Stock, qty Positive[Int]) {
+    s.available = qty - s.available
+}
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let rev_path = loader.PathUtil.join(base_dir, "stock_rev_bad.taut")
+    let rev_out = loader.PathUtil.join(base_dir, "stock_rev_out")
+    assert fs.write(rev_path, rev_src).is_ok()
+    var rev_opts = CompileOptions.default()
+    rev_opts.export_lean4_dir = rev_out
+    assert CompilerPipeline.check_and_export_lean4(rev_path, rev_opts).is_err()
+    assert !fs.is_file(loader.PathUtil.join(rev_out, "manifest.json"))
+
+    // 4. Negative Control (b): Accidental `s.sku = 0` mutation -> E0414 + export refused!
+    let sku_src = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+fn take(inout s Stock, qty Positive[Int]) {
+    s.sku = 0
+    s.available = s.available - qty
+}
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let sku_path = loader.PathUtil.join(base_dir, "stock_sku_bad.taut")
+    let sku_out = loader.PathUtil.join(base_dir, "stock_sku_out")
+    assert fs.write(sku_path, sku_src).is_ok()
+    var sku_opts = CompileOptions.default()
+    sku_opts.export_lean4_dir = sku_out
+    assert CompilerPipeline.check_and_export_lean4(sku_path, sku_opts).is_err()
+    assert !fs.is_file(loader.PathUtil.join(sku_out, "manifest.json"))
+
+    // 5. Negative Control (c): Zero-contract `pub fn` NEVER falsely claims functional spec coverage in `taut-kernel` receipt!
+    let unspec_stock_src = stock_src ++ "\npub fn unspec_reset(inout s Stock) { s.available = 0 }\n"
+    let r_unspec = ReceiptEmitter.emit_source_receipt(
+        "unspec_stock.taut",
+        unspec_stock_src,
+        taut_verify_pure.PureVerifier.check_source(unspec_stock_src, false),
+        false,
+        true,
+        false
+    )
+    assert r_unspec.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
+    assert r_unspec.functional_spec_endpoint.is_none()
+    assert r_unspec.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
+    assert len(r_unspec.unspec_pub_fns) == 1 && r_unspec.unspec_pub_fns[0] == "unspec_reset"
+    assert !r_unspec.strict_gate_passed
+    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(r_unspec.receipt_json).status()
+    == taut_kernel.AuditStatus.Rejected
+
+    discard process.Process.spawn_capture("rm", ["-rf", base_dir])
+}

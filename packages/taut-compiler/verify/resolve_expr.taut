@@ -133,10 +133,20 @@ impl Resolver {
                         && int_lit_suffix_type_head(ln.text).is_empty()
                     None => false
                 }
+                let rhs_is_unsuffixed_lit = match arena_get_expr(arena, en.rhs) {
+                    Some(rn) => rn.kind.tag() == syntax.ExprKind.ExInt.tag()
+                        && int_lit_suffix_type_head(rn.text).is_empty()
+                    None => false
+                }
                 if !is_shift && lhs_is_unsuffixed_lit && lt_info.kind.tag() == TyKind.TyInt.tag()
                     && rt_info.is_int_scalar() && rt_info.kind.tag() != TyKind.TyInt.tag() {
+                    self.hir.record_expr_ty(en.lhs, rt)
                     res = rt
                 } else {
+                    if !is_shift && rhs_is_unsuffixed_lit && rt_info.kind.tag() == TyKind.TyInt.tag()
+                        && lt_info.is_int_scalar() && lt_info.kind.tag() != TyKind.TyInt.tag() {
+                        self.hir.record_expr_ty(en.rhs, lt)
+                    }
                     res = lt
                 }
             }
@@ -280,9 +290,9 @@ impl Resolver {
             }
             res = self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
         } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-            res = self.check_method_call(arena, owner, en, v_inc(depth))
+            res = self.check_method_call(arena, owner, eid, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
-            res = self.check_fn_call(arena, owner, en, v_inc(depth))
+            res = self.check_fn_call(arena, owner, eid, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
             discard self.check_expr(arena, owner, en.cond, v_inc(depth))
             let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
@@ -426,7 +436,14 @@ impl Resolver {
         false
     }
 
-    pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
+    pure fn check_method_call(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        depth Int
+    ) SemTypeId {
         if en.text == "offset_of" {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => {
@@ -458,7 +475,10 @@ impl Resolver {
                             return self.types.ty_text()
                         }
                         match self.types.find_fn(en.text) {
-                            Some(fsig) => { return fsig.ret_ty }
+                            Some(fsig) => {
+                                self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, en.text, "")
+                                return fsig.ret_ty
+                            }
                             None => { return self.types.ty_unknown() }
                         }
                     }
@@ -487,6 +507,7 @@ impl Resolver {
                     var vi = 0
                     while vi < len(ei.variants) {
                         if ei.variants[vi] == en.text {
+                            self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, en.text, type_qual_name)
                             return ei.ty_id
                         }
                         vi = v_inc(vi)
@@ -497,8 +518,12 @@ impl Resolver {
             // @distinct boundary constructors `T.from(x)` / `T.try_from(x)`
             match self.types.find_distinct(type_qual_name) {
                 Some(di) => {
-                    if en.text == "from" { return di.ty_id }
+                    if en.text == "from" {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "from", type_qual_name)
+                        return di.ty_id
+                    }
                     if en.text == "try_from" {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "try_from", type_qual_name)
                         return self.types.intern_compound(TyKind.TyOption, "Option", di.ty_id, self.types.ty_unknown())
                     }
                 }
@@ -506,7 +531,10 @@ impl Resolver {
             }
             // Static associated method `Type.static_fn(...)`
             match self.types.find_method(type_qual_name, en.text) {
-                Some(mi) => { return mi.ret_ty }
+                Some(mi) => {
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcStaticMethod, en.text, type_qual_name)
+                    return mi.ret_ty
+                }
                 None => {
                     if type_qual_name == "TextBuilder" || type_qual_name == "Bytes" || type_qual_name == "List" {
                         return self.types.lookup_named_type(type_qual_name)
@@ -612,6 +640,7 @@ impl Resolver {
                     )
                     return self.types.ty_error()
                 }
+                self.hir.record_resolved_call(eid, ResolvedCallKind.RcInstanceMethod, en.text, recv_t.name)
                 return mi.ret_ty
             }
             None => {}
@@ -619,7 +648,14 @@ impl Resolver {
         self.types.ty_unknown()
     }
 
-    pure fn check_fn_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
+    pure fn check_fn_call(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        depth Int
+    ) SemTypeId {
         var arg_tys List[SemTypeId] = []
         var ai = 0
         while ai < len(en.args) {
@@ -630,6 +666,7 @@ impl Resolver {
             Some(cn) => {
                 if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     if cn.text == "Some" && len(arg_tys) == 1 {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, "Some", "Option")
                         return self.types.intern_compound(
                             TyKind.TyOption,
                             "Option",
@@ -638,6 +675,7 @@ impl Resolver {
                         )
                     }
                     if cn.text == "Ok" && len(arg_tys) == 1 {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, "Ok", "Result")
                         return self.types.intern_compound(
                             TyKind.TyResult,
                             "Result",
@@ -646,6 +684,7 @@ impl Resolver {
                         )
                     }
                     if cn.text == "Err" && len(arg_tys) == 1 {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcEnumCtor, "Err", "Result")
                         return self.types.intern_compound(
                             TyKind.TyResult,
                             "Result",
@@ -654,6 +693,7 @@ impl Resolver {
                         )
                     }
                     if cn.text == "len" {
+                        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, "len", "")
                         return self.types.ty_int()
                     }
                     if cn.text == "yield_val" || cn.text == "block_on" {
@@ -661,6 +701,7 @@ impl Resolver {
                     }
                     match self.types.find_fn(cn.text) {
                         Some(fsig) => {
+                            self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, cn.text, "")
                             if len(arg_tys) != len(fsig.param_tys) {
                                 self.add_diag(
                                     DiagCode.E0202,

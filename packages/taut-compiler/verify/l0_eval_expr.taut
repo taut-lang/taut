@@ -55,6 +55,7 @@ impl L0Verifier {
                         }
                     } else {
                         self.check_narrow_arith_overflow(arena, eid, r.iv, types, en.span)
+                        self.classify_and_record_unary_neg_proof(arena, eid, inner, r, types)
                     }
                     return r.iv
                 }
@@ -220,6 +221,7 @@ impl L0Verifier {
                 } else if en.bin_op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
                     self.check_narrow_div_overflow(arena, eid, a, b, types, en.span)
                 }
+                self.classify_and_record_binop_proof(arena, eid, en.bin_op, a, b, res_iv, div_nz, types)
                 res_iv
             }
             ExField => {
@@ -347,6 +349,7 @@ impl L0Verifier {
                     }
                 }
                 if !idx_iv.empty && iv_bounds_safe(idx_iv.lo, idx_iv.hi, len_iv.lo) {
+                    self.record_index_bounds_proof(eid, true)
                     let hi_lim = wrapping { len_iv.lo - 1 }
                     if KernelProofBridge.certify_range_farkas("idx", idx_iv.lo, idx_iv.hi, 0, hi_lim) {
                         self.add_proof(
@@ -362,6 +365,7 @@ impl L0Verifier {
                         )
                     }
                 } else if sym_lt_ok {
+                    self.record_index_bounds_proof(eid, true)
                     if KernelProofBridge.certify_relational_lt_farkas(sym_idx_var, arr_name ++ "_len") {
                         self.add_proof(
                             ProofTier.TierKernelFarkas,
@@ -372,6 +376,7 @@ impl L0Verifier {
                         self.add_proof(ProofTier.TierL0Interval, "relational bounds check proved via L0", en.span)
                     }
                 } else {
+                    self.record_index_bounds_proof(eid, false)
                     if !self.in_ghost {
                         self.active_may_trap = true
                     }
@@ -397,10 +402,13 @@ impl L0Verifier {
             ExCast => {
                 let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 let tty = types.get(self.resolve_param_ty(arena, en.ty, types))
+                let target_iv = self.initial_interval_for_ty(tty, types)
+                if en.text == ".as!" {
+                    self.classify_and_record_cast_proof(arena, eid, en.lhs, inner, target_iv, tty, types)
+                }
                 if tty.kind.match(TyKind.TyInt | TyKind.TyInt64) {
                     return inner
                 }
-                let target_iv = self.initial_interval_for_ty(tty, types)
                 if !inner.empty && !target_iv.empty && inner.lo >= target_iv.lo && inner.hi <= target_iv.hi {
                     return inner
                 }
@@ -893,13 +901,16 @@ impl L0Verifier {
                                     return Interval.top()
                                 }
                                 var applied_private = false
+                                var has_priv_ret_iv = false
+                                var priv_ret_iv = Interval.top()
                                 match FnSummaryAnalyzer.find_summary(self.private_summaries, cn.text) {
                                     Some(psum) => {
                                         if psum.is_eligible {
                                             match FrameAnalyzer.find_summary(self.frame_summaries, cn.text) {
                                                 Some(fsum) => {
-                                                    applied_private = self.apply_private_helper_call(
+                                                    let p_out = self.apply_private_helper_call(
                                                         arena,
+                                                        eid,
                                                         en,
                                                         psum,
                                                         fsum,
@@ -907,6 +918,9 @@ impl L0Verifier {
                                                         env,
                                                         types
                                                     )
+                                                    applied_private = p_out.0
+                                                    has_priv_ret_iv = p_out.1
+                                                    priv_ret_iv = p_out.2
                                                 }
                                                 None => {}
                                             }
@@ -915,6 +929,8 @@ impl L0Verifier {
                                     None => {}
                                 }
                                 if !applied_private {
+                                    self.has_last_call_lin = false
+                                    self.last_call_eid = syntax.ExprId.none()
                                     self.check_callee_requires_clauses(
                                         arena,
                                         cn.text,
@@ -971,6 +987,9 @@ impl L0Verifier {
                                     }
                                 }
                                 var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
+                                if has_priv_ret_iv {
+                                    ret_iv = ret_iv.intersect(priv_ret_iv)
+                                }
                                 var ci = 0
                                 while ci < len(fs.clauses) {
                                     let cid = fs.clauses[ci]
@@ -1033,402 +1052,6 @@ impl L0Verifier {
                 Interval.top()
             }
         }
-    }
-
-    /// D-82 Slice 4b: Discharges a synthesized `PrivateFnSummary`'s preconditions against the
-    /// caller's `L0Env` (fail-closed!), applies Slice 4 `FnFrameSummary` invalidation to preserve
-    /// untouched sibling fields, and installs the exact substituted affine `FieldTransition`s.
-    pure fn apply_private_helper_call(
-        inout self,
-        arena syntax.AstArena,
-        en syntax.ExprNode,
-        psum PrivateFnSummary,
-        fsum FnFrameSummary,
-        arg_ivs List[Interval],
-        inout env L0Env,
-        types TypeTable
-    ) Bool {
-        let np = len(psum.param_names)
-        if len(en.args) != np || len(arg_ivs) != np {
-            return false
-        }
-        // Map positional & named arguments to formal parameter indices `0..np`
-        var mapped_args List[syntax.ExprId] = []
-        var mapped_ivs List[Interval] = []
-        var init_k = 0
-        while init_k < np {
-            mapped_args.push(syntax.ExprId.none())
-            mapped_ivs.push(Interval.top())
-            init_k = v_inc(init_k)
-        }
-        var seen_named = false
-        var ai = 0
-        while ai < len(en.args) && ai < len(arg_ivs) {
-            let aname = if ai < len(en.arg_names) { en.arg_names[ai] } else { "" }
-            var pidx = ai
-            if !aname.is_empty() {
-                seen_named = true
-                pidx = param_index_by_name(psum.param_names, aname)
-                if pidx < 0 || pidx >= np {
-                    return false
-                }
-            } else if seen_named {
-                return false
-            }
-            if pidx < 0 || pidx >= np || pidx >= len(mapped_args) || pidx >= len(mapped_ivs)
-                || mapped_args[pidx].is_some() {
-                return false
-            }
-            mapped_args[pidx] = en.args[ai]
-            mapped_ivs[pidx] = arg_ivs[ai]
-            ai = v_inc(ai)
-        }
-
-        // Build pre-call evaluation environment (with `old(k)` mirrored for unmutated bindings)
-        var pre_env = env.clone_env()
-        var bi = 0
-        while bi < len(env.bindings) {
-            let b = env.bindings[bi]
-            if !env.is_path_mutated(key_root_ident(b.name), b.name) {
-                pre_env.set("old(" ++ b.name ++ ")", b.iv)
-            }
-            bi = v_inc(bi)
-        }
-
-        // Build formal -> caller `LinExpr` substitution map BEFORE frame invalidation
-        var from_keys List[Text] = []
-        var to_lins List[LinExpr] = []
-        var arg_places List[Text] = []
-        var pk = 0
-        while pk < np && pk < len(mapped_args) {
-            let aeid = mapped_args[pk]
-            let pkey = "param:" ++ text.from_int(pk)
-            match expr_arr_key_in_env(arena, aeid, env) {
-                Some(pl) => { arg_places.push(pl) }
-                None => { arg_places.push("") }
-            }
-            match expr_to_lin(arena, aeid, env, None, false, 0) {
-                Some(alin) => {
-                    from_keys.push(pkey)
-                    to_lins.push(alin)
-                }
-                None => {}
-            }
-            pk = v_inc(pk)
-        }
-
-        var pf_refs List[Text] = []
-        var ti = 0
-        while ti < len(psum.transitions) {
-            psum.transitions[ti].rhs.collect_pfield_terms(pf_refs)
-            ti = v_inc(ti)
-        }
-        var pri = 0
-        while pri < len(psum.preconds) {
-            psum.preconds[pri].lhs.collect_pfield_terms(pf_refs)
-            psum.preconds[pri].rhs.collect_pfield_terms(pf_refs)
-            pri = v_inc(pri)
-        }
-        var rfi = 0
-        while rfi < len(pf_refs) {
-            let ref_key = pf_refs[rfi]
-            match parse_pfield_key(ref_key) {
-                Some(parsed) => {
-                    let p_idx = parsed.param_idx
-                    if p_idx >= 0 && p_idx < len(arg_places) {
-                        let base_pl = arg_places[p_idx]
-                        if !base_pl.is_empty() {
-                            let full_key = base_pl ++ "." ++ parsed.field_path
-                            let rec_ty = if p_idx < len(psum.param_type_names) {
-                                psum.param_type_names[p_idx]
-                            } else { "" }
-                            let field_iv = env.get(full_key).intersect(
-                                record_field_decl_bounds(arena, types, rec_ty, parsed.field_path)
-                            )
-                            match env.get_sym_lin(full_key) {
-                                Some(sl) => {
-                                    from_keys.push(ref_key)
-                                    to_lins.push(sl)
-                                }
-                                None => {
-                                    if !env.is_path_mutated(key_root_ident(full_key), full_key) {
-                                        let old_k = "old(" ++ full_key ++ ")"
-                                        pre_env.set(old_k, field_iv)
-                                        from_keys.push(ref_key)
-                                        to_lins.push(LinExpr.var_term(old_k))
-                                    } else {
-                                        pre_env.set(full_key, field_iv)
-                                        from_keys.push(ref_key)
-                                        to_lins.push(LinExpr.var_term(full_key))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                None => {}
-            }
-            rfi = v_inc(rfi)
-        }
-
-        // 1. Discharge EVERY synthesized helper precondition against caller's pre-call state (fail-closed!)
-        pri = 0
-        while pri < len(psum.preconds) {
-            let pr = psum.preconds[pri]
-            match pr.kind {
-                PreParamRange => {
-                    let pr_idx = pr.param_idx
-                    if pr_idx >= 0 && pr_idx < len(mapped_ivs) && pr_idx < len(psum.param_names) {
-                        self.check_interval_contract(
-                            arena,
-                            psum.param_names[pr_idx],
-                            mapped_ivs[pr_idx],
-                            pr.req_lo,
-                            pr.req_hi,
-                            syntax.ExprId.none(),
-                            "",
-                            Interval.top(),
-                            "private helper `" ++ psum.fn_name ++ "` " ++ pr.label,
-                            en.span
-                        )
-                    }
-                }
-                PreFieldRange => {
-                    match pr.lhs.subst(from_keys, to_lins, true) {
-                        Some(sub_lin) => {
-                            let iv = sub_lin.eval_interval(pre_env)
-                            var lo_ok = !iv.empty && iv.lo >= pr.req_lo
-                            var hi_ok = pr.req_hi == VERIFY_I64_MAX || (!iv.empty && iv.hi <= pr.req_hi)
-                            match sub_lin.as_diff_pair() {
-                                Some(dp) => {
-                                    if !lo_ok {
-                                        match v_checked_sub(dp.offset, pr.req_lo) {
-                                            Some(lim) => match pre_env.best_diff_le(dp.rhs, dp.lhs) {
-                                                Some(act) => { if act <= lim { lo_ok = true } }
-                                                None => {}
-                                            }
-                                            None => {}
-                                        }
-                                    }
-                                    if !hi_ok {
-                                        match v_checked_sub(pr.req_hi, dp.offset) {
-                                            Some(lim) => match pre_env.best_diff_le(dp.lhs, dp.rhs) {
-                                                Some(act) => { if act <= lim { hi_ok = true } }
-                                                None => {}
-                                            }
-                                            None => {}
-                                        }
-                                    }
-                                }
-                                None => {}
-                            }
-                            if lo_ok && hi_ok {
-                                self.add_proof(
-                                    ProofTier.TierKernelFarkas,
-                                    "private helper `" ++ psum.fn_name ++ "` " ++ pr.label ++ " discharged at call site",
-                                    en.span
-                                )
-                            } else if !self.defer_helper_ovf {
-                                self.add_diag(
-                                    DiagCode.E0411,
-                                    "call to private helper `" ++ psum.fn_name ++ "` violates synthesized " ++ pr.label ++ " (inferred " ++ iv.format() ++ " not within [" ++ text.from_int(pr.req_lo) ++ ", " ++ text.from_int(pr.req_hi) ++ "])",
-                                    "add caller `requires` discharging the helper's field/invariant precondition",
-                                    en.span
-                                )
-                            }
-                        }
-                        None => {
-                            self.add_diag(
-                                DiagCode.E0411,
-                                "call to private helper `" ++ psum.fn_name ++ "` failed to verify synthesized " ++ pr.label ++ " (fail-closed)",
-                                "strengthen caller preconditions before calling `" ++ psum.fn_name ++ "`",
-                                en.span
-                            )
-                        }
-                    }
-                }
-                PreNoOverflow => {
-                    var ov_ok = false
-                    let is_narrow = pr.req_lo > VERIFY_I64_MIN || pr.req_hi < VERIFY_I64_MAX
-                    match pr.lhs.subst(from_keys, to_lins, true) {
-                        Some(l_sub) => match pr.rhs.subst(from_keys, to_lins, true) {
-                            Some(r_sub) => {
-                                let a_iv = l_sub.eval_interval(pre_env)
-                                let b_iv = r_sub.eval_interval(pre_env)
-                                var res_iv = Interval.top()
-                                if pr.op.tag() == syntax.BinOpKind.BinAdd.tag() {
-                                    let r = a_iv.add(b_iv)
-                                    ov_ok = r.overflow_ok
-                                    res_iv = r.iv
-                                } else if pr.op.tag() == syntax.BinOpKind.BinSub.tag() {
-                                    let r = a_iv.sub(b_iv)
-                                    ov_ok = r.overflow_ok
-                                    res_iv = r.iv
-                                    if !ov_ok && !is_narrow {
-                                        match l_sub.sub(r_sub) {
-                                            Some(diff) => match diff.as_diff_pair() {
-                                                Some(dp) => {
-                                                    if !b_iv.empty && b_iv.lo >= 0 {
-                                                        match pre_env.best_diff_le(dp.rhs, dp.lhs) {
-                                                            Some(act) => { if act <= dp.offset { ov_ok = true } }
-                                                            None => {}
-                                                        }
-                                                    }
-                                                    if !ov_ok && !b_iv.empty && b_iv.hi <= 0 {
-                                                        match v_checked_sub(0, dp.offset) {
-                                                            Some(lim) => match pre_env.best_diff_le(dp.lhs, dp.rhs) {
-                                                                Some(act) => { if act <= lim { ov_ok = true } }
-                                                                None => {}
-                                                            }
-                                                            None => {}
-                                                        }
-                                                    }
-                                                }
-                                                None => {}
-                                            }
-                                            None => {}
-                                        }
-                                    }
-                                } else if pr.op.tag() == syntax.BinOpKind.BinMul.tag() {
-                                    let r = a_iv.mul(b_iv)
-                                    ov_ok = r.overflow_ok
-                                    res_iv = r.iv
-                                }
-                                if ov_ok && is_narrow {
-                                    ov_ok = !res_iv.empty && res_iv.lo >= pr.req_lo && res_iv.hi <= pr.req_hi
-                                }
-                            }
-                            None => {}
-                        }
-                        None => {}
-                    }
-                    if ov_ok {
-                        self.add_proof(
-                            ProofTier.TierKernelBvBounds,
-                            "private helper `" ++ psum.fn_name ++ "` " ++ pr.label ++ " discharged at call site",
-                            en.span
-                        )
-                    } else {
-                        if !self.in_ghost {
-                            self.active_may_trap = true
-                        }
-                        if !self.defer_helper_ovf {
-                            self.add_diag(
-                                DiagCode.E0412,
-                                "call to private helper `" ++ psum.fn_name ++ "` may overflow in " ++ pr.label,
-                                "add caller precondition bounding operands (e.g. `requires s.available >= qty`)",
-                                en.span
-                            )
-                        }
-                    }
-                }
-                PreDivNonZero => {
-                    var nz_ok = false
-                    match pr.lhs.subst(from_keys, to_lins, true) {
-                        Some(d_sub) => {
-                            let d_iv = d_sub.eval_interval(pre_env)
-                            nz_ok = !d_iv.empty && iv_div_nonzero(d_iv.lo, d_iv.hi)
-                        }
-                        None => {}
-                    }
-                    if !nz_ok {
-                        if !self.in_ghost {
-                            self.active_may_trap = true
-                        }
-                        self.add_diag(
-                            DiagCode.E0413,
-                            "call to private helper `" ++ psum.fn_name ++ "` may divide by zero",
-                            "guard divisor away from zero before call",
-                            en.span
-                        )
-                    }
-                }
-                PreExplicit => {
-                    self.check_callee_requires_clauses(
-                        arena,
-                        psum.fn_name,
-                        [pr.expr_id],
-                        psum.param_names,
-                        mapped_args,
-                        mapped_ivs,
-                        syntax.ExprId.none(),
-                        Interval.top(),
-                        pre_env,
-                        types,
-                        en.span
-                    )
-                }
-            }
-            pri = v_inc(pri)
-        }
-
-        // 2. Pre-compute substituted post-call transitions & intervals BEFORE invalidation
-        var out_keys List[Text] = []
-        var out_has_lin List[Bool] = []
-        var out_lins List[LinExpr] = []
-        var out_ivs List[Interval] = []
-        ti = 0
-        while ti < len(psum.transitions) {
-            let t = psum.transitions[ti]
-            let t_pidx = t.param_idx
-            if t_pidx >= 0 && t_pidx < len(arg_places) {
-                let base_pl = arg_places[t_pidx]
-                if !base_pl.is_empty() {
-                    let target_key = if t.field_path.is_empty() {
-                        base_pl
-                    } else {
-                        base_pl ++ "." ++ t.field_path
-                    }
-                    match t.rhs.subst(from_keys, to_lins, true) {
-                        Some(sub_lin) => {
-                            var post_iv = sub_lin.eval_interval(pre_env)
-                            if !t.field_path.is_empty() && t_pidx < len(psum.param_type_names) {
-                                let fb = record_field_decl_bounds(
-                                    arena,
-                                    types,
-                                    psum.param_type_names[t_pidx],
-                                    t.field_path
-                                )
-                                if !fb.is_top() && !fb.empty {
-                                    post_iv = post_iv.intersect(fb)
-                                }
-                            }
-                            match sub_lin.as_diff_pair() {
-                                Some(dp) => match pre_env.best_diff_le(dp.rhs, dp.lhs) {
-                                    Some(act) => {
-                                        if act <= dp.offset {
-                                            post_iv = post_iv.refine_ge(0)
-                                        }
-                                    }
-                                    None => {}
-                                }
-                                None => {}
-                            }
-                            out_keys.push(target_key)
-                            out_has_lin.push(true)
-                            out_lins.push(sub_lin)
-                            out_ivs.push(post_iv)
-                        }
-                        None => {}
-                    }
-                }
-            }
-            ti = v_inc(ti)
-        }
-
-        // 3. Apply Slice 4 frame invalidation (preserves untouched sibling fields like `s.sku`!)
-        self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
-
-        // 4. Install exact post-call affine transitions & intervals onto caller's `L0Env`
-        var oi = 0
-        while oi < len(out_keys) && oi < len(out_ivs) && oi < len(out_has_lin) && oi < len(out_lins) {
-            env.set(out_keys[oi], out_ivs[oi])
-            if out_has_lin[oi] {
-                env.set_sym_lin(out_keys[oi], out_lins[oi])
-            }
-            oi = v_inc(oi)
-        }
-        true
     }
 
     pure fn callee_defers_checks(self, qname Text) Bool {

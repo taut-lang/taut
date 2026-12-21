@@ -1050,4 +1050,332 @@ impl L0Verifier {
         }
         None
     }
+
+    // ========================================================================
+    // IR-1D: O(1) Monotonic Fail-Closed Proved-Site Bitmask Lattice for VerifiedHir -> MIR
+    // ========================================================================
+
+    pure fn proved_kind_bit(kind ProvedSiteKind) Int {
+        match kind {
+            ProvedSiteKind.PsNone => 0
+            ProvedSiteKind.PsNoSignedWrap => 1
+            ProvedSiteKind.PsNoUnsignedWrap => 2
+            ProvedSiteKind.PsDivNonZero => 4
+            ProvedSiteKind.PsDivNoOverflow => 8
+            ProvedSiteKind.PsBoundsSafe => 16
+            ProvedSiteKind.PsShiftInRange => 32
+            ProvedSiteKind.PsCastSafe => 64
+        }
+    }
+
+    pub pure fn taint_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
+        let bit = L0Verifier.proved_kind_bit(kind)
+        if !eid.is_some() || bit == 0 {
+            return
+        }
+        let r = eid.raw()
+        if r > 0 && r < len(self.tainted_bits) {
+            self.tainted_bits[r] = self.tainted_bits[r] | bit
+        }
+    }
+
+    pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
+        let bit = L0Verifier.proved_kind_bit(kind)
+        if !eid.is_some() || bit == 0 {
+            return
+        }
+        if self.suppress_diags || self.in_ghost || self.defer_helper_ovf || self.in_wrapping {
+            return
+        }
+        let r = eid.raw()
+        if r > 0 && r < len(self.proved_bits) && r < len(self.tainted_bits) {
+            if (self.tainted_bits[r] & bit) == 0 {
+                self.proved_bits[r] = self.proved_bits[r] | bit
+            }
+        }
+    }
+
+    /// Returns deduplicated, strictly clean `ProvedSiteEntry` list in O(N) (rejecting `ExprId(0)` and all tainted sites).
+    pub pure fn clean_proved_sites(self) List[ProvedSiteEntry] {
+        var out List[ProvedSiteEntry] = []
+        var r = 1
+        while r < len(self.proved_bits) && r < len(self.tainted_bits) {
+            let clean = self.proved_bits[r] & (~self.tainted_bits[r])
+            if clean != 0 {
+                let eid = syntax.ExprId.from(r)
+                if (clean & 1) != 0 {
+                    out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsNoSignedWrap })
+                }
+                if (clean & 2) != 0 {
+                    out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsNoUnsignedWrap })
+                }
+                if (clean & 4) != 0 { out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsDivNonZero }) }
+                if (clean & 8) != 0 {
+                    out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsDivNoOverflow })
+                }
+                if (clean & 16) != 0 { out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsBoundsSafe }) }
+                if (clean & 32) != 0 {
+                    out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsShiftInRange })
+                }
+                if (clean & 64) != 0 { out.push(ProvedSiteEntry { expr_id = eid, kind = ProvedSiteKind.PsCastSafe }) }
+            }
+            r = v_inc(r)
+        }
+        out
+    }
+
+    pure fn exact_int_bits_for_proof(head Text) Int {
+        if head.match("Int8" | "UInt8" | "Byte") { return 8 }
+        if head.match("Int16" | "UInt16") { return 16 }
+        if head.match("Int32" | "UInt32") { return 32 }
+        if head.match("Int" | "Int64" | "UInt64") { return 64 }
+        0
+    }
+
+    pure fn exact_int_is_unsigned_for_proof(head Text) Bool {
+        head.match("UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64")
+    }
+
+    pure fn exact_int_is_signed_for_proof(head Text) Bool {
+        head.match("Int" | "Int64" | "Int8" | "Int16" | "Int32")
+    }
+
+    pure fn hir_exact_int_head(self, eid syntax.ExprId, types TypeTable) Text {
+        if !eid.is_some() {
+            return ""
+        }
+        let r = eid.raw()
+        if r <= 0 || r >= len(self.hir_expr_tys) {
+            return ""
+        }
+        let tid = self.hir_expr_tys[r]
+        if tid.raw() == 0 {
+            return ""
+        }
+        let t = types.get(tid)
+        if t.name == "ISize" || t.name == "USize" {
+            return ""
+        }
+        match t.kind {
+            TyKind.TyInt8 => "Int8"
+            TyKind.TyUInt8 => "UInt8"
+            TyKind.TyInt16 => "Int16"
+            TyKind.TyUInt16 => "UInt16"
+            TyKind.TyInt32 => "Int32"
+            TyKind.TyUInt32 => "UInt32"
+            TyKind.TyInt64 | TyKind.TyInt => "Int"
+            TyKind.TyUInt64 => "UInt64"
+            TyKind.TyDistinct => {
+                match types.find_distinct(t.name) {
+                    Some(di) => {
+                        let bt = types.get(di.base_ty)
+                        if bt.name == "ISize" || bt.name == "USize" {
+                            ""
+                        } else {
+                            match bt.kind {
+                                TyKind.TyInt8 => "Int8"
+                                TyKind.TyUInt8 => "UInt8"
+                                TyKind.TyInt16 => "Int16"
+                                TyKind.TyUInt16 => "UInt16"
+                                TyKind.TyInt32 => "Int32"
+                                TyKind.TyUInt32 => "UInt32"
+                                TyKind.TyInt64 | TyKind.TyInt => "Int"
+                                TyKind.TyUInt64 => "UInt64"
+                                TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32
+                                    | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+                                    | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
+                                    | TyKind.TyError => ""
+                            }
+                        }
+                    }
+                    None => ""
+                }
+            }
+            TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyText
+                | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum
+                | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => ""
+        }
+    }
+
+    pub pure fn classify_and_record_binop_proof(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        op syntax.BinOpKind,
+        a Interval,
+        b Interval,
+        res_iv Interval,
+        div_nz Bool,
+        types TypeTable
+    ) {
+        if !eid.is_some() || self.in_wrapping {
+            return
+        }
+        if !op.match(
+            syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+            | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+        ) {
+            return
+        }
+        discard arena
+        let head = self.hir_exact_int_head(eid, types)
+        let bits = L0Verifier.exact_int_bits_for_proof(head)
+        let is_signed = L0Verifier.exact_int_is_signed_for_proof(head)
+        let is_unsigned = L0Verifier.exact_int_is_unsigned_for_proof(head)
+        if op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul) {
+            if bits == 0 || (!is_signed && !is_unsigned) {
+                self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+                self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+                return
+            }
+            let r64 = if op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                a.add(b)
+            } else if op.tag() == syntax.BinOpKind.BinSub.tag() {
+                a.sub(b)
+            } else {
+                a.mul(b)
+            }
+            if is_signed {
+                var ok = r64.overflow_ok && !res_iv.empty
+                if ok && bits < 64 {
+                    let nb = int_width_bounds_for_head(head)
+                    ok = res_iv.lo >= nb.lo && res_iv.hi <= nb.hi
+                }
+                if ok {
+                    self.record_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+                } else {
+                    self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+                }
+            } else {
+                var ok = r64.overflow_ok && !res_iv.empty && res_iv.lo >= 0
+                if ok && bits < 64 {
+                    let nb = int_width_bounds_for_head(head)
+                    ok = res_iv.hi <= nb.hi
+                } else if ok && bits == 64 {
+                    ok = !a.empty && !b.empty && a.lo >= 0 && a.hi < VERIFY_I64_MAX
+                        && b.lo >= 0 && b.hi < VERIFY_I64_MAX
+                }
+                if ok {
+                    self.record_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+                } else {
+                    self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+                }
+            }
+        } else if op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
+            if bits == 0 || (!is_signed && !is_unsigned) {
+                self.taint_proved_site(eid, ProvedSiteKind.PsDivNonZero)
+                self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
+                return
+            }
+            let nz_ok = (!b.empty && iv_div_nonzero(b.lo, b.hi)) || div_nz
+            if !nz_ok {
+                self.taint_proved_site(eid, ProvedSiteKind.PsDivNonZero)
+                self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
+                return
+            }
+            self.record_proved_site(eid, ProvedSiteKind.PsDivNonZero)
+            if is_unsigned {
+                self.record_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
+            } else {
+                let wmin = if bits < 64 { int_width_bounds_for_head(head).lo } else { VERIFY_I64_MIN }
+                let no_min_m1 = (!a.empty && a.lo > wmin) || (!b.empty && (b.hi < -1 || b.lo > -1))
+                if no_min_m1 {
+                    self.record_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
+                } else {
+                    self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
+                }
+            }
+        } else if op.match(syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr) {
+            if bits > 0 && !b.empty && b.lo >= 0 && b.hi < bits {
+                self.record_proved_site(eid, ProvedSiteKind.PsShiftInRange)
+            } else {
+                self.taint_proved_site(eid, ProvedSiteKind.PsShiftInRange)
+            }
+        }
+    }
+
+    pub pure fn classify_and_record_unary_neg_proof(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inner Interval,
+        r IvOpResult,
+        types TypeTable
+    ) {
+        if !eid.is_some() || self.in_wrapping {
+            return
+        }
+        discard arena
+        let head = self.hir_exact_int_head(eid, types)
+        let bits = L0Verifier.exact_int_bits_for_proof(head)
+        if bits == 0 {
+            self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+            self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+            return
+        }
+        if L0Verifier.exact_int_is_signed_for_proof(head) {
+            var ok = r.overflow_ok && !r.iv.empty
+            if ok && bits < 64 {
+                let nb = int_width_bounds_for_head(head)
+                ok = r.iv.lo >= nb.lo && r.iv.hi <= nb.hi
+            }
+            if ok {
+                self.record_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+            } else {
+                self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
+            }
+        } else if L0Verifier.exact_int_is_unsigned_for_proof(head) {
+            if !inner.empty && inner.lo == 0 && inner.hi == 0 {
+                self.record_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+            } else {
+                self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
+            }
+        }
+    }
+
+    pub pure fn classify_and_record_cast_proof(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        src_eid syntax.ExprId,
+        inner Interval,
+        target_iv Interval,
+        tty Ty,
+        types TypeTable
+    ) {
+        if !eid.is_some() {
+            return
+        }
+        discard arena
+        let dst_head = self.hir_exact_int_head(eid, types)
+        let dst_bits = L0Verifier.exact_int_bits_for_proof(dst_head)
+        let src_head = self.hir_exact_int_head(src_eid, types)
+        let src_bits = L0Verifier.exact_int_bits_for_proof(src_head)
+        discard tty
+        if dst_bits == 0 || src_bits == 0 || inner.empty || target_iv.empty {
+            self.taint_proved_site(eid, ProvedSiteKind.PsCastSafe)
+            return
+        }
+        if src_head == "UInt64" && inner.hi >= VERIFY_I64_MAX {
+            self.taint_proved_site(eid, ProvedSiteKind.PsCastSafe)
+            return
+        }
+        if inner.lo >= target_iv.lo && inner.hi <= target_iv.hi {
+            self.record_proved_site(eid, ProvedSiteKind.PsCastSafe)
+        } else {
+            self.taint_proved_site(eid, ProvedSiteKind.PsCastSafe)
+        }
+    }
+
+    pub pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved Bool) {
+        if !eid.is_some() {
+            return
+        }
+        if proved {
+            self.record_proved_site(eid, ProvedSiteKind.PsBoundsSafe)
+        } else {
+            self.taint_proved_site(eid, ProvedSiteKind.PsBoundsSafe)
+        }
+    }
 }

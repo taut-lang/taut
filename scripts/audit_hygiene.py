@@ -183,6 +183,8 @@ def check_stale_docs(errors: list[str]) -> None:
     ]
     site_dir = ROOT / "site"
     for p in sorted(site_dir.rglob("*.html")):
+        if not p.is_file():
+            continue
         rel = p.relative_to(ROOT).as_posix()
         txt = p.read_text(encoding="utf-8")
         for label, rx in stale_site_patterns:
@@ -432,6 +434,8 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
     comp_dir = ROOT / "packages/taut-compiler"
     if comp_dir.is_dir():
         for p in sorted(comp_dir.rglob("*.taut")):
+            if not p.is_file():
+                continue
             rel = p.relative_to(ROOT).as_posix()
             if rel.endswith("_test.taut") or "/fixtures/" in rel:
                 continue
@@ -505,6 +509,8 @@ def check_c11_rt_ceiling(errors: list[str]) -> dict[str, int]:
     std_dir = ROOT / "std"
     if std_dir.is_dir():
         for p in sorted(std_dir.rglob("*.c")):
+            if not p.is_file():
+                continue
             rel = p.relative_to(ROOT).as_posix()
             errors.append(
                 f"[H18:c11-rt-ceiling] {rel}: C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
@@ -919,6 +925,8 @@ def check_compiler_enum_exhaustiveness(errors: list[str]) -> None:
         if not sub_dir.exists():
             continue
         for p in sorted(sub_dir.rglob("*.taut")):
+            if not p.is_file():
+                continue
             rel = p.relative_to(ROOT).as_posix()
             if rel.endswith("_test.taut") or "/fixtures/" in rel:
                 continue

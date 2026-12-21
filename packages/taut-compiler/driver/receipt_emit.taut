@@ -103,6 +103,19 @@ impl ReceiptEmitter {
         skip_verify Bool
     ) DriverReceiptResult {
         let parsed = syntax.Parser.parse_source_with_recovery(src)
+        ReceiptEmitter.emit_parsed_receipt(target, src, parsed, rep, mir_verified, strict_coverage, skip_verify)
+    }
+
+    /// Zero-reparse receipt emitter reusing the pipeline's already-parsed `syntax.ParseOutput`.
+    pub pure fn emit_parsed_receipt(
+        target Text,
+        src Text,
+        parsed syntax.ParseOutput,
+        rep taut_verify_pure.VerifyReport,
+        mir_verified Bool,
+        strict_coverage Bool,
+        skip_verify Bool
+    ) DriverReceiptResult {
         var syms List[ReceiptSymInfo] = []
         var direct_assumps List[ReceiptAssumpRec] = []
         var unspec_pub_fns List[Text] = []

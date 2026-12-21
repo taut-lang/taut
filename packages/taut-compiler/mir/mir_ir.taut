@@ -335,6 +335,8 @@ pub enum MirArithMode {
     AmNone = 0
     AmChecked = 1
     AmWrapping = 2
+    AmProvedNsw = 3
+    AmProvedNuw = 4
 }
 
 impl MirArithMode {
@@ -343,6 +345,15 @@ impl MirArithMode {
             MirArithMode.AmNone => ""
             MirArithMode.AmChecked => ".chk"
             MirArithMode.AmWrapping => ".wrap"
+            MirArithMode.AmProvedNsw => ".nsw"
+            MirArithMode.AmProvedNuw => ".nuw"
+        }
+    }
+
+    pub pure fn is_proved(self) Bool {
+        match self {
+            MirArithMode.AmProvedNsw | MirArithMode.AmProvedNuw => true
+            MirArithMode.AmNone | MirArithMode.AmChecked | MirArithMode.AmWrapping => false
         }
     }
 }
@@ -923,17 +934,18 @@ impl MirType {
 }
 
 pub record MirInst {
-    pub dst       MirValId
-    pub op        MirOpKind
-    pub ty        MirType
-    pub int_meta  MirIntMeta
-    pub cow_guard MirCowGuard
-    pub imm_int   Int
-    pub imm_str   Text
-    pub local_id  MirLocalId
-    pub a0        MirValId
-    pub a1        MirValId
-    pub args      List[MirValId]
+    pub dst         MirValId
+    pub op          MirOpKind
+    pub ty          MirType
+    pub int_meta    MirIntMeta
+    pub cow_guard   MirCowGuard
+    pub proved_safe Bool
+    pub imm_int     Int
+    pub imm_str     Text
+    pub local_id    MirLocalId
+    pub a0          MirValId
+    pub a1          MirValId
+    pub args        List[MirValId]
 }
 
 impl MirInst {
@@ -944,6 +956,7 @@ impl MirInst {
             ty = ty
             int_meta = MirIntMeta.for_op(op, ty)
             cow_guard = MirCowGuard.CgNone
+            proved_safe = false
             imm_int = 0
             imm_str = ""
             local_id = MirLocalId.zero()
@@ -960,6 +973,7 @@ impl MirInst {
             ty = ty
             int_meta = MirIntMeta.for_op(op, ty)
             cow_guard = guard
+            proved_safe = false
             imm_int = 0
             imm_str = ""
             local_id = MirLocalId.zero()
@@ -976,6 +990,7 @@ impl MirInst {
             ty = MirType.bool_ty()
             int_meta = MirIntMeta.from_type(cmp_ty, MirArithMode.AmWrapping)
             cow_guard = MirCowGuard.CgNone
+            proved_safe = false
             imm_int = 0
             imm_str = ""
             local_id = MirLocalId.zero()
