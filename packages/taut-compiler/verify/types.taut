@@ -819,7 +819,7 @@ impl TypeTable {
             || name == "UInt8" || name == "Byte" || name == "UInt16" || name == "UInt32" || name == "UInt64"
             || name == "ISize" || name == "USize"
             || name == "Float" || name == "Float32" || name == "Float64" || name == "Bool"
-            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List"
+            || name == "Text" || name == "Bytes" || name == "Unit" || name == "List" || name == "Map"
             || name == "Option" || name == "Result" || name == "GhostSeq" || name == "GhostMap"
             || name == "GhostSet" || name == "GhostMultiset" {
             return true
@@ -1107,6 +1107,36 @@ pub record FnTrapInfo {
     pub may_trap Bool
 }
 
+/// Typed per-function safety summary recorded directly by `L0Verifier` (zero line-number heuristics).
+pub record FnSafetySummary {
+    pub fn_name Text, pub has_safety_proof Bool, pub best_tier ProofTier, pub has_diag Bool, pub has_safety_diag Bool
+}
+
+impl FnSafetySummary {
+    pub pure fn from_slices(fn_name Text, proofs List[ProofEntry], p0 Int, diags List[Diag], d0 Int) FnSafetySummary {
+        var has_sp = false; var best_tier = ProofTier.TierL0Interval; var best_r = 0; var pi = if p0 < 0 { 0 } else { p0 }
+        while pi < len(proofs) {
+            let p = proofs[pi]
+            if !p.detail.contains("contract") && !p.detail.contains("ensures") {
+                has_sp = true
+                let r = if p.tier.tag() == ProofTier.TierKernelFarkas.tag() { 3 } else if p.tier.tag() == ProofTier.TierKernelBvBounds.tag() { 2 } else { 1 }
+                if r > best_r {
+                    best_r = r
+                    best_tier = p.tier
+                }
+            }
+            pi = v_inc(pi)
+        }
+        var has_d = false; var has_sd = false; var di = if d0 < 0 { 0 } else { d0 }
+        while di < len(diags) {
+            has_d = true
+            if diags[di].code.code_str().match("E0410" | "E0412" | "E0413" | "E0821" | "E0763") { has_sd = true }
+            di = v_inc(di)
+        }
+        FnSafetySummary { fn_name, has_safety_proof = has_sp, best_tier, has_diag = has_d, has_safety_diag = has_sd }
+    }
+}
+
 pub record ExprTypeEntry {
     pub expr_id syntax.ExprId
     pub ty_id   SemTypeId
@@ -1156,6 +1186,7 @@ pub record VerifiedHir {
     pub frames            List[FnFrameSummary]
     pub effects           List[FnEffectSummary]
     pub private_summaries List[PrivateFnSummary]
+    pub fn_safety         List[FnSafetySummary]
 }
 
 impl VerifiedHir {
@@ -1168,7 +1199,17 @@ impl VerifiedHir {
             frames = []
             effects = []
             private_summaries = []
+            fn_safety = []
         }
+    }
+
+    pub pure fn find_fn_safety(self, fn_name Text) Option[FnSafetySummary] {
+        var i = 0
+        while i < len(self.fn_safety) {
+            if self.fn_safety[i].fn_name == fn_name { return Some(self.fn_safety[i]) }
+            i = v_inc(i)
+        }
+        None
     }
 
     pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary] {

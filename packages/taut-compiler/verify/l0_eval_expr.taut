@@ -344,7 +344,8 @@ impl L0Verifier {
                             None => {}
                         }
                     }
-                    if !sym_lt_ok && self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env) {
+                    if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
+                        || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)) {
                         sym_lt_ok = true
                     }
                 }
@@ -527,7 +528,13 @@ impl L0Verifier {
                     return recv_iv
                 }
                 if !has_user_method {
+                    let pre_len_lo = match expr_arr_key_in_env(arena, en.lhs, env) {
+                        Some(ak) => env.get_len(ak).lo
+                        None => 0
+                    }
+                    let pre_views = env.ext.views
                     self.apply_mutating_method_len(arena, eid, env)
+                    self.apply_container_view_method(arena, eid, owner_tn, pre_len_lo, pre_views, env)
                 }
                 if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
                     let from_tname = match arena_get_expr(arena, en.lhs) {

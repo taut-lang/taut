@@ -536,7 +536,7 @@ impl Resolver {
                     return mi.ret_ty
                 }
                 None => {
-                    if type_qual_name == "TextBuilder" || type_qual_name == "Bytes" || type_qual_name == "List" {
+                    if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map") {
                         return self.types.lookup_named_type(type_qual_name)
                     }
                     if type_qual_name == "Text"

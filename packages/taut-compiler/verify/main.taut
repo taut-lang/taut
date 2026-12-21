@@ -51,6 +51,7 @@ impl PureVerifier {
         l0.verify_program(parsed.arena, parsed.program, hir.types)
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
+        hir.fn_safety = l0.fn_safety_summaries
         var li = 0
         while li < len(l0.diagnostics) {
             diags.push(l0.diagnostics[li])

@@ -595,3 +595,39 @@ fn test_receipt_canonical_seals_metadata_surrogates_and_lean_export_parity() {
         "compute_section_sha256 matches canonical layer_coverage_sha256"
     )
 }
+
+pure fn s3b_p(rid Text, fnm Text, k PropertyKind, ep ProofEndpoint, sk PropertySolverKind) PropertyEndpoint {
+    match PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => PropertyEndpoint.unproved("err", "err", k) }
+}
+pure fn s3b_seal(ls List[json.JsonValue], eps List[PropertyEndpoint]) Text {
+    var arr List[json.JsonValue] = []; var i = 0
+    while i < eps.len() {
+        arr.push(eps[i].to_json_value())
+        i = step_inc(i)
+    }
+    ReceiptSealVerifier.seal_verification_receipt(mk_full_receipt_base(ls).set("property_endpoints", json.JArr(arr))).stringify()
+}
+@test
+fn test_s3b_per_property_root_id_endpoints_seals_and_tampering() {
+    let aud = ReceiptAuditor.new(); let front = mk_front_layer()
+    let obj_l = json.JsonValue.object().set("layer", json.JStr("machine_code_leaf_tv")).set("endpoint", json.JStr("object")).set("expected_obligations", json.JInt(1)).set("generated_obligations", json.JInt(1)).set("verified_obligations", json.JInt(1)).set("verdict", json.JStr("COVERED"))
+    let pk_s = PropertyKind.Safety; let pk_f = PropertyKind.FunctionalSpec; let pk_r = PropertyKind.Frame
+    let pe_x = s3b_p("fn_x::safety::arith_bounds", "fn_x", pk_s, ProofEndpoint.Object, PropertySolverKind.KovaTv)
+    let pe_y = s3b_p("fn_y::ensures::0", "fn_y", pk_f, ProofEndpoint.Hir, PropertySolverKind.Lean4)
+    let pe_z = s3b_p("fn_z::frame::acct", "fn_z", pk_r, ProofEndpoint.Hir, PropertySolverKind.L0Interval)
+    let sealed_str = s3b_seal([front, obj_l], [pe_x, pe_y, pe_z])
+    testing.assert_true(aud.audit_json_strict(sealed_str).status() == AuditStatus.Verified, "strict per-property receipt verifies")
+    let parsed_eps = match json.JsonValue.parse(sealed_str) { Ok(d) => match d.get("property_endpoints") { Some(pv) => match PropertyEndpoint.parse_list(pv) { Ok(xs) => xs, Err(_) => [] }, None => [] }, Err(_) => [] }
+    testing.assert_eq_int(parsed_eps.len(), 3, "3 property endpoints parsed")
+    match PropertyEndpoint.query_by_root_id(parsed_eps, "fn_x::safety::arith_bounds") { Some(px) => testing.assert_true(px.endpoint_option() == Some(ProofEndpoint.Object) && px.solver_kind == PropertySolverKind.KovaTv, "fn_x safety Object"), None => testing.assert_true(false, "fn_x missing") }
+    match PropertyEndpoint.query_by_root_id(parsed_eps, "fn_y::ensures::0") { Some(py) => testing.assert_true(py.endpoint_option() == Some(ProofEndpoint.Hir) && py.solver_kind == PropertySolverKind.Lean4, "fn_y spec Hir"), None => testing.assert_true(false, "fn_y missing") }
+    testing.assert_true(aud.audit_json(sealed_str.replace_all("\"proved_endpoint\":\"hir\"", "\"proved_endpoint\":\"object\"")).status() == AuditStatus.Tampered, "single-property tamper rejected")
+    let fy = s3b_p("fn_y::ensures::0", "fn_y", pk_f, ProofEndpoint.Object, PropertySolverKind.Lean4)
+    let fz = s3b_p("fn_z::frame::acct", "fn_z", pk_r, ProofEndpoint.Object, PropertySolverKind.L0Interval)
+    testing.assert_true(aud.audit_json(s3b_seal([front, obj_l], [pe_x, fy])).status() == AuditStatus.Tampered, "FunctionalSpec above hir ceiling rejected")
+    testing.assert_true(aud.audit_json(s3b_seal([front, obj_l], [pe_x, fz])).status() == AuditStatus.Tampered, "Frame above hir ceiling rejected")
+    testing.assert_true(aud.audit_json(s3b_seal([front, obj_l], [pe_x, pe_x])).status() != AuditStatus.Verified, "duplicate root_id rejected")
+    testing.assert_true(PropertyEndpoint.try_new("bad::p", "bad", pk_s, Some(ProofEndpoint.Process), PropertySolverKind.KovaTv).is_err(), "Process rejected")
+    testing.assert_true(PropertyEndpoint.try_new("bad::u", "bad", pk_s, Some(ProofEndpoint.Hir), PropertySolverKind.Unproved).is_err(), "Unproved with ep rejected")
+    testing.assert_true(aud.audit_json(s3b_seal([front], [PropertyEndpoint.unproved("fn_u::ensures::0", "fn_u", pk_f)])).status() == AuditStatus.Tampered, "unproved under PROVED_CLEAN rejected")
+}

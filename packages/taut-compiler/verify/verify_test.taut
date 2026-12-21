@@ -3564,7 +3564,10 @@ impl Bag {
 }
 """
     let r_bl = PureVerifier.check_source(bogus_len_ens, false)
-    testing.assert_true(!r_bl.ok && r_bl.has_code(DiagCode.E0411), "FTDD NEG: pushing to self.items MUST fail len == old(len) with E0411")
+    testing.assert_true(
+        !r_bl.ok && r_bl.has_code(DiagCode.E0414) && r_bl.clauses_proved == 0,
+        "FTDD NEG: pushing to self.items MUST refute len == old(len) with E0414 (D-82 Slice 2)"
+    )
 }
 
 @test
@@ -4346,4 +4349,68 @@ pub fn reserve(inout s Stock, qty Positive[Int])
 """
     let r_ssku = PureVerifier.check_source(stock_sku_bad, false)
     testing.assert_true(!r_ssku.ok && r_ssku.has_code(DiagCode.E0414), "S-2 negative (b): accidental s.sku mutation MUST fail with E0414")
+}
+
+@test
+pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
+    // 1. Positive List/Bytes/Map abstract-view axioms (32 clauses: push, 2x push, pure push, if/else, set, pop, Bytes, Map)
+    let pos_src = "pub pure fn list_view(xs List[Int]) List[Int] { xs }\n"
+        ++ "pub fn append_item(inout xs List[Int], v Int, i Int) ensures len(xs) == old(len(xs)) + 1 ensures xs[old(len(xs))] == v ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(v) }\n"
+        ++ "pub fn push_two(inout xs List[Int], a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 2 ensures xs[old(len(xs))] == a ensures xs[old(len(xs)) + 1] == b ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(a); xs.push(b) }\n"
+        ++ "pub pure fn probe_pure(xs List[Int], v Int, i Int, m Map[Int, Int], k Int, k2 Int) Int requires i >= 0 && i < len(xs) && k2 != k ensures len(xs.push(v)) == len(xs) + 1 ensures xs.push(v)[len(xs)] == v ensures xs.push(v)[i] == xs[i] ensures len(list_view(xs)) == len(xs) ensures m.set(k, v).get(k) == Some(v) ensures m.set(k, v).get(k2) == m.get(k2) { 0 }\n"
+        ++ "pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 1 ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { if cond { xs.push(a) } else { xs.push(b) } }\n"
+        ++ "pub fn update_slot(inout xs List[Int], idx Int, v Int, j Int) requires idx >= 0 && idx < len(xs) ensures len(xs) == old(len(xs)) ensures xs[idx] == v ensures (j >= 0 && j < old(len(xs)) && j != idx) => xs[j] == old(xs[j]) { xs[idx] = v }\n"
+        ++ "pub fn drop_last(inout xs List[Int], i Int) requires len(xs) >= 1 ensures len(xs) == old(len(xs)) - 1 ensures (i >= 0 && i < len(xs)) => xs[i] == old(xs[i]) { discard xs.pop() }\n"
+        ++ "pub fn push_byte(inout buf Bytes, b UInt8, i Int) ensures len(buf) == old(len(buf)) + 1 ensures buf[old(len(buf))] == b ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i]) { buf.push(b) }\n"
+        ++ "pub fn snapshot_ok(inout xs List[Int]) ensures xs[old(len(xs))] == 10 { var v = 10; xs.push(v); v = 99 }\n"
+        ++ "pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
+        ++ "pub fn put_text(inout m Map[Text, Int], k Text, v Int, k2 Text) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
+        ++ "pub fn erase_key(inout m Map[Int, Int], k Int, k2 Int) ensures m.get(k) == None ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.remove(k) }\n"
+        ++ "pub pure fn singleton_map(k Int, v Int, k2 Int) Map[Int, Int] ensures result.get(k) == Some(v) ensures k2 != k => result.get(k2) == None { var m = Map.new(); m.set(k, v); m }\n"
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && r_pos.clauses_proved == 32, "D-82 S2: all 32 positive container view clauses must prove")
+
+    // 2. Oversized 20-element list literal (`> MAX_CONTAINER_VIEW_OPS`) MUST fail closed instead of misindexing!
+    let lit20 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
+    testing.assert_true(PureVerifier.check_source("pub pure fn lit20_len() Int ensures result == 20 { let xs = " ++ lit20 ++ "; len(xs) }", false).ok, "20-elem list literal length proves")
+    let r_lit20 = PureVerifier.check_source("pub pure fn lit20_idx() List[Int] ensures result[0] == 1 { let xs = " ++ lit20 ++ "; xs }", false)
+    testing.assert_true(!r_lit20.ok && r_lit20.clauses_proved == 0, "D-82 S2 negative: 20-elem ExList MUST fail closed")
+
+    // 3. Negative FTDD controls (off-by-one push, wrong val/set, snapshot, Map refutations, unguarded frames)
+    let neg_e0414 = [
+        "pub fn f(inout xs List[Int], a Int, b Int) ensures len(xs) == old(len(xs)) + 1 { xs.push(a); xs.push(b) }",
+        "pub fn f(inout xs List[Int], v Int) requires v < 1000 ensures xs[old(len(xs))] == v { xs.push(v + 1) }",
+        "pub fn f(inout xs List[Int], i Int, v Int) requires i >= 0 && i < len(xs) && v < 1000 ensures xs[i] == v { xs[i] = v + 1 }",
+        "pub fn f(inout xs List[Int]) ensures xs[old(len(xs))] == 99 { var v = 10; xs.push(v); v = 99 }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int) requires v < 1000 ensures m.get(k) == Some(v) { m.set(k, v + 1) }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int) ensures m.get(k) == Some(v) { m.remove(k) }",
+    ]
+    var ni = 0
+    while ni < len(neg_e0414) {
+        let rn = PureVerifier.check_source(neg_e0414[ni], false)
+        testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414"); ni = v_inc(ni)
+    }
+    let neg_fc = [
+        "pub fn f(inout xs List[Int], c Bool, a Int, b Int) ensures xs[old(len(xs))] == a { if c { xs.push(a) } else { xs.push(b) } }",
+        "pub fn f(inout xs List[Int], i Int, j Int) requires i >= 0 && i < len(xs) && j >= 0 && j < len(xs) ensures xs[j] == old(xs[j]) { xs[i] = 99 }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k2) == old(m.get(k2)) { m.set(k, v) }",
+    ]
+    ni = 0
+    while ni < len(neg_fc) {
+        let rn = PureVerifier.check_source(neg_fc[ni], false)
+        testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed"); ni = v_inc(ni)
+    }
+
+    // 4. Faithful `ensures`-to-Lean4 export: 2x push exports `+ (2 : Int)`, untranslatable/buggy fail closed (`Err`)!
+    let lean_two_src = "pub fn push_two(inout xs List[Int], a Int, b Int, i Int)\n"
+        ++ "    ensures len(xs) == old(len(xs)) + 2\n    ensures xs[old(len(xs))] == a\n"
+        ++ "    ensures xs[old(len(xs)) + 1] == b\n    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])\n{ xs.push(a); xs.push(b) }\n"
+    match LeanExporter.emit_container_view_lean_checked(lean_two_src, PureVerifier.check_source(lean_two_src, false)) {
+        Ok(lc) => testing.assert_true(!lc.contains("sorry") && !lc.contains("admit") && lc.contains("theorem taut_obl_push_two_ensures_0") && lc.contains("theorem taut_obl_push_two_ensures_3") && lc.contains("+ (2 : Int)"), "2x push translates actual + 2")
+        Err(e) => testing.assert_true(false, "push_two Lean export failed: " ++ e)
+    }
+    let untrans_src = "pub fn opaque_c(inout xs List[Int], v Int) ensures len(xs) == old(len(xs)) + 1 ensures len(xs) / 2 >= 0 { xs.push(v) }"
+    testing.assert_true(LeanExporter.emit_container_view_lean_checked(untrans_src, PureVerifier.check_source(untrans_src, false)).is_err(), "untranslatable ensures fails closed")
+    let bad_src = "pub fn bad(inout xs List[Int], a Int, b Int) ensures len(xs) == old(len(xs)) + 1 { xs.push(a); xs.push(b) }"
+    testing.assert_true(LeanExporter.emit_container_view_lean_checked(bad_src, PureVerifier.check_source(bad_src, false)).is_err(), "buggy source fails closed")
 }

@@ -10,6 +10,7 @@
 // Fail-closed on empty input, mismatched lengths, negative weight, non-zero residual,
 // non-negative RHS, or any 64-bit signed arithmetic overflow.
 
+import std.math.bigint as bi
 import std.text
 import std.verify
 
@@ -241,6 +242,17 @@ impl FarkasChecker {
                 has_pos_weight = true
             }
             let row = cert.rows[row_idx.raw()]
+            let tlen_all = row.terms.len()
+            var tj = 0
+            while tj < tlen_all {
+                if row.terms[tj].var_name.len() == 0 {
+                    return CheckResult.rejected(
+                        KernelErrCode.InvalidInput,
+                        "Farkas variable name cannot be empty"
+                    )
+                }
+                tj = step_inc(tj)
+            }
             if w != 0 {
                 match I64Math.checked_mul(w, row.rhs) {
                     None => {
@@ -403,5 +415,150 @@ impl FarkasChecker {
             i = step_inc(i)
         }
         self.verify(cert)
+    }
+}
+
+// =========================================================================
+// 4. Unified Column-Mapped Wire Decoding & Checked `i64`/`i128` Farkas Verifier
+// =========================================================================
+
+pub pure fn col_idx_in_bounds(col_idx Int, ncols Int) Bool
+    requires ncols >= 0
+    ensures result == (col_idx >= 0 && col_idx < ncols)
+{ col_idx >= 0 && col_idx < ncols }
+
+pub pure fn wire_dims_valid(nrows Int, nweights Int, max_rows Int) Bool
+    requires max_rows > 0
+    ensures result == (nrows > 0 && nrows <= max_rows && nrows == nweights)
+{ nrows > 0 && nrows <= max_rows && nrows == nweights }
+
+pure fn fits_wire_int(v bi.BigInt, use_i128 Bool) Bool {
+    if use_i128 { I64Math.fits_i128(v) } else { v.to_int().is_some() }
+}
+
+pub record FarkasWireTerm { pub col_idx Int, pub coeff bi.BigInt }
+impl FarkasWireTerm {
+    pub pure fn new(col_idx Int, coeff bi.BigInt) FarkasWireTerm { FarkasWireTerm { col_idx, coeff } }
+    pub pure fn from_int(col_idx Int, coeff Int) FarkasWireTerm {
+        FarkasWireTerm { col_idx, coeff = bi.BigInt.from(coeff) }
+    }
+    pub pure fn eq_exact(self, o FarkasWireTerm) Bool { self.col_idx == o.col_idx && self.coeff.cmp(o.coeff) == 0 }
+}
+
+pub record FarkasWireRow { pub terms List[FarkasWireTerm], pub rhs bi.BigInt }
+impl FarkasWireRow {
+    pub pure fn new(terms List[FarkasWireTerm], rhs bi.BigInt) FarkasWireRow { FarkasWireRow { terms, rhs } }
+    pub pure fn from_int_rhs(terms List[FarkasWireTerm], rhs Int) FarkasWireRow {
+        FarkasWireRow { terms, rhs = bi.BigInt.from(rhs) }
+    }
+    pub pure fn matches_exact(self, o FarkasWireRow) Bool {
+        if self.rhs.cmp(o.rhs) != 0 || self.terms.len() != o.terms.len() { return false }
+        var i = 0
+        while i < self.terms.len() {
+            if !self.terms[i].eq_exact(o.terms[i]) { return false }
+            i = step_inc(i)
+        }
+        true
+    }
+}
+
+pub record FarkasWireCert { pub col_names List[Text], pub rows List[FarkasWireRow], pub weights List[bi.BigInt] }
+impl FarkasWireCert {
+    pub pure fn new(col_names List[Text], rows List[FarkasWireRow], weights List[bi.BigInt]) FarkasWireCert {
+        FarkasWireCert { col_names, rows, weights }
+    }
+    pub pure fn validate_col_table(col_names List[Text]) Result[Int, KernelErr] {
+        let ncols = col_names.len()
+        if ncols == 0 { return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty wire column table")) }
+        var i = 0
+        while i < ncols {
+            let name = col_names[i]
+            if name.len() == 0 { return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty wire column name")) }
+            var j = step_inc(i)
+            while j < ncols {
+                if col_names[j] == name {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate wire column `" ++ name ++ "`"))
+                }
+                j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+        Ok(ncols)
+    }
+}
+
+impl FarkasChecker {
+    /// Unified end-to-end wire Farkas verifier (`use_i128=false` -> `i64`, `true` -> `i128`).
+    pub pure fn verify_wire_bounded(self, wire FarkasWireCert, use_i128 Bool) CheckResult {
+        match FarkasWireCert.validate_col_table(wire.col_names) { Err(e) => { return CheckResult.rejected(e.code, e.detail) }, Ok(_) => {} }
+        let ncols = wire.col_names.len(); let m = wire.rows.len()
+        if !wire_dims_valid(m, wire.weights.len(), self.max_rows) {
+            return CheckResult.rejected(KernelErrCode.InvalidInput, "wire dimension invalid")
+        }
+        var col_sums List[bi.BigInt] = []; var ci = 0
+        while ci < ncols {
+            col_sums.push(bi.BigInt.zero())
+            ci = step_inc(ci)
+        }
+        let zero = bi.BigInt.zero(); var rhs_sum = bi.BigInt.zero(); var has_pos = false; var i = 0
+        while i < m {
+            let w = wire.weights[i]; let row = wire.rows[i]
+            if !fits_wire_int(w, use_i128) || !fits_wire_int(row.rhs, use_i128) {
+                return CheckResult.rejected(ArithmeticOverflow, "wire input overflow")
+            }
+            if w.cmp(zero) < 0 { return CheckResult.rejected(NegativeWeight, "wire weight negative") }
+            if w.cmp(zero) > 0 { has_pos = true }
+            let wr = w.mul(row.rhs); let nr = rhs_sum.add(wr)
+            if !fits_wire_int(wr, use_i128) || !fits_wire_int(nr, use_i128) {
+                return CheckResult.rejected(ArithmeticOverflow, "wire RHS sum overflow")
+            }
+            rhs_sum = nr; var j = 0
+            while j < row.terms.len() {
+                let wt = row.terms[j]; let c = wt.col_idx
+                if !col_idx_in_bounds(c, ncols) || c >= col_sums.len() {
+                    return CheckResult.rejected(KernelErrCode.InvalidInput, "wire col_idx OOB")
+                }
+                if !fits_wire_int(wt.coeff, use_i128) {
+                    return CheckResult.rejected(ArithmeticOverflow, "wire coeff overflow")
+                }
+                let wc = w.mul(wt.coeff); let nc = col_sums[c].add(wc)
+                if !fits_wire_int(wc, use_i128) || !fits_wire_int(nc, use_i128) {
+                    return CheckResult.rejected(ArithmeticOverflow, "wire coeff sum overflow")
+                }
+                col_sums[c] = nc; j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+        if !has_pos { return CheckResult.rejected(RhsNonNegative, "wire weights all zero") }
+        var k = 0
+        while k < col_sums.len() {
+            if !col_sums[k].is_zero() { return CheckResult.rejected(ResidualNonZero, "wire residual non-zero") }
+            k = step_inc(k)
+        }
+        if rhs_sum.cmp(zero) >= 0 { return CheckResult.rejected(RhsNonNegative, "wire RHS sum >= 0") }
+        CheckResult.verified(m)
+    }
+
+    pub pure fn verify_wire_i64(self, wire FarkasWireCert) CheckResult { self.verify_wire_bounded(wire, false) }
+    pub pure fn verify_wire_i128(self, wire FarkasWireCert) CheckResult { self.verify_wire_bounded(wire, true) }
+
+    pub pure fn verify_wire_obligation(
+        self,
+        premises List[FarkasWireRow],
+        neg Option[FarkasWireRow],
+        wire FarkasWireCert,
+        i128 Bool
+    ) CheckResult {
+        var i = 0
+        while i < wire.rows.len() {
+            let r = wire.rows[i]; var ok = match neg { Some(ng) => r.matches_exact(ng), None => false }; var pi = 0
+            while !ok && pi < premises.len() {
+                if r.matches_exact(premises[pi]) { ok = true }
+                pi = step_inc(pi)
+            }
+            if !ok { return CheckResult.rejected(KernelErrCode.InvalidInput, "wire row unbound") }
+            i = step_inc(i)
+        }
+        self.verify_wire_bounded(wire, i128)
     }
 }

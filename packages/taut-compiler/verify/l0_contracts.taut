@@ -643,6 +643,7 @@ impl L0Verifier {
                     ens_eval_env.restore_len_under(pname, self.active_entry_env)
                     ens_eval_env.clear_ne_consts(pname)
                     ens_eval_env.ext.clear_for_key(pname, true, true, true)
+                    ens_eval_env.ext.views.unmark_invalidated(pname)
                     if self.active_entry_env.is_finite_var(pname) {
                         ens_eval_env.add_finite(pname)
                     } else {
@@ -662,6 +663,7 @@ impl L0Verifier {
             ens_eval_env.set("result", ret_iv)
             ens_eval_env.reset_len_under("result")
             L0Verifier.copy_prefixed_lengths(ret_snap_env, "$result", "result", ens_eval_env)
+            self.snapshot_ret_container_view(arena, ret_eid, env, ens_eval_env)
             ens_eval_env.clear_ne_consts("result")
             ens_eval_env.clear_sym_lin("result")
             if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
@@ -738,6 +740,11 @@ impl L0Verifier {
             arena, en.lhs, en.rhs, op_tag, ens_eval_env, ret_eid, allow_result, types
         ) {
             Some(dm_res) => { return dm_res }
+            None => {}
+        }
+        // 1d. D-82 Slice 2: Container Abstract `View` axioms (`List`, `Bytes`, `Map`)
+        match self.verify_container_view_pred(arena, en.lhs, en.rhs, op_tag, ens_eval_env) {
+            Some(cv_res) => { return cv_res }
             None => {}
         }
 
@@ -883,6 +890,12 @@ impl L0Verifier {
                                 env_with_res.set("old(" ++ eb.name ++ ")", eb.iv)
                                 ebi = v_inc(ebi)
                             }
+                            var eli = 0
+                            while eli < len(self.active_entry_env.len_map) {
+                                let el = self.active_entry_env.len_map[eli]
+                                env_with_res.set(old_len_sym(el.name), el.iv)
+                                eli = v_inc(eli)
+                            }
                             env_with_res.set("$result", ret_iv)
                         }
                         match diff.as_diff_pair() {
@@ -944,6 +957,7 @@ impl L0Verifier {
                             match diff.single_term() {
                                 Some(st) => {
                                     if st.coeff != 0 && st.name != "$result"
+                                        && !st.name.starts_with("old(len(")
                                         && !stmt_list_has_control_guard(arena, self.active_body, 0) {
                                         let place = strip_old_wrapper(st.name)
                                         if !self.requires_mentions_place(arena, place) {

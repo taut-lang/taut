@@ -412,6 +412,7 @@ pub pure fn refine_env_from_cond_subst(
         if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
             refine_env_from_cond(arena, eff_eid, polarity, env, 0)
         }
+        refine_container_view_cond(arena, cn.lhs, cn.rhs, op_tag, env)
     } else {
         refine_cmp_pair_subst(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, both_int, env)
     }

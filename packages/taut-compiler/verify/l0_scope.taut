@@ -845,6 +845,15 @@ impl L0Env {
             }
             eei = v_inc(eei)
         }
+        self.ext.views.commit_from_block(child.ext.views, local_decls, all_outer_muts)
+        var svi = 0
+        while svi < len(self.ext.views.entries) {
+            let sv = self.ext.views.entries[svi]
+            if !sv.is_map {
+                self.set_sym_len_lin(sv.key, sv.cur_len_lin)
+            }
+            svi = v_inc(svi)
+        }
         self.defers = child.defers
     }
 }

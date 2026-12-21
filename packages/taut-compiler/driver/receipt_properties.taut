@@ -1,0 +1,112 @@
+// packages/taut-compiler/driver/receipt_properties.taut
+// Narrow Slice S-3b: Typed Per-Property / `root_id` Receipt Endpoint Builder & Query API.
+// Derives every `PropertyEndpoint` strictly from typed `VerifyReport` (`clause_outcomes`, `hir.frames`,
+// `hir.fn_safety` — zero line-number heuristics): `FunctionalSpec` & `Frame` -> `Hir`; `Safety` -> `Mir|Hir`.
+
+import std.encoding.json
+import std.text
+import taut_kernel
+import taut_verify_pure
+
+pub record ReceiptPropertyBuilder {}
+
+impl ReceiptPropertyBuilder {
+    pub pure fn collect_property_endpoints(
+        rep taut_verify_pure.VerifyReport, mir_ok Bool, lean_ok Bool, skip Bool
+    ) List[taut_kernel.PropertyEndpoint] {
+        var out List[taut_kernel.PropertyEndpoint] = []
+        if skip { return out }
+        let g_err = rep.has_code(taut_verify_pure.DiagCode.E0821) || rep.has_code(taut_verify_pure.DiagCode.E0763)
+        var efns List[Text] = []; var ecnts List[Int] = []; var ci = 0
+        while ci < len(rep.clause_outcomes) {
+            let co = rep.clause_outcomes[ci]
+            if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
+                let rid = co.fn_name ++ "::ensures::" ++ text.from_int(next_ord(efns, ecnts, co.fn_name))
+                let sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else if co.detail.contains("Farkas")
+                    || co.detail.contains("farkas") { taut_kernel.PropertySolverKind.KernelFarkas } else { taut_kernel.PropertySolverKind.L0Interval }
+                let ep = if co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag() { mk_p(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec, taut_kernel.ProofEndpoint.Hir, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec) }
+                push_uniq_prop(out, ep)
+            }
+            ci = d_inc(ci)
+        }
+        let fr_sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else { taut_kernel.PropertySolverKind.L0Interval }
+        var fi = 0
+        while fi < len(rep.hir.frames) {
+            let fm = rep.hir.frames[fi]
+            match rep.hir.find_fn_safety(fm.fn_name) {
+                Some(fs) => {
+                    var pi = 0
+                    while pi < len(fm.params) {
+                        let pf = fm.params[pi]
+                        if pf.is_inout && !pf.writes.is_all {
+                            let rid = fm.fn_name ++ "::frame::" ++ pf.param_name
+                            push_uniq_prop(out, if !fs.has_diag { mk_p(rid, fm.fn_name, taut_kernel.PropertyKind.Frame, taut_kernel.ProofEndpoint.Hir, fr_sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fm.fn_name, taut_kernel.PropertyKind.Frame) })
+                        }
+                        pi = d_inc(pi)
+                    }
+                }
+                None => {}
+            }
+            fi = d_inc(fi)
+        }
+        let sep = if mir_ok { taut_kernel.ProofEndpoint.Mir } else { taut_kernel.ProofEndpoint.Hir }
+        var si = 0
+        while si < len(rep.hir.fn_safety) {
+            let fs = rep.hir.fn_safety[si]
+            if fs.has_safety_proof || fs.has_safety_diag {
+                let rid = fs.fn_name ++ "::safety::arith_bounds"
+                let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_kernel.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_kernel.PropertySolverKind.KernelBvBounds } else { taut_kernel.PropertySolverKind.L0Interval }
+                push_uniq_prop(out, if !fs.has_safety_diag && !g_err { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) })
+            }
+            si = d_inc(si)
+        }
+        out
+    }
+    pub pure fn to_json_array(eps List[taut_kernel.PropertyEndpoint]) json.JsonValue {
+        var arr List[json.JsonValue] = []; var i = 0
+        while i < len(eps) {
+            arr.push(eps[i].to_json_value())
+            i = d_inc(i)
+        }
+        json.JArr(arr)
+    }
+    /// Fail-closed consumer query API: verifies SHA-256 seals & layer ceilings FIRST via `ReceiptAuditor`.
+    pub pure fn query_sealed_receipt(receipt_json Text, root_id Text) Result[Option[taut_kernel.PropertyEndpoint], Text] {
+        let rep = taut_kernel.ReceiptAuditor.new().audit_json(receipt_json)
+        if !rep.result.is_verified() { return Err("FAIL-CLOSED: " ++ rep.result.err_message()) }
+        let root = match json.JsonValue.parse(receipt_json) { Ok(v) => v, Err(e) => { return Err(e.message) } }
+        match root.get("property_endpoints") {
+            None => Ok(None)
+            Some(pv) => match taut_kernel.PropertyEndpoint.parse_list(pv) { Ok(eps) => Ok(taut_kernel.PropertyEndpoint.query_by_root_id(eps, root_id)), Err(e) => Err(e.format()) }
+        }
+    }
+}
+pure fn mk_p(
+    rid Text,
+    fnm Text,
+    k taut_kernel.PropertyKind,
+    ep taut_kernel.ProofEndpoint,
+    sk taut_kernel.PropertySolverKind
+) taut_kernel.PropertyEndpoint {
+    match taut_kernel.PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => taut_kernel.PropertyEndpoint.unproved(rid, fnm, k) }
+}
+pure fn next_ord(inout fns List[Text], inout cnts List[Int], fnm Text) Int {
+    var i = 0
+    while i < len(fns) && i < len(cnts) {
+        if fns[i] == fnm {
+            let c = cnts[i]
+            cnts[i] = d_inc(c)
+            return c
+        }
+        i = d_inc(i)
+    }
+    fns.push(fnm); cnts.push(1); 0
+}
+pure fn push_uniq_prop(inout dst List[taut_kernel.PropertyEndpoint], e taut_kernel.PropertyEndpoint) {
+    var i = 0
+    while i < len(dst) {
+        if dst[i].root_id == e.root_id { return }
+        i = d_inc(i)
+    }
+    dst.push(e)
+}
