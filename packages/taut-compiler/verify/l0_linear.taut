@@ -919,7 +919,7 @@ pub pure fn expr_to_lin(
                 if env.is_path_mutated(fp.root, fp.key) {
                     return None
                 }
-                Some(LinExpr.var_term("old(" ++ fp.key ++ ")"))
+                Some(LinExpr.var_term(if fp.root == "result" { fp.key } else { "old(" ++ fp.key ++ ")" }))
             }
             None => None
         }
@@ -1083,7 +1083,11 @@ pub pure fn expr_struct_eq_pure(
         ExMethodCall => a.text == "raw" && b.text == "raw" && len(a.args) == 0 && len(b.args) == 0
             && env.allows_raw_identity(arena, a.lhs)
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
-        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExField
+        ExCall => len(a.args) == 1 && len(b.args) == 1 && !call_has_named_args(a.arg_names)
+            && !call_has_named_args(b.arg_names)
+            && match arena_get_expr(arena, a.lhs) { Some(la) => la.kind.tag() == syntax.ExprKind.ExIdent.tag() && la.text.match("Some" | "Ok" | "Err") && match arena_get_expr(arena, b.lhs) { Some(lb) => lb.kind.tag() == syntax.ExprKind.ExIdent.tag() && lb.text == la.text, None => false }, None => false }
+            && expr_struct_eq_pure(arena, a.args[0], b.args[0], env, v_inc(depth))
+        ExFloat | ExCStr | ExByteStr | ExFStr | ExImplies | ExRange | ExCoalesce | ExCast | ExField
             | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExIf | ExMatch | ExBlock
             | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExComptime | ExUnsafe | ExWrapping
             | ExOld | ExPackBits | ExQuote | ExUnquote | ExForall | ExExists | ExBreak | ExContinue => false

@@ -25,7 +25,7 @@ pub pure fn resolve_subst_expr(
                 var i = 0
                 while i < len(snames) && i < len(sexprs) {
                     if snames[i] == en.text {
-                        return sexprs[i]
+                        return if sexprs[i].is_some() { sexprs[i] } else { eid }
                     }
                     i = v_inc(i)
                 }
@@ -112,7 +112,10 @@ pub pure fn resolve_subst_arr_key(
         return None
     }
     if len(snames) == 0 {
-        return extract_ident_or_raw_in_env(arena, eid, env)
+        return match extract_ident_or_raw_in_env(arena, eid, env) {
+            Some(k) => Some(k)
+            None => match extract_field_path_key(arena, eid) { Some(fp) => Some(fp.key), None => None }
+        }
     }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -122,7 +125,7 @@ pub pure fn resolve_subst_arr_key(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return extract_ident_or_raw_in_env(arena, sexprs[i], env)
+                return if sexprs[i].is_some() { extract_ident_or_raw_in_env(arena, sexprs[i], env) } else { Some(en.text) }
             }
             i = v_inc(i)
         }
@@ -219,7 +222,7 @@ pub pure fn eval_subst_const_int(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return eval_const_int_in_env(arena, sexprs[i], env, 0)
+                return if sexprs[i].is_some() { eval_const_int_in_env(arena, sexprs[i], env, 0) } else { None }
             }
             i = v_inc(i)
         }
@@ -267,7 +270,7 @@ pub pure fn eval_subst_lin(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return expr_to_lin(arena, sexprs[i], env, None, false, 0)
+                return if sexprs[i].is_some() { expr_to_lin(arena, sexprs[i], env, None, false, 0) } else { Some(LinExpr.var_term(en.text)) }
             }
             i = v_inc(i)
         }
@@ -348,7 +351,7 @@ pub pure fn subst_expr_is_proven_int(
         var i = 0
         while i < len(snames) && i < len(sexprs) {
             if snames[i] == en.text {
-                return expr_is_proven_int_in_env(arena, sexprs[i], env, 0)
+                return if sexprs[i].is_some() { expr_is_proven_int_in_env(arena, sexprs[i], env, 0) } else { list_has_text(env.ext.int_scalar_vars, en.text) }
             }
             i = v_inc(i)
         }

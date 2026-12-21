@@ -127,8 +127,24 @@ impl EffectAnalyzer {
                     None => ""
                 }
             }
+            syntax.ExprKind.ExIndex => {
+                let lty = self.infer_expr_ty(arena, en.lhs, fn_idx, env, nd)
+                let lh = effect_type_str_head(lty)
+                let la = effect_type_str_args(lty)
+                if lh == "List" && len(la) == 1 { la[0] } else { "" }
+            }
             syntax.ExprKind.ExMethodCall => {
                 let rty = self.infer_expr_ty(arena, en.lhs, fn_idx, env, nd)
+                if rty.is_empty() {
+                    let st_ret = match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+                            if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
+                            else if ln.text == "TextBuilder" && en.text == "new" { "TextBuilder" } else { "" }
+                        } else { "" }
+                        None => ""
+                    }
+                    if !st_ret.is_empty() { return st_ret }
+                }
                 if rty.starts_with("dyn ") && rty.len() > 4 {
                     match self.find_trait_method(rty[4..rty.len()], en.text) {
                         Some(tm) => tm.ret_type_name
@@ -136,6 +152,13 @@ impl EffectAnalyzer {
                     }
                 } else {
                     let rhead = effect_type_str_head(rty)
+                    if effect_is_bigint_ty(rhead) {
+                        if en.text.match("abs" | "neg" | "add" | "sub" | "mul" | "div" | "rem" | "pow") {
+                            return "BigInt"
+                        }
+                        if en.text == "to_int" { return "Option[Int]" }
+                        if en.text.match("to_text" | "display") { return "Text" }
+                    }
                     let rargs = effect_type_str_args(rty)
                     if !rhead.is_empty() {
                         var raw_ret = ""
@@ -189,7 +212,7 @@ impl EffectAnalyzer {
             syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
                 | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
                 | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
-                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
                 | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExTuple | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
                 | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
@@ -358,8 +381,19 @@ impl EffectAnalyzer {
         let mname = en.text
         match arena_get_expr(arena, en.lhs) {
             Some(recv) => {
+                if recv.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    if recv.text == "BigInt" && effect_is_bigint_method(mname) {
+                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                    }
+                    if recv.text == "TextBuilder" && effect_is_allocating_static_call(mname) {
+                        res.mask.heap_alloc = true; return res
+                    }
+                }
                 if recv.kind.tag() == syntax.ExprKind.ExIdent.tag()
                     && EffectAnalyzer.lookup_alias(env.aliases, recv.text).is_none() {
+                    if recv.text == "BigInt" && effect_is_bigint_method(mname) {
+                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                    }
                     if recv.text.match("io" | "fs" | "net" | "os" | "process") {
                         self.propagate_arg_closure_mutations(
                             arena,
@@ -371,9 +405,7 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
-                        res.mask.io = true
-                        res.mask.heap_alloc = true
-                        return res
+                        res.mask.io = true; res.mask.heap_alloc = true; return res
                     }
                     if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "text")
                         && effect_is_allocating_static_call(mname) {
@@ -387,8 +419,7 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
-                        res.mask.heap_alloc = true
-                        return res
+                        res.mask.heap_alloc = true; return res
                     }
                     let cidx = self.find_idx(recv.text ++ "." ++ mname)
                     if cidx >= 0 && cidx < len(self.summaries) {
@@ -424,6 +455,24 @@ impl EffectAnalyzer {
                             depth
                         )
                         return res
+                    }
+                    if recv_is_unshadowed {
+                        let midx = self.find_idx(mname)
+                        if midx >= 0 && midx < len(self.summaries) {
+                            return self.apply_call_effects(
+                                arena,
+                                midx,
+                                en.args,
+                                en.arg_names,
+                                false,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                outer_decls,
+                                depth
+                            )
+                        }
                     }
                 }
             }
@@ -510,7 +559,12 @@ impl EffectAnalyzer {
         // explicit trait impl (`Trait::X.m`), inherited trait default, or callable field —
         // NEVER fall through to builtin `get`/`len`/`pop` whitelist!
         if !recv_head.is_empty() {
-            let exact_impl = self.find_idx(recv_head ++ "." ++ mname)
+            let short_head = match recv_head.rfind(".") {
+                Some(dp) => if dp + 1 < recv_head.len() { recv_head[dp + 1..recv_head.len()] } else { recv_head }
+                None => recv_head
+            }
+            let exact_impl0 = self.find_idx(recv_head ++ "." ++ mname)
+            let exact_impl = if exact_impl0 >= 0 { exact_impl0 } else if short_head != recv_head { self.find_idx(short_head ++ "." ++ mname) } else { -1 }
             if exact_impl >= 0 && exact_impl < len(self.summaries) {
                 let has_self = len(self.summaries[exact_impl].all_param_names) > 0
                     && self.summaries[exact_impl].all_param_names[0] == "self"
@@ -596,7 +650,12 @@ impl EffectAnalyzer {
                 discard res.mask.union_with(EffectMask.all())
                 return res
             }
-            if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw") {
+            if effect_is_bigint_ty(recv_head) && effect_is_bigint_method(mname) {
+                res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+            }
+            if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
+                || (mname == "name" && len(en.args) == 0 && list_has_text(self.enum_name_types, short_head))
+                || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
                 return res
             }
             self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
@@ -693,6 +752,9 @@ impl EffectAnalyzer {
         }
         if effect_is_pure_builtin_method(mname) {
             return res
+        }
+        if effect_is_bigint_method(mname) {
+            res.mask.heap_alloc = true; res.mask.may_trap = true; return res
         }
         if mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
             && recv_ty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" |
@@ -1281,134 +1343,4 @@ pure fn effect_type_str_args(ty_str Text) List[Text] {
         out.push(ty_str[start..n - 1])
     }
     out
-}
-
-pure fn effect_format_type_app(head Text, args List[Text]) Text {
-    if len(args) == 0 {
-        return head
-    }
-    var b = text.TextBuilder.new()
-    b.push(head)
-    b.push("[")
-    var i = 0
-    while i < len(args) {
-        if i > 0 { b.push(",") }
-        b.push(args[i])
-        i = v_inc(i)
-    }
-    b.push("]")
-    b.finish()
-}
-
-/// Substitutes generic parameters (`tparams[i] -> targs[i]`) recursively through structured type strings.
-pure fn effect_subst_type_str(ty_str Text, tparams List[Text], targs List[Text]) Text {
-    effect_subst_type_str_rec(ty_str, tparams, targs, 0)
-}
-
-pure fn effect_subst_type_str_rec(ty_str Text, tparams List[Text], targs List[Text], depth Int) Text {
-    if ty_str.is_empty() || ty_str == effect_unknown_alias_sentinel() || ty_str.starts_with("dyn ") || ty_str == "fn" {
-        return ty_str
-    }
-    if depth > 16 {
-        return effect_unknown_alias_sentinel()
-    }
-    let head = effect_type_str_head(ty_str)
-    let args = effect_type_str_args(ty_str)
-    var ti = 0
-    while ti < len(tparams) {
-        if tparams[ti] == head {
-            if ti < len(targs) && !targs[ti].is_empty() {
-                return targs[ti]
-            }
-            return head
-        }
-        ti = v_inc(ti)
-    }
-    if len(args) == 0 {
-        return ty_str
-    }
-    var sub_args List[Text] = []
-    var ai = 0
-    while ai < len(args) {
-        sub_args.push(effect_subst_type_str_rec(args[ai], tparams, targs, v_inc(depth)))
-        ai = v_inc(ai)
-    }
-    effect_format_type_app(head, sub_args)
-}
-
-/// Expands a `TypeId` into a structured type string (`"Box[dyn Run]"`, `"fn"`, `"List[Int]"`, etc.):
-///   - Enclosing generic parameters (`bound_params`) take strict precedence over global `alias`es!
-///   - Parameterized `alias Id[T] = T` substitutes arguments cleanly.
-///   - Chains deeper than 32 alias hops fail closed to `effect_unknown_alias_sentinel()` (NEVER `""`)!
-pure fn effect_expand_type_str(
-    aliases List[TypeAliasInfo],
-    arena syntax.AstArena,
-    tid syntax.TypeId,
-    bound_params List[Text],
-    depth Int
-) Text {
-    if !tid.is_some() {
-        return ""
-    }
-    if depth > 48 {
-        return effect_unknown_alias_sentinel()
-    }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
-        return ""
-    }
-    let tn = arena.types[idx]
-    match tn.kind {
-        syntax.TypeKind.TyFn => "fn"
-        syntax.TypeKind.TyDyn => "dyn " ++ tn.name
-        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyInferred => ""
-        syntax.TypeKind.TyNamed => {
-            var exp_args List[Text] = []
-            var ai = 0
-            while ai < len(tn.args) {
-                exp_args.push(effect_expand_type_str(aliases, arena, tn.args[ai], bound_params, v_inc(depth)))
-                ai = v_inc(ai)
-            }
-            if list_has_text(bound_params, tn.name) {
-                return effect_format_type_app(tn.name, exp_args)
-            }
-            var k = 0
-            while k < len(aliases) {
-                if aliases[k].alias_name == tn.name {
-                    if depth >= 32 {
-                        return effect_unknown_alias_sentinel()
-                    }
-                    let body = effect_expand_type_str(
-                        aliases,
-                        arena,
-                        aliases[k].target_ty,
-                        aliases[k].type_params,
-                        v_inc(depth)
-                    )
-                    if body == effect_unknown_alias_sentinel() {
-                        return effect_unknown_alias_sentinel()
-                    }
-                    if len(aliases[k].type_params) > 0 {
-                        return effect_subst_type_str(body, aliases[k].type_params, exp_args)
-                    }
-                    return body
-                }
-                k = v_inc(k)
-            }
-            effect_format_type_app(tn.name, exp_args)
-        }
-    }
-}
-
-pure fn effect_resolve_type_with_params(
-    aliases List[TypeAliasInfo],
-    arena syntax.AstArena,
-    tid syntax.TypeId,
-    bound_params List[Text]
-) Text {
-    effect_expand_type_str(aliases, arena, tid, bound_params, 0)
-}
-
-pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Text {
-    effect_expand_type_str(aliases, arena, tid, [], 0)
 }

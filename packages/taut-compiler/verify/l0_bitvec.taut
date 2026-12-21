@@ -1047,10 +1047,27 @@ impl L0Verifier {
     ) SemTypeId {
         let scrut_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
         let scrut_ty = types.get(scrut_id)
-        let scrut_elem = if scrut_ty.kind.match(TyKind.TyOption | TyKind.TyResult) && scrut_ty.elem.raw() > 0 {
+        var scrut_elem = if scrut_ty.kind.match(TyKind.TyOption | TyKind.TyResult) && scrut_ty.elem.raw() > 0 {
             scrut_ty.elem
         } else {
             types.ty_unknown()
+        }
+        if scrut_elem.raw() == types.ty_unknown().raw() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && ln.text == "to_int" && len(ln.args) == 0 {
+                        let rt = types.get(
+                            self.infer_l0_ty_id_binds(arena, ln.lhs, types, bind_names, bind_tys, v_inc(depth))
+                        ).name
+                        if types.find_method(rt, "to_int").is_none()
+                            && (rt.is_empty() || rt.match("Any" | "Text" | "BigInt") || rt.ends_with(".BigInt")) {
+                            scrut_elem = types.ty_int()
+                        }
+                    }
+                }
+                None => {}
+            }
         }
         let scrut_extra = if scrut_ty.kind.tag() == TyKind.TyResult.tag() && scrut_ty.extra.raw() > 0 {
             scrut_ty.extra

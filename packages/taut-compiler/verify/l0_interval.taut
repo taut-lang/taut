@@ -148,7 +148,10 @@ impl Interval {
         Interval { lo = v, hi = v, empty = false }
     }
 
-    pub pure fn range(lo Int, hi Int) Interval {
+    pub pure fn range(lo Int, hi Int) Interval
+        ensures !iv_is_valid(lo, hi) => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if !iv_is_valid(lo, hi) {
             return Interval.bottom()
         }
@@ -188,13 +191,19 @@ impl Interval {
         Interval.range(iv_join_lo(self.lo, other.lo), iv_join_hi(self.hi, other.hi))
     }
 
-    pub pure fn intersect(self, other Interval) Interval {
+    pub pure fn intersect(self, other Interval) Interval
+        ensures (self.empty || other.empty) => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if self.empty || other.empty { return Interval.bottom() }
         Interval.range(iv_inter_lo(self.lo, other.lo), iv_inter_hi(self.hi, other.hi))
     }
 
     /// Standard threshold widening operator (threshold `0`) for guaranteed loop convergence.
-    pub pure fn widen(self, next Interval) Interval {
+    pub pure fn widen(self, next Interval) Interval
+        ensures (self.empty && next.empty) => result.empty
+        ensures (!self.empty && !next.empty) => (result.empty || result.lo <= result.hi)
+    {
         if self.empty { return next }
         if next.empty { return self }
         let lo = if next.lo < self.lo {
@@ -206,7 +215,10 @@ impl Interval {
         Interval.range(lo, hi)
     }
 
-    pub pure fn neg(self) IvOpResult {
+    pub pure fn neg(self) IvOpResult
+        ensures self.empty => result.overflow_ok
+        ensures (!self.empty && self.lo == VERIFY_I64_MIN) => !result.overflow_ok
+    {
         if self.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -218,7 +230,11 @@ impl Interval {
         IvOpResult { iv = Interval.range(nlo, nhi), overflow_ok = true }
     }
 
-    pub pure fn add(self, other Interval) IvOpResult {
+    pub pure fn add(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && !iv_overflow_add_safe(self.lo, self.hi, other.lo, other.hi)) => !result.overflow_ok
+        ensures (!self.empty && !other.empty && iv_overflow_add_safe(self.lo, self.hi, other.lo, other.hi)) => result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -230,7 +246,11 @@ impl Interval {
         IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true }
     }
 
-    pub pure fn sub(self, other Interval) IvOpResult {
+    pub pure fn sub(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && !iv_overflow_sub_safe(self.lo, self.hi, other.lo, other.hi)) => !result.overflow_ok
+        ensures (!self.empty && !other.empty && iv_overflow_sub_safe(self.lo, self.hi, other.lo, other.hi)) => result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -242,7 +262,9 @@ impl Interval {
         IvOpResult { iv = Interval.range(lo, hi), overflow_ok = true }
     }
 
-    pub pure fn mul(self, other Interval) IvOpResult {
+    pub pure fn mul(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -268,7 +290,10 @@ impl Interval {
         }
     }
 
-    pub pure fn div(self, other Interval) IvOpResult {
+    pub pure fn div(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && !iv_div_nonzero(other.lo, other.hi)) => !result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -291,7 +316,10 @@ impl Interval {
         }
     }
 
-    pub pure fn rem(self, other Interval) IvOpResult {
+    pub pure fn rem(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && !iv_div_nonzero(other.lo, other.hi)) => !result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -308,7 +336,9 @@ impl Interval {
         IvOpResult { iv = Interval.top(), overflow_ok = true }
     }
 
-    pub pure fn bitand(self, other Interval) IvOpResult {
+    pub pure fn bitand(self, other Interval) IvOpResult
+        ensures result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -325,7 +355,9 @@ impl Interval {
         IvOpResult { iv = Interval.top(), overflow_ok = true }
     }
 
-    pub pure fn bitor(self, other Interval) IvOpResult {
+    pub pure fn bitor(self, other Interval) IvOpResult
+        ensures result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -336,7 +368,10 @@ impl Interval {
         IvOpResult { iv = Interval.top(), overflow_ok = true }
     }
 
-    pub pure fn shl(self, other Interval) IvOpResult {
+    pub pure fn shl(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && (other.lo < 0 || other.hi < 0 || other.lo >= 63 || other.hi >= 63)) => !result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -361,7 +396,10 @@ impl Interval {
         IvOpResult { iv = Interval.top(), overflow_ok = false }
     }
 
-    pub pure fn shr(self, other Interval) IvOpResult {
+    pub pure fn shr(self, other Interval) IvOpResult
+        ensures (self.empty || other.empty) => result.overflow_ok
+        ensures (!self.empty && !other.empty && (other.lo < 0 || other.hi < 0 || other.lo >= 64 || other.hi >= 64)) => !result.overflow_ok
+    {
         if self.empty || other.empty {
             return IvOpResult { iv = Interval.bottom(), overflow_ok = true }
         }
@@ -380,27 +418,42 @@ impl Interval {
         }
     }
 
-    pub pure fn refine_lt(self, c Int) Interval {
+    pub pure fn refine_lt(self, c Int) Interval
+        ensures (self.empty || c == VERIFY_I64_MIN) => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if self.empty || c == VERIFY_I64_MIN { return Interval.bottom() }
         self.intersect(Interval.range(VERIFY_I64_MIN, wrapping { c - 1 }))
     }
 
-    pub pure fn refine_le(self, c Int) Interval {
+    pub pure fn refine_le(self, c Int) Interval
+        ensures self.empty => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if self.empty { return Interval.bottom() }
         self.intersect(Interval.range(VERIFY_I64_MIN, c))
     }
 
-    pub pure fn refine_gt(self, c Int) Interval {
+    pub pure fn refine_gt(self, c Int) Interval
+        ensures (self.empty || c == VERIFY_I64_MAX) => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if self.empty || c == VERIFY_I64_MAX { return Interval.bottom() }
         self.intersect(Interval.range(wrapping { c + 1 }, VERIFY_I64_MAX))
     }
 
-    pub pure fn refine_ge(self, c Int) Interval {
+    pub pure fn refine_ge(self, c Int) Interval
+        ensures self.empty => result.empty
+        ensures result.empty || result.lo <= result.hi
+    {
         if self.empty { return Interval.bottom() }
         self.intersect(Interval.range(c, VERIFY_I64_MAX))
     }
 
-    pub pure fn refine_ne(self, c Int) Interval {
+    pub pure fn refine_ne(self, c Int) Interval
+        ensures (self.empty || (self.lo == c && self.hi == c)) => result.empty
+        ensures (self.empty || self.lo <= self.hi) => (result.empty || result.lo <= result.hi)
+    {
         if self.empty { return Interval.bottom() }
         if self.lo == c && self.hi == c { return Interval.bottom() }
         if self.lo == c && c < VERIFY_I64_MAX {

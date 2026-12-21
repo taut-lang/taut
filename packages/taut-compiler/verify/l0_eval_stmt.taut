@@ -170,6 +170,15 @@ impl L0Verifier {
                                     || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
                                 let b_is_non_int = bound_ty_name.match("Float" | "Float32" | "Float64")
                                 env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
+                                if b_is_int && st.expr.is_some() {
+                                    match extract_field_path_key(arena, st.expr) {
+                                        Some(fp) => {
+                                            env.add_rel_le(st.name, fp.key, 0)
+                                            env.add_rel_le(fp.key, st.name, 0)
+                                        }
+                                        None => {}
+                                    }
+                                }
                                 if !bound_ty_name.is_empty() && types.find_record(bound_ty_name).is_some() {
                                     self.seed_record_field_type_tags(arena, types, bound_ty_name, st.name, env, 0)
                                 }

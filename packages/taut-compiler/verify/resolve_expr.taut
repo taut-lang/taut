@@ -928,8 +928,14 @@ impl Resolver {
             PatIdent | PatVariant => {
                 let short_v = self.pat_short_variant(pn.name)
                 let qual_prefix = self.pat_qual_prefix(pn.name)
-                let is_builtin_res = short_v == "Ok" || short_v == "Err"
-                let is_builtin_opt = short_v == "Some" || short_v == "None"
+                let scrut_owns_short = scrut_t.kind.tag() == TyKind.TyEnum.tag()
+                    && self.enum_has_variant(scrut_t.name, short_v)
+                    && (qual_prefix.is_empty() || qual_prefix == scrut_t.name
+                    || qual_prefix.ends_with("." ++ scrut_t.name))
+                let is_builtin_res = !scrut_owns_short && (short_v == "Ok" || short_v == "Err")
+                    && (qual_prefix.is_empty() || qual_prefix == "Result")
+                let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
+                    && (qual_prefix.is_empty() || qual_prefix == "Option")
                 let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag() || is_builtin_res
                     || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
                 if is_var_pat {

@@ -605,10 +605,14 @@ impl L0Verifier {
                 }
             }
         }
-        // Case 5: Local return variable `rel_le` via `best_local_or_rel_le` (`min_needed <= target <= c` after `while c < target`)!
+        // Case 5: Local return variable `rel_le` / `lt_len` (`min_needed <= target <= c`, `ClassId.from(cur) < len(parent)`)!
         if allow_result && ret_eid.is_some()
             && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
             || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+            match check_ret_var_len_bound(arena, ret_eid, lhs_eid, rhs_eid, op_tag, env) {
+                Some(lr) => { return Some(lr) }
+                None => {}
+            }
             match extract_ident_or_raw_in_env(arena, ret_eid, env) {
                 Some(ret_v) => {
                     if !list_has_text(self.active_all_params, ret_v) {
@@ -798,7 +802,7 @@ impl L0Verifier {
             Some(n) => n
             None => { return None }
         }
-        // 1. Bool ident fact (`is_uniq` in `ensures result => (is_uniq && ...)`)
+        // 1. Bool ident/field fact (`is_uniq`, `self.empty`, `result.overflow_ok`, `result.iv.empty`)
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text != "result" {
             let param_mutated = allow_result
                 && list_has_text(self.active_all_params, en.text)
@@ -816,10 +820,70 @@ impl L0Verifier {
                 }
             }
         }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            match expr_arr_key(arena, eid) {
+                Some(fk) => {
+                    var chk_env = env.clone_env()
+                    if allow_result && ret_eid.is_some() && fk.starts_with("result.") {
+                        self.seed_ret_record_fields(arena, "result", ret_eid, env, chk_env, types, 0)
+                    }
+                    match chk_env.get_bool_fact(fk) {
+                        Some(bv) => {
+                            let eff = if polarity { bv } else { !bv }
+                            if eff {
+                                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "boolean field fact holds", false))
+                            }
+                            return Some(AtomicCheckRes.refuted("boolean field fact contradicts contract"))
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        // 1b. `Option`/`Result` constructor predicates on `result` (`result.is_some()` / `is_none()` / `is_ok()` / `is_err()`)
+        if allow_result && ret_eid.is_some() && en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && len(en.args) == 0 && expr_is_ident_named(arena, en.lhs, "result")
+            && en.text.match("is_some" | "is_none" | "is_ok" | "is_err") {
+            let ur = unwrap_single_stmt_block_expr(arena, ret_eid)
+            let ctor_tag = match arena_get_expr(arena, ur) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "None" {
+                    "None"
+                } else if rn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                    match arena_get_expr(arena, rn.lhs) {
+                        Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && cn.text.match("Some" | "Ok" | "Err") { cn.text } else { "" }
+                        None => ""
+                    }
+                } else { "" }
+                None => ""
+            }
+            if !ctor_tag.is_empty() {
+                let bv = (en.text == "is_some" && ctor_tag == "Some")
+                    || (en.text == "is_none" && ctor_tag == "None")
+                    || (en.text == "is_ok" && ctor_tag == "Ok")
+                    || (en.text == "is_err" && ctor_tag == "Err")
+                let eff = if polarity { bv } else { !bv }
+                if eff {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "Option/Result constructor satisfies `" ++ en.text ++ "`", false))
+                }
+                return Some(AtomicCheckRes.refuted("Option/Result constructor contradicts `" ++ en.text ++ "`"))
+            }
+        }
         // 2. Pure Bool predicate call (`requires bv_valid_width(bits)`, `requires bv_shift_range_valid(...)`)
         //    Defer `result`-bearing calls to `verify_atomic_pred` (which checks `ret_iv` & refutes `E0414`).
         if en.kind.tag() == syntax.ExprKind.ExCall.tag()
             && !(allow_result && expr_mentions_ident(arena, eid, "result", 0)) {
+            match pure_bool_call_key(arena, eid, [], [], env) {
+                Some(ckey) => match env.get_bool_fact(ckey) {
+                    Some(bv) => {
+                        let eff = if polarity { bv } else { !bv }
+                        return Some(if eff { AtomicCheckRes.proved(ProofTier.TierL0Interval, "pure call path fact holds", false) } else { AtomicCheckRes.refuted("pure call path fact contradicts contract") })
+                    }
+                    None => {}
+                }
+                None => {}
+            }
             match arena_get_expr(arena, en.lhs) {
                 Some(fn_e) => {
                     if fn_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {

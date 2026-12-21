@@ -81,6 +81,11 @@ pure fn method_is_known_pure_observer(name Text, frames List[FnFrameSummary]) Bo
         "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err"
         | "raw" | "tag" | "as" | "wrapping_as"
         | "byte_at" | "starts_with" | "ends_with" | "contains" | "slice"
+        | "from" | "try_from" | "from_tag" | "from_int"
+        | "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq"
+        | "to_int" | "to_text" | "abs" | "neg" | "add" | "sub" | "mul"
+        | "pow" | "div_rem" | "zero" | "one" | "trim" | "to_bytes"
+        | "push_int" | "push_line" | "finish"
     ) {
         return false
     }
@@ -736,7 +741,9 @@ pure fn walk_expr_effects_fast(
                 }
                 None => ""
             }
-            if callee_nm != "len" || len(en.args) != 1 {
+            let is_builtin_ctor = callee_nm.match("Some" | "Ok" | "Err")
+                && !sorted_text_contains(has_inout, callee_nm)
+            if (callee_nm != "len" || len(en.args) != 1) && !is_builtin_ctor {
                 if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
                     var fsum_opt Option[FnFrameSummary] = None
                     if !callee_nm.is_empty() && len(frames) > 0 {
@@ -1080,4 +1087,134 @@ pub pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.S
     var acc = AstEffectSummary.new("")
     walk_stmts_effects(arena, stmts, [], 0, false, [], acc, depth)
     acc.has_unlabeled_brk || acc.has_labeled_brk || acc.has_unknown_node
+}
+
+pure fn effect_format_type_app(head Text, args List[Text]) Text {
+    if len(args) == 0 {
+        return head
+    }
+    var b = text.TextBuilder.new()
+    b.push(head)
+    b.push("[")
+    var i = 0
+    while i < len(args) {
+        if i > 0 { b.push(",") }
+        b.push(args[i])
+        i = v_inc(i)
+    }
+    b.push("]")
+    b.finish()
+}
+
+/// Substitutes generic parameters (`tparams[i] -> targs[i]`) recursively through structured type strings.
+pure fn effect_subst_type_str(ty_str Text, tparams List[Text], targs List[Text]) Text {
+    effect_subst_type_str_rec(ty_str, tparams, targs, 0)
+}
+
+pure fn effect_subst_type_str_rec(ty_str Text, tparams List[Text], targs List[Text], depth Int) Text {
+    if ty_str.is_empty() || ty_str == effect_unknown_alias_sentinel() || ty_str.starts_with("dyn ") || ty_str == "fn" {
+        return ty_str
+    }
+    if depth > 16 {
+        return effect_unknown_alias_sentinel()
+    }
+    let head = effect_type_str_head(ty_str)
+    let args = effect_type_str_args(ty_str)
+    var ti = 0
+    while ti < len(tparams) {
+        if tparams[ti] == head {
+            if ti < len(targs) && !targs[ti].is_empty() {
+                return targs[ti]
+            }
+            return head
+        }
+        ti = v_inc(ti)
+    }
+    if len(args) == 0 {
+        return ty_str
+    }
+    var sub_args List[Text] = []
+    var ai = 0
+    while ai < len(args) {
+        sub_args.push(effect_subst_type_str_rec(args[ai], tparams, targs, v_inc(depth)))
+        ai = v_inc(ai)
+    }
+    effect_format_type_app(head, sub_args)
+}
+
+/// Expands a `TypeId` into a structured type string (`"Box[dyn Run]"`, `"fn"`, `"List[Int]"`, etc.):
+///   - Enclosing generic parameters (`bound_params`) take strict precedence over global `alias`es!
+///   - Parameterized `alias Id[T] = T` substitutes arguments cleanly.
+///   - Chains deeper than 32 alias hops fail closed to `effect_unknown_alias_sentinel()` (NEVER `""`)!
+pure fn effect_expand_type_str(
+    aliases List[TypeAliasInfo],
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    bound_params List[Text],
+    depth Int
+) Text {
+    if !tid.is_some() {
+        return ""
+    }
+    if depth > 48 {
+        return effect_unknown_alias_sentinel()
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return ""
+    }
+    let tn = arena.types[idx]
+    match tn.kind {
+        syntax.TypeKind.TyFn => "fn"
+        syntax.TypeKind.TyDyn => "dyn " ++ tn.name
+        syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray | syntax.TypeKind.TyInferred => ""
+        syntax.TypeKind.TyNamed => {
+            var exp_args List[Text] = []
+            var ai = 0
+            while ai < len(tn.args) {
+                exp_args.push(effect_expand_type_str(aliases, arena, tn.args[ai], bound_params, v_inc(depth)))
+                ai = v_inc(ai)
+            }
+            if list_has_text(bound_params, tn.name) {
+                return effect_format_type_app(tn.name, exp_args)
+            }
+            var k = 0
+            while k < len(aliases) {
+                if aliases[k].alias_name == tn.name {
+                    if depth >= 32 {
+                        return effect_unknown_alias_sentinel()
+                    }
+                    let body = effect_expand_type_str(
+                        aliases,
+                        arena,
+                        aliases[k].target_ty,
+                        aliases[k].type_params,
+                        v_inc(depth)
+                    )
+                    if body == effect_unknown_alias_sentinel() {
+                        return effect_unknown_alias_sentinel()
+                    }
+                    if len(aliases[k].type_params) > 0 {
+                        return effect_subst_type_str(body, aliases[k].type_params, exp_args)
+                    }
+                    return body
+                }
+                k = v_inc(k)
+            }
+            effect_format_type_app(tn.name, exp_args)
+        }
+    }
+}
+
+pure fn effect_resolve_type_with_params(
+    aliases List[TypeAliasInfo],
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    bound_params List[Text]
+) Text {
+    effect_expand_type_str(aliases, arena, tid, bound_params, 0)
+}
+
+pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Text {
+    effect_expand_type_str(aliases, arena, tid, [], 0)
 }

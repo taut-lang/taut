@@ -306,7 +306,43 @@ impl L0Verifier {
                                 None => {}
                             }
                         }
-                        None => {}
+                        None => match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
+                            Some(src_v) => if match_verified_unit_inc_call(arena, init_eid, src_v, self.active_var_names, self.unit_inc_fns) {
+                                var lt_arrs List[Text] = []
+                                var lti = 0
+                                while lti < len(env.lt_len) {
+                                    if env.lt_len[lti].idx_var == src_v { lt_arrs.push(env.lt_len[lti].arr_var) }
+                                    lti = v_inc(lti)
+                                }
+                                var ai = 0
+                                while ai < len(lt_arrs) {
+                                    env.add_le_len(name, lt_arrs[ai])
+                                    ai = v_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && in_e.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                    let is_inc1 = match eval_const_int_in_env(arena, in_e.rhs, env, 0) { Some(c) => c == 1, None => false }
+                    if is_inc1 {
+                        match extract_ident_or_raw_in_env(arena, in_e.lhs, env) {
+                            Some(src_v) => {
+                                var lt_arrs List[Text] = []
+                                var lti = 0
+                                while lti < len(env.lt_len) {
+                                    if env.lt_len[lti].idx_var == src_v { lt_arrs.push(env.lt_len[lti].arr_var) }
+                                    lti = v_inc(lti)
+                                }
+                                var ai = 0
+                                while ai < len(lt_arrs) {
+                                    env.add_le_len(name, lt_arrs[ai])
+                                    ai = v_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExBinary.tag()
                     && in_e.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
@@ -972,6 +1008,8 @@ impl L0Verifier {
                         if !el_nm.is_empty() {
                             scrut_ok_ty = types.get(self.lookup_ty_id_by_name(el_nm, types))
                         }
+                    } else if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "to_int" {
+                        scrut_ok_ty = types.get(types.ty_int())
                     }
                 }
                 None => {}
@@ -1300,6 +1338,12 @@ impl L0Verifier {
                 let fkey = var_name ++ "." ++ fnm
                 let fiv = self.eval_expr_silent(arena, en.args[fi], pre_env, types)
                 env.set(fkey, fiv)
+                match arena_get_expr(arena, en.args[fi]) {
+                    Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        env.set_bool_fact(fkey, fe.text == "true")
+                    }
+                    None => {}
+                }
                 env.record_var_type_tags(
                     fkey,
                     expr_is_proven_int_in_env(arena, en.args[fi], pre_env, 0),

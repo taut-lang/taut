@@ -67,6 +67,14 @@ pub pure fn env_key_is_or_under(key Text, target Text) Bool {
 
 /// True iff `a` and `b` overlap in either direction (`a` is/under `b` OR `b` is/under `a`).
 pub pure fn env_key_overlaps(a Text, b Text) Bool {
+    if a.starts_with("#call:") && !b.starts_with("#") {
+        let r = match b.find(".") { Some(p) => b[0..p], None => b }
+        return a.contains("|" ++ r ++ "|") || a.contains("|" ++ r ++ ".")
+    }
+    if b.starts_with("#call:") && !a.starts_with("#") {
+        let r = match a.find(".") { Some(p) => a[0..p], None => a }
+        return b.contains("|" ++ r ++ "|") || b.contains("|" ++ r ++ ".")
+    }
     env_key_is_or_under(a, b) || env_key_is_or_under(b, a)
 }
 

@@ -148,7 +148,9 @@ impl EufGraph {
     }
 
     /// Interns `(sym, args)` canonically, returning its unique `TermId`.
-    pub pure fn intern(inout self, sym Text, args List[TermId]) TermId {
+    pub pure fn intern(inout self, sym Text, args List[TermId]) TermId
+        ensures result.raw() >= 0
+    {
         let n = self.nodes.len()
         var i = 0
         while i < n {
@@ -192,7 +194,9 @@ impl EufGraph {
     }
 
     /// Read-only representative lookup without mutating `self.parent`.
-    pub pure fn find_ro(self, tid TermId) ClassId {
+    pub pure fn find_ro(self, tid TermId) ClassId
+        ensures result.raw() >= 0 && (self.parent.len() == 0 || result.raw() < self.parent.len())
+    {
         let n = self.parent.len()
         var cur = tid.raw()
         if cur < 0 || cur >= n {
@@ -227,24 +231,34 @@ impl EufGraph {
         false
     }
 
-    pub pure fn are_equal(inout self, a TermId, b TermId) Bool {
+    pub pure fn are_equal(inout self, a TermId, b TermId) Bool
+        ensures self.nodes.len() == old(self.nodes.len())
+    {
         self.find(a).raw() == self.find(b).raw()
     }
 
     /// Computes fixed-point congruence closure across all interned application nodes.
-    pub pure fn close_congruence(inout self) {
+    pub pure fn close_congruence(inout self)
+        ensures self.nodes.len() == old(self.nodes.len())
+    {
         let n = self.nodes.len()
         var changed = true
         var iter = 0
-        while changed && iter <= n {
+        while changed && iter <= n
+            invariant self.nodes.len() == old(self.nodes.len())
+        {
             changed = false
             var i = 0
-            while i < n {
+            while i < n
+                invariant self.nodes.len() == old(self.nodes.len())
+            {
                 let ni = self.nodes[i]
                 let ai_len = ni.args.len()
                 if ai_len > 0 {
                     var j = step_inc(i)
-                    while j < n {
+                    while j < n
+                        invariant self.nodes.len() == old(self.nodes.len())
+                    {
                         let nj = self.nodes[j]
                         if euf_congruence_arity_ok(ni.sym == nj.sym, ai_len, nj.args.len()) {
                             let ri = self.find(ni.id).raw()
@@ -252,7 +266,9 @@ impl EufGraph {
                             if ri != rj {
                                 var all_eq = true
                                 var k = 0
-                                while k < ai_len {
+                                while k < ai_len
+                                    invariant self.nodes.len() == old(self.nodes.len())
+                                {
                                     if self.find(ni.args[k]).raw() != self.find(nj.args[k]).raw() {
                                         all_eq = false
                                         break
@@ -401,7 +417,9 @@ impl EufChecker {
     }
 
     /// Verifies a `EufCert` via congruence closure: all equalities + closure must unify `disequality`.
-    pub pure fn verify(self, cert EufCert) CheckResult {
+    pub pure fn verify(self, cert EufCert) CheckResult
+        ensures result.checks >= 0
+    {
         var g = EufGraph.new()
         let n = cert.equalities.len()
         var i = 0
@@ -452,7 +470,10 @@ impl EufChecker {
     }
 
     /// Verifies an explicit step-by-step EUF proof (`AssertEq`, `Refl`, `Sym`, `Trans`, `Cong`, `ContraDiseq`).
-    pub pure fn verify_steps(self, steps List[EufProofStep]) CheckResult {
+    pub pure fn verify_steps(self, steps List[EufProofStep]) CheckResult
+        ensures result.checks >= 0 && result.checks <= steps.len()
+        ensures steps.len() == 0 => result.checks == 0
+    {
         let n = steps.len()
         if n == 0 {
             return CheckResult.rejected(EmptyCertificate, "EUF proof has zero steps")

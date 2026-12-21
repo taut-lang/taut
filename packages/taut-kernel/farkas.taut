@@ -108,7 +108,9 @@ impl FarkasRow {
 
     /// Exact structural equality on a linear inequality `sum_j a_j * x_j <= rhs`
     /// (used for premise-to-row binding so forged/foreign rows cannot enter a certificate).
-    pub pure fn matches_exact(self, other FarkasRow) Bool {
+    pub pure fn matches_exact(self, other FarkasRow) Bool
+        ensures result => (self.rhs == other.rhs && self.terms.len() == other.terms.len())
+    {
         if self.rhs != other.rhs || self.terms.len() != other.terms.len() {
             return false
         }
@@ -209,7 +211,9 @@ impl FarkasChecker {
     /// Independently checks a Farkas UNSAT certificate with checked 64-bit integer arithmetic.
     /// Rejects negative weights, empty/mismatched rows, arithmetic overflow, non-zero variable
     /// coefficient residuals, or non-negative combined RHS (`>= 0`).
-    pub pure fn verify(self, cert FarkasCert) CheckResult {
+    pub pure fn verify(self, cert FarkasCert) CheckResult
+        ensures result.checks >= 0 && result.checks <= cert.rows.len() && result.checks <= self.max_rows
+    {
         let m = cert.rows.len()
         if m == 0 {
             return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate has zero rows")
@@ -393,7 +397,9 @@ impl FarkasChecker {
         premises List[FarkasRow],
         neg_goal Option[FarkasRow],
         cert FarkasCert
-    ) CheckResult {
+    ) CheckResult
+        ensures result.checks >= 0 && result.checks <= cert.rows.len() && result.checks <= self.max_rows
+    {
         let m = cert.rows.len()
         if m == 0 {
             return CheckResult.rejected(KernelErrCode.InvalidInput, "Farkas certificate has zero rows")
@@ -451,7 +457,9 @@ impl FarkasWireRow {
     pub pure fn from_int_rhs(terms List[FarkasWireTerm], rhs Int) FarkasWireRow {
         FarkasWireRow { terms, rhs = bi.BigInt.from(rhs) }
     }
-    pub pure fn matches_exact(self, o FarkasWireRow) Bool {
+    pub pure fn matches_exact(self, o FarkasWireRow) Bool
+        ensures result => self.terms.len() == o.terms.len()
+    {
         if self.rhs.cmp(o.rhs) != 0 || self.terms.len() != o.terms.len() { return false }
         var i = 0
         while i < self.terms.len() {
@@ -489,7 +497,9 @@ impl FarkasWireCert {
 
 impl FarkasChecker {
     /// Unified end-to-end wire Farkas verifier (`use_i128=false` -> `i64`, `true` -> `i128`).
-    pub pure fn verify_wire_bounded(self, wire FarkasWireCert, use_i128 Bool) CheckResult {
+    pub pure fn verify_wire_bounded(self, wire FarkasWireCert, use_i128 Bool) CheckResult
+        ensures result.checks >= 0 && result.checks <= wire.rows.len() && result.checks <= self.max_rows
+    {
         match FarkasWireCert.validate_col_table(wire.col_names) { Err(e) => { return CheckResult.rejected(e.code, e.detail) }, Ok(_) => {} }
         let ncols = wire.col_names.len(); let m = wire.rows.len()
         if !wire_dims_valid(m, wire.weights.len(), self.max_rows) {
@@ -539,8 +549,13 @@ impl FarkasChecker {
         CheckResult.verified(m)
     }
 
-    pub pure fn verify_wire_i64(self, wire FarkasWireCert) CheckResult { self.verify_wire_bounded(wire, false) }
-    pub pure fn verify_wire_i128(self, wire FarkasWireCert) CheckResult { self.verify_wire_bounded(wire, true) }
+    pub pure fn verify_wire_i64(self, wire FarkasWireCert) CheckResult
+        ensures result.checks >= 0 && result.checks <= wire.rows.len()
+    { self.verify_wire_bounded(wire, false) }
+
+    pub pure fn verify_wire_i128(self, wire FarkasWireCert) CheckResult
+        ensures result.checks >= 0 && result.checks <= wire.rows.len()
+    { self.verify_wire_bounded(wire, true) }
 
     pub pure fn verify_wire_obligation(
         self,
@@ -548,7 +563,9 @@ impl FarkasChecker {
         neg Option[FarkasWireRow],
         wire FarkasWireCert,
         i128 Bool
-    ) CheckResult {
+    ) CheckResult
+        ensures result.checks >= 0 && result.checks <= wire.rows.len()
+    {
         var i = 0
         while i < wire.rows.len() {
             let r = wire.rows[i]; var ok = match neg { Some(ng) => r.matches_exact(ng), None => false }; var pi = 0

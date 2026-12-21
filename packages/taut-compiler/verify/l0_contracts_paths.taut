@@ -18,7 +18,7 @@ impl L0Verifier {
     }
 
     /// Copies length entry `src_prefix` and all nested `src_prefix[...]` / `src_prefix.*` entries
-    /// from `src` into `dst` under `dst_prefix`.
+    /// (plus `eq_len` relations on `src_prefix`) from `src` into `dst` under `dst_prefix`.
     pub pure fn copy_prefixed_lengths(src L0Env, src_prefix Text, dst_prefix Text, inout dst L0Env) {
         dst.set_len(dst_prefix, src.get_len(src_prefix))
         let br_pref = src_prefix ++ "["
@@ -32,6 +32,13 @@ impl L0Verifier {
                 dst.set_len(dst_prefix ++ suffix, b.iv)
             }
             li = v_inc(li)
+        }
+        var ei = 0
+        while ei < len(src.eq_len) {
+            if src.eq_len[ei].arr_var == src_prefix {
+                dst.add_eq_len(src.eq_len[ei].idx_var, dst_prefix)
+            }
+            ei = v_inc(ei)
         }
     }
 
