@@ -5,10 +5,11 @@ Single Source of Truth: `packages/taut-rt/*.taut`
   1. Verifies `packages/taut-rt/rt_pal.taut` across all 3 OS targets
      (`macos-arm64`, `linux-x86_64`, `windows-x86_64`) via `taut check --target <t>`.
   2. Compiles `packages/taut-rt/rt_pal.taut` via `taut build --target <t> --opt O2 --lib obj --emit-llvm`
-     for each OS and emits clean, target-triple-stripped, self-contained LLVM IR:
-       - `crates/taut-rt-src/ir/taut_rt_pal_darwin.ll`
-       - `crates/taut-rt-src/ir/taut_rt_pal_linux.ll`
-       - `crates/taut-rt-src/ir/taut_rt_pal_windows.ll`
+     for each OS and emits clean, target-triple-stripped, self-contained LLVM IR on demand
+     (into `--emit-dir <dir>`; zero checked-in `.ll` blobs per D-74/H17):
+       - `taut_rt_pal_darwin.ll`
+       - `taut_rt_pal_linux.ll`
+       - `taut_rt_pal_windows.ll`
   3. Enforces fail-closed runtime invariants:
        - All 44 exported runtime C-ABI symbols are defined on every OS.
        - `@taut_fn_pal_time_now_ns` contains ZERO heap/RC calls on all 3 OSes.
@@ -35,9 +36,8 @@ RT_CORE_ABI_DIR = RT_PAL_DIR / "core"
 RT_CORE_ABI_ENTRY = RT_CORE_ABI_DIR / "rt_core_abi.taut"
 RT_SYNC_ABI_DIR = RT_PAL_DIR / "sync"
 RT_SYNC_ABI_ENTRY = RT_SYNC_ABI_DIR / "rt_sync_abi.taut"
-IR_DIR = ROOT / "crates" / "taut-rt-src" / "ir"
-OUT_CORE_ABI_LL = IR_DIR / "taut_rt_core_abi.ll"
-OUT_SYNC_ABI_LL = IR_DIR / "taut_rt_sync_abi.ll"
+OUT_CORE_ABI_LL_NAME = "taut_rt_core_abi.ll"
+OUT_SYNC_ABI_LL_NAME = "taut_rt_sync_abi.ll"
 
 REQUIRED_SYNC_ABI_EXPORTS = [
     # Mutex + Bounded/Unbounded MPMC Channel + Fair 2-Way & N-Way Select (16 exports, D-44 Phase 8a)
@@ -120,9 +120,9 @@ REQUIRED_SYNC_ABI_EXPORTS = [
 ]
 
 TARGETS = [
-    ("macos-arm64", IR_DIR / "taut_rt_pal_darwin.ll", "darwin"),
-    ("linux-x86_64", IR_DIR / "taut_rt_pal_linux.ll", "linux"),
-    ("windows-x86_64", IR_DIR / "taut_rt_pal_windows.ll", "windows"),
+    ("macos-arm64", "taut_rt_pal_darwin.ll", "darwin"),
+    ("linux-x86_64", "taut_rt_pal_linux.ll", "linux"),
+    ("windows-x86_64", "taut_rt_pal_windows.ll", "windows"),
 ]
 
 REQUIRED_CORE_ABI_EXPORTS = [
@@ -973,16 +973,6 @@ def main() -> int:
     ap.add_argument("--emit-dir", default=None, help="Optional directory to emit live-compiled clean .ll files")
     args = ap.parse_args()
 
-    # H17 / D-74: checked-in generated `.ll` files under crates/taut-rt-src/ir/ are retired.
-    if IR_DIR.is_dir():
-        stale = sorted(IR_DIR.glob("*.ll"))
-        if stale:
-            print(
-                f"FAIL-CLOSED (H17): retired generated .ll blobs still exist in `crates/taut-rt-src/ir/`: {[p.name for p in stale]}",
-                file=sys.stderr,
-            )
-            return 1
-
     taut = find_taut_bin(args.taut_bin)
     pal_sha256 = compute_dir_sha256(RT_PAL_DIR)
     core_sha256 = compute_dir_sha256(RT_CORE_ABI_DIR)
@@ -1046,7 +1036,7 @@ def main() -> int:
                 check_pal_zero_copy=True,
             )
             if emit_dir is not None:
-                (emit_dir / out_ll.name).write_text(clean_ir, encoding="utf-8")
+                (emit_dir / out_ll).write_text(clean_ir, encoding="utf-8")
 
         # Verify target-neutral Pure-Taut Core ABI IR (Perceus TautObj/Text/CStruct/Cell + Bytes + AtomicInt)
         chk_core = subprocess.run(
@@ -1079,7 +1069,7 @@ def main() -> int:
             rename_exports=CORE_ABI_RENAME_EXPORTS,
         )
         if emit_dir is not None:
-            (emit_dir / OUT_CORE_ABI_LL.name).write_text(clean_core_ir, encoding="utf-8")
+            (emit_dir / OUT_CORE_ABI_LL_NAME).write_text(clean_core_ir, encoding="utf-8")
 
         # Verify target-neutral Pure-Taut Sync ABI IR (Mutex + Channel + Select + Condvar + Futex + AsyncBlockingPool)
         chk_sync = subprocess.run(
@@ -1112,7 +1102,7 @@ def main() -> int:
             rename_exports=SYNC_ABI_RENAME_EXPORTS,
         )
         if emit_dir is not None:
-            (emit_dir / OUT_SYNC_ABI_LL.name).write_text(clean_sync_ir, encoding="utf-8")
+            (emit_dir / OUT_SYNC_ABI_LL_NAME).write_text(clean_sync_ir, encoding="utf-8")
 
     print(
         f"Pure-Taut Runtime Live Verification PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "

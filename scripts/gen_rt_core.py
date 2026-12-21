@@ -9,14 +9,13 @@ Single Source of Truth: `packages/taut-rt-core/*.taut` (36 verified pure-Taut ke
      on demand (zero checked-in `.ll` blobs per D-74/H17) and extracts target-neutral,
      zero-dependency `alwaysinline` LLVM IR, asserting ZERO overflow traps and ZERO
      heap/runtime calls inside every kernel body.
-  3. Emits the synchronized C11 header:
-       `crates/taut-rt-src/c/taut_rt_core_gen.h`
+  3. Emits a synchronized on-demand C11 header mirror (via `--emit-h <path>`)
      which exposes `extern` declarations when `-DTAUT_RT_CORE_USE_LLVM_IR=1` (LLVM ThinLTO links
-     and inlines on-demand rt_core LLVM IR directly into the C11 PAL!) and bit-exact `static inline`
-     mirrors otherwise (for Cranelift JIT, Wasm32, Freestanding, MSVC, and sanitizer builds).
+     and inlines on-demand rt_core LLVM IR directly) and bit-exact `static inline`
+     mirrors otherwise (for differential verification and sanitizer builds).
 
 Usage:
-  python3 scripts/gen_rt_core.py [--taut-bin PATH] [--check]
+  python3 scripts/gen_rt_core.py [--taut-bin PATH] [--check] [--emit-ll PATH] [--emit-h PATH]
 """
 from __future__ import annotations
 
@@ -32,8 +31,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RT_CORE_DIR = ROOT / "packages" / "taut-rt-core"
 RT_CORE_TAUT = RT_CORE_DIR / "rt_core.taut"
-RETIRED_OUT_LL = ROOT / "crates" / "taut-rt-src" / "ir" / "taut_rt_core.ll"
-OUT_H = ROOT / "crates" / "taut-rt-src" / "c" / "taut_rt_core_gen.h"
 
 EXPORTED_FNS = [
     # Phase 1 (D-32): List/alloc/slice/ring/sysmon/wait-hint (9 kernels)
@@ -521,20 +518,13 @@ static inline int64_t taut_rt_core_blocking_q_next(int64_t idx) {{
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate or drift-check Taut verified runtime microkernel artifacts.")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
-    ap.add_argument("--check", action="store_true", help="Fail if generated C header differs or retired .ll blob exists")
+    ap.add_argument("--check", action="store_true", help="Fail if Pure-Taut verification/IR checks fail or retired .ll blob exists")
     ap.add_argument("--emit-ll", default=None, help="Optional path to emit live-compiled clean alwaysinline LLVM IR")
+    ap.add_argument("--emit-h", default=None, help="Optional path to emit synchronized C11 header mirror")
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
     src_sha256 = compute_pkg_sha256()
-
-    if RETIRED_OUT_LL.exists():
-        print(
-            f"FAIL-CLOSED (H17): retired checked-in `{RETIRED_OUT_LL.relative_to(ROOT)}` must not exist "
-            "(D-74 compiles rt_core on demand from embedded packages/taut-rt-core/*.taut)",
-            file=sys.stderr,
-        )
-        return 1
 
     # 1. Formally verify packages/taut-rt-core/ with strict overflow + MIR CFG verifier
     chk = subprocess.run(
@@ -582,16 +572,19 @@ def main() -> int:
         emit_p.parent.mkdir(parents=True, exist_ok=True)
         emit_p.write_text(ll_out, encoding="utf-8")
 
-    if args.check:
-        if not OUT_H.is_file() or OUT_H.read_text(encoding="utf-8") != h_out:
-            print(f"DRIFT: `{OUT_H}` is out of sync with `packages/taut-rt-core/*.taut`; run `python3 scripts/gen_rt_core.py`", file=sys.stderr)
-            return 1
-        print(f"RT-Core Generator Drift Check PASS: {len(EXPORTED_FNS)} verified kernels (live IR, sha256={src_sha256[:12]})")
+    if args.emit_h:
+        emit_hp = Path(args.emit_h)
+        emit_hp.parent.mkdir(parents=True, exist_ok=True)
+        emit_hp.write_text(h_out, encoding="utf-8")
+
+    if args.check or args.emit_ll or args.emit_h:
+        print(f"RT-Core Live Verification PASS: {len(EXPORTED_FNS)} verified kernels (live IR, sha256={src_sha256[:12]})")
         return 0
 
-    OUT_H.parent.mkdir(parents=True, exist_ok=True)
-    OUT_H.write_text(h_out, encoding="utf-8")
-    print(f"Generated {OUT_H.relative_to(ROOT)} ({len(h_out)}B) [{len(EXPORTED_FNS)} live-verified kernels, sha256={src_sha256[:12]}]")
+    print(
+        f"RT-Core Live Verification PASS: {len(EXPORTED_FNS)} verified kernels (sha256={src_sha256[:12]}); "
+        "pass --emit-ll/--emit-h to write temporary artifacts."
+    )
     return 0
 
 

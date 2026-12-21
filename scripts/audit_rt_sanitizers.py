@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""C11 Runtime Sanitizer Gate: ASan + UBSan + TSan (D-31).
+"""Runtime Sanitizer Gate: ASan + UBSan + TSan (D-31).
 
-Verifies Taut's compiled C11 runtime (`crates/taut-rt-src/c/`) under Clang's
+Verifies Taut's compiled runtime under Clang's
 AddressSanitizer, UndefinedBehaviorSanitizer (`-fno-sanitize-recover=all`), and
 ThreadSanitizer across Perceus RC/CoW workloads and real multi-core M:N concurrency
 (AtomicInt CAS, MPMC Channel, Mutex ledger, async + spawn_blocking, sysmon detach M).

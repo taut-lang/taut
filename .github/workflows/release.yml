@@ -84,8 +84,8 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
             BASE_VER="0.6.1"
-            if [ -f Cargo.toml ]; then
-              BASE_VER="$(grep -E '^version = "' Cargo.toml | head -n 1 | cut -d'"' -f2)"
+            if [ -f VERSION ]; then
+              BASE_VER="$(tr -d '[:space:]' < VERSION)"
             fi
             TAG="v${BASE_VER}-pr.${{ github.event.pull_request.number }}"
           else

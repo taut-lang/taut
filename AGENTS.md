@@ -11,71 +11,56 @@ This file is automatically loaded by AI coding agents working in this repository
   1. Read [`docs/DECISIONS.md`](docs/DECISIONS.md) before designing, modifying, or reviewing any language, compiler, verification, or stdlib change. Never deviate from or silently contradict any finalized decision (`D-01`–`D-17`).
   2. Keep [`docs/DECISIONS.md`](docs/DECISIONS.md) strictly normative: it MUST contain **ONLY finalized active decisions** (zero pros/cons comparisons, zero debate prose, zero superseded/old proposals; enforced by `H14:decisions-governance` in `scripts/audit_hygiene.py`).
   3. Record engineering discussions, trade-offs, and chronological rationale exclusively in [`docs/decision-log.md`](docs/decision-log.md).
-- **Total `crates/` Hard Lock (`D-79`, `H23:crates-hard-lock`, `stage0-v0.6.1-frozen`)**:
-  - `crates/` (Rust Stage-0) is **completely locked**: ZERO Rust edits in agent PRs (enforced statically by `H23:crates-hard-lock` in `scripts/audit_hygiene.py`; break-glass override requires explicit human `TAUT_ALLOW_STAGE0_UNLOCK=1`).
-  - ALL compiler, verifier, proof-receipt, spec-audit, comptime/metaprogramming, enum-tag, and backend work MUST land exclusively in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `std/`, `taut-lean`, `kova`, `taut-kit`), advancing cutover gates `C1` (`tautc-pure` Kova DDC fixed point) -> `C2` (ecosystem repos) -> `C3` (`taut-lean` + `taut-kernel` verifier wiring, then extract `crates/` into `taut-lang/taut-stage0`).
+- **Zero-Rust Pure-Taut Repository (`D-79`, `H23:zero-rust-pure-taut-repo`)**:
+  - `taut-lang/taut` is a **100% Zero-Rust Pure-Taut repository**: `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain*`, `.cargo/`, and all `*.rs` files are permanently removed and statically forbidden by `H23:zero-rust-pure-taut-repo` in `scripts/audit_hygiene.py`.
+  - The frozen Rust Stage-0 bootstrap seed lives exclusively in the standalone read-only repository [`taut-lang/taut-stage0`](https://github.com/taut-lang/taut-stage0) (`v0.6.1-stage0-frozen`, 6-platform SHA-256-pinned Release fetched via `scripts/fetch_stage0.py` and `.github/actions/setup-stage0`).
+  - ALL compiler, verifier, proof-receipt, spec-audit, comptime/metaprogramming, runtime, stdlib, and backend work MUST land exclusively in Pure Taut (`packages/taut-compiler/`, `packages/taut-kernel/`, `packages/taut-rt/`, `packages/taut-rt-core/`, `std/`, `taut-lean`, `kova`, `taut-kit`).
 
 ---
 
-## 1. Workspace Architecture & Crate Dependency Direction
+## 1. Pure-Taut Workspace Architecture & Module Layering
 
-The workspace is strictly layered to preserve fast incremental rebuilds and clear ownership:
+The repository is strictly layered in Pure Taut to preserve fast incremental rebuilds, sound formal boundaries, and zero circular dependencies:
 
-| Layer | Crates | Allowed Workspace Dependencies |
+| Layer | Pure-Taut Packages / Artifacts | Role & Allowed Dependencies |
 |---|---|---|
-| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`) | `[]` |
-| **Front-end & Analysis** | `taut-pkg`, `taut-mir` | `[taut-syntax]` |
-| **Proof & Verification** | `taut-prove` | `[taut-syntax, taut-mir]` |
-| | `taut-verify` | `[taut-syntax, taut-mir, taut-prove]` |
-| **Target Lowering & Emit** | `taut-lower` | `[taut-syntax]` (`taut-mir` in `dev-dependencies` only; **NEVER** `taut-verify`) |
-| | `taut-rt` (host JIT adapter) | `[taut-rt-src]` |
-| | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-mir, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
-| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
-| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]` (**NEVER** `taut-rt`, `taut-kova`, `taut-codegen`) |
-| **Tools & Entrypoints** | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu}` on demand (`D-75`). The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/wasm_entry.taut` via `taut build --target wasm32` (`scripts/build_wasm_playground.sh`). |
+| **External Bootstrap Seed (Read-Only)** | `taut-lang/taut-stage0` (`v0.6.1-stage0-frozen`) | Frozen 6-platform prebuilt Stage-0 seed (`scripts/fetch_stage0.py` + `.github/actions/setup-stage0`), zero local Rust/Cargo builds. |
+| **Frozen Tier-0/Tier-1 Core Stdlib** | `std/` (`api/taut0.6.txt` locked) | Backwards-compatible core stdlib (`taut api check` 2,258/2,258 symbols, `ADR-0008`). |
+| **Pure-Taut Verified Runtime** | `packages/taut-rt-core/` (36 kernels), `packages/taut-rt/` (PAL + Core/Sync ABI + `zero_c/`) | Verified zero-heap microkernel (`@mem.no_heap`/`@verify.checkfree`), cross-OS PAL & Perceus/M:N scheduler, 0 checked-in `.ll` blobs (`H17`). |
+| **Zero-Dep Proof Kernel** | `packages/taut-kernel/` | Independent Pure-Taut proof-receipt & certificate checker (`FarkasUnsat`, `EufUnsat`, `EqualSubst`, `ResolutionUnsat`, `SmtCertIntegrity`). |
+| **Pure-Taut Self-Hosting Compiler (`tautc-pure`)** | `packages/taut-compiler/{syntax,comptime,loader,verify,mir,driver,playground}/` | Full Pure-Taut frontend, comptime evaluator, verifier, MIR + Perceus CoW + KBC emitter, CLI driver, genuine 81-mod `S2 -> S3` DDC fixed point, and Wasm32 playground (`scripts/build_wasm_playground.sh`). |
+| **Tier-2 Domain & Tool Packages** | `packages/taut-{pkg,wasm,polyglot,evolve,gpu,nn,ai,web,db,ui,desktop,game,objc,python,bindgen}/` | High-velocity domain frameworks & CLI tools invoked on demand (`D-75`). |
 
-### Hard Dependency Rules
-1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-lower` or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).
-2. **Single-source C11 runtime (`H11`)**: target C11 runtime files live exclusively in `crates/taut-rt-src/c/` (including `taut_sync.c` for atomics/mutex/channel/thread/reactor, `taut_simd_rt.c` for NEON/AVX2/portable SIMD, and `taut_http.c` for host HTTP/TLS streaming). `taut-rt` compiles these C11 sources directly via `build.rs` and exposes thin FFI wrappers for Cranelift JIT; LLVM AOT links the exact same C11 sources (with single-unit uncached cold builds, tiny scalar runtime selection, opt-in `#ifndef TAUT_SKIP_*` C runtime guards, and dead-function pruning). Never duplicate C11 runtime implementations in Rust inside `taut-rt/` or copy C11 sources into `crates/taut-llvm/runtime/c/`.
-3. **Cross-platform parity (macOS / Linux / Windows MSVC / Wasm32)**: native AOT codegen and cache paths MUST handle Windows MSVC conventions (`.exe` suffix, `/LIBPATH:`, `*.lib`, `/OPT:REF`, `ws2_32.lib`/`bcrypt.lib`) without GCC-only flags, and Wasm32 builds MUST preserve exported entry points across dead-fn pruning.
-4. **No `.wasm` binaries in Git (`H12`)**: never commit compiled `.wasm` artifacts. Playground and AI Demo Wasm binaries are built fresh from source by CI/Pages (`scripts/build_wasm_playground.sh`, `scripts/build_site_ai_demo.sh`).
+### Hard Architectural Rules
+1. **Strict Zero-Rust & Zero-Checked-in-Artifacts (`H12`, `H17`, `H23`)**: never add `crates/`, `Cargo.toml`, `Cargo.lock`, `*.rs`, compiled `.wasm` binaries, or checked-in `.ll` IR blobs to Git. Playground, AI Demo Wasm, and Pure-Taut runtime IR are built fresh from source by CI/scripts.
+2. **Modular Pure-Taut Compiler (`H15`, `H22`)**: every non-test file under `packages/taut-compiler/**/*.taut` MUST stay `<= 1,450 LOC`, and soundness-critical `verify/` and `mir/` dispatchers MUST keep `0` closed-enum `_ =>` wildcards.
+3. **Cross-platform parity (macOS / Linux / Windows MSVC / Wasm32)**: native AOT/Kova codegen and cache paths MUST preserve macOS, Linux, Windows MSVC, and Wasm32 parity without GCC-only assumptions, and Wasm32 builds MUST preserve exported entry points across dead-fn pruning.
+4. **External Stage-0 Seed Isolation**: never mutate or fork `taut-stage0` for new features; all compiler, verifier, and runtime evolution happens in `packages/` and sibling Pure-Taut repos (`kova`, `taut-lean`, `taut-kit`).
 
 ---
 
 ## 2. Compiler Soundness, Identity & HIR Invariants
 
 1. **No raw `span.start` keys for proofs or optimizations**:
-   - Every safety proof (bounds-check elimination, overflow-free arithmetic, non-zero division, infallible casts) MUST use `ProofKey { node_id, inst }` / `ProofSet` (`crates/taut-syntax/src/node_id.rs`).
-   - Every ownership / liveness optimization (e.g. Last-Use Moves) MUST be keyed by `NodeId` (never `span.start`).
-   - `NodeId::DUMMY` (`NodeId(0)`) MUST ALWAYS fail closed (never match any proof or optimization).
-   - Generic instantiation-dependent proofs MUST be isolated by canonical `mangle_mono_fn_name(...)` (`crates/taut-syntax/src/hir.rs`).
-   - Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
+   - Every safety proof (bounds-check elimination, overflow-free arithmetic, non-zero division, infallible casts) MUST use typed `NodeId` / `ProofKey` identity (never raw `span.start`), and `NodeId(0)` (`DUMMY`) MUST ALWAYS fail closed.
+   - Generic instantiation-dependent proofs MUST be isolated by canonical monomorphized function identity, and any change to serialized `VerifiedHir` or proof cache format MUST bump its cache schema version.
 2. **Typed HIR (`VerifiedHir`) is the single source of semantic truth**:
-   - Semantic resolution (impl/method dispatch `method_calls`, generic calls `generic_calls`, index ops `index_ops`, ghost erasure plans `ghost_plan`) is owned by `taut-verify` and stored in `taut_syntax::VerifiedHir`.
-   - **Never add new duplicate type inference or impl resolution** in `taut-lower`, `taut-llvm`, `taut-codegen`, or `taut-mir`. When touching a language feature, migrate its resolution into `VerifiedHir` (following `index_ops` / `method_calls` / `generic_calls`) and delete duplicate inference code from `taut-lower`; LSP navigation consumes `CheckReport::semantic.hir` directly.
-   - Keep the two front-end entry points strictly separated: backends consume verified programs via `CheckReport::verified_hir()` (`ok == true`), while LSP partial-program recovery reads `CheckReport::semantic.hir`.
+   - Semantic resolution (impl/method dispatch, generic calls, index ops, integer width/signedness/wrapping mode, MVS CoW write guards, and ghost erasure plans) is owned by `packages/taut-compiler/verify/` and carried directly into `packages/taut-compiler/mir/` and LSP.
+   - **Never add duplicate type inference or silent width/signedness flattening** in `packages/taut-compiler/mir/` or backend emitters; fail closed with `Err` on any unsupported width/mode/CFG construct.
 3. **Formal Verification, Proof Kernel & 0-Byte Ghost Erasure Rules**:
-   - **Fail-Closed & Zero-Dep Proof Kernel**: `taut-prove::proof_kernel` (`FarkasUnsat`, `EufUnsat` congruence closure, `BvBoundsUnsat` exact `i128` BV bounds) MUST stay zero-external-dependency and deterministically re-checkable without Z3.
-   - **Interprocedural Summaries & Cache Soundness**: Phase-1 bottom-up pure fn summary inference MUST skip `@verify.opaque` functions; automatic precise `modifies` frame summaries (including mutations inside `mutate` and `ghost` blocks) MUST be hashed into `db.rs` `compute_fn_env_index` so callee body mutations invalidate caller caches.
-   - **Scoped Proofs & `@verify.opaque`**: `reveal(fn_name)` inside `assert P by { ... }` MUST stay strictly scoped to the `by` block in BOTH L0 CTFE (`L0Env.revealed_fns`) and L1 Z3 (`SmtQuery.revealed_fns`). Unrevealed `@verify.opaque` bodies must never leak to L0 or Z3.
-   - **Layer-2 Ghost Primitives (Strict 0-Byte Runtime Erasure)**: `GhostSeq[T]`, `GhostMap[K, V]`, `GhostSet[T]`, `GhostMultiset[T]`, `@linear pub ghost record` types (single-consumption `E0821`), ghost-record methods, `assert P by { ... }`, `reveal(...)`, and unbounded typed quantifiers (`forall`/`exists` with `@verify.trigger`) MUST satisfy ghost non-interference (`E0703`) and be completely erased in Pass 5 of `taut-lower` (zero bytes and zero symbols in Cranelift JIT, LLVM AOT, and Wasm, while preserving side-effecting `inout` calls).
-   - **Well-Founded Induction & Model Checking**: Structurally well-founded decreasing recursive pure functions automatically attempt base+step induction fallback when direct L0/Z3 verification fails (zero `@verify.induct` required; never unfold non-terminating definitions). `@verify.model_check` supports `deadlock_free = true`, `max_depth = N` (hitting `max_depth` or `max_states` MUST fail closed with `Unknown`, never `ExhaustiveInModel`), Flanagan–Godefroid Source-DPOR (`explore_concurrent_dpor`), and multi-repo rolling-upgrade mixed-version DPOR (`verify_distributed_composition`, `verify_mixed_version_upgrade`).
-   - **Automatic Everyday Ergonomics & Linear Typestate (`E0821`)**: Private non-`inout` side-effect-free functions are automatically inferred pure (`checker/purity_ghost.rs`, hashed in `db.rs` `compute_fn_env_index`); `inout self` methods on invariant-bearing records automatically check `where` restoration on normal exit and early `return` (zero `mutate` wrapper needed); `assert { ...; P }` provides scoped forward proofs with 0-byte Pass-5 erasure; `@linear record` obligations transitively track through `enum` variants (`TxStep.Failed(FailedTx, DbErr)`), `Result`/`Option`, tuples, `?` propagation, and loop `break`/`continue` (`E0821`). See `docs/formal-verification-best-practices.md`.
-   - **Layer-1 Precision & Lean 4 Bridge**: L0 abstract interpretation intersects conservative IEEE-754 affine-arithmetic envelopes (`AffineFloat` in `taut-prove::l0`) for correlated floating-point bounds; loop verification synthesizes pairwise relational conservation laws (`synthesize_relational_conservation_invariants`) automatically. `taut check --export-lean4 <dir>` exports standalone Lean 4 specs and `taut verify-proofs <dir> --solver lean4` audits completed proofs fail-closed (rejecting `sorry`/`admit`/`axiom`/`unsafe`/`implemented_by`/`native_decide` or tampered SHA-256).
+   - **Fail-Closed & Zero-Dep Proof Kernel (`H16`)**: `packages/taut-kernel/` (`FarkasUnsat`, `EufUnsat`, `EqualSubst`, `ResolutionUnsat`) MUST stay zero-external-dependency and deterministically re-checkable offline without Z3.
+   - **Interprocedural Summaries & Cache Soundness**: Bottom-up pure fn summary inference MUST skip `@verify.opaque` functions; automatic precise `Reads`/`Writes` frame summaries MUST invalidate caller caches on callee body mutations.
+   - **Scoped Proofs & `@verify.opaque`**: `reveal(fn_name)` inside `assert P by { ... }` MUST stay strictly scoped to the `by` block in both L0 and SMT/Lean export. Unrevealed `@verify.opaque` bodies must never leak.
+   - **Layer-2 Ghost Primitives (Strict 0-Byte Runtime Erasure)**: `GhostSeq[T]`, `GhostMap[K, V]`, `GhostSet[T]`, `GhostMultiset[T]`, `@linear pub ghost record` types (`E0821`), `assert P by { ... }`, `reveal(...)`, and unbounded typed quantifiers MUST satisfy ghost non-interference (`E0703`) and erase completely to zero bytes and zero symbols at runtime.
+   - **Well-Founded Induction, Model Checking & 3-Solver Proof Replay**: Structurally decreasing pure recursion attempts automatic base+step induction; `@verify.model_check` fails closed (`Unknown`) on hitting `max_depth`/`max_states`; `tautc-pure check --export-lean4 <dir>` and `tautc-pure verify-proofs <dir> --solver kernel|taut-lean|lean4` audit SHA-256-sealed proof bundles fail-closed (rejecting `sorry`/`admit`/`axiom`/`unsafe`/`implemented_by`/`native_decide`, vacuous manifests, or tampered hashes).
    - **Lean 4 Workspace / LSP Hygiene**: Every repository with `proofs/lean4/*Metatheory.lean` or `CoreTautSoundness.lean` (or any file importing `TautSpecDefs`) MUST maintain `proofs/lean4/lean-toolchain` (pinned to `leanprover/lean4:v4.36.0`), `proofs/lean4/lakefile.toml`, and `proofs/lean4/TautSpecDefs.lean` (when imported), ignore `proofs/lean4/.lake/` in `.gitignore`, and verify `cd proofs/lean4 && lake build && lake setup-file <Main.lean>` exits `0` so Lean 4 IDE LSP resolves imports with zero errors.
    - **Layer-3 Complete Formal Stack (Strictly Isolated behind `import std.proof`)**:
-     - Contextual `proof fn`, `proof { ... }`, and `by { ... }` tactic blocks add **zero new lexer keywords**, strictly require `import std.proof` (`E0750` if omitted; `E0751` on incomplete/failed tactic scripts), and synchronize directly into `VerifiedHir.ghost_plan.erased_spec_fns` (`checker/layer3.rs`) for **0 bytes / 0 symbols** runtime erasure.
-     - `taut-prove::dep_kernel` is a **zero-Z3, WASM-compatible De Bruijn dependent type kernel** (universe polymorphism, indexed inductive families + strict positivity, non-subsingleton `Prop` large-elimination guard, automatic dependent recursors, guarded `Fix` termination, and offline replay via `taut verify-proofs --solver dep-kernel`).
-     - `taut-prove::tactic` implements an LCF proof-producing tactic engine whose final De Bruijn terms are ALWAYS re-checked by `dep_kernel`; LSP surfaces live proof state via `taut/proofGoals` and hover.
-     - `taut-prove::sep_logic` enforces Iris-style concurrent separation logic (PCM axioms, `Frac`/`Excl`/`Agree`/`AuthNat` frame-preserving updates, `GhostCell` ownership `E0754`, atomic invariant re-entrancy masks `E0755`/`E0756`, linear one-shot `Prophecy` `E0757`/`E0758`). Core theorems live in `std/proof/*` (7 modules registered in `virtual_std.rs`).
-     - **MIR → LLVM IR Translation Validation**: `taut build --validate-lowering` (`crates/taut-llvm/src/translation_validation.rs`) encodes MIR and emitted LLVM IR into exact 64-bit `QF_BV` bitvectors and proves bit-for-bit equivalence via Z3, failing closed with a concrete counterexample on any lowering mismatch.
-4. **Declarative builtins only in `taut-syntax`**:
-   - `crates/taut-syntax/src/builtins.rs` (`BUILTIN_DECLS`, `BuiltinId`, `TargetSupport`) is the single declarative registry for builtin signatures, effects, and target coverage. Never put C symbol names, GPU templates, or interpreter dispatch code inside `taut-syntax`.
-   - Every declared target in `TargetSupport` must stay covered by `builtin_registry_cross_backend_parity`.
-5. **Execution backend discipline**:
-   - `taut run` and `taut test` support `--backend auto|jit|aot|mir`.
-   - Pure MIR execution (`--backend=mir`) MUST validate eligibility upfront (`taut_mir::check_mir_exec_eligibility*`) before executing any statement (zero half-run side effects).
-   - Do not delete Cranelift JIT (`default = ["jit"]`) or `wasm_general` unless their replacement matches dev-loop edit-1-line latency, CLI contracts, and tool-less fallback parity.
+     - Contextual `proof fn`, `proof { ... }`, and `by { ... }` tactic blocks add **zero new lexer keywords**, strictly require `import std.proof` (`E0750` if omitted; `E0751` on incomplete/failed tactic scripts), and erase to **0 bytes / 0 symbols** at runtime.
+     - Core separation-logic and proof theorems live in `std/proof/*`.
+4. **Explicit MIR & MVS CoW Invariants (`mir_verify.taut`)**:
+   - `mir_verify.taut` enforces full cross-block CFG dominator SSA validation, jump/branch/switch target and edge-arg arity/type matching, explicit integer width/signedness/wrapping op payloads, and mandatory MVS copy-on-write uniqueness guards before in-place mutations (`perceus_rc.taut`).
+   - `TermSwitch` emission and KBC buffer serialization (`kbc_buf.taut`) MUST fail closed with `Err` on any unsupported switch shape or bounds overflow.
+   - Bootstrap verification strictly distinguishes `SameDriverDoubleBuild` from genuine `TrueS2ToS3Bootstrap` (`S2` actually compiling `S3`) inside isolated per-run temp directories.
 
 ---
 
@@ -147,28 +132,29 @@ All `.taut` source code across `taut` and downstream ecosystem repositories MUST
 Run these checks locally before pushing:
 
 ```bash
-# 1. Static hygiene gate (H1–H23: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm/.ll, stdlib OOP API, decisions, modularity, TCB, hot-paths, ghost attrs, H22 compiler enum exhaustiveness, H23 total crates/ hard lock)
+# 1. Static hygiene gate (H1–H23: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, .wasm/.ll, stdlib OOP API, decisions, modularity, TCB, hot-paths, ghost attrs, H22 compiler enum exhaustiveness, H23 zero-Rust Pure-Taut repo invariant)
 python3 scripts/audit_hygiene.py
 
-# 2. Incremental formatting & style lint gate on touched `.taut` files (zero new S001–S048 violations)
-taut fmt --check <changed_taut_paths>
-lint_style --changed-since origin/main
+# 2. Fetch SHA-256-verified frozen Stage-0 seed (if not already present) & check frozen stdlib API
+python3 scripts/fetch_stage0.py --dest target/release
+./target/release/taut api check
 
-# 3. If std/ or docs/references changed, keep site indexes in sync
+# 3. Incremental formatting & style lint gate on touched `.taut` files (zero new S001–S048 violations)
+./target/release/taut fmt --check <changed_taut_paths>
+lint_style --changed-since origin/main --strict --deny-warnings
+
+# 4. Keep site indexes in sync
 python3 scripts/sync_site.py --check   # or run without --check to update
 
-# 4. Fast compile & JIT-less check
-cargo check --workspace --tests
-cargo check --release -p taut-cli --no-default-features
-
-# 5. Run targeted unit, parity, formal, and stdlib/package tests covering touched areas
-cargo test -p taut-syntax -p taut-mir -p taut-prove -p taut-lower
-cargo test -p taut-verify --lib --test verifier_suite
-cargo test -p taut-llvm --lib
-cargo test -p taut-codegen --test proof_identity_and_hir_index --test three_way_parity --test layer2_business_domain_e2e --test llvm_aot_suite
-cargo test -p taut-cli --bins --test execution_backends_parity
+# 5. Run targeted Pure-Taut compiler, proof-kernel, runtime, and stdlib/package tests (`live=0`)
+./target/release/taut test --backend kova packages/taut-compiler/syntax/syntax_test.taut
+./target/release/taut test --backend kova packages/taut-compiler/comptime/comptime_test.taut
+./target/release/taut test --backend kova packages/taut-compiler/verify/verify_test.taut
+./target/release/taut test --backend kova packages/taut-compiler/mir/mir_test.taut
+./target/release/taut test --backend kova packages/taut-compiler/driver/driver_test.taut
+./target/release/taut test --backend kova packages/taut-kernel/kernel_test.taut
 ```
 
 **Mandatory FTDD & Agent Style Review Gates ([`docs/ftdd-and-formal-engineering.md`](docs/ftdd-and-formal-engineering.md) & [`docs/style-guide.md` §9](docs/style-guide.md#9-incremental-pr-review-gate--mandatory-agent-style-audit-protocol))**: Before pushing or merging any PR that adds or modifies `.taut` code, verify FTDD Red-Formal -> Green-Formal -> Regression evidence (including negative controls & Lean 4 / `taut-kernel` axiom hygiene where applicable) AND run the **8-item Pass/Fail Agent Style Review Checklist** on `git diff origin/main -- '*.taut'` (typed FFI pointers/`CStr`/`CVoid`, no `0`/`-1` sentinels, nominal `type` + `@ffi.repr` enums, strict OOP/RAII/`@linear` with zero `S020`/`S046`, `USize`/`ISize` + `D-80` refinements + `c"..."` + `T.type.*`, idiomatic expressions with zero deprecated syntax, formal-first contracts, and module layering / `H10` firewall / clean tree). Any `FAIL` blocks push/merge until fixed.
 
-When benchmarking execution/dev-loop latency, use `python3 scripts/bench_dev_loop.py` on a freshly built release binary (`cargo build --release -p taut-cli`).
+When benchmarking execution/dev-loop latency, use `python3 scripts/bench_dev_loop.py` with the fetched Stage-0 or standalone `tautc-pure` binary.

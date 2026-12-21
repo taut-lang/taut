@@ -4,9 +4,9 @@
 Single Sources of Truth -> Auto-Generated Targets:
   1. `std/**/*.taut`                 -> `site/stdlib/index.html`, `site/syntax/index.html` (domain attrs),
                                         `site/references/index.html` (domain attrs), `README.md` (stdlib line)
-  2. `crates/taut-syntax/src/lexer.rs` -> `site/syntax/index.html` (keywords/ops), `site/site.js` (highlighter)
-  3. `crates/taut-cli/src/main.rs`   -> `site/references/index.html` (CLI subcommands & flags)
-  4. `crates/**/*.rs` (error codes)  -> `site/references/index.html` (live error code catalog)
+  2. `packages/taut-compiler/syntax/lexer.taut` -> `site/syntax/index.html` (keywords/ops), `site/site.js` (highlighter)
+  3. `docs/cli-usage.txt`                       -> `site/references/index.html` (CLI subcommands & flags)
+  4. `packages/` + `std/` + `docs/diagnostic-codes.txt` -> `site/references/index.html` (live error code catalog)
   5. `docs/adr/*.md`                 -> `site/references/index.html` (ADR index)
   6. `benchmarks/latest_perf.json`   -> `site/charts/bench_cpu_languages.svg`, `site/index.html`
                                         (benchmarks intro, cards, GPU/Formal/Python panel, full table),
@@ -288,15 +288,16 @@ def replace_block(content: str, marker: str, replacement: str, *, style: str = "
 # ============================================================================
 
 def extract_lexer_inventory() -> tuple[list[str], list[str], list[str]]:
-    lexer_src = (ROOT / "crates/taut-syntax/src/lexer.rs").read_text(encoding="utf-8")
-    kw_block_m = re.search(r"let kind = match word \{(.*?)\n\s*_ => TokenKind::Ident", lexer_src, re.S)
-    assert kw_block_m, "Failed to parse keyword table in crates/taut-syntax/src/lexer.rs"
-    keywords = re.findall(r'"([a-z_]+)"\s*=>\s*TokenKind::', kw_block_m.group(1))
+    lexer_src = (ROOT / "packages/taut-compiler/syntax/lexer.taut").read_text(encoding="utf-8")
+    kw_block_m = re.search(r"pub pure fn keyword_kind\(word Text\) TokKind \{(.*?)\n\s*_ => TokKind\.Ident", lexer_src, re.S)
+    assert kw_block_m, "Failed to parse keyword table in packages/taut-compiler/syntax/lexer.taut"
+    keywords = re.findall(r'"([a-z_]+)"\s*=>\s*TokKind\.', kw_block_m.group(1))
 
-    multi_ops = re.findall(r'rem\.starts_with\("([^"]+)"\)', lexer_src)
-    single_ops_block = re.search(r"match ch \{\s*'\('\s*=>.*?other =>", lexer_src, re.S)
-    assert single_ops_block, "Failed to parse single-char operators in lexer.rs"
-    single_ops = re.findall(r"'(.)'\s*=>\s*\(TokenKind::", single_ops_block.group(0))
+    op_block_m = re.search(r"pure fn lex_operator\(.*?\n    \}\n", lexer_src, re.S)
+    assert op_block_m, "Failed to parse lex_operator() in packages/taut-compiler/syntax/lexer.taut"
+    all_ops = re.findall(r'Token\.new\(TokKind\.[A-Za-z0-9_]+,\s*"([^"]+)",', op_block_m.group(0))
+    multi_ops = list(dict.fromkeys(op for op in all_ops if len(op) >= 2))
+    single_ops = list(dict.fromkeys(op for op in all_ops if len(op) == 1))
     return keywords, multi_ops, single_ops
 
 
@@ -426,10 +427,7 @@ def extract_domain_attrs() -> list[dict]:
 
 
 def extract_cli_commands() -> list[dict]:
-    main_rs = (ROOT / "crates/taut-cli/src/main.rs").read_text(encoding="utf-8")
-    m = re.search(r'fn print_usage\(\)\s*\{\s*println!\(\s*r#"(.*?)"#\s*\);', main_rs, re.S)
-    assert m, "Failed to locate print_usage() in crates/taut-cli/src/main.rs"
-    usage = m.group(1)
+    usage = (ROOT / "docs/cli-usage.txt").read_text(encoding="utf-8")
 
     lines = usage.splitlines()
     entries: list[tuple[str, str]] = []
@@ -481,13 +479,19 @@ def extract_cli_commands() -> list[dict]:
 def extract_error_codes() -> dict[str, list[str]]:
     code_re = re.compile(r'"((?:E0|M0|W0)\d{3}|P\d{4})"')
     codes: set[str] = set()
-    for p in (ROOT / "crates").rglob("*.rs"):
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        codes.update(code_re.findall(txt))
-    # Also scan std/ @comptime.check diagnostics (e.g. P2014 / E0953)
-    for p in (ROOT / "std").rglob("*.taut"):
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        codes.update(code_re.findall(txt))
+    # Frozen Stage-0 diagnostic catalog + live Pure-Taut compiler & stdlib diagnostics
+    diag_reg = ROOT / "docs/diagnostic-codes.txt"
+    if diag_reg.is_file():
+        for line in diag_reg.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#") and re.fullmatch(r"(?:E0|M0|W0)\d{3}|P\d{4}", s):
+                codes.add(s)
+    for sub in ("packages", "std"):
+        for p in (ROOT / sub).rglob("*.taut"):
+            if p.name.endswith("_test.taut"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            codes.update(code_re.findall(txt))
 
     grouped: dict[str, list[str]] = {}
     for code in sorted(codes):
@@ -585,7 +589,7 @@ def render_syntax_lexer_block(keywords: list[str], multi_ops: list[str], single_
     mop_spans = " ".join(f"<code>{esc(o)}</code>" for o in multi_ops)
     sop_spans = " ".join(f"<code>{esc(o)}</code>" for o in single_ops)
     return "\n".join([
-        f'          <p><strong>Core reserved keywords ({len(keywords)}, extracted from <code>crates/taut-syntax/src/lexer.rs</code>):</strong><br>{kw_spans}</p>',
+        f'          <p><strong>Core reserved keywords ({len(keywords)}, extracted from <code>packages/taut-compiler/syntax/lexer.taut</code>):</strong><br>{kw_spans}</p>',
         f'          <p><strong>Contextual contract, effect &amp; metaprogramming keywords ({len(CONTEXTUAL_KEYWORDS)}):</strong><br>{ctx_spans}</p>',
         f'          <p><strong>Multi-character operators ({len(multi_ops)}):</strong> {mop_spans}</p>',
         f'          <p><strong>Single-character punctuation &amp; operators ({len(single_ops)}):</strong> {sop_spans}</p>',
@@ -641,7 +645,7 @@ def render_references_cli(cli_cmds: list[dict]) -> str:
             f'<td data-label="Key Flags">{flags_html}</td></tr>'
         )
     return "\n".join([
-        '        <p class="muted" style="font-size:.88rem;margin-top:-.35rem;">Auto-extracted directly from <code>crates/taut-cli/src/main.rs</code> (<code>taut --help</code>) via <code>scripts/sync_site.py</code>.</p>',
+        '        <p class="muted" style="font-size:.88rem;margin-top:-.35rem;">Auto-extracted directly from <code>docs/cli-usage.txt</code> (<code>taut --help</code>) via <code>scripts/sync_site.py</code>.</p>',
         '        <div class="table-wrapper" tabindex="0" role="region" aria-label="Taut CLI commands">',
         '          <table class="data-table stack-mobile">',
         '            <thead>',
@@ -669,7 +673,7 @@ def render_references_errors(grouped: dict[str, list[str]]) -> str:
             f'<td data-label="Diagnostics">{desc}<br><span style="font-size:.8rem;color:var(--muted);">Active codes: {code_pills}</span></td></tr>'
         )
     return "\n".join([
-        f'        <p class="muted" style="font-size:.88rem;margin-top:-.35rem;">Auto-scanned across <code>crates/</code> &amp; <code>std/</code>: <strong>{total} active diagnostic codes</strong>.</p>',
+        f'        <p class="muted" style="font-size:.88rem;margin-top:-.35rem;">Auto-scanned across <code>packages/</code>, <code>std/</code> &amp; <code>docs/diagnostic-codes.txt</code>: <strong>{total} active diagnostic codes</strong>.</p>',
         '        <div class="table-wrapper" tabindex="0" role="region" aria-label="Error code families">',
         '          <table class="data-table stack-mobile">',
         '            <thead>',
