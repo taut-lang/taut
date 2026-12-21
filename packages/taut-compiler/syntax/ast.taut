@@ -729,6 +729,7 @@ pub record StmtNode {
     pub body       List[StmtId]
     pub else_body  List[StmtId]
     pub invariants List[ExprId]
+    pub decreases  ExprId
     pub decl_id    DeclId
     pub label      Text
     pub span       Span
@@ -889,6 +890,7 @@ impl StmtNode {
             body = []
             else_body = []
             invariants = []
+            decreases = ExprId.none()
             decl_id = DeclId.none()
             label = ""
             span = span

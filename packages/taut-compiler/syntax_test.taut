@@ -956,3 +956,133 @@ union LoopAttr {
         }
     }
 }
+
+@test
+fn test_loop_decreases_preserved_ast_and_fmt_roundtrip() {
+    // 1. Positive AST preservation: `while` with `invariant` + `decreases`, `while` with
+    //    multiple `invariant`s + `decreases`, `for` with `decreases`, and plain `while` without `decreases`.
+    let src = """
+pub pure fn bsearch_loop(n Int) Int {
+    var lo = 0
+    var hi = n
+    while lo < hi
+        invariant 0 <= lo && lo <= hi
+        invariant hi <= n
+        decreases hi - lo
+    {
+        lo = lo + 1
+    }
+    var k = n
+    while k > 0
+        decreases k
+        invariant k >= 0
+    {
+        k = k - 1
+    }
+    for i in 0..n
+        invariant i >= 0
+        decreases n - i
+    {
+        discard i
+    }
+    while lo > 0 {
+        lo = lo - 1
+    }
+    lo
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(p) => {
+            assert len(p.program.decls) == 1
+            let d = p.arena.decls[p.program.decls[0].raw() - 1]
+            // Stmts: var lo, var hi, while(1), var k, while(2), for(3), while(4), lo
+            assert len(d.body) == 8
+
+            // Loop 1: 2 invariants + `decreases hi - lo`
+            let st1 = p.arena.stmts[d.body[2].raw() - 1]
+            assert st1.kind.tag() == syntax.StmtKind.StWhile.tag()
+            assert len(st1.invariants) == 2
+            assert st1.decreases.is_some()
+            let dec1 = p.arena.exprs[st1.decreases.raw() - 1]
+            assert dec1.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            assert dec1.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+            assert p.arena.exprs[dec1.lhs.raw() - 1].text == "hi"
+            assert p.arena.exprs[dec1.rhs.raw() - 1].text == "lo"
+
+            // Loop 2: `decreases k` placed BEFORE `invariant k >= 0`
+            let st2 = p.arena.stmts[d.body[4].raw() - 1]
+            assert st2.kind.tag() == syntax.StmtKind.StWhile.tag()
+            assert len(st2.invariants) == 1
+            assert st2.decreases.is_some()
+            let dec2 = p.arena.exprs[st2.decreases.raw() - 1]
+            assert dec2.kind.tag() == syntax.ExprKind.ExIdent.tag()
+            assert dec2.text == "k"
+
+            // Loop 3: `for` with `invariant` + `decreases n - i`
+            let st3 = p.arena.stmts[d.body[5].raw() - 1]
+            assert st3.kind.tag() == syntax.StmtKind.StFor.tag()
+            assert len(st3.invariants) == 1
+            assert st3.decreases.is_some()
+            let dec3 = p.arena.exprs[st3.decreases.raw() - 1]
+            assert dec3.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            assert dec3.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
+            assert p.arena.exprs[dec3.lhs.raw() - 1].text == "n"
+            assert p.arena.exprs[dec3.rhs.raw() - 1].text == "i"
+
+            // Loop 4: unannotated `while` has `!decreases.is_some()`
+            let st4 = p.arena.stmts[d.body[6].raw() - 1]
+            assert st4.kind.tag() == syntax.StmtKind.StWhile.tag()
+            assert len(st4.invariants) == 0
+            assert !st4.decreases.is_some()
+        }
+    }
+
+    // 2. `SyntaxFmt` roundtrip: both `while` and `for` preserve `invariant` + `decreases` across format -> reparse!
+    let rt_src = """
+union LoopDecreasesAttr {
+    @tag(comptime { var n = 4; while n > 0 invariant n >= 0 decreases n { n -= 1 }; n })
+    @tag(comptime { var s = 0; for i in 0..4 invariant s >= 0 decreases 4 - i { s += i }; s })
+    x Int
+}
+"""
+    match syntax.Parser.parse_source(rt_src) {
+        Err(_) => { assert false }
+        Ok(p1) => {
+            let f1 = syntax.SyntaxFmt.format_program(p1.arena, p1.program)
+            assert f1.contains("while (n > 0) invariant (n >= 0) decreases n")
+            assert f1.contains("for i in 0..4 invariant (s >= 0) decreases (4 - i)")
+            match syntax.Parser.parse_source(f1) {
+                Err(_) => { assert false }
+                Ok(p2) => {
+                    let f2 = syntax.SyntaxFmt.format_program(p2.arena, p2.program)
+                    assert f2 == f1
+                    // Confirm reparsed `StWhile` and `StFor` both still carry `decreases.is_some()`!
+                    var found_while_dec = false
+                    var found_for_dec = false
+                    var si = 0
+                    while si < len(p2.arena.stmts) {
+                        let st = p2.arena.stmts[si]
+                        if st.kind.tag() == syntax.StmtKind.StWhile.tag() && st.decreases.is_some() {
+                            found_while_dec = true
+                        }
+                        if st.kind.tag() == syntax.StmtKind.StFor.tag() && st.decreases.is_some() {
+                            found_for_dec = true
+                        }
+                        si = syntax.step_inc(si)
+                    }
+                    assert found_while_dec && found_for_dec
+                }
+            }
+        }
+    }
+
+    // 3. Negative control: duplicate `decreases` on the same loop fails closed with `E0016`
+    let dup_dec = "fn bad_dup(n Int) Int { var k = n; while k > 0 decreases k decreases k - 1 { k = k - 1 }; k }\n"
+    match syntax.Parser.parse_source(dup_dec) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0016" && e.message.contains("duplicate `decreases`")
+        }
+    }
+}

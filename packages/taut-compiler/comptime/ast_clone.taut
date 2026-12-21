@@ -248,6 +248,7 @@ impl AstCloner {
             ninvs.push(self.clone_expr_m(src, dst, s.invariants[ii], ct_step_inc(depth)))
             ii = ct_step_inc(ii)
         }
+        let ndec = self.clone_expr_m(src, dst, s.decreases, ct_step_inc(depth))
         let ndid = self.clone_decl_m(src, dst, s.decl_id, ct_step_inc(depth))
         var ns = syntax.StmtNode.make(dst.alloc_node_id(), s.kind, s.name, s.span)
         ns.assign_op = s.assign_op
@@ -258,6 +259,7 @@ impl AstCloner {
         ns.body = nbody
         ns.else_body = nelse
         ns.invariants = ninvs
+        ns.decreases = ndec
         ns.decl_id = ndid
         ns.label = s.label
         dst.alloc_stmt(ns)
@@ -703,6 +705,7 @@ impl AstCloner {
             AstCloner.check_expr_depth(arena, s.invariants[ii], ct_step_inc(depth), max_depth)?
             ii = ct_step_inc(ii)
         }
+        AstCloner.check_expr_depth(arena, s.decreases, ct_step_inc(depth), max_depth)?
         if s.decl_id.is_some() {
             AstCloner.check_decl_depth(arena, s.decl_id, ct_step_inc(depth), max_depth)?
         }

@@ -769,6 +769,10 @@ impl SyntaxFmt {
                             SyntaxFmt.fmt_expr(arena, s.invariants[ii], b, step_inc(depth))
                             ii = step_inc(ii)
                         }
+                        if s.decreases.is_some() {
+                            b.push(" decreases ")
+                            SyntaxFmt.fmt_expr(arena, s.decreases, b, step_inc(depth))
+                        }
                         b.push(" { ")
                         SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
                         b.push(" }")
@@ -787,6 +791,10 @@ impl SyntaxFmt {
                             b.push(" invariant ")
                             SyntaxFmt.fmt_expr(arena, s.invariants[ii], b, step_inc(depth))
                             ii = step_inc(ii)
+                        }
+                        if s.decreases.is_some() {
+                            b.push(" decreases ")
+                            SyntaxFmt.fmt_expr(arena, s.decreases, b, step_inc(depth))
                         }
                         b.push(" { ")
                         SyntaxFmt.fmt_stmts_inline(arena, s.body, b, step_inc(depth))
