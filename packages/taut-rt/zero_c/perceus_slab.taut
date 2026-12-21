@@ -37,6 +37,8 @@ pub const SLAB_PAGE_HDR_BYTES Int = 128
 pub const SLAB_PAGE_BYTES Int = 65536
 pub const SLAB_MAX_BYTES Int = 2048
 pub const SLAB_NUM_CLASSES Int = 20
+pub const SLAB_HOT_RESERVE_PER_CLASS Int = 1
+pub const SLAB_HOT_RESERVE_PER_THREAD Int = 4
 pub const PAGE_MAGIC_TSLB UInt32 = 0x54534C42u32
 
 const DIR_SLOTS_COUNT Int = 4096
@@ -328,6 +330,170 @@ fn slab_page_release_os_page(page VirtAddr) {
     unsafe { discard atomic_fetch_sub_raw(static_addr(g_zc_slab_os_pages), 1, 3) }
 }
 
+fn slab_page_size_class(page VirtAddr) Int {
+    let meta = page.add_offset(TautSlabPageHdr.type.offset_of(block_count)).read_u32()
+    let raw = ((meta >> 16u32) & 0xFFu32).as(Int)
+    if raw < 0 || raw >= SLAB_NUM_CLASSES { -1 } else { raw }
+}
+
+fn slab_cache_empty_count(cache VirtAddr) Int {
+    cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end)).read_i64()
+}
+
+fn slab_cache_empty_add(cache VirtAddr, delta Int) {
+    let p = cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end))
+    let next = p.read_i64().wrapping_add(delta)
+    p.write_i64(if next < 0 { 0 } else { next })
+}
+
+fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
+    requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
+{
+    let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
+    let prev = VirtAddr.from(
+        page.add_offset(TautSlabPageHdr.type.offset_of(prev)).read_i64().wrapping_as(USize),
+    )
+    let next = VirtAddr.from(
+        page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+    )
+    if !prev.is_null() {
+        prev.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(next.raw().wrapping_as(Int))
+    } else {
+        slot_addr.write_i64(next.raw().wrapping_as(Int))
+    }
+    if !next.is_null() {
+        next.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(prev.raw().wrapping_as(Int))
+    }
+    page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
+    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(0)
+}
+
+fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
+    requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
+{
+    let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
+    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    if head == page {
+        return
+    }
+    slab_page_unlink(cache, cls_raw, page)
+    let cur_head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    page.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(0)
+    page.add_offset(TautSlabPageHdr.type.offset_of(next)).write_i64(cur_head.raw().wrapping_as(Int))
+    if !cur_head.is_null() {
+        cur_head.add_offset(TautSlabPageHdr.type.offset_of(prev)).write_i64(page.raw().wrapping_as(Int))
+    }
+    slot_addr.write_i64(page.raw().wrapping_as(Int))
+}
+
+fn slab_page_unmark_empty(cache VirtAddr, page VirtAddr) {
+    let flag_addr = page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0))
+    if flag_addr.read_i64() != 0 {
+        flag_addr.write_i64(0)
+        slab_cache_empty_add(cache, -1)
+    }
+}
+
+fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
+    requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
+{
+    slab_page_unmark_empty(cache, page)
+    slab_page_unlink(cache, cls_raw, page)
+    unsafe {
+        discard atomic_store_raw(
+            page.add_offset(TautSlabPageHdr.type.offset_of(owner_tid)).as_mut_i64(),
+            0,
+            2,
+        )
+    }
+    slab_page_release_os_page(page)
+}
+
+fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
+    var c = 0
+    while c < SLAB_NUM_CLASSES
+        invariant 0 <= c && c <= SLAB_NUM_CLASSES
+    {
+        if c != skip_cls {
+            let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + c * 8)
+            let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+            if !head.is_null()
+                && head.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).read_i64() != 0
+                && head.add_offset(TautSlabPageHdr.type.offset_of(local_used)).read_u32() == 0u32
+            {
+                slab_page_detach_and_release(cache, c, head)
+                return true
+            }
+        }
+        c += 1
+    }
+    false
+}
+
+/// Cold-path reclamation invoked ONLY when a 64 KiB slab page hits `local_used == 0`.
+/// Keeps at most `SLAB_HOT_RESERVE_PER_CLASS` (`1`) empty hot slab per size class and
+/// `SLAB_HOT_RESERVE_PER_THREAD` (`4`) total per live thread; excess empty slabs are
+/// immediately unlinked and unmapped back to the OS (`munmap` / `VirtualFree`).
+fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
+    if cache.is_null() || page.is_null() {
+        return
+    }
+    if page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).read_i64() != 0 {
+        return
+    }
+    let cls_raw = slab_page_size_class(page)
+    if cls_raw < 0 || cls_raw >= SLAB_NUM_CLASSES {
+        return
+    }
+    let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
+    let head = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+    let cls_has_other_empty = head != page
+        && !head.is_null()
+        && head.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).read_i64() != 0
+    if cls_has_other_empty
+        || (slab_cache_empty_count(cache) >= SLAB_HOT_RESERVE_PER_THREAD && !slab_page_evict_one_empty(cache, cls_raw))
+    {
+        slab_page_detach_and_release(cache, cls_raw, page)
+        return
+    }
+    slab_page_move_to_head(cache, cls_raw, page)
+    page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).write_i64(1)
+    slab_cache_empty_add(cache, 1)
+}
+
+/// Explicitly drains remote frees and unmaps EVERY 100% empty 64 KiB slab owned by `cache`
+/// (including the hot reserve), returning the number of OS pages released (`taut_zc_slab_trim`).
+fn slab_trim_cache(cache VirtAddr) Int {
+    if cache.is_null() {
+        return 0
+    }
+    var reclaimed = 0
+    var cls = 0
+    while cls < SLAB_NUM_CLASSES
+        invariant 0 <= cls && cls <= SLAB_NUM_CLASSES
+    {
+        let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls * 8)
+        var page = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
+        var guard = 0
+        while !page.is_null() && guard < 4096
+            invariant 0 <= guard && guard <= 4096
+        {
+            let nxt = VirtAddr.from(
+                page.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+            )
+            slab_page_drain_remote(page)
+            if page.add_offset(TautSlabPageHdr.type.offset_of(local_used)).read_u32() == 0u32 {
+                slab_page_detach_and_release(cache, cls, page)
+                reclaimed = reclaimed.wrapping_add(1)
+            }
+            page = nxt
+            guard += 1
+        }
+        cls += 1
+    }
+    reclaimed
+}
+
 fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
     let head_u = raw_list & TF_PTR_MASK
     var cur = VirtAddr.from(head_u.wrapping_as(USize))
@@ -408,19 +574,24 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
         }
         cls += 1
     }
+    cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end)).write_i64(0)
 }
 
 // =========================================================================
 // 4. L1 Per-Thread Allocation & Lock-Free / Abandoned-Aware Free
 // =========================================================================
 
-fn slab_page_take_block(page VirtAddr) VirtAddr {
+fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))
     let blk = VirtAddr.from(lf_addr.read_i64().wrapping_as(USize))
     if !blk.is_null() {
         lf_addr.write_i64(blk.read_i64())
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
-        u_addr.write_u32(u_addr.read_u32().wrapping_add(1u32))
+        let u = u_addr.read_u32()
+        u_addr.write_u32(u.wrapping_add(1u32))
+        if u == 0u32 {
+            slab_page_unmark_empty(cache, page)
+        }
         return blk
     }
     let cur_addr = page.add_offset(TautSlabPageHdr.type.offset_of(bump_cur))
@@ -431,7 +602,11 @@ fn slab_page_take_block(page VirtAddr) VirtAddr {
         let bs = page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).read_u32().as(USize)
         cur_addr.write_i64(cur.add_bytes(bs).raw().wrapping_as(Int))
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
-        u_addr.write_u32(u_addr.read_u32().wrapping_add(1u32))
+        let u = u_addr.read_u32()
+        u_addr.write_u32(u.wrapping_add(1u32))
+        if u == 0u32 {
+            slab_page_unmark_empty(cache, page)
+        }
         return cur
     }
     null_virt_addr()
@@ -450,14 +625,37 @@ fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
     let slot_addr = cache.add_offset(MT_CACHE_SLAB_OFF + cls_raw * 8)
     let active = VirtAddr.from(slot_addr.read_i64().wrapping_as(USize))
     if !active.is_null() {
-        let blk = slab_page_take_block(active)
+        let blk = slab_page_take_block(cache, active)
         if !blk.is_null() {
             return blk
         }
         slab_page_drain_remote(active)
-        let blk2 = slab_page_take_block(active)
+        let blk2 = slab_page_take_block(cache, active)
         if !blk2.is_null() {
             return blk2
+        }
+        // Cold path: scan existing class pages (draining remote frees) before mapping a new 64 KiB page.
+        var scan = VirtAddr.from(
+            active.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+        )
+        var steps = 0
+        while !scan.is_null() && steps < 64
+            invariant 0 <= steps && steps <= 64
+        {
+            let next_scan = VirtAddr.from(
+                scan.add_offset(TautSlabPageHdr.type.offset_of(next)).read_i64().wrapping_as(USize),
+            )
+            var reused = slab_page_take_block(cache, scan)
+            if reused.is_null() {
+                slab_page_drain_remote(scan)
+                reused = slab_page_take_block(cache, scan)
+            }
+            if !reused.is_null() {
+                slab_page_move_to_head(cache, cls_raw, scan)
+                return reused
+            }
+            scan = next_scan
+            steps += 1
         }
     }
 
@@ -491,6 +689,7 @@ fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
     page.add_offset(TautSlabPageHdr.type.offset_of(block_size)).write_u32(bs.wrapping_as(UInt32))
     page.add_offset(TautSlabPageHdr.type.offset_of(block_count)).write_u32(meta)
     page.add_offset(TautSlabPageHdr.type.offset_of(magic)).write_u32(PAGE_MAGIC_TSLB)
+    page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0)).write_i64(0)
     page.add_offset(TautSlabPageHdr.type.offset_of(ab_next)).write_i64(0)
     page.add_offset(TautSlabPageHdr.type.offset_of(ab_prev)).write_i64(0)
     unsafe {
@@ -499,7 +698,7 @@ fn slab_alloc_small(cache VirtAddr, bytes Int) VirtAddr {
     }
 
     slot_addr.write_i64(page.raw().wrapping_as(Int))
-    slab_page_take_block(page)
+    slab_page_take_block(cache, page)
 }
 
 fn slab_free_ptr(cache VirtAddr, ptr VirtAddr) {
@@ -530,7 +729,11 @@ fn slab_free_ptr(cache VirtAddr, ptr VirtAddr) {
         lf_addr.write_i64(ptr.raw().wrapping_as(Int))
         let u_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_used))
         let u = u_addr.read_u32()
-        u_addr.write_u32(if u > 0u32 { u.wrapping_sub(1u32) } else { 0u32 })
+        let new_u = if u > 0u32 { u.wrapping_sub(1u32) } else { 0u32 }
+        u_addr.write_u32(new_u)
+        if new_u == 0u32 {
+            slab_page_maybe_reclaim_empty(cache, page)
+        }
         return
     }
 

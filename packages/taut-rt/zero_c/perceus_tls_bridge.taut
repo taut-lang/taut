@@ -947,6 +947,14 @@ impl PerceusTlsBridge {
     pub fn live_sub(self, delta Int) {
         cache_live_sub(self.cache, delta)
     }
+
+    pub fn slab_trim(self) Int {
+        slab_trim_cache(self.cache)
+    }
+
+    pub fn slab_empty_pages(self) Int {
+        if self.cache.is_null() { 0 } else { slab_cache_empty_count(self.cache) }
+    }
 }
 
 // =========================================================================
@@ -981,6 +989,17 @@ pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int {
 @ffi.export("taut_zc_slab_os_pages_live_abi")
 pub fn zc_slab_os_pages_live_abi() Int {
     unsafe { atomic_load_raw(static_addr(g_zc_slab_os_pages), 1) }
+}
+
+@ffi.export("taut_zc_slab_trim")
+pub fn zc_slab_trim() Int {
+    slab_trim_cache(current_mt_cache())
+}
+
+@ffi.export("taut_zc_slab_empty_pages_abi")
+pub fn zc_slab_empty_pages_abi() Int {
+    let cache = current_mt_cache()
+    if cache.is_null() { 0 } else { slab_cache_empty_count(cache) }
 }
 
 @ffi.export("taut_zc_rc_inc")

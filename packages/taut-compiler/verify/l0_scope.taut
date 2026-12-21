@@ -519,7 +519,7 @@ impl L0Env {
     pub pure fn reset_local_binding(inout self, name Text) {
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
-        self.set_len(name, Interval.non_neg())
+        self.set_len(name, Interval.alloc_len())
     }
 
     /// Soundly commits mutations and refinements from a finished lexical block `child` back into
@@ -561,7 +561,7 @@ impl L0Env {
                 // conservatively widen outer `wv` to Top (fail-closed!).
                 self.set(wv, Interval.top())
                 self.clear_var_len_bounds(wv)
-                self.set_len(wv, Interval.non_neg())
+                self.set_len(wv, Interval.alloc_len())
                 self.remove_finite(wv)
             } else if !child.is_finite_var(wv) {
                 self.remove_finite(wv)

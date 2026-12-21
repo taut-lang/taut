@@ -280,7 +280,7 @@ impl L0Verifier {
                     None => {}
                 }
                 let idx_iv = self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
-                var len_iv = Interval.non_neg()
+                var len_iv = Interval.alloc_len()
                 var arr_name = ""
                 match expr_arr_key_in_env(arena, en.lhs, env) {
                     Some(key) => {
@@ -349,7 +349,9 @@ impl L0Verifier {
                         sym_lt_ok = true
                     }
                 }
-                if !idx_iv.empty && iv_bounds_safe(idx_iv.lo, idx_iv.hi, len_iv.lo) {
+                if env.is_unreachable() || idx_iv.empty {
+                    self.add_proof(ProofTier.TierL0Interval, "bounds check vacuous on unreachable path", en.span)
+                } else if iv_bounds_safe(idx_iv.lo, idx_iv.hi, len_iv.lo) {
                     self.record_index_bounds_proof(eid, true)
                     let hi_lim = wrapping { len_iv.lo - 1 }
                     if KernelProofBridge.certify_range_farkas("idx", idx_iv.lo, idx_iv.hi, 0, hi_lim) {
@@ -521,7 +523,7 @@ impl L0Verifier {
                         Some(key) => { return env.get_len(key) }
                         None => {}
                     }
-                    return Interval.non_neg()
+                    return Interval.alloc_len()
                 }
                 if en.text == "raw" && len(en.args) == 0 && !has_user_method
                     && is_unoverridden_nominal_raw(owner_tn, types, self.frame_summaries) {
@@ -831,7 +833,7 @@ impl L0Verifier {
                                 Some(key) => { return env.get_len(key) }
                                 None => {}
                             }
-                            return Interval.non_neg()
+                            return Interval.alloc_len()
                         }
                         if cn.text == "unquote" && len(arg_ivs) == 1 {
                             return arg_ivs[0]

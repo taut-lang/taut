@@ -159,6 +159,11 @@ impl Interval {
         Interval { lo = 0, hi = VERIFY_I64_MAX, empty = false }
     }
 
+    /// Physical address-space length envelope `[0, MAX_ALLOC_LEN]` for allocated containers only.
+    pub pure fn alloc_len() Interval {
+        Interval { lo = 0, hi = MAX_ALLOC_LEN, empty = false }
+    }
+
     pub pure fn is_top(self) Bool {
         !self.empty && self.lo == VERIFY_I64_MIN && self.hi == VERIFY_I64_MAX
     }

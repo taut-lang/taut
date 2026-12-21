@@ -3614,14 +3614,15 @@ pub pure fn bad_elem_write(inout a List[Int], b List[Int]) Int
     let r3 = PureVerifier.check_source(elem_write_inv, false)
     testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0411), "Codex Item 3: writing a[0] MUST invalidate forall range_eq(a, b)")
 
-    // Item 4: No unjustified 2^48-1 length assumption on Bytes (len(a) + len(b) MUST check overflow!)
+    // Item 4 (§8 MAX_ALLOC_LEN = 2^48 machine axiom): `a.len() + b.len()` is overflow-free (`2*2^48 < I64_MAX`),
+    // while quadratic `a.len() * b.len()` (`(2^48)^2 > I64_MAX`) MUST STILL fail closed with E0412!
     let bytes_len_ovf = """
-pub pure fn bad_bytes_add(a Bytes, b Bytes) Int {
-    a.len() + b.len()
+pub pure fn bad_bytes_mul(a Bytes, b Bytes) Int {
+    a.len() * b.len()
 }
 """
     let r4 = PureVerifier.check_source(bytes_len_ovf, true)
-    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0412), "Codex Item 4: Bytes len(a) + len(b) MUST NOT assume 2^48-1 cap (E0412)")
+    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0412), "§8 soundness boundary: Bytes a.len() * b.len() MUST fail closed with E0412")
 
     // Item 7: Implication replay MUST NOT skip explicit `return`!
     let imp_ret_bad = """
@@ -4413,4 +4414,114 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
     testing.assert_true(LeanExporter.emit_container_view_lean_checked(untrans_src, PureVerifier.check_source(untrans_src, false)).is_err(), "untranslatable ensures fails closed")
     let bad_src = "pub fn bad(inout xs List[Int], a Int, b Int) ensures len(xs) == old(len(xs)) + 1 { xs.push(a); xs.push(b) }"
     testing.assert_true(LeanExporter.emit_container_view_lean_checked(bad_src, PureVerifier.check_source(bad_src, false)).is_err(), "buggy source fails closed")
+}
+
+@test
+pub fn test_s8_zero_friction_alloc_len_and_counted_loop_auto_invariants() {
+    // 1. Positive: plain `while i < len(xs)` (i = i + 1 and i += 1), `for i in 0..len(xs)`, `for x in xs`,
+    //    `Text.len()`, `Bytes.len()`, `Map.len()`, exit `0 <= i <= len(xs)`, and auto-termination proof!
+    let pos_src = """
+pub pure fn scan_while_eq(xs List[Int]) Int
+    ensures result >= 0 && result <= len(xs)
+{
+    var i = 0
+    var acc = 0
+    while i < len(xs) {
+        acc = wrapping { acc + xs[i] }
+        i = i + 1
+    }
+    i
+}
+pub pure fn scan_while_add_assign(xs List[Int], s Text, b Bytes, m Map[Text, Int]) Int
+    ensures result >= 0
+{
+    var i = 0
+    var total = 0
+    while i < xs.len() {
+        total = wrapping { total + xs[i] }
+        i += 1
+    }
+    let meta = s.len() + b.len() + m.len() + 1
+    if meta > 0 { i } else { 0 }
+}
+pub pure fn scan_for_range_and_elems(xs List[Int]) Int {
+    var acc = 0
+    for i in 0..len(xs) {
+        let v = xs[i]
+        acc = wrapping { acc + v + i + 1 }
+    }
+    for x in xs {
+        acc = wrapping { acc + x }
+    }
+    acc
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, true)
+    testing.assert_true(r_pos.ok && r_pos.clauses_proved == 2, "§8 POS: plain while/for counted loops + len(xs)+1 verify with 0 errors under strict overflow")
+    var auto_loop_proofs = 0
+    var pi = 0
+    while pi < len(r_pos.proofs) {
+        if r_pos.proofs[pi].detail.starts_with("auto-counted loop ") { auto_loop_proofs = v_inc(auto_loop_proofs) }
+        pi = v_inc(pi)
+    }
+    testing.assert_true(auto_loop_proofs >= 4, "§8 POS: auto-counted loop invariants + termination proofs emitted for all 4 counted loops")
+
+    // 2. Negative control A: arbitrary `Int` param MUST NOT receive MAX_ALLOC_LEN (E0412)
+    let neg_int = "pub pure fn bad_add(n Int) Int { n + 1 }\n"
+    let r_ni = PureVerifier.check_source(neg_int, true)
+    testing.assert_true(!r_ni.ok && r_ni.has_code(DiagCode.E0412), "§8 NEG A: arbitrary Int n + 1 MUST fail with E0412")
+
+    // 3. Negative control B: `len(xs) * len(xs)` exceeds I64_MAX (`(2^48)^2 = 2^96`) -> MUST reject (E0412)
+    let neg_mul = "pub pure fn bad_huge_mul(xs List[Int]) Int { len(xs) * len(xs) }\n"
+    let r_nm = PureVerifier.check_source(neg_mul, true)
+    testing.assert_true(!r_nm.ok && r_nm.has_code(DiagCode.E0412), "§8 NEG B: len(xs) * len(xs) MUST fail with E0412")
+
+    // 4. Negative control C: `xs[i + 1]` without `i + 1 < len(xs)` guard MUST reject (E0410)
+    let neg_oob = """
+pub pure fn bad_oob_next(xs List[Int]) Int {
+    var acc = 0
+    var i = 0
+    while i < len(xs) {
+        acc = wrapping { acc + xs[i + 1] }
+        i = i + 1
+    }
+    acc
+}
+"""
+    let r_no = PureVerifier.check_source(neg_oob, true)
+    testing.assert_true(!r_no.ok && r_no.has_code(DiagCode.E0410), "§8 NEG C: unguarded xs[i + 1] inside while i < len(xs) MUST fail with E0410")
+
+    // 5. Negative control D: growing container `xs.push(...)` inside `while i < len(xs)` MUST NOT get auto-counted termination!
+    let neg_grow = """
+pub fn bad_grow_loop(inout xs List[Int]) Int {
+    var i = 0
+    while i < len(xs) {
+        xs.push(0)
+        i = i + 1
+    }
+    i
+}
+"""
+    let r_ng = PureVerifier.check_source(neg_grow, true)
+    var grow_auto = 0
+    var gi = 0
+    while gi < len(r_ng.proofs) {
+        if r_ng.proofs[gi].detail.starts_with("auto-counted loop ") { grow_auto = v_inc(grow_auto) }
+        gi = v_inc(gi)
+    }
+    testing.assert_true(grow_auto == 0, "§8 NEG D: growing container xs.push inside while i < len(xs) MUST fail closed (0 auto-counted termination proofs)")
+
+    // 6. Negative control E: shrinking container `xs.pop()` inside `for i in 0..len(xs)` MUST fail bounds check (E0410)!
+    let neg_for_pop = """
+pub fn bad_for_pop(inout xs List[Int]) Int {
+    var acc = 0
+    for i in 0..len(xs) {
+        discard xs.pop()
+        acc = wrapping { acc + xs[i] }
+    }
+    acc
+}
+"""
+    let r_nfp = PureVerifier.check_source(neg_for_pop, true)
+    testing.assert_true(!r_nfp.ok && r_nfp.has_code(DiagCode.E0410), "§8 NEG E: mutating xs.pop() inside for i in 0..len(xs) MUST fail closed with E0410")
 }

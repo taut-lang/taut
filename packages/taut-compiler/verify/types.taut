@@ -8,6 +8,10 @@ import taut_compiler.syntax
 
 pub const VERIFY_I64_MAX Int = 9223372036854775807
 pub const VERIFY_I64_MIN Int = -9223372036854775808
+/// Physical address-space length cap (`2^48`) for allocated containers (`List`/`Bytes`/`Text`/`Map`):
+/// strictly `< VERIFY_I64_MAX` so `len(xs) + k` and `i + 1` for `i <= len(xs)` are overflow-free,
+/// while `(2^48)^2 > VERIFY_I64_MAX` still fails closed on quadratic products.
+pub const MAX_ALLOC_LEN Int = 281474976710656
 pub const VERIFY_MAX_DEPTH Int = 48
 
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.

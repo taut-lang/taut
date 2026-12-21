@@ -102,8 +102,8 @@ impl L0Verifier {
         var li = 0
         while li < len(cand.lt_len) {
             let b = cand.lt_len[li]
-            if !entry_env.has_lt_len(b.idx_var, b.arr_var)
-                || (has_step && !step_env.has_lt_len(b.idx_var, b.arr_var)) {
+            if !entry_env.proves_lt_len(b.idx_var, b.arr_var)
+                || (has_step && !step_env.proves_lt_len(b.idx_var, b.arr_var)) {
                 return false
             }
             li = v_inc(li)
@@ -111,8 +111,8 @@ impl L0Verifier {
         var lj = 0
         while lj < len(cand.le_len) {
             let b = cand.le_len[lj]
-            if !entry_env.has_le_len(b.idx_var, b.arr_var)
-                || (has_step && !step_env.has_le_len(b.idx_var, b.arr_var)) {
+            if !entry_env.proves_le_len(b.idx_var, b.arr_var)
+                || (has_step && !step_env.proves_le_len(b.idx_var, b.arr_var)) {
                 return false
             }
             lj = v_inc(lj)
@@ -401,8 +401,10 @@ pure fn coupled_expr_is_pure_acyclic(
                 syntax.ExprKind.ExWrapping => {
                     allow_wrap && coupled_stmts_are_pure_acyclic(arena, en.stmts, v_name, u_name, true, v_inc(depth))
                 }
-                syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
-                    | syntax.ExprKind.ExMatch | syntax.ExprKind.ExLambda | syntax.ExprKind.ExBreak
+                syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+                    extract_len_target_name(arena, eid).is_some()
+                }
+                syntax.ExprKind.ExMatch | syntax.ExprKind.ExLambda | syntax.ExprKind.ExBreak
                     | syntax.ExprKind.ExContinue | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
                     | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
                     | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExSlice | syntax.ExprKind.ExFStr

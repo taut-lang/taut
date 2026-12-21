@@ -630,12 +630,18 @@ pure fn refine_cmp_pair_subst(
             }
             match resolve_subst_len_target(arena, r_raw, snames, sexprs, env) {
                 Some(aname) => {
+                    let l_iv = env.get_len(aname)
                     if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(lname, aname)
                     } else if op_tag == syntax.BinOpKind.BinLt.tag() {
                         env.add_lt_len(lname, aname)
+                        env.set(lname, env.get(lname).refine_lt(l_iv.hi))
                     } else if op_tag == syntax.BinOpKind.BinLe.tag() {
                         env.add_le_len(lname, aname)
+                        env.set(lname, env.get(lname).refine_le(l_iv.hi))
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        env.set(lname, env.get(lname).refine_ge(l_iv.lo))
+                        if env.has_le_len(lname, aname) { env.add_eq_len(lname, aname) }
                     }
                     return
                 }
@@ -668,12 +674,18 @@ pure fn refine_cmp_pair_subst(
             }
             match resolve_subst_len_target(arena, l_raw, snames, sexprs, env) {
                 Some(aname) => {
+                    let l_iv = env.get_len(aname)
                     if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(rname, aname)
                     } else if op_tag == syntax.BinOpKind.BinGt.tag() {
                         env.add_lt_len(rname, aname)
+                        env.set(rname, env.get(rname).refine_lt(l_iv.hi))
                     } else if op_tag == syntax.BinOpKind.BinGe.tag() {
                         env.add_le_len(rname, aname)
+                        env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        env.set(rname, env.get(rname).refine_ge(l_iv.lo))
+                        if env.has_le_len(rname, aname) { env.add_eq_len(rname, aname) }
                     }
                     return
                 }

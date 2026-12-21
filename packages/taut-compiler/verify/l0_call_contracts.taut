@@ -510,13 +510,13 @@ pure fn eval_subst_interval_pure(
                 return Interval.top()
             }
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
-                return Interval.non_neg()
+                return Interval.alloc_len()
             }
             if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
                 match arena_get_expr(arena, en.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" {
-                            return Interval.non_neg()
+                            return Interval.alloc_len()
                         }
                     }
                     None => {}
