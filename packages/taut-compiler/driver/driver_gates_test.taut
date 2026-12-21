@@ -1235,8 +1235,9 @@ fn test_d82_slice2_lean4_container_view_replay_and_s3a_differential_oracle() {
         ++ "  acceptWireFarkasUnbound I128_MIN I128_MAX { colTable := [\"x\"], rows := mkP I128_MAX, weights := [2, 2] }]\n"
     let oracle_path = loader.PathUtil.join(base_dir, "FarkasWireOracle.lean")
     assert fs.write(oracle_path, oracle_lean).is_ok()
-    let lake_bin = lean_bin.replace_all("/bin/lean", "/bin/lake")
-    let o_out = process.Process.spawn_capture("sh", ["-c", "cd packages/taut-kernel/proofs/lean4 && " ++ lake_bin ++ " env lean " ++ oracle_path])
+    let lake_cand = lean_bin.replace_all("/bin/lean", "/bin/lake")
+    let lake_bin = if lake_cand != lean_bin && fs.is_file(lake_cand) { lake_cand } else { "lake" }
+    let o_out = process.Process.spawn_capture("sh", ["-c", "cd packages/taut-kernel/proofs/lean4 && " ++ lake_bin ++ " build TautKernelMetatheory && " ++ lake_bin ++ " env lean " ++ oracle_path])
     assert o_out.is_ok() && o_out.exit_code == 0 && o_out.stdout.contains(expected_lean)
 
     discard process.Process.spawn_capture("rm", ["-rf", base_dir])
