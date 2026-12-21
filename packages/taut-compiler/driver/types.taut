@@ -92,6 +92,7 @@ pub record CompileOptions {
     pub export_lean4_dir Text
     pub std_override     Text
     pub peer_compiler    Text
+    pub s2_compiler      Text
     pub target_override  Text
     pub rt_dir           Text
     pub opt_level        spec.OptLevel
@@ -115,6 +116,7 @@ impl CompileOptions {
             export_lean4_dir = ""
             std_override = ""
             peer_compiler = ""
+            s2_compiler = ""
             target_override = ""
             rt_dir = ""
             opt_level = spec.OptLevel.OptO2
@@ -222,6 +224,7 @@ pub record BuildArtifact {
 
 pub record DdcReport {
     pub status          spec.DdcStatus
+    pub evidence_kind   spec.BootstrapEvidenceKind
     pub stage_reached   StageId
     pub target_path     Text
     pub kbc_sha256_s2a  Text
@@ -240,10 +243,16 @@ impl DdcReport {
         self.status.tag() == spec.DdcStatus.DdcBitExact.tag()
     }
 
+    pub pure fn is_deterministic_same_driver(self) Bool {
+        self.status.tag() == spec.DdcStatus.DdcSameDriverOnly.tag()
+    }
+
     pub pure fn format_human(self) Text {
         let b = text.TextBuilder.new()
         b.push("DDC bootstrap-check: ")
         b.push_line(self.status.name())
+        b.push("  evidence:   ")
+        b.push_line(self.evidence_kind.name())
         b.push("  target:     ")
         b.push_line(self.target_path)
         b.push("  stage:      S")

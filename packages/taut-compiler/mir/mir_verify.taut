@@ -3,13 +3,331 @@
 
 import std.text
 
+pure fn cfg_block_succs(f MirFunc, bi Int) List[Int] {
+    var out List[Int] = []
+    if bi < 0 || bi >= len(f.blocks) {
+        return out
+    }
+    let tm = f.blocks[bi].term
+    match tm.kind {
+        MirTermKind.TermJump => { out.push(tm.target.raw()) }
+        MirTermKind.TermBranch => {
+            out.push(tm.target.raw())
+            out.push(tm.else_target.raw())
+        }
+        MirTermKind.TermSwitch => {
+            out.push(tm.target.raw())
+            var ci = 0
+            while ci < len(tm.cases) {
+                out.push(tm.cases[ci].target.raw())
+                ci = mir_inc(ci)
+            }
+        }
+        MirTermKind.TermReturn | MirTermKind.TermUnreachable | MirTermKind.TermUnset => {}
+    }
+    out
+}
+
+pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
+    var f1 = b1
+    var f2 = b2
+    var steps = 0
+    let max_steps = mir_inc(len(idom))
+    while f1 != f2 && steps < max_steps {
+        var s1 = 0
+        while f1 >= 0 && f1 < len(rpo_num) && f2 >= 0 && f2 < len(rpo_num)
+            && rpo_num[f1] > rpo_num[f2] && s1 < max_steps {
+            if f1 >= 0 && f1 < len(idom) && idom[f1] >= 0 && idom[f1] != f1 {
+                f1 = idom[f1]
+            } else {
+                break
+            }
+            s1 = mir_inc(s1)
+        }
+        var s2 = 0
+        while f1 >= 0 && f1 < len(rpo_num) && f2 >= 0 && f2 < len(rpo_num)
+            && rpo_num[f2] > rpo_num[f1] && s2 < max_steps {
+            if f2 >= 0 && f2 < len(idom) && idom[f2] >= 0 && idom[f2] != f2 {
+                f2 = idom[f2]
+            } else {
+                break
+            }
+            s2 = mir_inc(s2)
+        }
+        steps = mir_inc(steps)
+    }
+    f1
+}
+
+/// Computes `(idom, reachable)` for `f` via iterative DFS RPO + Cooper-Harvey-Kennedy dominators.
+pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
+    let nb = len(f.blocks)
+    if nb == 0 {
+        return ([], [])
+    }
+    var reachable = List.filled(nb, false)
+    var post List[Int] = []
+    var stk_b List[Int] = [0]
+    var stk_si List[Int] = [0]
+    if len(reachable) > 0 {
+        reachable[0] = true
+    }
+    while len(stk_b) > 0 && len(stk_b) == len(stk_si) {
+        let top = len(stk_b) - 1
+        if top < 0 || top >= len(stk_b) || top >= len(stk_si) {
+            break
+        }
+        let b = stk_b[top]
+        let si = stk_si[top]
+        let succs = cfg_block_succs(f, b)
+        if si >= 0 && si < len(succs) {
+            stk_si[top] = mir_inc(si)
+            let nxt = succs[si]
+            if nxt >= 0 && nxt < len(reachable) && !reachable[nxt] {
+                reachable[nxt] = true
+                stk_b.push(nxt)
+                stk_si.push(0)
+            }
+        } else {
+            discard stk_b.pop()
+            discard stk_si.pop()
+            post.push(b)
+        }
+    }
+    var rpo_order List[Int] = []
+    var rpo_num = List.filled(nb, -1)
+    var pi = len(post) - 1
+    while pi >= 0 && pi < len(post) {
+        let blk_id = post[pi]
+        let r_idx = len(rpo_order)
+        rpo_order.push(blk_id)
+        if blk_id >= 0 && blk_id < len(rpo_num) {
+            rpo_num[blk_id] = r_idx
+        }
+        pi = pi - 1
+    }
+    var preds List[List[Int]] = []
+    var bi = 0
+    while bi < nb {
+        preds.push([])
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < nb && bi < len(reachable) {
+        if reachable[bi] {
+            let succs = cfg_block_succs(f, bi)
+            var si = 0
+            while si < len(succs) {
+                let s = succs[si]
+                if s >= 0 && s < len(preds) {
+                    preds[s].push(bi)
+                }
+                si = mir_inc(si)
+            }
+        }
+        bi = mir_inc(bi)
+    }
+    var idom = List.filled(nb, -1)
+    if len(idom) > 0 {
+        idom[0] = 0
+    }
+    var changed = true
+    var iter = 0
+    let max_iter = mir_inc(mir_inc(nb))
+    while changed && iter < max_iter {
+        changed = false
+        var ri = 1
+        while ri < len(rpo_order) {
+            let b = rpo_order[ri]
+            if b >= 0 && b < len(preds) && b < len(idom) {
+                let ps = preds[b]
+                var new_idom = -1
+                var k = 0
+                while k < len(ps) {
+                    let p = ps[k]
+                    if p >= 0 && p < len(idom) && idom[p] >= 0 {
+                        if new_idom < 0 {
+                            new_idom = p
+                        } else {
+                            new_idom = intersect_idom(idom, rpo_num, p, new_idom)
+                        }
+                    }
+                    k = mir_inc(k)
+                }
+                if new_idom >= 0 && idom[b] != new_idom {
+                    idom[b] = new_idom
+                    changed = true
+                }
+            }
+            ri = mir_inc(ri)
+        }
+        iter = mir_inc(iter)
+    }
+    (idom, reachable)
+}
+
+pure fn block_dominates(idom List[Int], dom Int, node Int) Bool {
+    if dom == node {
+        return true
+    }
+    var cur = node
+    var steps = 0
+    let max_steps = mir_inc(len(idom))
+    while steps < max_steps && cur >= 0 && cur < len(idom) {
+        if cur == dom {
+            return true
+        }
+        if cur == 0 {
+            return false
+        }
+        let nxt = idom[cur]
+        if nxt < 0 || nxt == cur {
+            return false
+        }
+        cur = nxt
+        steps = mir_inc(steps)
+    }
+    false
+}
+
 impl MirModule {
+    /// Canonical exact range check for a `TermSwitch` case key against its scrutinee `MirType`.
+    /// Shared by BOTH `MirModule.validate_ssa` and `KbcEmitter.emit_switch_term` (zero `_ =>`).
+    pub pure fn switch_key_in_range(ty MirType, key Int) Bool {
+        match ty.kind {
+            MirTypeKind.MtBool => key == 0 || key == 1
+            MirTypeKind.MtInt | MirTypeKind.MtUInt64 => true
+            MirTypeKind.MtInt8 => key >= -128 && key <= 127
+            MirTypeKind.MtUInt8 => key >= 0 && key <= 255
+            MirTypeKind.MtInt16 => key >= -32768 && key <= 32767
+            MirTypeKind.MtUInt16 => key >= 0 && key <= 65535
+            MirTypeKind.MtInt32 => key >= -2147483648 && key <= 2147483647
+            MirTypeKind.MtUInt32 => key >= 0 && key <= 4294967295
+            MirTypeKind.MtUnit | MirTypeKind.MtFloat | MirTypeKind.MtText | MirTypeKind.MtPtr
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtList
+                | MirTypeKind.MtBytes => false
+        }
+    }
+
+    /// Strict CFG edge-argument & return-value type compatibility predicate.
+    pub pure fn edge_types_compatible(actual MirType, expected MirType) Bool {
+        if actual.kind.tag() == expected.kind.tag() {
+            if actual.kind.tag() == MirTypeKind.MtFloat.tag() {
+                return actual.name == expected.name
+            }
+            if actual.kind.tag() == MirTypeKind.MtRecord.tag()
+                && !actual.name.is_empty() && !expected.name.is_empty() {
+                return actual.name == expected.name
+            }
+            return true
+        }
+        expected.kind.tag() == MirTypeKind.MtPtr.tag()
+            && actual.kind.tag() == MirTypeKind.MtRecord.tag()
+            && actual.name.starts_with("__CoroFrame_")
+    }
+
+    pure fn check_val_dominated(
+        fn_name Text,
+        blk_label Text,
+        bi Int,
+        use_p Int,
+        is_term Bool,
+        v MirValId,
+        def_pos List[Int],
+        def_block List[Int],
+        idom List[Int],
+        reachable List[Bool],
+        ctx Text
+    ) Result[Bool, Text] {
+        if !v.is_some() {
+            return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
+        }
+        let vr = v.raw()
+        if vr < 1 || vr >= len(def_pos) || vr >= len(def_block) {
+            return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
+        }
+        if def_pos[vr] < 0 {
+            return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
+        }
+        let db = def_block[vr]
+        if db == bi {
+            if !is_term && !ssa_def_before_use(def_pos[vr], use_p) {
+                return Err("SSA error in `" ++ fn_name ++ "`: use-before-def on " ++ ctx)
+            }
+            return Ok(true)
+        }
+        if bi >= 0 && bi < len(reachable) && reachable[bi] {
+            if db < 0 || db >= len(reachable) {
+                return Err(
+                    "SSA error in `" ++ fn_name ++ "`: cross-block value used in `"
+                    ++ blk_label ++ "` is not dominated by defining block on " ++ ctx
+                )
+            }
+            if !reachable[db] || !block_dominates(idom, db, bi) {
+                return Err(
+                    "SSA error in `" ++ fn_name ++ "`: cross-block value used in `"
+                    ++ blk_label ++ "` is not dominated by defining block on " ++ ctx
+                )
+            }
+        } else {
+            if db < 0 || db >= len(reachable) {
+                return Err("SSA error in `" ++ fn_name ++ "`: cross-block use from unreachable block on " ++ ctx)
+            }
+            if !reachable[db] {
+                return Err("SSA error in `" ++ fn_name ++ "`: cross-block use from unreachable block on " ++ ctx)
+            }
+        }
+        Ok(true)
+    }
+
+    pure fn check_edge_args(
+        f MirFunc,
+        blk_label Text,
+        bi Int,
+        tgt Int,
+        args List[MirValId],
+        def_pos List[Int],
+        def_block List[Int],
+        def_tys List[MirType],
+        idom List[Int],
+        reachable List[Bool],
+        edge_ctx Text
+    ) Result[Bool, Text] {
+        if tgt < 0 || tgt >= len(f.blocks) || !ssa_target_valid(tgt, len(f.blocks)) {
+            return Err("SSA error in `" ++ f.name ++ "`: " ++ edge_ctx ++ " target out of range")
+        }
+        let dst_params = f.blocks[tgt].params
+        if !ssa_block_param_arity_ok(len(args), len(dst_params)) {
+            return Err("SSA error in `" ++ f.name ++ "`: " ++ edge_ctx ++ " block-param arity mismatch")
+        }
+        var ai = 0
+        while ai < len(args) && ai < len(dst_params) {
+            discard MirModule.check_val_dominated(
+                f.name, blk_label, bi, 0, true, args[ai], def_pos, def_block, idom, reachable, edge_ctx ++ " arg"
+            )?
+            let av = args[ai].raw()
+            if av >= 0 && av < len(def_tys) {
+                let actual_ty = def_tys[av]
+                let exp_ty = dst_params[ai].ty
+                if !MirModule.edge_types_compatible(actual_ty, exp_ty) {
+                    return Err(
+                        "SSA error in `" ++ f.name ++ "`: " ++ edge_ctx
+                        ++ " arg type mismatch: got `" ++ actual_ty.name
+                        ++ "`, expected `" ++ exp_ty.name ++ "`"
+                    )
+                }
+            }
+            ai = mir_inc(ai)
+        }
+        Ok(true)
+    }
+
     /// Fail-closed SSA validator checking:
     ///   1. Single valid terminator on every basic block
     ///   2. All CFG edge targets strictly within `[0, block_count)` (`ssa_target_valid`)
-    ///   3. Exact block-parameter arity on every jump/branch/switch edge (`ssa_block_param_arity_ok`)
-    ///   4. Def-before-use ordering for every SSA value operand (`ssa_def_before_use`)
-    ///   5. Valid local slot indices & unique value definitions
+    ///   3. Exact block-parameter arity AND strict edge-argument types on every jump/branch/switch edge
+    ///   4. Full CFG dominator-tree dominance + intra-block def-before-use for EVERY operand
+    ///   5. Valid local slot indices, unique value definitions, explicit `MirIntMeta` & `MirCowGuard`
     pub pure fn validate_ssa(self) Result[Bool, Text] {
         var fi = 0
         while fi < len(self.funcs) {
@@ -31,7 +349,7 @@ impl MirModule {
             var pi = 0
             while pi < len(f.params) {
                 let pv = f.params[pi].val.raw()
-                if pv < 1 || pv >= len(def_pos) {
+                if pv < 1 || pv >= len(def_pos) || pv >= len(def_block) {
                     return Err("SSA error in `" ++ f.name ++ "`: invalid param value id")
                 }
                 if def_pos[pv] >= 0 {
@@ -58,7 +376,7 @@ impl MirModule {
                 var bpi = 0
                 while bpi < len(blk.params) {
                     let bpv = blk.params[bpi].val.raw()
-                    if bpv < 1 || bpv >= len(def_pos) {
+                    if bpv < 1 || bpv >= len(def_pos) || bpv >= len(def_block) {
                         return Err("SSA error in `" ++ f.name ++ "`: invalid block param value id")
                     }
                     if def_pos[bpv] >= 0 {
@@ -80,7 +398,7 @@ impl MirModule {
                     let ins = blk.insts[ii]
                     if ins.dst.is_some() {
                         let dv = ins.dst.raw()
-                        if dv >= len(def_pos) {
+                        if dv < 0 || dv >= len(def_pos) || dv >= len(def_block) {
                             return Err("SSA error in `" ++ f.name ++ "`: dst value id out of range")
                         }
                         if def_pos[dv] >= 0 {
@@ -100,7 +418,48 @@ impl MirModule {
                 }
                 bi = mir_inc(bi)
             }
-            // Pass 2: validate def-before-use, local bounds, CFG targets & block-param arity
+            // Pass 1b: validate CFG target bounds upfront before building dominator tree
+            bi = 0
+            while bi < nb {
+                let tm0 = f.blocks[bi].term
+                match tm0.kind {
+                    MirTermKind.TermJump => {
+                        let tb = tm0.target.raw()
+                        if tb < 0 || tb >= nb || !ssa_target_valid(tb, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: jump target out of range")
+                        }
+                    }
+                    MirTermKind.TermBranch => {
+                        let tb = tm0.target.raw()
+                        let eb = tm0.else_target.raw()
+                        if tb < 0 || tb >= nb || eb < 0 || eb >= nb
+                            || !ssa_target_valid(tb, nb) || !ssa_target_valid(eb, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: branch target out of range")
+                        }
+                    }
+                    MirTermKind.TermSwitch => {
+                        let db = tm0.target.raw()
+                        if db < 0 || db >= nb || !ssa_target_valid(db, nb) {
+                            return Err("SSA error in `" ++ f.name ++ "`: switch default target out of range")
+                        }
+                        var ci0 = 0
+                        while ci0 < len(tm0.cases) {
+                            let ctb = tm0.cases[ci0].target.raw()
+                            if ctb < 0 || ctb >= nb || !ssa_target_valid(ctb, nb) {
+                                return Err("SSA error in `" ++ f.name ++ "`: switch case target out of range")
+                            }
+                            ci0 = mir_inc(ci0)
+                        }
+                    }
+                    MirTermKind.TermReturn | MirTermKind.TermUnreachable => {}
+                    MirTermKind.TermUnset => {
+                        return Err("SSA error in `" ++ f.name ++ "`: unset terminator")
+                    }
+                }
+                bi = mir_inc(bi)
+            }
+            let (idom, reachable) = compute_cfg_dominators(f)
+            // Pass 2: validate full dominator-tree SSA dominance, local bounds, CFG edges & types
             var cursor2 = len(f.params)
             bi = 0
             while bi < nb {
@@ -115,32 +474,20 @@ impl MirModule {
                     let ins = blk.insts[ii]
                     let use_p = cursor2
                     if ins.a0.is_some() {
-                        let v0 = ins.a0.raw()
-                        if v0 >= len(def_pos) || def_pos[v0] < 0 {
-                            return Err("SSA error in `" ++ f.name ++ "`: undefined operand a0")
-                        }
-                        if def_block[v0] == bi && !ssa_def_before_use(def_pos[v0], use_p) {
-                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def on a0")
-                        }
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, use_p, false, ins.a0, def_pos, def_block, idom, reachable, "operand a0"
+                        )?
                     }
                     if ins.a1.is_some() {
-                        let v1 = ins.a1.raw()
-                        if v1 >= len(def_pos) || def_pos[v1] < 0 {
-                            return Err("SSA error in `" ++ f.name ++ "`: undefined operand a1")
-                        }
-                        if def_block[v1] == bi && !ssa_def_before_use(def_pos[v1], use_p) {
-                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def on a1")
-                        }
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, use_p, false, ins.a1, def_pos, def_block, idom, reachable, "operand a1"
+                        )?
                     }
                     var ai = 0
                     while ai < len(ins.args) {
-                        let av = ins.args[ai].raw()
-                        if av < 1 || av >= len(def_pos) || def_pos[av] < 0 {
-                            return Err("SSA error in `" ++ f.name ++ "`: undefined call/aggregate arg")
-                        }
-                        if def_block[av] == bi && !ssa_def_before_use(def_pos[av], use_p) {
-                            return Err("SSA error in `" ++ f.name ++ "`: use-before-def in args")
-                        }
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, use_p, false, ins.args[ai], def_pos, def_block, idom, reachable, "call/aggregate arg"
+                        )?
                         ai = mir_inc(ai)
                     }
                     if ins.op.uses_local_slot() {
@@ -189,61 +536,77 @@ impl MirModule {
                 let tm = blk.term
                 match tm.kind {
                     MirTermKind.TermJump => {
-                        let tb = tm.target.raw()
-                        if tb < 0 || tb >= len(f.blocks) || !ssa_target_valid(tb, nb) {
-                            return Err("SSA error in `" ++ f.name ++ "`: jump target out of range")
-                        }
-                        if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {
-                            return Err("SSA error in `" ++ f.name ++ "`: jump block-param arity mismatch")
-                        }
-                        var ji = 0
-                        while ji < len(tm.args) {
-                            let av = tm.args[ji].raw()
-                            if av < 1 || av >= len(def_pos) || def_pos[av] < 0 {
-                                return Err("SSA error in `" ++ f.name ++ "`: undefined jump arg")
-                            }
-                            ji = mir_inc(ji)
-                        }
+                        discard MirModule.check_edge_args(
+                            f, blk.label, bi, tm.target.raw(), tm.args, def_pos, def_block, def_tys, idom, reachable, "jump"
+                        )?
                     }
                     MirTermKind.TermBranch => {
-                        if !tm.cond.is_some() || tm.cond.raw() >= len(def_pos) || def_pos[tm.cond.raw()] < 0 {
-                            return Err("SSA error in `" ++ f.name ++ "`: undefined branch condition")
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "branch condition"
+                        )?
+                        let cr = tm.cond.raw()
+                        if cr >= 0 && cr < len(def_tys) && def_tys[cr].kind.tag() != MirTypeKind.MtBool.tag() {
+                            return Err("SSA error in `" ++ f.name ++ "`: branch condition must have Bool type, got `" ++ def_tys[cr].name ++ "`")
                         }
-                        let tb = tm.target.raw()
-                        let eb = tm.else_target.raw()
-                        if tb < 0 || tb >= len(f.blocks) || eb < 0 || eb >= len(f.blocks)
-                            || !ssa_target_valid(tb, nb) || !ssa_target_valid(eb, nb) {
-                            return Err("SSA error in `" ++ f.name ++ "`: branch target out of range")
-                        }
-                        if !ssa_block_param_arity_ok(len(tm.args), len(f.blocks[tb].params)) {
-                            return Err("SSA error in `" ++ f.name ++ "`: branch then block-param arity mismatch")
-                        }
-                        if !ssa_block_param_arity_ok(len(tm.else_args), len(f.blocks[eb].params)) {
-                            return Err("SSA error in `" ++ f.name ++ "`: branch else block-param arity mismatch")
-                        }
+                        discard MirModule.check_edge_args(
+                            f, blk.label, bi, tm.target.raw(), tm.args, def_pos, def_block, def_tys, idom, reachable, "branch then"
+                        )?
+                        discard MirModule.check_edge_args(
+                            f, blk.label, bi, tm.else_target.raw(), tm.else_args, def_pos, def_block, def_tys, idom, reachable, "branch else"
+                        )?
                     }
                     MirTermKind.TermSwitch => {
-                        if !tm.cond.is_some() || tm.cond.raw() >= len(def_pos) || def_pos[tm.cond.raw()] < 0 {
-                            return Err("SSA error in `" ++ f.name ++ "`: undefined switch scrutinee")
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "switch scrutinee"
+                        )?
+                        let sr = tm.cond.raw()
+                        let scrut_ty = if sr >= 0 && sr < len(def_tys) { def_tys[sr] } else { MirType.unit() }
+                        if !scrut_ty.kind.is_int() && scrut_ty.kind.tag() != MirTypeKind.MtBool.tag() {
+                            return Err("SSA error in `" ++ f.name ++ "`: switch scrutinee must be integer or Bool, got `" ++ scrut_ty.name ++ "`")
                         }
                         let db = tm.target.raw()
-                        if !ssa_target_valid(db, nb) {
+                        if db < 0 || db >= len(f.blocks) || !ssa_target_valid(db, nb) {
                             return Err("SSA error in `" ++ f.name ++ "`: switch default target out of range")
+                        }
+                        if len(f.blocks[db].params) != 0 {
+                            return Err("SSA error in `" ++ f.name ++ "`: switch default target block expects block params")
                         }
                         var ci = 0
                         while ci < len(tm.cases) {
                             let ctb = tm.cases[ci].target.raw()
-                            if !ssa_target_valid(ctb, nb) {
+                            if ctb < 0 || ctb >= len(f.blocks) || !ssa_target_valid(ctb, nb) {
                                 return Err("SSA error in `" ++ f.name ++ "`: switch case target out of range")
+                            }
+                            if len(f.blocks[ctb].params) != 0 {
+                                return Err("SSA error in `" ++ f.name ++ "`: switch case target block expects block params")
+                            }
+                            let ctag = tm.cases[ci].tag
+                            if !MirModule.switch_key_in_range(scrut_ty, ctag) {
+                                return Err("SSA error in `" ++ f.name ++ "`: switch case key out of range for scrutinee type `" ++ scrut_ty.name ++ "`")
+                            }
+                            var pj = 0
+                            while pj < ci && pj < len(tm.cases) {
+                                if tm.cases[pj].tag == ctag {
+                                    return Err("SSA error in `" ++ f.name ++ "`: duplicate switch case key")
+                                }
+                                pj = mir_inc(pj)
                             }
                             ci = mir_inc(ci)
                         }
                     }
                     MirTermKind.TermReturn => {
                         if tm.ret_val.is_some() {
+                            discard MirModule.check_val_dominated(
+                                f.name, blk.label, bi, 0, true, tm.ret_val, def_pos, def_block, idom, reachable, "return value"
+                            )?
                             let rv = tm.ret_val.raw()
-                            if rv >= len(def_pos) || def_pos[rv] < 0 {
-                                return Err("SSA error in `" ++ f.name ++ "`: undefined return value")
+                            if f.ret_ty.kind.tag() != MirTypeKind.MtUnit.tag() && rv >= 0 && rv < len(def_tys) {
+                                if !MirModule.edge_types_compatible(def_tys[rv], f.ret_ty) {
+                                    return Err(
+                                        "SSA error in `" ++ f.name ++ "`: return value type mismatch: got `"
+                                        ++ def_tys[rv].name ++ "`, expected `" ++ f.ret_ty.name ++ "`"
+                                    )
+                                }
                             }
                         }
                     }

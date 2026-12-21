@@ -181,6 +181,37 @@ theorem thm_proof_solver_tag_roundtrip (s : ProofSolver) :
     ProofSolver_from_tag (ProofSolver_tag s) = some s := by
   cases s <;> decide
 
+theorem thm_bootstrap_evidence_kind_tag_roundtrip (k : BootstrapEvidenceKind) :
+    BootstrapEvidenceKind_from_tag (BootstrapEvidenceKind_tag k) = some k := by
+  cases k <;> decide
+
+-- ============================================================================
+-- Section 6: Type-Level Bootstrap Evidence Soundness (`IR-0C` Defense 4)
+-- ============================================================================
+
+/-- Pinned theorem: `ddc_status_from_evidence` yields `DdcBitExact` if and only if
+    independent peer comparison OR genuine `S2 -> S3` bootstrap execution succeeded
+    with bit-exact determinism and passing native execution. -/
+theorem thm_ddc_status_from_evidence_sound
+    (kind : BootstrapEvidenceKind) (det indep ex : Bool) :
+    ddc_status_from_evidence kind det indep ex = DdcStatus.DdcBitExact ↔
+    ((kind = BootstrapEvidenceKind.PeerDriverComparison ∨
+      kind = BootstrapEvidenceKind.TrueS2ToS3Bootstrap) ∧
+     det = true ∧ indep = true ∧ ex = true) := by
+  cases kind <;> cases det <;> cases indep <;> cases ex <;> decide
+
+/-- Soundness Corollary 1: same-driver double-build can NEVER produce `DdcBitExact`. -/
+theorem thm_same_driver_never_bit_exact (det indep ex : Bool) :
+    ddc_status_from_evidence BootstrapEvidenceKind.SameDriverDoubleBuild det indep ex ≠
+    DdcStatus.DdcBitExact := by
+  cases det <;> cases indep <;> cases ex <;> decide
+
+/-- Soundness Corollary 2: untested bootstrap evidence can NEVER produce `DdcBitExact`. -/
+theorem thm_untested_never_bit_exact (det indep ex : Bool) :
+    ddc_status_from_evidence BootstrapEvidenceKind.EvUntested det indep ex ≠
+    DdcStatus.DdcBitExact := by
+  cases det <;> cases indep <;> cases ex <;> decide
+
 /-- Pinned theorem: fail-closed proof-bundle verification gate (`tautc-pure verify-proofs`).
     Requires all 5 checks simultaneously: valid manifest, exact SHA-256 digests, clean axioms,
     solver pass, and non-empty obligations (`> 0`). -/

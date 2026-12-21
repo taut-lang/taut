@@ -23,6 +23,115 @@ pub const NULL_THREAD ThreadHandle = ThreadHandle.from(0)
 
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
 extern "C" fn free(p MutPtr[CVoid])
+extern "C" fn getenv(name CStr) CStr
+
+@static_global var g_os_active_threads Int = 0
+@static_global var g_os_thread_limit_override Int = 0
+
+@target(os = "macos")
+@mem.no_heap
+pub pure fn os_default_max_threads() Int
+    ensures result == 256
+{
+    256
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub pure fn os_default_max_threads() Int
+    ensures result == 1024
+{
+    1024
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn os_default_max_threads() Int
+    ensures result == 1024
+{
+    1024
+}
+
+@mem.no_heap
+pub fn os_parse_positive_thread_cap(s CStr) Int {
+    let base = s.as(Int)
+    if base == 0 { return 0 }
+    var acc = 0
+    var i = 0
+    while i < 10
+        invariant 0 <= i && i <= 10
+        invariant 0 <= acc && acc <= 65536
+    {
+        let ch = unsafe { ptr_read(sync_ptr_add(base, i).as(Ptr[UInt8])) }.as(Int)
+        if ch == 0 {
+            return if i > 0 { acc } else { 0 }
+        }
+        if ch < 48 || ch > 57 {
+            return 0
+        }
+        let d = ch - 48
+        if acc > 6553 {
+            return 65536
+        }
+        let next = acc * 10 + d
+        acc = if next > 65536 { 65536 } else { next }
+        i = i + 1
+    }
+    acc
+}
+
+/// Active OS thread hard cap (explicit override -> `TAUT_MAX_OS_THREADS` -> OS default:
+/// 256 on macOS to prevent XNU pthread spinlock panics; 1024 on Linux/Windows).
+@mem.no_heap
+pub fn os_thread_max_limit() Int {
+    let ov = unsafe { atomic_load_raw(static_addr(g_os_thread_limit_override), 4) }
+    if ov > 0 { return ov }
+    let env_v = unsafe { getenv(c"TAUT_MAX_OS_THREADS") }
+    let parsed = os_parse_positive_thread_cap(env_v)
+    if parsed > 0 { parsed } else { os_default_max_threads() }
+}
+
+/// Sets a process-local OS thread cap override (`limit > 0` sets cap; `limit <= 0` clears).
+@mem.no_heap
+pub fn os_thread_set_limit_override(limit Int) {
+    let clamped = if limit <= 0 { 0 } else if limit > 65536 { 65536 } else { limit }
+    unsafe { atomic_store_raw(static_addr(g_os_thread_limit_override), clamped, 4) }
+}
+
+/// Current live OS thread slots reserved via `os_thread_spawn`.
+@mem.no_heap
+pub fn os_thread_active_count() Int {
+    unsafe { atomic_load_raw(static_addr(g_os_active_threads), 4) }
+}
+
+@mem.no_heap
+fn os_thread_try_acquire_slot() Bool {
+    let cap = os_thread_max_limit()
+    let p = unsafe { static_addr(g_os_active_threads) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur >= cap || cur >= 65536 {
+            return false
+        }
+        let next = if cur < 0 { 1 } else { cur + 1 }
+        if unsafe { atomic_cas_raw(p, cur, next, 4, 4) } {
+            return true
+        }
+    }
+    false
+}
+
+@mem.no_heap
+fn os_thread_release_slot() {
+    let p = unsafe { static_addr(g_os_active_threads) }
+    while true {
+        let cur = unsafe { atomic_load_raw(p, 4) }
+        if cur <= 0 { return }
+        if unsafe { atomic_cas_raw(p, cur, cur - 1, 4, 4) } {
+            return
+        }
+    }
+}
 
 @inline
 @mem.no_heap
@@ -225,16 +334,22 @@ pub fn os_cv_broadcast(cv Int) {
 
 @target(os = "macos")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+    if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
-    if rc != 0i32 { return NULL_THREAD }
-    ThreadHandle.from(tid.raw().as(Int))
+    let raw_id = tid.raw().as(Int)
+    if rc != 0i32 || raw_id == 0 {
+        os_thread_release_slot()
+        return NULL_THREAD
+    }
+    ThreadHandle.from(raw_id)
 }
 
 @target(os = "macos")
 pub fn os_thread_join(h ThreadHandle) {
     if h != NULL_THREAD {
         unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+        os_thread_release_slot()
     }
 }
 
@@ -389,16 +504,22 @@ pub fn os_cv_broadcast(cv Int) {
 
 @target(os = "linux")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+    if !os_thread_try_acquire_slot() { return NULL_THREAD }
     var tid PthreadHandle = PthreadHandle.from(0.as(Ptr[CVoid]))
     let rc = unsafe { pthread_create(mut_ptr_of(tid), 0.as(Ptr[CVoid]), entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid])) }
-    if rc != 0i32 { return NULL_THREAD }
-    ThreadHandle.from(tid.raw().as(Int))
+    let raw_id = tid.raw().as(Int)
+    if rc != 0i32 || raw_id == 0 {
+        os_thread_release_slot()
+        return NULL_THREAD
+    }
+    ThreadHandle.from(raw_id)
 }
 
 @target(os = "linux")
 pub fn os_thread_join(h ThreadHandle) {
     if h != NULL_THREAD {
         unsafe { discard pthread_join(PthreadHandle.from(h.raw().as(Ptr[CVoid])), 0.as(MutPtr[MutPtr[CVoid]])) }
+        os_thread_release_slot()
     }
 }
 
@@ -533,8 +654,14 @@ pub fn os_cv_broadcast(cv Int) {
 
 @target(os = "windows")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
+    if !os_thread_try_acquire_slot() { return NULL_THREAD }
     let h = unsafe { CreateThread(0.as(Ptr[CVoid]), 0usize, entry.as(Ptr[CVoid]), arg.as(MutPtr[CVoid]), 0u32, 0.as(MutPtr[UInt32])) }
-    ThreadHandle.from(h.raw().as(Int))
+    let raw_id = h.raw().as(Int)
+    if raw_id == 0 {
+        os_thread_release_slot()
+        return NULL_THREAD
+    }
+    ThreadHandle.from(raw_id)
 }
 
 @target(os = "windows")
@@ -545,5 +672,6 @@ pub fn os_thread_join(h ThreadHandle) {
             discard WaitForSingleObject(wh, 4294967295u32)
             discard CloseHandle(wh)
         }
+        os_thread_release_slot()
     }
 }

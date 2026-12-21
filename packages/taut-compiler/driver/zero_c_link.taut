@@ -202,6 +202,8 @@ impl ZeroCRuntimeLinker {
         let obj_path = "/tmp/tautc_zero_c_rt_" ++ safe_tgt ++ "_" ++ opt_name ++ "_" ++ tag ++ ".o"
 
         if !fs.is_file(obj_path) {
+            let work_dir = make_unique_temp_dir("tautc_zc")?
+            let tmp_obj = loader.PathUtil.join(work_dir, "zero_c.o")
             let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
             let args = [
                 "build",
@@ -214,10 +216,11 @@ impl ZeroCRuntimeLinker {
                 opt_name,
                 zero_c_dir,
                 "-o",
-                obj_path,
+                tmp_obj,
             ]
             let res = process.Process.spawn_capture(taut_bin, args)
             if !res.is_ok() {
+                remove_temp_dir_best_effort(work_dir)
                 return Err(
                     "Zero-C11 Kova runtime build failed (exit="
                     ++ text.from_int(res.exit_code)
@@ -225,6 +228,18 @@ impl ZeroCRuntimeLinker {
                     ++ res.stderr
                     ++ res.stdout
                 )
+            }
+            match ZeroCRuntimeLinker.audit_zero_c_undefs(tmp_obj) {
+                Ok(_) => {}
+                Err(e) => {
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err(e)
+                }
+            }
+            let mv_res = process.Process.spawn_capture("mv", ["-f", tmp_obj, obj_path])
+            remove_temp_dir_best_effort(work_dir)
+            if !mv_res.is_ok() && !fs.is_file(obj_path) {
+                return Err("failed to publish zero_c runtime object `" ++ obj_path ++ "`: " ++ mv_res.stderr)
             }
         }
 

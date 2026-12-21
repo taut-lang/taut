@@ -51,6 +51,14 @@ pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
     Err("failed to allocate unique temp directory with prefix `" ++ prefix ++ "`")
 }
 
+/// Safely removes an isolated driver scratch directory created under `/tmp/tautc_`.
+pub fn remove_temp_dir_best_effort(dir Text) {
+    if !dir.starts_with("/tmp/tautc_") || dir.contains("..") {
+        return
+    }
+    discard process.Process.spawn_capture("rm", ["-rf", dir])
+}
+
 pub record LeanExportResult {
     pub out_dir                Text
     pub manifest_path          Text

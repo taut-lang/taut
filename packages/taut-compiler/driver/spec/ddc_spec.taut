@@ -215,8 +215,49 @@ pub enum GateVerdict {
 
 @ffi.repr(UInt8)
 @derive(EnumName)
+pub enum BootstrapEvidenceKind {
+    EvUntested = 0
+    SameDriverDoubleBuild = 1
+    PeerDriverComparison = 2
+    TrueS2ToS3Bootstrap = 3
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
 pub enum DdcStatus {
     DdcUnchecked = 0
     DdcDiverged = 1
     DdcBitExact = 2
+    DdcSameDriverOnly = 3
+}
+
+/// Pinned kernel: type-level bootstrap verdict derivation (`IR-0C` Defense 4).
+/// `EvUntested` ALWAYS yields `DdcUnchecked`; `SameDriverDoubleBuild` NEVER yields
+/// `DdcBitExact` (at most `DdcSameDriverOnly`); ONLY `PeerDriverComparison` or
+/// `TrueS2ToS3Bootstrap` with full determinism, independent equivalence, and native
+/// execution pass can yield `DdcBitExact`.
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_status_from_evidence_sound")
+pub pure fn ddc_status_from_evidence(
+    kind BootstrapEvidenceKind,
+    determinism_ok Bool,
+    independent_ok Bool,
+    exec_ok Bool
+) DdcStatus {
+    match kind {
+        BootstrapEvidenceKind.EvUntested => DdcStatus.DdcUnchecked
+        BootstrapEvidenceKind.SameDriverDoubleBuild => {
+            if determinism_ok && exec_ok {
+                DdcStatus.DdcSameDriverOnly
+            } else {
+                DdcStatus.DdcDiverged
+            }
+        }
+        BootstrapEvidenceKind.PeerDriverComparison | BootstrapEvidenceKind.TrueS2ToS3Bootstrap => {
+            if ddc_fixed_point_holds(independent_ok, determinism_ok) && exec_ok {
+                DdcStatus.DdcBitExact
+            } else {
+                DdcStatus.DdcDiverged
+            }
+        }
+    }
 }

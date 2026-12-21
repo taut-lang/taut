@@ -79,10 +79,19 @@ inductive GateVerdict where
   deriving Inhabited, DecidableEq
 open GateVerdict
 
+inductive BootstrapEvidenceKind where
+  | EvUntested
+  | SameDriverDoubleBuild
+  | PeerDriverComparison
+  | TrueS2ToS3Bootstrap
+  deriving Inhabited, DecidableEq
+open BootstrapEvidenceKind
+
 inductive DdcStatus where
   | DdcUnchecked
   | DdcDiverged
   | DdcBitExact
+  | DdcSameDriverOnly
   deriving Inhabited, DecidableEq
 open DdcStatus
 
@@ -98,8 +107,11 @@ def OptLevel_name (self : OptLevel) : String :=
 def GateVerdict_name (self : GateVerdict) : String :=
   (match self with | GateVerdict.GateBlocked => "GateBlocked" | GateVerdict.GatePassed => "GatePassed" | GateVerdict.GateSkipped => "GateSkipped")
 
+def BootstrapEvidenceKind_name (self : BootstrapEvidenceKind) : String :=
+  (match self with | BootstrapEvidenceKind.EvUntested => "EvUntested" | BootstrapEvidenceKind.SameDriverDoubleBuild => "SameDriverDoubleBuild" | BootstrapEvidenceKind.PeerDriverComparison => "PeerDriverComparison" | BootstrapEvidenceKind.TrueS2ToS3Bootstrap => "TrueS2ToS3Bootstrap")
+
 def DdcStatus_name (self : DdcStatus) : String :=
-  (match self with | DdcStatus.DdcUnchecked => "DdcUnchecked" | DdcStatus.DdcDiverged => "DdcDiverged" | DdcStatus.DdcBitExact => "DdcBitExact")
+  (match self with | DdcStatus.DdcUnchecked => "DdcUnchecked" | DdcStatus.DdcDiverged => "DdcDiverged" | DdcStatus.DdcBitExact => "DdcBitExact" | DdcStatus.DdcSameDriverOnly => "DdcSameDriverOnly")
 
 def DriverCmd_tag (self : DriverCmd) : Int :=
   (match self with | DriverCmd.CmdHelp => 0 | DriverCmd.CmdCheck => 1 | DriverCmd.CmdBuild => 2 | DriverCmd.CmdRun => 3 | DriverCmd.CmdFmt => 4 | DriverCmd.CmdLsp => 5 | DriverCmd.CmdVerifyReceipt => 6 | DriverCmd.CmdBootstrapCheck => 7 | DriverCmd.CmdSelfTest => 8 | DriverCmd.CmdUnknown => 9 | DriverCmd.CmdExpand => 10 | DriverCmd.CmdTest => 11 | DriverCmd.CmdVerifyProofs => 12)
@@ -141,15 +153,25 @@ theorem taut_obl_GateVerdict_tag_ensures_0 (self : GateVerdict) : (let result :=
 def GateVerdict_from_tag (v : Int) : (Option GateVerdict) :=
   (match v with | 0 => (Option.some GateVerdict.GateBlocked) | 1 => (Option.some GateVerdict.GatePassed) | 2 => (Option.some GateVerdict.GateSkipped) | _ => Option.none)
 
-def DdcStatus_tag (self : DdcStatus) : Int :=
-  (match self with | DdcStatus.DdcUnchecked => 0 | DdcStatus.DdcDiverged => 1 | DdcStatus.DdcBitExact => 2)
+def BootstrapEvidenceKind_tag (self : BootstrapEvidenceKind) : Int :=
+  (match self with | BootstrapEvidenceKind.EvUntested => 0 | BootstrapEvidenceKind.SameDriverDoubleBuild => 1 | BootstrapEvidenceKind.PeerDriverComparison => 2 | BootstrapEvidenceKind.TrueS2ToS3Bootstrap => 3)
 
--- Taut Obligation: DdcStatus_tag::ensures_0 [ensures] sha256=e027ac6eff5d90fd
-theorem taut_obl_DdcStatus_tag_ensures_0 (self : DdcStatus) : (let result := (DdcStatus_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+-- Taut Obligation: BootstrapEvidenceKind_tag::ensures_0 [ensures] sha256=610bc873f81ef11e
+theorem taut_obl_BootstrapEvidenceKind_tag_ensures_0 (self : BootstrapEvidenceKind) : (let result := (BootstrapEvidenceKind_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [BootstrapEvidenceKind_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def BootstrapEvidenceKind_from_tag (v : Int) : (Option BootstrapEvidenceKind) :=
+  (match v with | 0 => (Option.some BootstrapEvidenceKind.EvUntested) | 1 => (Option.some BootstrapEvidenceKind.SameDriverDoubleBuild) | 2 => (Option.some BootstrapEvidenceKind.PeerDriverComparison) | 3 => (Option.some BootstrapEvidenceKind.TrueS2ToS3Bootstrap) | _ => Option.none)
+
+def DdcStatus_tag (self : DdcStatus) : Int :=
+  (match self with | DdcStatus.DdcUnchecked => 0 | DdcStatus.DdcDiverged => 1 | DdcStatus.DdcBitExact => 2 | DdcStatus.DdcSameDriverOnly => 3)
+
+-- Taut Obligation: DdcStatus_tag::ensures_0 [ensures] sha256=6236942b0744a05d
+theorem taut_obl_DdcStatus_tag_ensures_0 (self : DdcStatus) : (let result := (DdcStatus_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
   cases self <;> dsimp only [DdcStatus_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def DdcStatus_from_tag (v : Int) : (Option DdcStatus) :=
-  (match v with | 0 => (Option.some DdcStatus.DdcUnchecked) | 1 => (Option.some DdcStatus.DdcDiverged) | 2 => (Option.some DdcStatus.DdcBitExact) | _ => Option.none)
+  (match v with | 0 => (Option.some DdcStatus.DdcUnchecked) | 1 => (Option.some DdcStatus.DdcDiverged) | 2 => (Option.some DdcStatus.DdcBitExact) | 3 => (Option.some DdcStatus.DdcSameDriverOnly) | _ => Option.none)
 
 def verify_gate_allows_emit (verify_ok : Bool) (skip_verify : Bool) : Bool :=
   (verify_ok || skip_verify)
@@ -219,5 +241,8 @@ def OptLevel_parse (s : String) : OptLevel :=
 
 def OptLevel_kova_flag (self : OptLevel) : String :=
   (match self with | OptLevel.OptO0 => "" | OptLevel.OptO2 => "-O2" | OptLevel.OptO3 => "-O3")
+
+def ddc_status_from_evidence (kind : BootstrapEvidenceKind) (determinism_ok : Bool) (independent_ok : Bool) (exec_ok : Bool) : DdcStatus :=
+  (if (kind = BootstrapEvidenceKind.EvUntested) then DdcStatus.DdcUnchecked else (if (kind = BootstrapEvidenceKind.SameDriverDoubleBuild) then (if (determinism_ok ∧ exec_ok) then DdcStatus.DdcSameDriverOnly else DdcStatus.DdcDiverged) else (if ((kind = BootstrapEvidenceKind.PeerDriverComparison) ∨ (kind = BootstrapEvidenceKind.TrueS2ToS3Bootstrap)) then (if ((ddc_fixed_point_holds independent_ok determinism_ok) ∧ exec_ok) then DdcStatus.DdcBitExact else DdcStatus.DdcDiverged) else default)))
 
 end spec

@@ -337,3 +337,51 @@ fn test_chase_lev_deque_and_mn_worker_pool() {
 
     sched.shutdown()
 }
+
+fn thread_cap_wait_worker(gate_addr Int) Int {
+    while unsafe { atomic_load_raw(gate_addr.as(MutPtr[Int]), 4) } == 0 {
+        os_yield()
+    }
+    1
+}
+
+@test
+fn test_os_thread_hard_cap_enforced_and_reclaimed() {
+    // 1. Default cap is 256 (macOS) or 1024 (Linux/Windows); parser handles valid/invalid C strings
+    os_thread_set_limit_override(0)
+    let def_cap = os_default_max_threads()
+    testing.assert_true(def_cap == 256 || def_cap == 1024, "default OS thread cap is 256 (macOS) or 1024")
+    testing.assert_eq_int(os_parse_positive_thread_cap(c"128"), 128, "parse valid cap")
+    testing.assert_eq_int(os_parse_positive_thread_cap(c"0"), 0, "reject zero cap")
+    testing.assert_eq_int(os_parse_positive_thread_cap(c"abc"), 0, "reject non-numeric cap")
+    testing.assert_eq_int(os_thread_active_count(), 0, "no leaked OS thread slots at test entry")
+
+    // 2. Hard cap = 2: 3rd spawn deterministically fails closed (NULL_THREAD) without calling pthread_create
+    os_thread_set_limit_override(2)
+    testing.assert_eq_int(os_thread_max_limit(), 2, "override limit == 2")
+    let gate = os_alloc_zero(8)
+    let entry = unsafe { c_fn_ptr(thread_cap_wait_worker).as(Int) }
+    let t0 = os_thread_spawn(entry, gate)
+    let t1 = os_thread_spawn(entry, gate)
+    testing.assert_true(t0 != NULL_THREAD, "slot 1 spawned")
+    testing.assert_true(t1 != NULL_THREAD, "slot 2 spawned")
+    testing.assert_eq_int(os_thread_active_count(), 2, "active count == 2 at cap")
+
+    let t2_blocked = os_thread_spawn(entry, gate)
+    testing.assert_true(t2_blocked == NULL_THREAD, "3rd spawn fail-closed at hard cap")
+    testing.assert_eq_int(os_thread_active_count(), 2, "active count unchanged after rejection")
+
+    // 3. Release gate & join: slots reclaim cleanly and subsequent spawn succeeds
+    unsafe { atomic_store_raw(gate.as(MutPtr[Int]), 1, 4) }
+    os_thread_join(t0)
+    os_thread_join(t1)
+    testing.assert_eq_int(os_thread_active_count(), 0, "active count == 0 after joins")
+
+    let t3 = os_thread_spawn(entry, gate)
+    testing.assert_true(t3 != NULL_THREAD, "spawn succeeds again after slot reclamation")
+    os_thread_join(t3)
+    testing.assert_eq_int(os_thread_active_count(), 0, "active count == 0 after final join")
+
+    os_free(gate)
+    os_thread_set_limit_override(0)
+}

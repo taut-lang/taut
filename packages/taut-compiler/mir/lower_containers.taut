@@ -618,13 +618,17 @@ impl AstLowerer {
 
         if none_live {
             let rty = AstLowerer.merge_mir_types(pay_ty, self.val_type(rv))
+            self.cur_bb = some_end
+            let sv = if rty.kind.is_int() { self.coerce_mir_int(pv, rty) } else { pv }
+            self.cur_bb = none_end
+            let nv = if rty.kind.is_int() { self.coerce_mir_int(rv, rty) } else { rv }
             let merged = self.cur_fn.add_block_param(merge_bb, rty)
             while len(self.val_tys) <= merged.raw() {
                 self.val_tys.push(rty)
             }
             self.val_tys[merged.raw()] = rty
-            self.cur_fn.set_term(some_end, MirTerm.jump(merge_bb, [pv]))
-            self.cur_fn.set_term(none_end, MirTerm.jump(merge_bb, [rv]))
+            self.cur_fn.set_term(some_end, MirTerm.jump(merge_bb, [sv]))
+            self.cur_fn.set_term(none_end, MirTerm.jump(merge_bb, [nv]))
             self.cur_bb = merge_bb
             return Ok(merged)
         }

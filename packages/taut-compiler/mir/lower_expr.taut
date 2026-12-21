@@ -644,13 +644,17 @@ impl AstLowerer {
             && self.val_type(else_val).kind.tag() != MirTypeKind.MtUnit.tag()
         if produces_val {
             let rty = AstLowerer.merge_mir_types(self.val_type(then_val), self.val_type(else_val))
+            self.cur_bb = then_end_bb
+            let tv = if rty.kind.is_int() { self.coerce_mir_int(then_val, rty) } else { then_val }
+            self.cur_bb = else_end_bb
+            let ev = if rty.kind.is_int() { self.coerce_mir_int(else_val, rty) } else { else_val }
             let merged = self.cur_fn.add_block_param(merge_bb, rty)
             while len(self.val_tys) <= merged.raw() {
                 self.val_tys.push(rty)
             }
             self.val_tys[merged.raw()] = rty
-            self.cur_fn.set_term(then_end_bb, MirTerm.jump(merge_bb, [then_val]))
-            self.cur_fn.set_term(else_end_bb, MirTerm.jump(merge_bb, [else_val]))
+            self.cur_fn.set_term(then_end_bb, MirTerm.jump(merge_bb, [tv]))
+            self.cur_fn.set_term(else_end_bb, MirTerm.jump(merge_bb, [ev]))
             self.cur_bb = merge_bb
             return Ok(merged)
         }
