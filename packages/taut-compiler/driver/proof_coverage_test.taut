@@ -185,5 +185,49 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
         ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
     )
-    assert tot_fns == 226 && tot_ext >= 35 && tot_tr >= 85 && tot_cov >= 135
+    assert tot_fns >= 226 && tot_ext >= 35 && tot_tr >= 90 && tot_cov >= 140
+
+    // §8 Zero-Friction Counted-Loop Coverage Upgrade + Growing-Container Negative Control
+    let s8_src = """
+pure fn priv_scan_counted(xs List[Int], target Int) Int {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == target { return i }
+        i = i + 1
+    }
+    -1
+}
+pub pure fn pub_counted_with_ensures(xs List[Int]) Int
+    ensures result >= 0 && result <= len(xs)
+{
+    var i = 0
+    while i < len(xs) {
+        discard xs[i]
+        i = i + 1
+    }
+    i
+}
+pub fn growing_loop_neg(inout xs List[Int]) Int
+    ensures result >= 0
+{
+    var i = 0
+    while i < len(xs) {
+        xs.push(0)
+        i = i + 1
+    }
+    i
+}
+"""
+    let cov_s8 = match ProofCoverageReporter.analyze_source("s8_loops.taut", s8_src, root, true) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_s8.total_fns == 3 && cov_s8.auto_proved == 2 && cov_s8.needs_proof == 1
+    assert cov_s8.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov_s8.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov_s8.entries[2].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        && cov_s8.entries[2].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
 }

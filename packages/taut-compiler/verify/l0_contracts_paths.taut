@@ -45,7 +45,7 @@ impl L0Verifier {
     ) {
         dst_env.reset_len_under("$result")
         if !ret_eid.is_some() {
-            dst_env.set_len("$result", Interval.non_neg())
+            dst_env.set_len("$result", Interval.alloc_len())
             return
         }
         match expr_arr_key_in_env(arena, ret_eid, src_env) {
@@ -77,10 +77,10 @@ impl L0Verifier {
                 } else if rn.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
                     dst_env.set_len("$result", Interval.point(rn.text.len()))
                 } else {
-                    dst_env.set_len("$result", Interval.non_neg())
+                    dst_env.set_len("$result", Interval.alloc_len())
                 }
             }
-            None => { dst_env.set_len("$result", Interval.non_neg()) }
+            None => { dst_env.set_len("$result", Interval.alloc_len()) }
         }
     }
 

@@ -982,3 +982,196 @@ fn test_zero_c_complete_38_symbol_c11_parity_table() {
     testing.assert_eq_int(total_active_c11_syms, 38, "all 38 active C11 symbols accounted for")
     testing.assert_eq_int(zc_rt_live_objects(), 0, "parity audit leaves 0 live objects")
 }
+
+// =========================================================================
+// 8. Idle-Thread 64 KiB Slab Reclamation & Bounded Hot Reserve (`kova#72`)
+// =========================================================================
+
+// Worker: remotely frees an array of slab objects allocated by the persistent main thread.
+fn zc_remote_free_batch_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = VirtAddr.from_mut_cvoid(raw_arg)
+    if arg.is_null() {
+        return null_cvoid()
+    }
+    let objs = VirtAddr.from(arg.read_i64().wrapping_as(USize))
+    let count = arg.add_offset(8).read_i64()
+    var i = 0
+    while i < count && i < 4096
+        invariant 0 <= i && i <= 4096
+    {
+        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        zc_rc_dec(p)
+        i += 1
+    }
+    null_cvoid()
+}
+
+@test
+fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
+    let br = PerceusTlsBridge.current()
+    discard br.slab_trim()
+    let pages_base = zc_slab_os_pages_live_abi()
+
+    // (a) 4 rounds x 2,000 objects of ~1000B (class 17 = 1024B, 63 objs/slab -> 32 slabs = 2 MiB/round)
+    //     on a single long-lived thread: MUST reclaim back to <= 1 hot slab after EVERY round!
+    let n_burst = 2000
+    let ptrs_raw = pal_heap_calloc(n_burst.wrapping_as(USize), 8usize)
+    testing.assert_false((ptrs_raw.as(USize)) == 0usize, "alloc burst ptr table")
+    let ptrs = VirtAddr.from_mut_cvoid(ptrs_raw)
+
+    var round = 0
+    while round < 4
+        invariant 0 <= round && round <= 4
+    {
+        var i = 0
+        while i < n_burst
+            invariant 0 <= i && i <= n_burst
+        {
+            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
+            let ov = VirtAddr.from_mut_cvoid(o.raw())
+            testing.assert_false(ov.is_null(), "burst slab alloc non-null")
+            ov.add_offset(OBJ_HDR_BYTES).write_i64(round * 10000 + i)
+            ptrs.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            i += 1
+        }
+        let pages_peak = zc_slab_os_pages_live_abi() - pages_base
+        testing.assert_true(pages_peak >= 30, "2000 x 1024B burst spans >= 30 64 KiB slabs")
+
+        var j = 0
+        while j < n_burst
+            invariant 0 <= j && j <= n_burst
+        {
+            let p = ObjPtr.from(ptrs.add_offset(j * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+            let pv = VirtAddr.from_mut_cvoid(p.raw())
+            testing.assert_eq_int(
+                pv.add_offset(OBJ_HDR_BYTES).read_i64(),
+                round * 10000 + j,
+                "burst payload intact before free",
+            )
+            br.rc_dec(p)
+            j += 1
+        }
+        let retained_after = zc_slab_os_pages_live_abi() - pages_base
+        testing.assert_true(
+            retained_after <= SLAB_HOT_RESERVE_PER_CLASS,
+            "excess empty slabs reclaimed back to <= 1 hot slab per class",
+        )
+        testing.assert_true(
+            br.slab_empty_pages() <= SLAB_HOT_RESERVE_PER_THREAD,
+            "tracked empty slab reserve stays bounded",
+        )
+        testing.assert_eq_int(zc_rt_live_objects(), 0, "live == 0 after burst round")
+        round += 1
+    }
+
+    // (b) 8 distinct size classes (caps 4, 8, 16, 24, 40, 64, 120, 200) -> 200 objs each (>1 slab per class):
+    //     total retained empty slabs across all 20 classes MUST stay <= SLAB_HOT_RESERVE_PER_THREAD (4)!
+    let caps_per_cls = 200
+    var cls_i = 0
+    while cls_i < 8
+        invariant 0 <= cls_i && cls_i <= 8
+    {
+        let cap = if cls_i == 0 {
+            4
+        } else if cls_i == 1 {
+            8
+        } else if cls_i == 2 {
+            16
+        } else if cls_i == 3 {
+            24
+        } else if cls_i == 4 {
+            40
+        } else if cls_i == 5 {
+            64
+        } else if cls_i == 6 {
+            120
+        } else {
+            200
+        }
+        var k = 0
+        while k < caps_per_cls
+            invariant 0 <= k && k <= caps_per_cls
+        {
+            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, cap)
+            ptrs.add_offset(k * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            k += 1
+        }
+        var m = 0
+        while m < caps_per_cls
+            invariant 0 <= m && m <= caps_per_cls
+        {
+            let p = ObjPtr.from(ptrs.add_offset(m * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+            br.rc_dec(p)
+            m += 1
+        }
+        cls_i += 1
+    }
+    let retained_multi = zc_slab_os_pages_live_abi() - pages_base
+    testing.assert_true(
+        retained_multi <= SLAB_HOT_RESERVE_PER_THREAD,
+        "8-class idle retention strictly capped at <= 4 slabs (256 KiB)",
+    )
+    testing.assert_eq_int(
+        br.slab_empty_pages(),
+        retained_multi,
+        "empty page counter matches live idle OS pages",
+    )
+
+    // (c) Explicit `taut_zc_slab_trim()` releases the entire hot reserve back to OS (0 idle slabs!)
+    let trimmed = zc_slab_trim()
+    testing.assert_eq_int(trimmed, retained_multi, "slab_trim reclaimed exact retained reserve")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "0 idle OS slab pages after trim")
+    testing.assert_eq_int(zc_slab_empty_pages_abi(), 0, "0 tracked empty pages after trim")
+
+    // (d) Cross-thread remote free across multiple slabs + owner `taut_zc_slab_trim()` + clean re-alloc!
+    let n_remote = 300
+    var ri = 0
+    while ri < n_remote
+        invariant 0 <= ri && ri <= n_remote
+    {
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
+        ptrs.add_offset(ri * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        ri += 1
+    }
+    testing.assert_true(
+        zc_slab_os_pages_live_abi() - pages_base >= 4,
+        "300 x 1024B spans >= 4 slabs before remote free",
+    )
+    var w_arg = CovLineScratch48 {
+        w0 = ptrs_raw.as(USize).wrapping_as(UInt64),
+        w1 = n_remote.wrapping_as(UInt64),
+        w2 = 0u64,
+        w3 = 0u64,
+        w4 = 0u64,
+        w5 = 0u64,
+    }
+    var w_tid UInt64 = 0u64
+    testing.assert_eq_int(
+        unsafe {
+            pthread_create(
+                MutPtr.of(w_tid),
+                null_const_cvoid(),
+                c_fn_ptr(zc_remote_free_batch_worker),
+                MutPtr.of(w_arg).as(MutPtr[CVoid]),
+            )
+        }.as(Int),
+        0,
+        "spawn remote-free batch worker",
+    )
+    var w_ret = null_cvoid()
+    testing.assert_eq_int(unsafe { pthread_join(w_tid, MutPtr.of(w_ret)) }.as(Int), 0, "join remote worker")
+
+    // Owner trims -> drains remote frees across ALL 4+ slabs and unmaps every empty slab!
+    let trimmed_remote = br.slab_trim()
+    testing.assert_true(trimmed_remote >= 4, "slab_trim drained and reclaimed >= 4 remotely-emptied slabs")
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "0 slabs after remote-free trim")
+
+    // Subsequent allocation after trim works cleanly & recycles!
+    let fresh = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
+    testing.assert_true(br.is_slab_ptr(fresh.raw()), "post-trim allocation maps fresh L1 slab cleanly")
+    br.rc_dec(fresh)
+    discard br.slab_trim()
+    pal_heap_free(ptrs_raw)
+    testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "exact baseline OS slab pages restored")
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live objects after idle-thread slab reclaim stress")
+}

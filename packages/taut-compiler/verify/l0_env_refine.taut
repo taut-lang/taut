@@ -146,6 +146,12 @@ pub pure fn refine_env_from_cond(
                         if l_iv.hi < VERIFY_I64_MAX {
                             env.set(lname, env.get(lname).refine_le(l_iv.hi))
                         }
+                    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                        let l_iv = env.get_len(aname)
+                        env.set(lname, env.get(lname).refine_ge(l_iv.lo))
+                        if env.has_le_len(lname, aname) {
+                            env.add_eq_len(lname, aname)
+                        }
                     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(lname, aname)
                         match env.get_sym_lin(lname) {
@@ -252,6 +258,12 @@ pub pure fn refine_env_from_cond(
                         let l_iv = env.get_len(aname)
                         if l_iv.hi < VERIFY_I64_MAX {
                             env.set(rname, env.get(rname).refine_le(l_iv.hi))
+                        }
+                    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                        let l_iv = env.get_len(aname)
+                        env.set(rname, env.get(rname).refine_ge(l_iv.lo))
+                        if env.has_le_len(rname, aname) {
+                            env.add_eq_len(rname, aname)
                         }
                     } else if op_tag == syntax.BinOpKind.BinEq.tag() {
                         env.add_eq_len(rname, aname)

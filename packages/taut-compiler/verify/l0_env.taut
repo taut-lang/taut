@@ -560,7 +560,7 @@ impl L0Env {
             let is_own = nm == target
             let is_sub = nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)
             if (reset_own_len && is_own) || (reset_nested && is_sub) {
-                self.len_map[li] = EnvBinding { name = nm, iv = Interval.non_neg() }
+                self.len_map[li] = EnvBinding { name = nm, iv = Interval.alloc_len() }
             }
             li = v_inc(li)
         }
@@ -663,7 +663,7 @@ impl L0Env {
         self.mark_mutated(name)
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
-        self.set_len(name, Interval.non_neg())
+        self.set_len(name, Interval.alloc_len())
     }
 
     pub pure fn clear_ne_consts(inout self, name Text) {
@@ -1022,7 +1022,7 @@ impl L0Env {
         while j < len(self.len_map) {
             let nm = self.len_map[j].name
             if nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx) {
-                self.len_map[j] = EnvBinding { name = nm, iv = Interval.non_neg() }
+                self.len_map[j] = EnvBinding { name = nm, iv = Interval.alloc_len() }
             }
             j = v_inc(j)
         }
@@ -1089,11 +1089,11 @@ impl L0Env {
         while i > 0 {
             let idx = v_dec(i)
             if self.len_map[idx].name == name {
-                return self.len_map[idx].iv.intersect(Interval.non_neg())
+                return self.len_map[idx].iv.intersect(Interval.alloc_len())
             }
             i = idx
         }
-        Interval.non_neg()
+        Interval.alloc_len()
     }
 
     pub pure fn reset_len_under(inout self, root Text) {
@@ -1101,7 +1101,7 @@ impl L0Env {
         while i < len(self.len_map) {
             let nm = self.len_map[i].name
             if nm == root || key_root_ident(nm) == root {
-                self.len_map[i] = EnvBinding { name = nm, iv = Interval.non_neg() }
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.alloc_len() }
             }
             i = v_inc(i)
         }
@@ -1138,7 +1138,7 @@ impl L0Env {
         while i < len(self.len_map) {
             let nm = self.len_map[i].name
             if nm.starts_with(br) || nm.starts_with(dot) {
-                self.len_map[i] = EnvBinding { name = nm, iv = Interval.non_neg() }
+                self.len_map[i] = EnvBinding { name = nm, iv = Interval.alloc_len() }
             }
             i = v_inc(i)
         }
@@ -1273,7 +1273,10 @@ impl L0Env {
         var j = 0
         while j < len(out.len_map) {
             let nm = out.len_map[j].name
-            out.len_map[j] = EnvBinding { name = nm, iv = out.len_map[j].iv.widen(next.get_len(nm)) }
+            out.len_map[j] = EnvBinding {
+                name = nm
+                iv = out.len_map[j].iv.widen(next.get_len(nm)).intersect(Interval.alloc_len())
+            }
             j = v_inc(j)
         }
         out.lt_len = self.merge_sym_bounds(next, true)

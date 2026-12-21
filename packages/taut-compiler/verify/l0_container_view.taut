@@ -288,7 +288,7 @@ impl L0Env {
         var out = self.clone_env(); var i = 0
         while i < len(lin.terms) {
             let nm = lin.terms[i].name
-            if nm.starts_with("old(len(") && out.get(nm).is_top() { out.set(nm, Interval.non_neg()) }
+            if nm.starts_with("old(len(") && out.get(nm).is_top() { out.set(nm, Interval.alloc_len()) }
             i = v_inc(i)
         }
         out

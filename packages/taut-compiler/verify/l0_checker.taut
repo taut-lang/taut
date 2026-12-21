@@ -700,8 +700,8 @@ impl L0Verifier {
                             if !fb.is_top() && !fb.empty {
                                 env.set(fk, fb)
                             }
-                            if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes) {
-                                env.set_len(fk, Interval.non_neg())
+                            if p.is_inout && fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
+                                env.set_len(fk, Interval.alloc_len())
                                 env.add_eq_len("#old_len:" ++ fk, fk)
                             }
                             rfi = v_inc(rfi)
@@ -733,17 +733,12 @@ impl L0Verifier {
                     None => {}
                 }
             }
-            if p_is_list || pty.kind.tag() == TyKind.TyBytes.tag() {
-                // Only `List[T]` whose RESOLVED element type is an 8-byte scalar satisfies the physical
-                // object-size invariant `len * 8 <= isize::MAX`; all other containers remain `[0, I64_MAX]`.
-                let is_8b_list = p_is_list
+            if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText) || raw_ty_name == "Map" {
+                // Physical address-space machine axiom (`0 <= len(xs) <= MAX_ALLOC_LEN = 2^48`,
+                // tightened to `2^28 - 1` on 32-bit targets for 8-byte element lists).
+                let is_8b_32 = self.ptr_width_bits == 32 && p_is_list
                     && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
-                if is_8b_list {
-                    let max_8b = if self.ptr_width_bits == 32 { 268435455 } else { 1152921504606846975 }
-                    env.set_len(p.name, Interval.range(0, max_8b))
-                } else {
-                    env.set_len(p.name, Interval.non_neg())
-                }
+                env.set_len(p.name, if is_8b_32 { Interval.range(0, 268435455) } else { Interval.alloc_len() })
             }
             if pty.is_int_scalar() || pty.is_distinct() {
                 int_params.push(p.name)

@@ -461,14 +461,24 @@ impl L0Verifier {
                                                 }
                                             }
                                             if !kept_dec {
-                                                let assign_self_rebind = match arena_get_expr(arena, st.expr) {
-                                                    Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                                        && ie.text == ln.text
-                                                    None => false
-                                                }
-                                                if !assign_self_rebind {
-                                                    env.clear_var_len_bounds(ln.text)
-                                                    env.reset_len_under(ln.text)
+                                                let is_unit_inc = match_verified_unit_inc_call(
+                                                    arena, st.expr, ln.text, self.active_var_names, self.unit_inc_fns
+                                                )
+                                                let pre_iv = pre_assign_env.get(ln.text)
+                                                if is_unit_inc
+                                                    && (!self.in_wrapping || pre_iv.add(Interval.point(1)).overflow_ok)
+                                                    && !pre_iv.empty && pre_iv.hi < VERIFY_I64_MAX {
+                                                    env.demote_lt_to_le_on_inc(ln.text)
+                                                } else {
+                                                    let assign_self_rebind = match arena_get_expr(arena, st.expr) {
+                                                        Some(ie) => ie.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                            && ie.text == ln.text
+                                                        None => false
+                                                    }
+                                                    if !assign_self_rebind {
+                                                        env.clear_var_len_bounds(ln.text)
+                                                        env.reset_len_under(ln.text)
+                                                    }
                                                 }
                                             }
                                             env.set(ln.text, rhs_iv)
@@ -895,7 +905,19 @@ impl L0Verifier {
                             let count_eqs = self.apply_while_invariants_and_counting(
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
+                            let auto_counted = self.analyze_counted_while_loop(arena, st, entry_env, loop_env)
                             self.suppress_diags = prev_sup
+                            match auto_counted {
+                                Some(ci) => {
+                                    let bnd = if !ci.arr.is_empty() { "len(" ++ ci.arr ++ ")" } else { ci.lim }
+                                    self.add_proof(
+                                        ProofTier.TierKernelFarkas,
+                                        "auto-counted loop `0 <= " ++ ci.ctr ++ " <= " ++ bnd ++ "` & `decreases " ++ bnd ++ " - " ++ ci.ctr ++ "`",
+                                        st.span
+                                    )
+                                }
+                                None => {}
+                            }
                             self.has_loop_break = false
                             self.has_loop_break_lbl = false
                             self.loop_break_env = L0Env.new()
