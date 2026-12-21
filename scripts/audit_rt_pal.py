@@ -31,7 +31,6 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IR_DIR = ROOT / "crates" / "taut-rt-src" / "ir"
 
 CROSS_TARGETS = [
     ("arm64-apple-darwin", "darwin"),

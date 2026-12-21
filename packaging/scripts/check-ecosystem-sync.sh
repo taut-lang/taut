@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-WS_VER="$(awk -F'"' '/^\[workspace\.package\]/{in_ws=1;next} /^\[/{in_ws=0} in_ws && /^version *= *"/ { print $2; exit }' "$ROOT/Cargo.toml")"
+WS_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 EXPECTED_VER="${1:-$WS_VER}"
 
 echo "=== Taut Ecosystem & Packaging Sync Check (version=$EXPECTED_VER) ==="
@@ -20,17 +20,8 @@ check_eq() {
   fi
 }
 
-# 1. Root workspace version & all member crates inherit or match it
-check_eq "Cargo.toml [workspace.package]" "$WS_VER" "$EXPECTED_VER"
-for toml in "$ROOT"/crates/*/Cargo.toml; do
-  crate="$(basename "$(dirname "$toml")")"
-  if grep -q '^version\.workspace *= *true' "$toml"; then
-    echo "  OK  crates/$crate/Cargo.toml = workspace ($WS_VER)"
-  else
-    ver="$(awk -F'"' '/^version *= *"/ { print $2; exit }' "$toml")"
-    check_eq "crates/$crate/Cargo.toml" "$ver" "$EXPECTED_VER"
-  fi
-done
+# 1. Root repository VERSION file
+check_eq "VERSION" "$WS_VER" "$EXPECTED_VER"
 
 # 2. VS Code extension manifest & entry point
 VSCODE_VER="$(python3 -c "import json; d=json.load(open('$ROOT/editors/vscode/package.json')); assert d['main']=='./client.js'; print(d['version'])")"

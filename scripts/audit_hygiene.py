@@ -20,12 +20,22 @@ examples, and documentation so regressions cannot silently re-enter the tree:
   8. Zero hardcoded `1179993927` GGUF magic outside `packages/taut-nn/gguf.taut` (`GGUF_MAGIC_LE`).
   9. Zero retired `@ghost`/`@bitfield`/`@bits`/`let _ =` syntax (`H9`).
   10. Canonical OOP builtins & `StdIntrinsic` firewall outside `std/` (`H10`).
-  11. Single-source C11 runtime in `crates/taut-rt-src/c/` & zero duplicate FNV-1a/BPE (`H11`).
+  11. Zero duplicate FNV-1a / GPT-2 BPE tables outside canonical `packages/taut-ai/bpe/bpe.taut` (`H11`).
   12. Zero tracked compiled `.wasm` binary artifacts in Git (`H12`).
   13. Canonical stdlib OOP API discipline (`AGENTS.md` §3): zero retired procedural mirrors
       and zero top-level `pub fn <type>_new` free constructors for types defining `impl Type` (`H13`).
   14. Single authoritative decisions governance (`H14`): `docs/DECISIONS.md` exists, is referenced by
       `AGENTS.md`, and contains strictly finalized active decisions (zero comparisons/discussions/old proposals).
+  15. Pure-Taut compiler modularity ratchet (`H15`): all production `packages/taut-compiler/**/*.taut` <= 1,450 LOC.
+  16. Pure-Taut TCB kernel boundary (`H16`): `docs/THREAT_MODEL.md` + zero-escape `packages/taut-kernel/` checkers.
+  17. Zero checked-in `.ll` files in Git (`H17`).
+  18. Zero `.c` files under `std/` (`H18`).
+  19. Wait-free Perceus drop lookup hot-path in `packages/taut-rt/core/perceus_core.taut` (`H19`).
+  20. Pure-Taut Zero-C Perceus TLS bridge presence (`H20`).
+  21. Zero undeclared stdlib ghost `@`-attributes (`H21`).
+  22. 3-tier closed compiler enum exhaustiveness in `packages/taut-compiler/{verify,mir}/` (`H22`).
+  23. Zero-Rust Pure-Taut repository hard invariant (`H23:zero-rust-pure-taut-repo`): strictly forbids
+      `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain*`, `.cargo/`, or any `*.rs` file anywhere in repo.
 """
 from __future__ import annotations
 
@@ -300,14 +310,7 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
 
 
 def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
-    """Enforce single-source C11 runtime files in `crates/taut-rt-src/c/` and zero duplicate
-    FNV-1a / GPT-2 BPE tables outside `std/`."""
-    for retired in ("taut_aot_core.c", "taut_systems_core.c", "taut_aot_os.c", "taut_net.c", "taut_sync.c", "taut_aot_http.c"):
-        p = ROOT / "crates/taut-llvm/runtime/c" / retired
-        if p.exists():
-            errors.append(
-                f"[H11:single-source-rt] {p.relative_to(ROOT).as_posix()} should live only in crates/taut-rt-src/c/"
-            )
+    """Enforce zero duplicate FNV-1a / GPT-2 BPE tables outside canonical modules (`H11`)."""
     rx_fnv = re.compile(r"\b2166136261\b")
     rx_gpt2 = re.compile(r"b\s*>=\s*161\s*&&\s*b\s*<=\s*172")
     for p in iter_taut_files("packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
@@ -422,139 +425,65 @@ def check_decisions_governance(errors: list[str]) -> None:
         )
 
 
-def _parse_cargo_deps_section(cargo_path: Path) -> set[str]:
-    deps: set[str] = set()
-    in_deps = False
-    for line in cargo_path.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("["):
-            in_deps = s == "[dependencies]"
-            continue
-        if in_deps and "=" in s and not s.startswith("#"):
-            key = s.split("=", 1)[0].strip().split(".", 1)[0].strip()
-            if key:
-                deps.add(key)
-    return deps
-
-
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
-    """Enforce architectural modularity, byte-size anti-packing guard, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23/D-41)."""
-    max_rs_lines = 2250
-    max_rs_bytes = 105 * 1024  # 105 KiB anti-horizontal-packing ceiling for non-test `.rs` files
-    for p in sorted((ROOT / "crates").rglob("*.rs")):
-        rel = str(p.relative_to(ROOT))
-        raw_bytes = p.stat().st_size
-        n_lines = len(p.read_text(encoding="utf-8").splitlines())
-        if n_lines > max_rs_lines:
-            errors.append(
-                f"[H15:arch-monolith] {rel}: {n_lines} lines exceeds cap of {max_rs_lines} lines "
-                "(decompose into focused submodules per docs/DECISIONS.md D-23)"
-            )
-        is_test_rs = "/tests/" in rel or rel.endswith("_tests.rs") or rel.endswith("/tests.rs")
-        if not is_test_rs and raw_bytes > max_rs_bytes:
-            errors.append(
-                f"[H15:arch-monolith] {rel}: {raw_bytes} bytes ({raw_bytes / 1024:.1f} KiB) exceeds cap of "
-                f"{max_rs_bytes} bytes ({max_rs_bytes // 1024} KiB) "
-                "(decompose into focused submodules rather than horizontally packing lines)"
-            )
-    # Enforce AST-sprawl ratchets across CLI and backend crates so new codegen lands in `taut-mir`
-    # lowering rather than re-expanding per-backend AST emitters (`D-23` / `D-25`).
-    ast_caps = [
-        ("crates/taut-cli/src", 5, 10, "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs"),
-        ("crates/taut-codegen/src", 0, 0, "taut-codegen is 100% single-source taut-mir; never re-introduce direct AST lowering"),
-        ("crates/taut-llvm/src", 0, 0, "taut-llvm is 100% single-source taut-mir; never re-introduce direct AST lowering"),
-    ]
-    for rel_dir, ek_cap, st_cap, hint in ast_caps:
-        ek = 0
-        st = 0
-        for p in sorted((ROOT / rel_dir).rglob("*.rs")):
-            txt = p.read_text(encoding="utf-8")
-            ek += txt.count("ExprKind::")
-            st += txt.count("Stmt::")
-        if ek > ek_cap:
-            errors.append(
-                f"[H15:ast-sprawl] {rel_dir} contains {ek} `ExprKind::` matches (cap <= {ek_cap}; {hint})"
-            )
-        if st > st_cap:
-            errors.append(
-                f"[H15:ast-sprawl] {rel_dir} contains {st} `Stmt::` matches (cap <= {st_cap}; {hint})"
-            )
-    # Enforce clean leaf crate boundaries for `taut-kova` and `taut-llvm` (`D-25`/`D-75`).
-    kova_deps = _parse_cargo_deps_section(ROOT / "crates/taut-kova/Cargo.toml")
-    for forbidden_dep in ("taut-llvm", "taut-codegen", "taut-wasm"):
-        if forbidden_dep in kova_deps:
-            errors.append(
-                f"[H15:crate-dag] `taut-kova` must stay independent of `{forbidden_dep}`"
-            )
-    llvm_deps = _parse_cargo_deps_section(ROOT / "crates/taut-llvm/Cargo.toml")
-    for forbidden_dep in ("taut-kova", "taut-rt", "taut-codegen"):
-        if forbidden_dep in llvm_deps:
-            errors.append(
-                f"[H15:crate-dag] `taut-llvm` must stay independent of `{forbidden_dep}`"
-            )
-    if (ROOT / "crates/taut-wasm-playground").exists():
-        errors.append(
-            "[H15:crate-dag] retired crate `crates/taut-wasm-playground` must not be re-introduced (use Pure-Taut `packages/taut-compiler/playground/`)"
-        )
+    """Enforce Pure-Taut compiler modularity ratchet (`H15`, D-23/D-79): all production `.taut`
+    modules under `packages/taut-compiler/` MUST remain <= 1,450 LOC."""
+    max_taut_lines = 1450
+    comp_dir = ROOT / "packages/taut-compiler"
+    if comp_dir.is_dir():
+        for p in sorted(comp_dir.rglob("*.taut")):
+            rel = p.relative_to(ROOT).as_posix()
+            if rel.endswith("_test.taut") or "/fixtures/" in rel:
+                continue
+            n_lines = len(p.read_text(encoding="utf-8").splitlines())
+            if n_lines > max_taut_lines:
+                errors.append(
+                    f"[H15:arch-monolith] {rel}: {n_lines} lines exceeds cap of {max_taut_lines} lines "
+                    "(decompose into focused submodules per AGENTS.md §2.5)"
+                )
 
 
 def check_tcb_boundary(errors: list[str]) -> None:
-    """Enforce explicit TCB manifest, threat model, and zero-escape kernel boundaries (`H16`, D-24)."""
+    """Enforce explicit TCB manifest, threat model, and zero-escape Pure-Taut kernel boundaries (`H16`, D-24/D-79)."""
     tm = ROOT / "docs/THREAT_MODEL.md"
     if not tm.is_file() or len(tm.read_text(encoding="utf-8").strip()) < 200:
         errors.append("[H16:tcb-boundary] missing or empty `docs/THREAT_MODEL.md`")
     tcb_files = [
-        "crates/taut-prove/src/proof_kernel.rs",
-        "crates/taut-prove/src/alethe.rs",
-        "crates/taut-prove/src/dep_kernel.rs",
-        "crates/taut-mir/src/lib.rs",
-        "crates/taut-mir/src/cfg_audit.rs",
-        "crates/taut-mir/src/eval.rs",
-        "crates/taut-mir/src/eval_builtins.rs",
-        "crates/taut-verify/src/receipt.rs",
-        "crates/taut-verify/src/resolve.rs",
+        "packages/taut-kernel/main.taut",
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/bv_bounds.taut",
+        "packages/taut-kernel/dep_kernel.taut",
+        "packages/taut-kernel/dep_check.taut",
+        "packages/taut-kernel/receipt.taut",
+        "packages/taut-kernel/receipt_seal.taut",
         "scripts/audit_proof_kernel_independent.py",
     ]
     for rel in tcb_files:
         if not (ROOT / rel).is_file():
             errors.append(f"[H16:tcb-boundary] missing declared TCB module `{rel}`")
-    # Pure kernel modules must never invoke host subprocesses or network APIs.
-    for rel in [
-        "crates/taut-prove/src/proof_kernel.rs",
-        "crates/taut-prove/src/alethe.rs",
-        "crates/taut-prove/src/dep_kernel.rs",
-        "crates/taut-verify/src/resolve.rs",
-    ]:
+    # Pure kernel mathematical checkers must never invoke host subprocesses or network APIs.
+    for rel in (
+        "packages/taut-kernel/farkas.taut",
+        "packages/taut-kernel/euf.taut",
+        "packages/taut-kernel/bv_bounds.taut",
+        "packages/taut-kernel/dep_kernel.taut",
+        "packages/taut-kernel/dep_check.taut",
+        "packages/taut-kernel/receipt_seal.taut",
+    ):
         p = ROOT / rel
         if p.is_file():
-            txt = p.read_text(encoding="utf-8")
-            for forbidden in ("std::process::Command", "std::net::"):
+            txt = strip_line_comments(p.read_text(encoding="utf-8"))
+            for forbidden in ("import std.os.process", "import std.net"):
                 if forbidden in txt:
                     errors.append(
                         f"[H16:tcb-boundary] pure TCB kernel `{rel}` must not reference `{forbidden}`"
                     )
-    # Enforce minimal dependency sets on `taut-syntax` and `taut-prove` [dependencies].
-    syntax_deps = _parse_cargo_deps_section(ROOT / "crates/taut-syntax/Cargo.toml")
-    if syntax_deps - {"serde"}:
-        errors.append(
-            f"[H16:tcb-boundary] `taut-syntax` unauthorized [dependencies]: {sorted(syntax_deps - {'serde'})}"
-        )
-    prove_allowed = {"taut-syntax", "taut-mir", "serde", "serde_json", "sha2"}
-    prove_deps = _parse_cargo_deps_section(ROOT / "crates/taut-prove/Cargo.toml")
-    if prove_deps - prove_allowed:
-        errors.append(
-            f"[H16:tcb-boundary] `taut-prove` unauthorized [dependencies]: {sorted(prove_deps - prove_allowed)}"
-        )
 
 
 def check_no_checked_in_generated_ll(errors: list[str]) -> None:
-    """Reject checked-in generated `.ll` runtime blobs (`H17`, D-74 Wave 2).
-
-    Only the 4 small hand-written LLVM IR helper templates under `crates/taut-llvm/runtime/ir/`
-    are permitted in Git; Pure-Taut runtime modules compile on demand from embedded `.taut` sources.
-    """
+    """Reject ANY checked-in `.ll` LLVM IR blobs in Git (`H17`, D-74/D-79)."""
     import subprocess
-    allowed_prefix = "crates/taut-llvm/runtime/ir/"
     res = subprocess.run(
         ["git", "ls-files", "*.ll"],
         cwd=ROOT,
@@ -564,41 +493,15 @@ def check_no_checked_in_generated_ll(errors: list[str]) -> None:
     if res.returncode == 0:
         for line in res.stdout.splitlines():
             p = line.strip()
-            if p and not p.startswith(allowed_prefix):
+            if p:
                 errors.append(
                     f"[H17:no-checked-in-ll] {p}: generated .ll blob must not be committed to Git "
-                    f"(D-74: Pure-Taut runtime compiles on demand from embedded .taut sources)"
+                    "(D-74/D-79: Pure-Taut runtime compiles on demand from .taut sources)"
                 )
-    rt_ir_dir = ROOT / "crates/taut-rt-src/ir"
-    if rt_ir_dir.is_dir():
-        for p in sorted(rt_ir_dir.glob("*.ll")):
-            rel = p.relative_to(ROOT).as_posix()
-            errors.append(
-                f"[H17:no-checked-in-ll] {rel}: retired generated runtime .ll file must not exist under crates/taut-rt-src/ir/"
-            )
 
 
 def check_c11_rt_ceiling(errors: list[str]) -> dict[str, int]:
-    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` raw + honest active LOC ceilings (`H18`, D-74).
-
-    Counts ALL active preprocessed lines originating from `crates/taut-rt-src/c/` — both `.c` files
-    AND same-directory `#include` headers (`taut_slab.h`, `taut_rt_core_gen.h`), deduplicating each
-    local `.h` header once per build mode (`max` across translation units) so shared headers are
-    neither hidden nor double-counted. Enforces tight ceilings on BOTH hand-written active C11 LOC
-    (baseline 772L: .c=363L + taut_slab.h=409L; ceiling <= 800L) and total active C11 LOC including
-    generated headers (baseline 1,019L: 772L hand-written + 247L taut_rt_core_gen.h; ceiling <= 1,050L).
-    """
-    stats = {
-        "raw_total": 0,
-        "raw_max": 8500,
-        "active_c": 0,
-        "active_handwritten_h": 0,
-        "active_handwritten": 0,
-        "active_handwritten_max": 800,
-        "active_generated": 0,
-        "active_total": 0,
-        "active_total_max": 1050,
-    }
+    """Enforce zero `.c` files under `std/` (`H18`, D-74/D-79)."""
     std_dir = ROOT / "std"
     if std_dir.is_dir():
         for p in sorted(std_dir.rglob("*.c")):
@@ -606,99 +509,11 @@ def check_c11_rt_ceiling(errors: list[str]) -> dict[str, int]:
             errors.append(
                 f"[H18:c11-rt-ceiling] {rel}: C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
             )
-    c_dir = ROOT / "crates/taut-rt-src/c"
-    if c_dir.is_dir():
-        c_dir_resolved = c_dir.resolve()
-        total_loc = 0
-        for p in sorted(c_dir.iterdir()):
-            if p.is_file() and p.suffix in {".c", ".h"}:
-                total_loc += len(p.read_text(encoding="utf-8").splitlines())
-        stats["raw_total"] = total_loc
-        max_c11_loc = stats["raw_max"]
-        if total_loc > max_c11_loc:
-            errors.append(
-                f"[H18:c11-rt-ceiling] crates/taut-rt-src/c/ total LOC is {total_loc} (ceiling {max_c11_loc}); "
-                f"migrate new runtime logic to Pure-Taut packages/taut-rt/ instead of growing C11"
-            )
-        if sys.platform != "win32":
-            import shutil
-            import subprocess
-            clang_bin = shutil.which("clang")
-            if clang_bin:
-                per_c_loc: dict[str, int] = {}
-                per_h_loc: dict[str, int] = {}
-                for p in sorted(c_dir.glob("*.c")):
-                    if p.name == "taut_cov.c":
-                        continue
-                    src = (
-                        "#define TAUT_RT_PURE_TAUT_PAL 1\n"
-                        "#define TAUT_RT_PURE_TAUT_CORE 1\n"
-                        "#define TAUT_RT_PURE_TAUT_SYNC 1\n"
-                        "#define TAUT_THREAD_SAFE 1\n"
-                        "#define TAUT_USE_SYNC 1\n"
-                        f'#include "{p.resolve()}"\n'
-                    )
-                    pp = subprocess.run([clang_bin, "-E", "-x", "c", "-"], input=src, text=True, capture_output=True)
-                    if pp.returncode != 0:
-                        errors.append(
-                            f"[H18:c11-rt-ceiling] clang -E failed on {p.name}: {pp.stderr.strip()}"
-                        )
-                        continue
-                    cur_local: str | None = None
-                    tu_counts: dict[str, int] = {}
-                    for raw in pp.stdout.splitlines():
-                        if raw.startswith("# "):
-                            m = re.match(r'# \d+ "([^"]+)"', raw)
-                            if m:
-                                inc_path = Path(m.group(1))
-                                try:
-                                    inc_resolved = inc_path.resolve()
-                                except OSError:
-                                    inc_resolved = inc_path
-                                if inc_resolved.parent == c_dir_resolved:
-                                    cur_local = inc_resolved.name
-                                else:
-                                    cur_local = None
-                            continue
-                        if cur_local is not None and raw.strip():
-                            tu_counts[cur_local] = tu_counts.get(cur_local, 0) + 1
-                    for fname, cnt in tu_counts.items():
-                        if fname.endswith(".h"):
-                            # Deduplicate each included local header once per build mode (max across TUs).
-                            if cnt > per_h_loc.get(fname, 0):
-                                per_h_loc[fname] = cnt
-                        else:
-                            per_c_loc[fname] = per_c_loc.get(fname, 0) + cnt
-                active_c = sum(per_c_loc.values())
-                active_gen = sum(v for k, v in per_h_loc.items() if k.endswith("_gen.h"))
-                active_hw_h = sum(v for k, v in per_h_loc.items() if not k.endswith("_gen.h"))
-                active_hw = active_c + active_hw_h
-                active_total = active_hw + active_gen
-                stats["active_c"] = active_c
-                stats["active_handwritten_h"] = active_hw_h
-                stats["active_handwritten"] = active_hw
-                stats["active_generated"] = active_gen
-                stats["active_total"] = active_total
-                if active_hw > stats["active_handwritten_max"]:
-                    errors.append(
-                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT hand-written C11 LOC is {active_hw} "
-                        f"(.c={active_c}, local hand-written .h={active_hw_h}; ceiling {stats['active_handwritten_max']}); "
-                        f"migrate runtime logic to Pure-Taut packages/taut-rt/ or guard under #ifndef TAUT_RT_PURE_TAUT_*"
-                    )
-                if active_total > stats["active_total_max"]:
-                    errors.append(
-                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT total C11 LOC is {active_total} "
-                        f"(hand-written={active_hw} + generated={active_gen}; ceiling {stats['active_total_max']})"
-                    )
-    return stats
+    return {"std_c_files": 0}
 
 
 def check_waitfree_drop_hotpath(errors: list[str]) -> None:
-    """Enforce FPD-012 wait-free Perceus drop lookup hot-path across Pure-Taut, C11, and JIT (`H19`).
-
-    Fails closed if `rt_rc_lookup_drop_abi`, `taut_rc_lookup_drop_c11`, `taut_rc_free_slow`, or
-    `WaitFreeDropRegistry::lookup` ever acquires `taut_drops_lock_abi` / `pthread_mutex_lock` / `.lock(`.
-    """
+    """Enforce FPD-012 wait-free Perceus drop lookup hot-path in Pure-Taut runtime (`H19`)."""
     def _extract_brace_body(src: str, anchor_rx: str) -> str | None:
         m = re.search(anchor_rx, src, re.M)
         if not m:
@@ -730,177 +545,32 @@ def check_waitfree_drop_hotpath(errors: list[str]) -> None:
                     f"`rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `{bad}`)"
                 )
 
-    c_path = ROOT / "crates/taut-rt-src/c/taut_perceus_core.c"
-    c_src = re.sub(r"/\*.*?\*/", "", strip_line_comments(c_path.read_text(encoding="utf-8")), flags=re.S)
-    c_lookup = _extract_brace_body(c_src, r"\btaut_rc_lookup_drop_c11\s*\([^)]*\)\s*\{")
-    if c_lookup is None:
-        errors.append("[H19:waitfree-drop-hotpath] missing `taut_rc_lookup_drop_c11` in crates/taut-rt-src/c/taut_perceus_core.c")
-    else:
-        for bad in ("taut_drops_lock_abi", "pthread_mutex_lock", "malloc(", "realloc(", "free("):
-            if bad in c_lookup:
-                errors.append(
-                    f"[H19:waitfree-drop-hotpath] crates/taut-rt-src/c/taut_perceus_core.c: "
-                    f"`taut_rc_lookup_drop_c11` must stay wait-free (found `{bad}`)"
-                )
-    c_free = _extract_brace_body(c_src, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
-    if c_free is None:
-        errors.append("[H19:waitfree-drop-hotpath] missing `taut_rc_free_slow` in crates/taut-rt-src/c/taut_perceus_core.c")
-    else:
-        for bad in ("taut_drops_lock_abi", "pthread_mutex_lock"):
-            if bad in c_free:
-                errors.append(
-                    f"[H19:waitfree-drop-hotpath] crates/taut-rt-src/c/taut_perceus_core.c: "
-                    f"`taut_rc_free_slow` must never directly acquire `{bad}`"
-                )
-
-    rs_path = ROOT / "crates/taut-rt/src/perceus.rs"
-    rs_src = strip_line_comments(rs_path.read_text(encoding="utf-8"))
-    rs_impl = _extract_brace_body(rs_src, r"\bimpl\s+WaitFreeDropRegistry\s*\{")
-    rs_lookup = _extract_brace_body(rs_impl, r"\bfn\s+lookup\s*\([^)]*\)[^{]*\{") if rs_impl else None
-    if rs_lookup is None:
-        errors.append("[H19:waitfree-drop-hotpath] missing `WaitFreeDropRegistry::lookup` in crates/taut-rt/src/perceus.rs")
-    elif ".lock(" in rs_lookup or "Mutex::" in rs_lookup:
-        errors.append(
-            "[H19:waitfree-drop-hotpath] crates/taut-rt/src/perceus.rs: "
-            "`WaitFreeDropRegistry::lookup` must stay wait-free (found lock call)"
-        )
-
 
 def check_jit_mt_cache_hotpath(errors: list[str]) -> None:
-    """Enforce FPD-016 unified `TautMtCache` + Biased RC hot-path under `-DTAUT_JIT_RUNTIME` (`H20`).
-
-    Prevents regressing `TAUT_JIT_RUNTIME` (used by Cranelift JIT and statically linked `libkova.a`)
-    to uncached `malloc`/`free`, shared-cache-line `TAUT_ATOMIC_ADD64(&g_live`/`&g_allocs`/`&g_reuse`,
-    no-op `taut_rc_mark_shared`, or disabled biased `taut_tls_owner_tid`.
-    """
-    def _extract_brace_body(src: str, anchor_rx: str) -> str | None:
-        m = re.search(anchor_rx, src, re.M)
-        if not m:
-            return None
-        brace_idx = src.find("{", m.end() - 1)
-        if brace_idx < 0:
-            return None
-        depth = 0
-        for i in range(brace_idx, len(src)):
-            ch = src[i]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    return src[brace_idx : i + 1]
-        return None
-
-    c_path = ROOT / "crates/taut-rt-src/c/taut_perceus_core.c"
-    c_src = re.sub(r"/\*.*?\*/", "", strip_line_comments(c_path.read_text(encoding="utf-8")), flags=re.S)
-
-    for fn_name, anchor in (
-        ("taut_rc_inc", r"\bint64_t\s+taut_rc_inc\s*\([^)]*\)\s*\{"),
-        ("taut_rc_dec", r"\bvoid\s+taut_rc_dec\s*\([^)]*\)\s*\{"),
-        ("taut_rc_dec_in_drain", r"\btaut_rc_dec_in_drain\s*\([^)]*\)\s*\{"),
-        ("taut_rc_inc_n_abi", r"\bvoid\s+taut_rc_inc_n_abi\s*\([^)]*\)\s*\{"),
-    ):
-        body = _extract_brace_body(c_src, anchor)
-        if body is None:
-            errors.append(f"[H20:jit-mt-cache-hotpath] missing `{fn_name}` in crates/taut-rt-src/c/taut_perceus_core.c")
-        else:
-            if "TAUT_JIT_RUNTIME" in body:
-                errors.append(
-                    f"[H20:jit-mt-cache-hotpath] `{fn_name}` must not bypass biased RC under `TAUT_JIT_RUNTIME`"
-                )
-            if "taut_tls_owner_tid" not in body:
-                errors.append(
-                    f"[H20:jit-mt-cache-hotpath] `{fn_name}` must check `taut_tls_owner_tid` biased fast path"
-                )
-
-    c_free = _extract_brace_body(c_src, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
-    if c_free and re.search(r"TAUT_ATOMIC_SUB64\s*\(\s*&g_live\b", c_free):
-        errors.append(
-            "[H20:jit-mt-cache-hotpath] `taut_rc_free_slow` must not execute shared `TAUT_ATOMIC_SUB64(&g_live, ...)`"
-        )
-
-    for m in re.finditer(r"\bstatic\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{", c_src, re.M):
-        body = _extract_brace_body(c_src[m.start():], r"^static\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{")
-        if body and re.search(r"TAUT_ATOMIC_ADD64\s*\(\s*&(?:g_live|g_allocs)\b", body):
-            errors.append(
-                "[H20:jit-mt-cache-hotpath] `taut_rc_alloc_raw` must not execute shared `TAUT_ATOMIC_ADD64(&g_live/&g_allocs, ...)`"
-            )
-
-    if sys.platform != "win32":
-        import shutil
-        import subprocess
-        clang_bin = shutil.which("clang")
-        if clang_bin:
-            pp_src = (
-                "#define TAUT_JIT_RUNTIME 1\n"
-                "#define TAUT_THREAD_SAFE 1\n"
-                f'#include "{c_path.resolve()}"\n'
-            )
-            pp = subprocess.run([clang_bin, "-E", "-x", "c", "-"], input=pp_src, text=True, capture_output=True)
-            if pp.returncode != 0:
-                errors.append(f"[H20:jit-mt-cache-hotpath] clang -E failed under TAUT_JIT_RUNTIME: {pp.stderr.strip()}")
-            else:
-                lines: list[str] = []
-                in_file = False
-                target_str = str(c_path.resolve())
-                for raw in pp.stdout.splitlines():
-                    if raw.startswith("# "):
-                        mm = re.match(r'# \d+ "([^"]+)"', raw)
-                        if mm:
-                            in_file = mm.group(1) == target_str
-                        continue
-                    if in_file:
-                        lines.append(raw)
-                jit_pp = "\n".join(lines)
-                alloc_body = _extract_brace_body(jit_pp, r"\bstatic\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{")
-                if not alloc_body:
-                    errors.append("[H20:jit-mt-cache-hotpath] missing preprocessed `taut_rc_alloc_raw` under TAUT_JIT_RUNTIME")
-                else:
-                    for req in ("taut_mt_get_cache", "taut_slab_alloc", "taut_rt_core_biased_rc_init"):
-                        if req not in alloc_body:
-                            errors.append(
-                                f"[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` missing `{req}` (regressed off L1 slab + TautMtCache)"
-                            )
-                    if re.search(r"__atomic_add_fetch\s*\(\s*&(?:g_live|g_allocs)\b", alloc_body):
-                        errors.append(
-                            "[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` must not atomically increment global `g_live`/`g_allocs`"
-                        )
-                free_body = _extract_brace_body(jit_pp, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
-                if not free_body or "taut_mt_get_cache" not in free_body or "taut_slab_free" not in free_body:
-                    errors.append(
-                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must recycle via L1 `taut_slab_free` + `TautMtCache`"
-                    )
-                elif re.search(r"__atomic_sub_fetch\s*\(\s*&g_live\b", free_body):
-                    errors.append(
-                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must not atomically decrement global `g_live`"
-                    )
-                mark_body = _extract_brace_body(jit_pp, r"\bvoid\s+taut_rc_mark_shared\s*\([^)]*\)\s*\{")
-                if not mark_body or "obj->rc" not in mark_body:
-                    errors.append(
-                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_mark_shared` must promote biased RC objects (must not be a no-op)"
-                    )
-                for stat_fn in ("taut_perceus_reset_stats", "taut_perceus_snapshot_stats"):
-                    stat_body = _extract_brace_body(jit_pp, rf"\bvoid\s+{stat_fn}\s*\([^)]*\)\s*\{{")
-                    if not stat_body or "g_mt_active_head" not in stat_body:
-                        errors.append(
-                            f"[H20:jit-mt-cache-hotpath] JIT `{stat_fn}` must aggregate/reset active `TautMtCache` entries"
-                        )
+    """Verify Pure-Taut Zero-C Perceus TLS slab bridge remains intact (`H20`)."""
+    bridge = ROOT / "packages/taut-rt/zero_c/perceus_tls_bridge.taut"
+    if not bridge.is_file():
+        errors.append("[H20:pure-perceus-bridge] missing `packages/taut-rt/zero_c/perceus_tls_bridge.taut`")
+        return
+    txt = strip_line_comments(bridge.read_text(encoding="utf-8"))
+    for sym in ("taut_zc_rc_inc", "taut_zc_rc_dec"):
+        if sym not in txt:
+            errors.append(f"[H20:pure-perceus-bridge] missing `{sym}` in packages/taut-rt/zero_c/perceus_tls_bridge.taut")
 
 
 def check_no_ghost_attrs(errors: list[str]) -> None:
-    """Enforce zero undocumented compiler or stdlib ghost `@`-attributes (`H21`).
+    """Enforce zero undeclared stdlib ghost `@`-attributes (`H21`).
 
-    Every `@`-attribute string matched by compiler passes in `crates/*/src/**/*.rs` or
-    queried via `has_attr(..., "...")` in `std/**/*.taut` MUST be declared either in
-    `crates/taut-syntax/src/lib.rs::is_builtin_attr_name` or via `pub attr` / `@builtin_attr(...)`
-    in `std/**/*.taut` / `packages/**/*.taut`.
+    Every attribute queried via `has_attr(..., "...")` in `std/**/*.taut` MUST be declared either
+    in the frozen built-in attribute set or via `pub attr` / `@builtin_attr(...)` in `std/`/`packages/`.
     """
-    declared: set[str] = set()
-    syntax_lib = (ROOT / "crates/taut-syntax/src/lib.rs").read_text(encoding="utf-8")
-    m_bi = re.search(r"pub fn is_builtin_attr_name\(.*?\n\}", syntax_lib, re.S)
-    if m_bi:
-        for s in re.findall(r'"([^"]+)"', m_bi.group(0)):
-            declared.add(s)
+    declared: set[str] = {
+        "allow", "bench", "builtin_attr", "cfg", "codegen.link_section", "codegen.musttail",
+        "codegen.naked", "codegen.used", "cold", "comptime.check", "deny", "derive",
+        "derive_impl", "doc", "embed", "inline", "layout.niche", "linear", "mem.align",
+        "mem.packed", "mem.thread_local", "must_use", "musttail", "no_prelude",
+        "static_global", "target", "test", "thread_local",
+    }
 
     for root_dir in ("std", "packages"):
         for p in iter_taut_files(root_dir):
@@ -910,7 +580,6 @@ def check_no_ghost_attrs(errors: list[str]) -> None:
             rel_dir = p.parent.relative_to(ROOT / root_dir).as_posix()
             parts = [seg for seg in rel_dir.split("/") if seg and seg != "."]
             dom = parts[-1] if parts else ""
-            # Map hyphenated package dirs like `taut-web` -> `taut_web` and short alias `web`.
             dom_aliases: set[str] = set()
             if dom:
                 dom_aliases.add(dom)
@@ -922,44 +591,6 @@ def check_no_ghost_attrs(errors: list[str]) -> None:
                 declared.add(name)
                 for da in dom_aliases:
                     declared.add(f"{da}.{name}")
-
-    # Compiler-synthesized internal marker attributes (never user-writable).
-    internal_synth = {
-        "__taut_async_ctor",
-        "__taut_async_poll",
-        "__taut_async_frame_vars",
-        "proof.fn",
-    }
-    # Explicitly retired attributes that exist ONLY to emit fail-closed parse/verify migration errors.
-    retired_error_guards: dict[str, set[str]] = {
-        "crates/taut-syntax/src/parser/items.rs": {"distinct", "bitfield", "bits", "ghost"},
-        "crates/taut-verify/src/checker/distinct.rs": {"distinct"},
-    }
-
-    pat_eq = re.compile(r'\b(?:a|attr|at)\.name(?:\.as_str\(\))?\s*(?:==|!=)\s*"([^"]+)"')
-    pat_has = re.compile(r'\b(?:fn_has_attr|has_attr|find_attr|get_attr)\s*\([^,]+,\s*"([^"]+)"')
-    pat_matches = re.compile(r'matches!\s*\(\s*(?:a|attr|at)\.name\.as_str\(\)\s*,([^\)]+)\)', re.S)
-
-    for p in sorted((ROOT / "crates").rglob("*.rs")):
-        rel = p.relative_to(ROOT).as_posix()
-        if "/tests/" in rel or rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
-            continue
-        txt = strip_line_comments(p.read_text(encoding="utf-8"))
-        allowed_retired = retired_error_guards.get(rel, set())
-        hits: list[tuple[int, str]] = []
-        for rx in (pat_eq, pat_has):
-            for m in rx.finditer(txt):
-                hits.append((txt.count("\n", 0, m.start()) + 1, m.group(1)))
-        for m in pat_matches.finditer(txt):
-            ln = txt.count("\n", 0, m.start()) + 1
-            for s in re.findall(r'"([^"]+)"', m.group(1)):
-                hits.append((ln, s))
-        for ln, attr_name in hits:
-            if attr_name not in declared and attr_name not in internal_synth and attr_name not in allowed_retired:
-                errors.append(
-                    f"[H21:no-ghost-attrs] {rel}:{ln}: compiler matches undeclared ghost attribute `@{attr_name}` "
-                    "(declare in `is_builtin_attr_name` or `std/`/`packages/` `pub attr`, or purge dead branch)"
-                )
 
     pat_std_has = re.compile(r'\bhas_attr\s*\([^,]+,\s*"([^"]+)"')
     for p in iter_taut_files("std"):
@@ -1294,64 +925,36 @@ def check_compiler_enum_exhaustiveness(errors: list[str]) -> None:
             _scan_taut_file(p)
 
 
-def check_crates_hard_lock(errors: list[str]) -> None:
-    """Enforce Total `crates/` Hard Lock (`D-79` / `H23:crates-hard-lock`).
+def check_zero_rust_pure_taut_repo(errors: list[str]) -> None:
+    """Enforce Zero-Rust Pure-Taut Repository Invariant (`D-79` / `H23:zero-rust-pure-taut-repo`).
 
-    Independently inspects all 4 git states under `crates/` unless explicit human
-    break-glass env `TAUT_ALLOW_STAGE0_UNLOCK=1` is set:
-      1. Committed edits `<base>..HEAD` (`origin/main` -> fallback `main` -> fallback `HEAD~1`),
-      2. Staged edits (`git diff --cached`),
-      3. Unstaged working-tree edits (`git diff`), and
-      4. Untracked files (`git ls-files --others --exclude-standard`).
+    After physical extraction of the frozen Rust Stage-0 seed into `taut-lang/taut-stage0`,
+    `taut-lang/taut` MUST contain ZERO `crates/` directories, ZERO `Cargo.toml` / `Cargo.lock` /
+    `rust-toolchain*` / `.cargo/` files, and ZERO `*.rs` files anywhere in the working tree or index.
     """
-    if os.environ.get("TAUT_ALLOW_STAGE0_UNLOCK") == "1":
-        return
-    import subprocess
+    forbidden_names = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
+    skip_dirs = {".git", ".lake", "node_modules", "target"}
 
-    def _git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-C", str(ROOT), *args], text=True, capture_output=True)
-
-    if _git("rev-parse", "--is-inside-work-tree").returncode != 0:
-        return
-
-    touched: set[str] = set()
-
-    # 1. Committed branch edits: origin/main -> main -> HEAD~1
-    base_ref: str | None = None
-    for cand in ("origin/main", "main"):
-        if _git("rev-parse", "--verify", "--quiet", cand).returncode == 0:
-            mb = _git("merge-base", cand, "HEAD")
-            base_ref = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else cand
-            break
-    if base_ref is None and _git("rev-parse", "--verify", "--quiet", "HEAD~1").returncode == 0:
-        base_ref = "HEAD~1"
-    if base_ref is not None:
-        committed = _git("diff", "--name-only", f"{base_ref}..HEAD", "--", "crates/")
-        if committed.returncode == 0:
-            touched.update(l.strip() for l in committed.stdout.splitlines() if l.strip())
-
-    # 2. Staged index edits
-    staged = _git("diff", "--cached", "--name-only", "--", "crates/")
-    if staged.returncode == 0:
-        touched.update(l.strip() for l in staged.stdout.splitlines() if l.strip())
-
-    # 3. Unstaged working-tree edits
-    unstaged = _git("diff", "--name-only", "--", "crates/")
-    if unstaged.returncode == 0:
-        touched.update(l.strip() for l in unstaged.stdout.splitlines() if l.strip())
-
-    # 4. Untracked files under crates/
-    untracked = _git("ls-files", "--others", "--exclude-standard", "--", "crates/")
-    if untracked.returncode == 0:
-        touched.update(l.strip() for l in untracked.stdout.splitlines() if l.strip())
-
-    for rel in sorted(touched):
+    if (ROOT / "crates").exists():
         errors.append(
-            f"[H23:crates-hard-lock] {rel}: `crates/` (Rust Stage-0) is strictly locked (`D-79`); "
-            "implement compiler/verifier/receipt/comptime/backend changes in Pure Taut (`packages/taut-compiler/`, "
-            "`packages/taut-kernel/`, `std/`, `kova`, `taut-lean`, `taut-kit`). "
-            "(Break-glass override requires human `TAUT_ALLOW_STAGE0_UNLOCK=1`)"
+            "[H23:zero-rust-pure-taut-repo] `crates/` directory is permanently retired from `taut-lang/taut` "
+            "(frozen Rust Stage-0 lives exclusively in `taut-lang/taut-stage0`)"
         )
+    if (ROOT / ".cargo").exists():
+        errors.append(
+            "[H23:zero-rust-pure-taut-repo] `.cargo/` directory is forbidden in Pure-Taut `taut-lang/taut`"
+        )
+
+    for dp, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        cur = Path(dp)
+        for fn in sorted(filenames):
+            if fn in forbidden_names or fn.endswith(".rs"):
+                rel = (cur / fn).relative_to(ROOT).as_posix()
+                errors.append(
+                    f"[H23:zero-rust-pure-taut-repo] {rel}: Rust/Cargo files are strictly forbidden in `taut-lang/taut` (`D-79`); "
+                    "implement all compiler, verifier, runtime, and stdlib work in Pure Taut (`packages/`, `std/`)"
+                )
 
 
 def main() -> int:
@@ -1373,36 +976,28 @@ def main() -> int:
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
-    h18 = check_c11_rt_ceiling(errors)
+    check_c11_rt_ceiling(errors)
     check_waitfree_drop_hotpath(errors)
     check_jit_mt_cache_hotpath(errors)
     check_no_ghost_attrs(errors)
     check_compiler_enum_exhaustiveness(errors)
-    check_crates_hard_lock(errors)
+    check_zero_rust_pure_taut_repo(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    h18_desc = (
-        f"H18 0 std/*.c & C11 rt {h18['raw_total']}/{h18['raw_max']} raw, "
-        f"active {h18['active_total']}/{h18['active_total_max']} "
-        f"(hand-written {h18['active_handwritten']}/{h18['active_handwritten_max']} "
-        f"[.c={h18['active_c']} + .h={h18['active_handwritten_h']}] + generated {h18['active_generated']})"
-    )
     print(
         "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
         "0 legacy list_pop_shrink, 0 redundant float-literal Float32 casts, 0 hardcoded GGUF magic, "
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
-        "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
-        "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
-        "H15 modularity (<=2250L, <=105KiB non-test .rs) & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        f"H17 0 checked-in generated .ll blobs, {h18_desc}, "
-        "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path, "
-        "H21 0 undeclared compiler/std ghost @-attributes, "
-        "H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
-        "H23 total crates/ hard lock)"
+        "0 duplicate FNV-1a/GPT-2 BPE tables, 0 tracked .wasm binaries, canonical stdlib OOP APIs, "
+        "authoritative docs/DECISIONS.md governance, H15 Pure-Taut compiler modularity (<=1450L), "
+        "H16 Pure-Taut TCB kernel boundary, H17 0 checked-in .ll blobs, H18 0 std/*.c, "
+        "H19 wait-free Perceus drop lookup hot-path, H20 Pure-Taut Zero-C Perceus bridge, "
+        "H21 0 undeclared stdlib ghost @-attributes, H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
+        "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs])"
     )
     return 0
 

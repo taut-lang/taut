@@ -7,13 +7,13 @@ Verifies BOTH mandatory guarantees across all 24 verified pure-Taut runtime kern
        (`@mem.no_heap` + `@verify.checkfree` + `@verify.model_check` P/M/G ownership safety
        + 31/31 live Lean 4 theorems with 0 `sorry`).
      - Byte-exact zero drift between `packages/taut-rt-core/*.taut`,
-       `crates/taut-rt-src/ir/taut_rt_core.ll`, and `crates/taut-rt-src/c/taut_rt_core_gen.h`.
+       live-compiled `taut_rt_core.ll`, and generated `taut_rt_core_gen.h`.
      - Zero forbidden runtime/trap/heap calls inside `taut_rt_core.ll`.
      - 360,000+ exhaustive & randomized differential inputs (including ALL 65,536 Float16
        and ALL 65,536 BFloat16 bit patterns against reference IEEE-754 decoders!) confirm
        bit-exact equivalence between `taut_rt_core.ll` and `taut_rt_core_gen.h`.
   2. Zero-Overhead Performance Guarantee:
-     - Compiles a real C11 hot-path caller linked with `crates/taut-rt-src/ir/taut_rt_core.ll` via
+     - Compiles a real C11 hot-path caller linked with live-compiled `taut_rt_core.ll` via
        LLVM ThinLTO / `clang -O3` and verifies ZERO residual `taut_rt_core_*` call instructions
        or symbols survive in optimized native machine code (100% inlined across Taut->LLVM->C11).
      - Benchmarks ThinLTO-inlined Taut branchless `f16_bits_to_f32` vs legacy C11 subnormal
@@ -34,8 +34,6 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RT_CORE_LL = ROOT / "crates" / "taut-rt-src" / "ir" / "taut_rt_core.ll"
-RT_CORE_H = ROOT / "crates" / "taut-rt-src" / "c" / "taut_rt_core_gen.h"
 
 DIFF_HARNESS_C = r"""
 #include <stdint.h>
@@ -401,6 +399,8 @@ def main() -> int:
                 "--check",
                 "--emit-ll",
                 str(rt_core_ll),
+                "--emit-h",
+                str(tdir / "taut_rt_core_gen.h"),
             ],
             cwd=str(ROOT),
             capture_output=True,
@@ -431,7 +431,7 @@ def main() -> int:
                 clang,
                 "-O2",
                 "-Wno-override-module",
-                f"-I{RT_CORE_H.parent}",
+                f"-I{tdir}",
                 str(c_diff),
                 str(ll_path),
                 "-o",
@@ -462,7 +462,7 @@ def main() -> int:
             merged_bc = tdir / "merged.bc"
             opt_ll = tdir / "merged_opt.ll"
             p1 = subprocess.run(
-                [clang, "-O1", "-S", "-emit-llvm", f"-I{RT_CORE_H.parent}", str(c_inl), "-o", str(c_ll)],
+                [clang, "-O1", "-S", "-emit-llvm", f"-I{tdir}", str(c_inl), "-o", str(c_ll)],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -520,7 +520,7 @@ def main() -> int:
                     "-O3",
                     *lto_args,
                     "-Wno-override-module",
-                    f"-I{RT_CORE_H.parent}",
+                    f"-I{tdir}",
                     str(c_inl),
                     str(rt_core_ll),
                     "-o",

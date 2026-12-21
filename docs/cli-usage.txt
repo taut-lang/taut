@@ -1,0 +1,54 @@
+taut — Verified Systems, Web & Distributed Application Language
+
+USAGE:
+  taut check <file.taut>... [--mir-verify] [--report-traps] [--trust-report] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
+                                                  Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
+  taut verify-proofs <dir|target> [--solver kernel|dep-kernel|taut-lean|lean4|lean4-kernel|z3|cvc5|all|auto] [--cross-check-lean]
+                                                  Independently audit exported SMT-LIB2, kernel, `taut-lean`, or Lean 4 proof certificates
+  taut lean <sync|status> [file|pkg_dir]... [--dir proofs/lean4] [--engine auto|taut-lean|lean4|both] [--workspace] [--check]
+                                                  Sync `proofs/lean4/TautSpecDefs.lean`, audit proofs via `taut-lean`/Lean 4 & seal `.taut/lean4_receipt.json`
+  taut prove --lean [file|pkg_dir]... [--workspace] [--fn <name>]
+                                                  Scaffold `.taut/lean/*/TautSpec.lean` & incrementally prove `@verify.lean` obligations
+  taut receipt <inspect|verify|diff> ... [--fail-on-spec-or-assumption-change] [--json]
+                                                  Verify SHA-256 receipt integrity & run two-surface bounded-review diffs
+  taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)
+  taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]
+                                                  Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
+  taut run [--backend auto|jit|aot|mir|kova] <file.taut|pkg_dir> [-- <program-args...>]
+                                                  Verify and execute `main()` via JIT, cached AOT, pure MIR, or Kova MAP_JIT
+  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--filter <substr>] [-r|--recursive] [--no-leak-check] [--coverage] [--lcov-out <f>] [--min-line <p>] [--min-branch <p>]
+                                                  Verify and run `@test fn` tests with per-test Perceus zero-leak checks & dynamic coverage
+  taut coverage [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--diff-base <ref>] [--lcov-out <f>] [--sarif-out <f>] [--md-out <f>] [--html-out <f>] [--json-out <f>] [--badge-out <f>]
+                                                  Run unified dynamic test + D-53 orthogonal formal verification coverage & 4-quadrant risk matrix
+  taut build <file.taut> -o <out> [--backend auto|llvm|kova] [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime] [--profile-compile]
+        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>] [--emit-kir <kir>]
+        [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
+        [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]
+        [--emit-swift <sw>] [--emit-kotlin <kt>] [--emit-rust <rs>] [--emit-zig <zig>] [--emit-go <go>]
+        [-g|--debug] [-l <lib>] [-L <dir>] [--c-src <c>]
+                                                  Verify (Fail-Closed) & AOT-compile to native/cross/embedded/Wasm/polyglot libs
+  taut targets                                   List built-in cross-compilation targets (OS/arch/mobile/Wasm/embedded MCUs)
+  taut bindgen <header.h> [-o <out.taut>] [-I <dir>] [-D <MACRO>] [--lib <name>]
+                                                  Generate verified Taut FFI bindings via Clang AST JSON
+  taut build-wasm <app.taut> [-o <out.wasm>]       Compile declarative .taut view/pacing to binary WebAssembly store
+  taut evolve check <v1.taut> <v2.taut> [--lock <file>] [--emit-migration <sql>] [--json]
+                                                  Verify schema evolution compatibility, ledger & Expand-Contract SQL
+  taut modelcheck [file.taut|pkg_dir]... [--workspace] [--export-tla <dir>] [--export-quint <dir>] [--backend rust] [--replay <trace.jsonl>] [--json]
+                                                  Run L2-b protocol safety/liveness model checker, TLA+/Quint export & trace replay
+  taut api <dump|check> [--api-dir <dir>] [--std-dir <dir>] [--out <file>] [--require-next] [--json]
+                                                  Dump & verify frozen `std/` API + Liskov formal contracts against `api/`
+  taut toolchain <list|current|path> [<ver>] [--json]
+                                                  Inspect bundled `~/.taut/toolchains/` installations & active compatibility mode
+  taut pkg <init|lock|verify|tree|add|sync|publish|search> [dir]
+                                                  Manage `taut.toml`, `taut.lock` SHA-256 ledger, git deps & local registry
+  taut cache <dir|status|gc|clean|warmup-std> [--max-mb N] [--keep-versions K] [--max-age-days D]
+                                                  Inspect, warm `std/` proofs, or prune the shared global build/verify/SMT cache (auto async GC)
+  taut new <name> [--template cli|lib|web|gpui|game|openui-web|tui|gpu]
+                                                  Scaffold a new verified Taut project with tests & manifest
+  taut doc <file_or_dir> [-o <dir>] [--format md|html|both]
+                                                  Generate Markdown & HTML API reference from verified AST
+  taut doctest <file_or_dir>... [--check-only] [--verbose]
+                                                  Extract & verify (and run) Taut code blocks in Markdown & HTML docs
+  taut bench <file.taut> [--iters <N>]             Compile with LLVM -O3 and run timed benchmark iterations
+  taut fmt <file-or-dir>... [--check]              Format Taut source files/dirs with canonical indentation
+  taut lsp                                       Run Language Server Protocol (JSON-RPC 2.0 over stdio)
