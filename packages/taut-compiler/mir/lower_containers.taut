@@ -429,10 +429,15 @@ impl AstLowerer {
         Ok(pay)
     }
 
-    /// Lowers list literals `[e0, e1, ...]`.
-    pub pure fn lower_list_lit_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    /// Lowers list literals `[e0, e1, ...]`, honoring `VerifiedHir` element type when present.
+    pub pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         var elems List[MirValId] = []
-        var elem_name = "Int"
+        let hty = self.hint_expr_type(eid)
+        var elem_name = if self.has_hir && hty.kind.tag() == MirTypeKind.MtList.tag() && !hty.elem_name.is_empty() {
+            hty.elem_name
+        } else {
+            "Int"
+        }
         var i = 0
         while i < len(e.args) {
             match self.lower_expr(e.args[i]) {
@@ -458,8 +463,9 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    /// Lowers `xs[idx]` (and `s[lo..hi]` / `s[lo..=hi]` range slices) for `List[T]`, `Bytes`, and `Text`.
-    pub pure fn lower_index_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    /// Lowers `xs[idx]` (and `s[lo..hi]` / `s[lo..=hi]` range slices) for `List[T]`, `Bytes`, and `Text`,
+    /// attaching `VerifiedHir` proven-in-bounds metadata (`MirProvedFlag.MpfBounds`) fail-closed.
+    pub pure fn lower_index_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         let base = match self.lower_expr(e.lhs) {
             Ok(v) => v
             Err(err) => { return Err(err) }
@@ -515,6 +521,7 @@ impl AstLowerer {
             var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
             ins.a0 = base
             ins.a1 = idx
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
             self.emit_inst(ins)
             return Ok(dst)
         }
@@ -523,6 +530,7 @@ impl AstLowerer {
             var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
             ins.a0 = base
             ins.a1 = idx
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
             self.emit_inst(ins)
             return Ok(dst)
         }
@@ -535,6 +543,7 @@ impl AstLowerer {
         var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
         ins.a0 = base
         ins.a1 = idx
+        ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
         self.emit_inst(ins)
         Ok(dst)
     }

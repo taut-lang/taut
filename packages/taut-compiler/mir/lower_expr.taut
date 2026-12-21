@@ -41,13 +41,13 @@ impl AstLowerer {
                 self.lower_ident_expr(e.text)
             }
             syntax.ExprKind.ExUnary => {
-                self.lower_unary_expr(e)
+                self.lower_unary_expr(eid, e)
             }
             syntax.ExprKind.ExBinary => {
                 self.lower_binary_expr(eid, e)
             }
             syntax.ExprKind.ExCast => {
-                self.lower_cast_expr(e)
+                self.lower_cast_expr(eid, e)
             }
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => {
                 let v = match self.lower_block_stmts_val(e.stmts) {
@@ -73,10 +73,10 @@ impl AstLowerer {
                 self.lower_expr(self.unwrap_await_yield_expr(eid))
             }
             syntax.ExprKind.ExList => {
-                self.lower_list_lit_expr(e)
+                self.lower_list_lit_expr(eid, e)
             }
             syntax.ExprKind.ExIndex => {
-                self.lower_index_expr(e)
+                self.lower_index_expr(eid, e)
             }
             syntax.ExprKind.ExSlice => {
                 self.lower_slice_expr(e)
@@ -103,10 +103,10 @@ impl AstLowerer {
                 self.lower_field_expr(e)
             }
             syntax.ExprKind.ExCall => {
-                self.lower_call_expr(e)
+                self.lower_call_expr(eid, e)
             }
             syntax.ExprKind.ExMethodCall => {
-                self.lower_method_call_expr(e)
+                self.lower_method_call_expr(eid, e)
             }
             syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
@@ -169,7 +169,7 @@ impl AstLowerer {
         false
     }
 
-    pure fn lower_cast_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn lower_cast_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         discard self.validate_type_id_supported(e.ty)?
         let src_v = self.lower_expr(e.lhs)?
         let dst_ty = self.resolve_type_id(e.ty)
@@ -200,6 +200,7 @@ impl AstLowerer {
             let dst = self.fresh_val(dst_ty)
             var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
             ins.a0 = src_v
+            self.apply_proved_cast_mode(eid, ins)
             self.emit_inst(ins)
             return Ok(dst)
         }
@@ -349,7 +350,7 @@ impl AstLowerer {
         res_p
     }
 
-    pure fn lower_unary_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn lower_unary_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
         // Fold negated integer literals (`-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808`)
         // directly so MIN values NEVER spuriously overflow-trap!
         if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && e.lhs.is_some() {
@@ -392,6 +393,9 @@ impl AstLowerer {
         let dst = self.fresh_val(rty)
         var ins = MirInst.make(dst, mop, rty)
         ins.a0 = sub
+        if mop.tag() == MirOpKind.OpNegOvf.tag() {
+            self.apply_proved_arith_mode(eid, ins)
+        }
         self.emit_inst(ins)
         Ok(dst)
     }
@@ -405,6 +409,18 @@ impl AstLowerer {
         rt MirType,
         eid syntax.ExprId
     ) Result[MirType, Text] {
+        // Consume `VerifiedHir` resolved integer type directly when present (single source of truth!)
+        let hir_ty = self.hint_expr_type(eid)
+        if self.has_hir && hir_ty.kind.is_int() {
+            if op.tag() != syntax.BinOpKind.BinShl.tag() && op.tag() != syntax.BinOpKind.BinShr.tag()
+                && lt.kind.is_int() && rt.kind.is_int()
+                && !self.is_unsuffixed_int_lit_expr(l_eid) && !self.is_unsuffixed_int_lit_expr(r_eid)
+                && lt.kind.int_bits() == rt.kind.int_bits()
+                && lt.kind.is_signed_int() != rt.kind.is_signed_int() {
+                return Err("mismatched signed/unsigned integer operands `" ++ lt.name ++ "` and `" ++ rt.name ++ "`")
+            }
+            return Ok(hir_ty)
+        }
         if op.tag() == syntax.BinOpKind.BinShl.tag() || op.tag() == syntax.BinOpKind.BinShr.tag() {
             if self.is_unsuffixed_int_lit_expr(l_eid) {
                 let h = self.hint_expr_type(eid)
@@ -568,6 +584,13 @@ impl AstLowerer {
         }
         ins.a0 = lhs_v
         ins.a1 = rhs_v
+        if mop.match(MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf) {
+            self.apply_proved_arith_mode(eid, ins)
+        } else if mop.match(MirOpKind.OpDiv | MirOpKind.OpRem) {
+            self.apply_proved_div_mode(eid, ins)
+        } else if mop.match(MirOpKind.OpShl | MirOpKind.OpShr) {
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfShift.bit())
+        }
         self.emit_inst(ins)
         Ok(dst)
     }
@@ -883,7 +906,39 @@ impl AstLowerer {
         Ok(out)
     }
 
-    pure fn lower_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn lower_call_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        // Consume `VerifiedHir` resolved enum-ctor target when available (zero extra linear fn scan!)
+        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
+        if rc_kind == MirCallHintKind.MchEnumCtor.code() && !rc_target.is_empty() {
+            let (hei, hvi) = self.find_enum_variant(rc_owner, rc_target)
+            if hei >= 0 && hei < len(self.module.enums) && hvi >= 0 {
+                let arg_vals = self.lower_expr_list(e.args)?
+                if hei < len(self.module.enums) {
+                    let ed = self.module.enums[hei]
+                    if hvi < len(ed.variant_tags) {
+                        let hty = self.hint_expr_type(eid)
+                        let ety = if hty.kind.tag() == MirTypeKind.MtEnum.tag() && hty.name == ed.name {
+                            hty
+                        } else if len(arg_vals) > 0 && rc_target == "Ok" {
+                            MirType.result_of(AstLowerer.mir_type_key(self.val_type(arg_vals[0])), "")
+                        } else if len(arg_vals) > 0 && rc_target == "Err" {
+                            MirType.result_of("", AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
+                        } else if len(arg_vals) > 0 && rc_target == "Some" {
+                            MirType.enum_of(ed.name, AstLowerer.mir_type_key(self.val_type(arg_vals[0])))
+                        } else {
+                            MirType.enum_ty(ed.name, 2)
+                        }
+                        let dst = self.fresh_val(ety)
+                        var eins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                        eins.imm_int = ed.variant_tags[hvi]
+                        eins.imm_str = ed.name
+                        eins.args = arg_vals
+                        self.emit_inst(eins)
+                        return Ok(dst)
+                    }
+                }
+            }
+        }
         if !e.lhs.is_some() {
             return Err("call missing callee")
         }
@@ -1040,7 +1095,16 @@ impl AstLowerer {
         Err("unsupported indirect callee expression in MIR lowerer")
     }
 
-    pure fn lower_method_call_expr(inout self, e syntax.ExprNode) Result[MirValId, Text] {
+    pure fn lower_method_call_expr(inout self, eid syntax.ExprId, e syntax.ExprNode) Result[MirValId, Text] {
+        // Consume `VerifiedHir` resolved static method call directly when available
+        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
+        if rc_kind == MirCallHintKind.MchStatic.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
+            let static_name = self.find_method_func(rc_owner, rc_target)?
+            if !static_name.is_empty() {
+                let sargs = self.lower_call_args_for_func(static_name, e.args, 0)?
+                return self.emit_direct_call(static_name, sargs)
+            }
+        }
         if e.lhs.is_some() {
             let lidx = e.lhs.raw() - 1
             if lidx >= 0 && lidx < len(self.arena.exprs) {

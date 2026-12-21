@@ -729,7 +729,12 @@ pub fn use_both() Int {
         next_blk = 1
         in_wrapping = false
         ptr_bits = 64
+        has_hir = false
         expr_hints = []
+        proved_masks = []
+        call_kinds = []
+        call_targets = []
+        call_owners = []
         coro_xor_lhs = ""
         coro_xor_rhs = ""
         coro_xor_local = mir.MirLocalId.zero()
@@ -1220,4 +1225,153 @@ pub fn main() Int {
     }
     assert mir.AstLowerer.merge_type_keys(deep_a, deep_b, 64) == deep_exp
     assert mir.AstLowerer.merge_type_keys("Option[Result[Int,]]", "Option[Result[,Text]]", 0) == ""
+}
+
+@test
+fn test_ir1d_verified_hir_proved_nsw_nuw_and_fail_closed_controls() {
+    // 1. Positive: `MirLowerConfig` with `has_hir = true` propagates verified `AmProvedNsw`/`AmProvedNuw`
+    //    into SSA MIR & KBC v1 (`K_FLAG_NSW` / `K_FLAG_NUW`), passes `validate_ssa`, and executes natively!
+    let src = """
+pub pure fn add_both(a Int, b Int, u UInt8, v UInt8) Int {
+    let s = a + b
+    let w = u + v
+    s + w.as(Int)
+}
+pub fn main() Int {
+    add_both(10, 20, 5u8, 7u8)
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Collect exact binary expr IDs for `a + b` (signed) and `u + v` (unsigned) from parsed arena
+    var psites List[mir.MirProvedSiteHint] = []
+    var ei = 0
+    while ei < len(parsed.arena.exprs) {
+        let en = parsed.arena.exprs[ei]
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+            let eid = syntax.ExprId.from(mir.mir_inc(ei))
+            psites.push(mir.MirProvedSiteHint { expr_id = eid, flags = mir.MirProvedFlag.MpfNsw.bit() })
+            psites.push(mir.MirProvedSiteHint { expr_id = eid, flags = mir.MirProvedFlag.MpfNuw.bit() })
+        }
+        ei = mir.mir_inc(ei)
+    }
+    assert len(psites) >= 4
+
+    var cfg_ok = mir.MirLowerConfig.default()
+    cfg_ok.has_hir = true
+    cfg_ok.proved_sites = psites
+    let m_ok = match mir.AstLowerer.lower_program_with_config(
+        "ir1d_proved_demo",
+        parsed.arena,
+        parsed.program,
+        cfg_ok
+    ) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("IR-1D MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m_ok.validate_ssa().is_ok()
+    let dump_ok = m_ok.dump()
+    assert dump_ok.contains(".nsw")
+    assert dump_ok.contains(".nuw")
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc_ok = match emitter.emit_module(m_ok) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("IR-1D KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(kbc_ok).is_ok()
+    let (rc_ok, _) = run_kbc_native_for_test("ir1d_proved_demo", kbc_ok)
+    assert rc_ok == 42
+
+    // 2. Negative control A: `has_hir = false` MUST ignore `proved_sites` completely (fail-closed `AmChecked`)!
+    var cfg_no_hir = mir.MirLowerConfig.default()
+    cfg_no_hir.has_hir = false
+    cfg_no_hir.proved_sites = psites
+    let m_no_hir = match mir.AstLowerer.lower_program_with_config(
+        "ir1d_no_hir",
+        parsed.arena,
+        parsed.program,
+        cfg_no_hir
+    ) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m_no_hir.validate_ssa().is_ok()
+    let dump_no_hir = m_no_hir.dump()
+    assert !dump_no_hir.contains(".nsw") && !dump_no_hir.contains(".nuw")
+
+    // 3. Negative control B: `ExprId(0)` (`DUMMY`) MUST NEVER upgrade any instruction!
+    var cfg_dummy = mir.MirLowerConfig.default()
+    cfg_dummy.has_hir = true
+    cfg_dummy.proved_sites = [
+        mir.MirProvedSiteHint { expr_id = syntax.ExprId.none(), flags = mir.MirProvedFlag.MpfNsw.bit() },
+        mir.MirProvedSiteHint { expr_id = syntax.ExprId.none(), flags = mir.MirProvedFlag.MpfNuw.bit() },
+    ]
+    let m_dummy = match mir.AstLowerer.lower_program_with_config(
+        "ir1d_dummy",
+        parsed.arena,
+        parsed.program,
+        cfg_dummy
+    ) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let dump_dummy = m_dummy.dump()
+    assert !dump_dummy.contains(".nsw") && !dump_dummy.contains(".nuw")
+
+    // 4. Negative control C: MIR verifier & KBC emitter MUST reject sign/mode mismatches
+    //    (unsigned `AmProvedNsw` and signed `AmProvedNuw`) fail-closed!
+    var bad_u_nsw = mir.MirModule.new("bad_u_nsw")
+    var fu = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.uint8(), false)
+    let eb = mir.MirBlockId.entry()
+    let u0 = fu.alloc_val()
+    var ci0 = mir.MirInst.make(u0, mir.MirOpKind.OpConstInt, mir.MirType.uint8())
+    ci0.imm_int = 1
+    fu.push_inst(eb, ci0)
+    let u1 = fu.alloc_val()
+    var add_bad = mir.MirInst.make(u1, mir.MirOpKind.OpAddOvf, mir.MirType.uint8())
+    add_bad.a0 = u0
+    add_bad.a1 = u0
+    add_bad.int_meta.mode = mir.MirArithMode.AmProvedNsw
+    fu.push_inst(eb, add_bad)
+    fu.set_term(eb, mir.MirTerm.ret(u1))
+    bad_u_nsw.funcs.push(fu)
+    assert bad_u_nsw.validate_ssa().is_err()
+    assert emitter.emit_module(bad_u_nsw).is_err()
+
+    var bad_s_nuw = mir.MirModule.new("bad_s_nuw")
+    var fs_fn = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let s0 = fs_fn.alloc_val()
+    var cs0 = mir.MirInst.make(s0, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    cs0.imm_int = 1
+    fs_fn.push_inst(eb, cs0)
+    let s1 = fs_fn.alloc_val()
+    var add_sbad = mir.MirInst.make(s1, mir.MirOpKind.OpAddOvf, mir.MirType.int64())
+    add_sbad.a0 = s0
+    add_sbad.a1 = s0
+    add_sbad.int_meta.mode = mir.MirArithMode.AmProvedNuw
+    fs_fn.push_inst(eb, add_sbad)
+    fs_fn.set_term(eb, mir.MirTerm.ret(s1))
+    bad_s_nuw.funcs.push(fs_fn)
+    assert bad_s_nuw.validate_ssa().is_err()
+    assert emitter.emit_module(bad_s_nuw).is_err()
 }

@@ -478,7 +478,7 @@ impl KbcEmitter {
         v0 Int,
         v1 Int
     ) Result[Int, Text] {
-        discard kbc_require_mode(meta.mode, MirArithMode.AmChecked, "emit_checked_int_binop")?
+        let pflag = kbc_checked_or_proved_flag(meta, "emit_checked_int_binop")?
         let kty = kbc_width_ty(meta.width, "emit_checked_int_binop")?
         let bits = kbc_width_bits(meta.width, "emit_checked_int_binop")?
         let signed = kbc_sign_is_signed(meta.sign, "emit_checked_int_binop")?
@@ -488,6 +488,10 @@ impl KbcEmitter {
             K_OP_SUB
         } else {
             K_OP_MUL
+        }
+        if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+            let raw = fb.emit(kop, pflag, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(KbcEmitter.coerce_from_i64(fb, raw, kty))
         }
         if bits == 64 && signed {
             return Ok(fb.emit(kop, K_FLAG_OVF, K_TY_I64, 0, v0, v1, MK_A0_A1_VID))
@@ -716,9 +720,14 @@ impl KbcEmitter {
         s_op Int,
         ctx Text
     ) Result[Int, Text] {
-        discard kbc_require_mode(meta.mode, MirArithMode.AmChecked, ctx)?
+        let pflag = kbc_checked_or_proved_flag(meta, ctx)?
         let wty = kbc_width_ty(meta.width, ctx)?
         let signed = kbc_sign_is_signed(meta.sign, ctx)?
+        if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+            let dop = if signed { s_op } else { u_op }
+            let raw = fb.emit(dop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
+            return Ok(KbcEmitter.coerce_from_i64(fb, raw, wty))
+        }
         let z64 = fb.const_int(K_TY_I64, 0)
         let is_z = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, v1, z64, MK_A0_A1_VID)
         KbcEmitter.emit_trap_if(fb, is_z)
@@ -792,9 +801,11 @@ impl KbcEmitter {
         let wty = kbc_width_ty(ins.int_meta.width, ctx)?
         let bits = kbc_width_bits(ins.int_meta.width, ctx)?
         let signed = kbc_sign_is_signed(ins.int_meta.sign, ctx)?
-        let lim = fb.const_int(K_TY_I64, bits)
-        let bad_sh = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, v1, lim, MK_A0_A1_VID)
-        KbcEmitter.emit_trap_if(fb, bad_sh)
+        if !ins.proved_safe {
+            let lim = fb.const_int(K_TY_I64, bits)
+            let bad_sh = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, v1, lim, MK_A0_A1_VID)
+            KbcEmitter.emit_trap_if(fb, bad_sh)
+        }
         let shop = if !is_right { K_OP_SHL } else if signed { K_OP_ASHR } else { K_OP_LSHR }
         let raw = fb.emit(shop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
         Ok(KbcEmitter.coerce_from_i64(fb, raw, wty))
@@ -914,11 +925,17 @@ impl KbcEmitter {
                 if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
                     kbc_emit_float_neg(fb, ins.ty.name == "Float32", v0)
                 } else {
-                    discard kbc_require_mode(ins.int_meta.mode, MirArithMode.AmChecked, "OpNegOvf")?
+                    let pflag = kbc_checked_or_proved_flag(ins.int_meta, "OpNegOvf")?
                     let wty = kbc_width_ty(ins.int_meta.width, "OpNegOvf")?
                     let bits = kbc_width_bits(ins.int_meta.width, "OpNegOvf")?
                     let signed = kbc_sign_is_signed(ins.int_meta.sign, "OpNegOvf")?
-                    if !signed {
+                    if pflag == K_FLAG_NSW {
+                        let raw = fb.emit(K_OP_NEG, K_FLAG_NSW, K_TY_I64, 0, v0, 0, MK_A0_VID)
+                        KbcEmitter.coerce_from_i64(fb, raw, wty)
+                    } else if pflag == K_FLAG_NUW {
+                        let z64 = fb.const_int(K_TY_I64, 0)
+                        KbcEmitter.coerce_from_i64(fb, z64, wty)
+                    } else if !signed {
                         let z64 = fb.const_int(K_TY_I64, 0)
                         let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, v0, z64, MK_A0_A1_VID)
                         KbcEmitter.emit_trap_if(fb, nz)
@@ -958,10 +975,13 @@ impl KbcEmitter {
             }
             MirOpKind.OpIntCastChecked => {
                 if ins.ty.kind.is_int() {
-                    discard kbc_require_mode(ins.int_meta.mode, MirArithMode.AmChecked, "OpIntCastChecked")?
+                    let pflag = kbc_checked_or_proved_flag(ins.int_meta, "OpIntCastChecked")?
                     let wty = kbc_width_ty(ins.int_meta.width, "OpIntCastChecked")?
-                    discard kbc_sign_is_signed(ins.int_meta.sign, "OpIntCastChecked")?
-                    KbcEmitter.emit_int_cast_checked(fb, a0, a0_ty, a0_mty, ins.ty, wty)
+                    if pflag == K_FLAG_NSW || pflag == K_FLAG_NUW {
+                        KbcEmitter.emit_int_cast(fb, a0, a0_ty, a0_mty, ins.ty, wty)
+                    } else {
+                        KbcEmitter.emit_int_cast_checked(fb, a0, a0_ty, a0_mty, ins.ty, wty)
+                    }
                 } else {
                     KbcEmitter.emit_int_cast_checked(fb, a0, a0_ty, a0_mty, ins.ty, kty)
                 }

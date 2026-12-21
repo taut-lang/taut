@@ -4104,3 +4104,246 @@ pub pure fn bad_wrap_enclosing_dec(a List[Int]) Int
     let r2_17 = PureVerifier.check_source(r2_17_src, false)
     testing.assert_true(!r2_17.ok && r2_17.has_code(DiagCode.E0410), "R2 Item 17: countdown inside enclosing wrapping block MUST fail E0410")
 }
+
+pure fn count_proved_sites_of_kind(sites List[ProvedSiteEntry], kind ProvedSiteKind) Int {
+    var n = 0
+    var i = 0
+    while i < len(sites) {
+        if sites[i].kind.tag() == kind.tag() {
+            n = v_inc(n)
+        }
+        i = v_inc(i)
+    }
+    n
+}
+
+pure fn has_resolved_call_target(calls List[ResolvedCallEntry], kind ResolvedCallKind, target Text) Bool {
+    var i = 0
+    while i < len(calls) {
+        if calls[i].kind.tag() == kind.tag() && calls[i].target == target {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+@test
+pub fn test_ir1d_proved_sites_and_s2_ret_transition_summaries() {
+    // 1. IR-1D Positive: VerifiedHir records proved-safe signed/unsigned/div/shift/cast/bounds sites & resolved calls
+    let proved_src = """
+pub record Boxed { pub v Int }
+impl Boxed {
+    pub pure fn make(v Int) Boxed { Boxed { v = v } }
+    pub pure fn get(self) Int { self.v }
+}
+
+pub pure fn safe_all(
+    a Int,
+    b Int,
+    u UInt8,
+    v UInt8,
+    w UInt64,
+    z UInt64,
+    d Int,
+    sh Int,
+    xs List[Int],
+    idx Int
+) Int
+    requires a >= 0 && a <= 100
+    requires b >= 0 && b <= 100
+    requires u <= 100u8 && v <= 100u8
+    requires w <= 100u64 && z <= 100u64
+    requires d >= 1 && d <= 10
+    requires sh >= 0 && sh < 64
+    requires idx >= 0 && idx < len(xs)
+{
+    let s1 = a + b
+    let s2 = -a
+    let u1 = u + v
+    let w1 = w + z
+    let q = s1 / d
+    let shv = a << sh
+    let c = a.as!(UInt8)
+    let bx = Boxed.make(s2)
+    let elem = xs[idx]
+    wrapping { q + shv + c.as(Int) + u1.as(Int) + w1.as(Int) + bx.get() + elem }
+}
+"""
+    let r_p = PureVerifier.check_source(proved_src, false)
+    testing.assert_true(r_p.ok, "IR-1D safe_all must verify cleanly")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsNoSignedWrap) >= 2, "IR-1D must prove signed a + b and -a")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsNoUnsignedWrap) >= 2, "IR-1D must prove unsigned u + v and w + z")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsDivNonZero) >= 1, "IR-1D must prove s1 / d non-zero")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsDivNoOverflow) >= 1, "IR-1D must prove s1 / d no MIN/-1 overflow")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsShiftInRange) >= 1, "IR-1D must prove a << sh in range")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsCastSafe) >= 1, "IR-1D must prove a.as!(UInt8) safe")
+    testing.assert_true(count_proved_sites_of_kind(r_p.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) >= 1, "IR-1D must prove xs[idx] bounds safe")
+    testing.assert_true(has_resolved_call_target(r_p.hir.resolved_calls, ResolvedCallKind.RcStaticMethod, "make"), "IR-1D must record static method Boxed.make")
+    testing.assert_true(has_resolved_call_target(r_p.hir.resolved_calls, ResolvedCallKind.RcInstanceMethod, "get"), "IR-1D must record instance method bx.get")
+
+    // 2. IR-1D Fail-closed ExprId(0) (`DUMMY`) guard
+    var hir_mut = r_p.hir
+    let prev_cnt = len(hir_mut.proved_sites)
+    hir_mut.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap)
+    testing.assert_true(len(hir_mut.proved_sites) == prev_cnt, "ExprId(0) MUST NOT be recorded in VerifiedHir.proved_sites")
+    testing.assert_true(!hir_mut.has_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap), "ExprId(0) MUST ALWAYS fail closed")
+
+    // 3. IR-1D Negative controls: unconstrained add, MIN/-1 possible div, loop-widening taint revocation, & USize width
+    let unproved_add = "pub pure fn open_add(a Int, b Int) Int { a + b }\n"
+    let r_ua = PureVerifier.check_source(unproved_add, false)
+    testing.assert_true(r_ua.ok, "open_add with strict_overflow=false parses & checks")
+    testing.assert_true(count_proved_sites_of_kind(r_ua.hir.proved_sites, ProvedSiteKind.PsNoSignedWrap) == 0, "unconstrained a + b MUST NOT record PsNoSignedWrap")
+
+    let maybe_min_div = "pub pure fn div_maybe_min(a Int, d Int) Int requires d != 0 { a / d }\n"
+    let r_md = PureVerifier.check_source(maybe_min_div, false)
+    testing.assert_true(r_md.ok, "div_maybe_min with d != 0 checks")
+    testing.assert_true(count_proved_sites_of_kind(r_md.hir.proved_sites, ProvedSiteKind.PsDivNonZero) >= 1, "d != 0 proves PsDivNonZero")
+    testing.assert_true(count_proved_sites_of_kind(r_md.hir.proved_sites, ProvedSiteKind.PsDivNoOverflow) == 0, "unbounded a / d with d=-1 possible MUST NOT prove PsDivNoOverflow")
+
+    let loop_widen_src = """
+pub pure fn widen_inc(n Int) Int {
+    var x = 0
+    while x < n {
+        x = x + 1
+    }
+    x
+}
+"""
+    let r_lw = PureVerifier.check_source(loop_widen_src, false)
+    testing.assert_true(r_lw.ok, "widen_inc checks with strict_overflow=false")
+    testing.assert_true(count_proved_sites_of_kind(r_lw.hir.proved_sites, ProvedSiteKind.PsNoSignedWrap) == 0, "loop-widened x + 1 MUST be tainted (0 PsNoSignedWrap)")
+
+    let usize_add = "pub pure fn add_usize(a USize, b USize) USize requires a <= 10usize && b <= 10usize { a + b }\n"
+    let r_us = PureVerifier.check_source(usize_add, false)
+    testing.assert_true(r_us.ok, "add_usize checks")
+    testing.assert_true(count_proved_sites_of_kind(r_us.hir.proved_sites, ProvedSiteKind.PsNoUnsignedWrap) == 0, "target-dependent USize MUST fail closed (0 PsNoUnsignedWrap)")
+
+    // 4. Narrow Slice S-2: value-returning private helper `ret_transition` positive + public helper non-leak negative
+    let ret_priv_ok = """
+fn delta(a Int, b Int) Int {
+    a - b
+}
+pub fn net_change(a Int, b Int) Int
+    requires a >= 0 && a <= 100 && b >= 0 && b <= 100
+    ensures result == a - b
+{
+    delta(a, b)
+}
+"""
+    let r_rp = PureVerifier.check_source(ret_priv_ok, false)
+    testing.assert_true(r_rp.ok, "S-2 private helper ret_transition must prove caller ensures result == a - b with 0 contracts on helper")
+
+    let ret_pub_bad = """
+pub fn pub_delta(a Int, b Int) Int {
+    a - b
+}
+pub fn bad_net(a Int, b Int) Int
+    requires a >= 0 && a <= 100 && b >= 0 && b <= 100
+    ensures result == a - b
+{
+    pub_delta(a, b)
+}
+"""
+    let r_rpub = PureVerifier.check_source(ret_pub_bad, false)
+    testing.assert_true(!r_rpub.ok, "S-2 public helper MUST NEVER leak private ret_transition across public API boundary")
+
+    // 5. Narrow Slice S-2 + D-82 Slice 4/5: Canonical Stock reserve -> private take + reversed subtraction & sku mutation negatives
+    let stock_ok = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+fn take(inout s Stock, qty Positive[Int]) {
+    s.available = s.available - qty
+}
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let r_sok = PureVerifier.check_source(stock_ok, true)
+    testing.assert_true(r_sok.ok, "S-2 canonical Stock reserve -> private take must verify with 0 contracts on take")
+    match syntax.Parser.parse_source(stock_ok) {
+        Ok(sp) => match LeanExporter.emit_compositional_lean_bundle_from_hir(sp.arena, sp.program, r_sok.hir, stock_ok) {
+            Ok(b) => {
+                testing.assert_true(!b.spec_lean.contains("sorry"), "Stock compositional Lean export must have 0 sorry")
+                testing.assert_true(b.spec_lean.contains("theorem take_spec"), "Stock compositional Lean export must emit take_spec")
+                testing.assert_true(b.spec_lean.contains("theorem reserve_contract"), "Stock compositional Lean export must emit reserve_contract")
+                testing.assert_true(b.frame_theorem_count >= 1 && b.contract_theorem_count >= 3, "Stock compositional bundle must emit helper + caller theorems")
+            }
+            Err(e) => { testing.assert_true(false, "Stock compositional bundle export failed: " ++ e) }
+        }
+        Err(_) => { testing.assert_true(false, "stock_ok must parse") }
+    }
+
+    let stock_rev_bad = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+fn take(inout s Stock, qty Positive[Int]) {
+    s.available = qty - s.available
+}
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let r_srev = PureVerifier.check_source(stock_rev_bad, false)
+    testing.assert_true(
+        !r_srev.ok && (r_srev.has_code(DiagCode.E0411) || r_srev.has_code(DiagCode.E0414)) && r_srev.clauses_proved < 2,
+        "S-2 negative (a): reversed subtraction qty - s.available MUST fail closed (E0411/E0414)"
+    )
+    match syntax.Parser.parse_source(stock_rev_bad) {
+        Ok(bp) => {
+            var bres = Resolver.new()
+            let bhir = bres.resolve_program(bp.arena, bp.program)
+            let bframes = FrameAnalyzer.compute_program_frames(bp.arena, bp.program)
+            let bsums = FnSummaryAnalyzer.compute_program_summaries(
+                bp.arena,
+                bp.program,
+                bhir.types,
+                bframes,
+                stock_rev_bad
+            )
+            testing.assert_true(
+                LeanExporter.emit_compositional_lean_checked(
+                    bp.arena,
+                    bp.program,
+                    bframes,
+                    bsums,
+                    stock_rev_bad
+                ).is_err(),
+                "S-2 negative (a): reversed subtraction MUST refuse compositional Lean export"
+            )
+        }
+        Err(_) => { testing.assert_true(false, "stock_rev_bad must parse") }
+    }
+
+    let stock_sku_bad = """
+pub record Stock {
+    pub sku Int
+    pub available Int
+}
+fn take(inout s Stock, qty Positive[Int]) {
+    s.sku = 0
+    s.available = s.available - qty
+}
+pub fn reserve(inout s Stock, qty Positive[Int])
+    requires qty <= s.available
+    ensures s.available == old(s.available) - qty
+    ensures s.sku == old(s.sku)
+{
+    take(s, qty)
+}
+"""
+    let r_ssku = PureVerifier.check_source(stock_sku_bad, false)
+    testing.assert_true(!r_ssku.ok && r_ssku.has_code(DiagCode.E0414), "S-2 negative (b): accidental s.sku mutation MUST fail with E0414")
+}

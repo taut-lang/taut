@@ -19,6 +19,18 @@ import taut_compiler_driver.spec
 import taut_comptime_pure as ct
 import taut_verify_pure
 
+record KbcCompileOutput {
+    kbc          Bytes
+    fn_count     Int
+    rc_plans     Int
+    gate         spec.GateVerdict
+    summary      CheckSummary
+    expanded_src Text
+    parsed       syntax.ParseOutput
+    has_report   Bool
+    report       taut_verify_pure.VerifyReport
+}
+
 pub record CompilerPipeline {
     pub version Text
 }
@@ -123,22 +135,29 @@ impl CompilerPipeline {
         }
     }
 
-    /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion as the
-    /// mandatory frontend stage BEFORE `verify` and `mir` lowering (`D-03`).
-    /// Fast-paths zero-comptime programs with O(N) flat-arena scanning and fails closed on
-    /// any `E0900`–`E0909` / `E0105` comptime error.
-    pub pure fn expand_source_for_pipeline(mod_name Text, src Text) Result[Text, Text] {
+    /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion and returns BOTH
+    /// the expanded source and its `syntax.ParseOutput` (parsing ONCE on the zero-comptime fast path!).
+    pub pure fn expand_source_to_parsed(mod_name Text, src Text) Result[(Text, syntax.ParseOutput), Text] {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
         }
         if !ct.arena_needs_comptime_expansion(parsed.arena) {
-            return Ok(src)
+            return Ok((src, parsed))
         }
-        match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
-            Ok(expanded) => Ok(expanded)
-            Err(ce) => Err(ce.format(mod_name))
+        let expanded = match ct.expand_program_to_source_with_opts(src, ct.ExpandFormatOptions.clean()) {
+            Ok(s) => s
+            Err(ce) => { return Err(ce.format(mod_name)) }
         }
+        match syntax.Parser.parse_source(expanded) {
+            Ok(ep) => Ok((expanded, ep))
+            Err(pe) => Err(mod_name ++ ": error[E0100]: parse error after comptime expansion: " ++ pe.message)
+        }
+    }
+
+    pub pure fn expand_source_for_pipeline(mod_name Text, src Text) Result[Text, Text] {
+        let (expanded, _) = CompilerPipeline.expand_source_to_parsed(mod_name, src)?
+        Ok(expanded)
     }
 
     /// Expands a single `.taut` file OR a multi-file package directory via `loader` +
@@ -246,13 +265,13 @@ impl CompilerPipeline {
     }
 
     /// Expands comptime/macros (`D-03`) and checks a single source string through
-    /// `taut_verify_pure` (backed by `taut_kernel` Farkas/BV).
+    /// `taut_verify_pure` (single parse on zero-comptime fast path).
     pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary {
-        let expanded = match CompilerPipeline.expand_source_for_pipeline("input.taut", src) {
-            Ok(s) => s
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
+            Ok(v) => v
             Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
         }
-        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_source(expanded, strict_overflow))
+        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, strict_overflow))
     }
 
     /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).
@@ -278,17 +297,18 @@ impl CompilerPipeline {
         } else {
             CompilerPipeline.bundle_source_with_local_imports(path)?
         }
-        let expanded = CompilerPipeline.expand_source_for_pipeline(path, bundled)?
-        let rep = taut_verify_pure.PureVerifier.check_source(expanded, opts.strict_overflow)
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
+        let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, opts.strict_overflow)
         let summary = CompilerPipeline.summary_from_report(rep)
         if !summary.ok {
             return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
         }
         // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
         if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
-            let drv_rec = ReceiptEmitter.emit_source_receipt(
+            let drv_rec = ReceiptEmitter.emit_parsed_receipt(
                 path,
                 expanded,
+                parsed,
                 rep,
                 true,
                 opts.strict_coverage,
@@ -309,7 +329,7 @@ impl CompilerPipeline {
                 )
             }
         }
-        let exp = CompilerPipeline.export_lean4_to_dir(path, opts.export_lean4_dir, expanded, rep)?
+        let exp = CompilerPipeline.export_lean4_to_dir_parsed(path, opts.export_lean4_dir, expanded, parsed, rep)?
         Ok((summary, exp))
     }
 
@@ -449,12 +469,17 @@ impl CompilerPipeline {
         Ok(b.finish())
     }
 
-    /// Maps a `VerifiedHir` semantic type into its exact MIR scalar type (honoring `ptr_bits` for `ISize`/`USize`).
+    /// Maps a `VerifiedHir` semantic type into its exact MIR type (all scalars, containers, records,
+    /// enums, `Option`, `Result`, tuples, and erased `@distinct` nominal types, honoring `ptr_bits`).
     pure fn mir_type_from_sem_ty(
         types taut_verify_pure.TypeTable,
         tid taut_verify_pure.SemTypeId,
-        ptr_bits Int
+        ptr_bits Int,
+        depth Int
     ) mir.MirType {
+        if depth > 8 || tid.raw() == 0 {
+            return mir.MirType.unit()
+        }
         let t = types.get(tid)
         if t.name == "ISize" {
             return mir.MirType.isize_ty(ptr_bits)
@@ -474,11 +499,32 @@ impl CompilerPipeline {
             taut_verify_pure.TyKind.TyBool => mir.MirType.bool_ty()
             taut_verify_pure.TyKind.TyFloat => mir.MirType.float64()
             taut_verify_pure.TyKind.TyFloat32 => mir.MirType.float32()
+            taut_verify_pure.TyKind.TyText => mir.MirType.text_ty()
+            taut_verify_pure.TyKind.TyBytes => mir.MirType.bytes_ty()
+            taut_verify_pure.TyKind.TyList => {
+                let em = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))
+                let ek = if em.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(em) }
+                if ek.is_empty() { mir.MirType.unit() } else { mir.MirType.list_of(ek) }
+            }
+            taut_verify_pure.TyKind.TyOption => {
+                let em = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))
+                let ek = if em.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(em) }
+                mir.MirType.enum_of("Option", ek)
+            }
+            taut_verify_pure.TyKind.TyResult => {
+                let ok_m = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))
+                let er_m = CompilerPipeline.mir_type_from_sem_ty(types, t.extra, ptr_bits, d_inc(depth))
+                let ok_k = if ok_m.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(ok_m) }
+                let er_k = if er_m.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(er_m) }
+                mir.MirType.result_of(ok_k, er_k)
+            }
+            taut_verify_pure.TyKind.TyRecord => mir.MirType.record_ty(t.name, 1)
+            taut_verify_pure.TyKind.TyEnum => mir.MirType.enum_ty(t.name, 2)
             taut_verify_pure.TyKind.TyDistinct => {
                 match types.find_distinct(t.name) {
                     Some(di) => {
-                        let base_mt = CompilerPipeline.mir_type_from_sem_ty(types, di.base_ty, ptr_bits)
-                        if base_mt.kind.is_int() {
+                        let base_mt = CompilerPipeline.mir_type_from_sem_ty(types, di.base_ty, ptr_bits, d_inc(depth))
+                        if base_mt.kind.tag() != mir.MirTypeKind.MtUnit.tag() {
                             mir.MirType {
                                 kind = base_mt.kind
                                 name = t.name
@@ -493,29 +539,83 @@ impl CompilerPipeline {
                     None => mir.MirType.unit()
                 }
             }
-            taut_verify_pure.TyKind.TyUnknown | taut_verify_pure.TyKind.TyUnit | taut_verify_pure.TyKind.TyText
-                | taut_verify_pure.TyKind.TyBytes | taut_verify_pure.TyKind.TyList | taut_verify_pure.TyKind.TyOption
-                | taut_verify_pure.TyKind.TyResult | taut_verify_pure.TyKind.TyRecord | taut_verify_pure.TyKind.TyEnum
-                | taut_verify_pure.TyKind.TyFn | taut_verify_pure.TyKind.TyTuple
-                | taut_verify_pure.TyKind.TyError => mir.MirType.unit()
+            taut_verify_pure.TyKind.TyUnknown | taut_verify_pure.TyKind.TyUnit | taut_verify_pure.TyKind.TyFn
+                | taut_verify_pure.TyKind.TyTuple | taut_verify_pure.TyKind.TyError => mir.MirType.unit()
         }
     }
 
-    /// Translates `VerifiedHir.expr_types` into a `MirLowerConfig` for the typed AST -> MIR path.
+    pure fn mir_proved_bit_from_kind(k taut_verify_pure.ProvedSiteKind) Int {
+        match k {
+            taut_verify_pure.ProvedSiteKind.PsNoSignedWrap => mir.MirProvedFlag.MpfNsw.bit()
+            taut_verify_pure.ProvedSiteKind.PsNoUnsignedWrap => mir.MirProvedFlag.MpfNuw.bit()
+            taut_verify_pure.ProvedSiteKind.PsDivNonZero => mir.MirProvedFlag.MpfDivNz.bit()
+            taut_verify_pure.ProvedSiteKind.PsDivNoOverflow => mir.MirProvedFlag.MpfDivNoOvf.bit()
+            taut_verify_pure.ProvedSiteKind.PsBoundsSafe => mir.MirProvedFlag.MpfBounds.bit()
+            taut_verify_pure.ProvedSiteKind.PsShiftInRange => mir.MirProvedFlag.MpfShift.bit()
+            taut_verify_pure.ProvedSiteKind.PsCastSafe => mir.MirProvedFlag.MpfCast.bit()
+            taut_verify_pure.ProvedSiteKind.PsNone => 0
+        }
+    }
+
+    pure fn mir_call_kind_from_hir(k taut_verify_pure.ResolvedCallKind) Int {
+        match k {
+            taut_verify_pure.ResolvedCallKind.RcDirectFn => mir.MirCallHintKind.MchDirect.code()
+            taut_verify_pure.ResolvedCallKind.RcStaticMethod => mir.MirCallHintKind.MchStatic.code()
+            taut_verify_pure.ResolvedCallKind.RcInstanceMethod => mir.MirCallHintKind.MchInstance.code()
+            taut_verify_pure.ResolvedCallKind.RcEnumCtor => mir.MirCallHintKind.MchEnumCtor.code()
+            taut_verify_pure.ResolvedCallKind.RcBuiltin => mir.MirCallHintKind.MchBuiltin.code()
+            taut_verify_pure.ResolvedCallKind.RcNone => mir.MirCallHintKind.MchNone.code()
+        }
+    }
+
+    /// Translates full `VerifiedHir` (all expr types, resolved calls/methods, and verified proved-safe
+    /// sites) into a single-source-of-truth `MirLowerConfig` (`IR-1D`, fail-closed on `ExprId(0)`).
     pub pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
         var hints List[mir.MirExprTypeHint] = []
         var i = 0
         while i < len(hir.expr_types) {
             let entry = hir.expr_types[i]
-            let mty = CompilerPipeline.mir_type_from_sem_ty(hir.types, entry.ty_id, ptr_bits)
-            if mty.kind.is_int() {
-                hints.push(mir.MirExprTypeHint { expr_id = entry.expr_id, ty = mty })
+            if entry.expr_id.is_some() {
+                let mty = CompilerPipeline.mir_type_from_sem_ty(hir.types, entry.ty_id, ptr_bits, 0)
+                if mty.kind.tag() != mir.MirTypeKind.MtUnit.tag() {
+                    hints.push(mir.MirExprTypeHint { expr_id = entry.expr_id, ty = mty })
+                }
             }
             i = d_inc(i)
         }
+        var psites List[mir.MirProvedSiteHint] = []
+        var pi = 0
+        while pi < len(hir.proved_sites) {
+            let ps = hir.proved_sites[pi]
+            let bit = CompilerPipeline.mir_proved_bit_from_kind(ps.kind)
+            if ps.expr_id.is_some() && bit != 0 {
+                psites.push(mir.MirProvedSiteHint { expr_id = ps.expr_id, flags = bit })
+            }
+            pi = d_inc(pi)
+        }
+        var rcalls List[mir.MirResolvedCallHint] = []
+        var ci = 0
+        while ci < len(hir.resolved_calls) {
+            let rc = hir.resolved_calls[ci]
+            let ktag = CompilerPipeline.mir_call_kind_from_hir(rc.kind)
+            if rc.expr_id.is_some() && ktag != mir.MirCallHintKind.MchNone.code() {
+                rcalls.push(mir.MirResolvedCallHint {
+                        expr_id = rc.expr_id
+                        kind_tag = ktag
+                        target = rc.target
+                        owner_type = rc.owner_type
+                })
+            }
+            ci = d_inc(ci)
+        }
+        let has_hir = len(hints) > 0 || len(psites) > 0 || len(rcalls) > 0
+            || len(hir.frames) > 0 || len(hir.effects) > 0
         mir.MirLowerConfig {
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            has_hir = has_hir
             expr_hints = hints
+            proved_sites = psites
+            resolved_calls = rcalls
         }
     }
 
@@ -582,22 +682,54 @@ impl CompilerPipeline {
         skip_verify Bool,
         target_triple Text
     ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
-        // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (`D-03`, fail-closed `E0900`–`E0909`)
-        let expanded_src = match CompilerPipeline.expand_source_for_pipeline(mod_name, src) {
-            Ok(s) => s
+        let out = CompilerPipeline.compile_source_to_kbc_full(
+            mod_name,
+            src,
+            strict_overflow,
+            skip_verify,
+            target_triple
+        )?
+        Ok((out.kbc, out.fn_count, out.rc_plans, out.gate, out.summary))
+    }
+
+    /// Full single-parse frontend -> `VerifiedHir` -> MIR -> Perceus -> KBC compilation returning
+    /// the expanded source, parsed AST, and `VerifyReport` so downstream `--receipt-out` /
+    /// `--strict-coverage` reuse them with ZERO duplicate parsing or re-verification (`IR-1D`)!
+    pure fn compile_source_to_kbc_full(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        skip_verify Bool,
+        target_triple Text
+    ) Result[KbcCompileOutput, Text] {
+        // Stage 0: Comptime / Macro / `@derive_impl` / `.type` expansion (parses ONCE on zero-comptime fast path!)
+        let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed(mod_name, src) {
+            Ok(v) => v
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
-        }
-        let parsed = match syntax.Parser.parse_source(expanded_src) {
-            Ok(p) => p
-            Err(se) => { return Err("FAIL-CLOSED parse error in `" ++ mod_name ++ "`: " ++ se.message) }
         }
         let ptr_bits = mir.MirType.target_ptr_bits(target_triple)
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
         var hir = taut_verify_pure.VerifiedHir.new(taut_verify_pure.TypeTable.new())
+        var report = taut_verify_pure.VerifyReport {
+            ok = true
+            diagnostics = []
+            proofs = []
+            clause_outcomes = []
+            l0_proofs = 0
+            farkas_certified = 0
+            bv_certified = 0
+            clauses_proved = 0
+            clauses_refuted = 0
+            clauses_unsupported = 0
+            hir = hir
+        }
+        var has_report = false
         if !skip_verify {
             let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded_src, strict_overflow)
             hir = rep.hir
+            report = rep
+            has_report = true
             summary = CompilerPipeline.summary_from_report(rep)
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok,
@@ -617,7 +749,7 @@ impl CompilerPipeline {
             }
         }
 
-        // Lower parsed AST directly with typed `VerifiedHir` hints + `D-82` frame & effect metadata!
+        // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects)!
         var m = CompilerPipeline.lower_parsed_with_hir(mod_name, parsed, hir, ptr_bits)?
         // Validate SSA invariants before RC planning
         match m.validate_ssa() {
@@ -640,7 +772,17 @@ impl CompilerPipeline {
             Ok(h) => h
             Err(e) => { return Err("KBC header validation failed: " ++ e) }
         }
-        Ok((kbc, hdr.fn_count, len(plans), gate, summary))
+        Ok(KbcCompileOutput {
+                kbc = kbc
+                fn_count = hdr.fn_count
+                rc_plans = len(plans)
+                gate = gate
+                summary = summary
+                expanded_src = expanded_src
+                parsed = parsed
+                has_report = has_report
+                report = report
+        })
     }
 
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + `cc <obj> -o <exe>` to produce
@@ -654,7 +796,7 @@ impl CompilerPipeline {
         }
         let mod_name = CompilerPipeline.module_name_from_path(in_path)
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
-        let compiled = match CompilerPipeline.compile_source_to_kbc_for_target(
+        let compiled = match CompilerPipeline.compile_source_to_kbc_full(
             mod_name,
             bundled,
             opts.strict_overflow,
@@ -664,11 +806,11 @@ impl CompilerPipeline {
             Ok(v) => v
             Err(e) => { return Err(e) }
         }
-        let kbc = compiled.0
-        let fn_count = compiled.1
-        let rc_plans = compiled.2
-        let gate = compiled.3
-        let check_stats = compiled.4
+        let kbc = compiled.kbc
+        let fn_count = compiled.fn_count
+        let rc_plans = compiled.rc_plans
+        let gate = compiled.gate
+        let check_stats = compiled.summary
         let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
         if !spec.sha256_hex_len_ok(kbc_sha.len()) {
             return Err("invalid SHA-256 digest length for .kbc")
@@ -726,22 +868,19 @@ impl CompilerPipeline {
             loader.PathUtil.join(work_dir, mod_name ++ "_bin")
         }
 
-        // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`)
+        // Optional fail-closed `taut-receipt-v1` emission & `--strict-coverage` gate (`taut#428`),
+        // reusing `compiled.parsed` and `compiled.report` directly (zero re-expand, zero re-parse, zero re-verify!)
         var emitted_receipt_path = ""
         if !opts.receipt_out_path.is_empty() || opts.strict_coverage {
-            let receipt_src = match CompilerPipeline.expand_source_for_pipeline(in_path, bundled) {
-                Ok(s) => s
-                Err(e) => {
-                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    if opts.emit_obj_path.is_empty() { discard fs.remove_file(obj_path) }
-                    remove_temp_dir_best_effort(work_dir)
-                    return Err(e)
-                }
+            let vrep = if compiled.has_report {
+                compiled.report
+            } else {
+                taut_verify_pure.PureVerifier.check_parsed(compiled.parsed, compiled.expanded_src, opts.strict_overflow)
             }
-            let vrep = taut_verify_pure.PureVerifier.check_source(receipt_src, opts.strict_overflow)
-            let rec = ReceiptEmitter.emit_source_receipt(
+            let rec = ReceiptEmitter.emit_parsed_receipt(
                 in_path,
-                receipt_src,
+                compiled.expanded_src,
+                compiled.parsed,
                 vrep,
                 !opts.skip_verify,
                 opts.strict_coverage,
@@ -887,12 +1026,13 @@ impl CompilerPipeline {
     /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
         let raw_src = CompilerPipeline.bundle_source_with_local_imports(path)?
-        let src = CompilerPipeline.expand_source_for_pipeline(path, raw_src)?
-        let rep = taut_verify_pure.PureVerifier.check_source(src, opts.strict_overflow)
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed(path, raw_src)?
+        let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, opts.strict_overflow)
         var summary = CompilerPipeline.summary_from_report(rep)
-        let rec = ReceiptEmitter.emit_source_receipt(
+        let rec = ReceiptEmitter.emit_parsed_receipt(
             path,
             src,
+            parsed,
             rep,
             false,
             opts.strict_coverage,

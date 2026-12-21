@@ -20,6 +20,8 @@ pub const K_TY_PTR  Int = 10
 
 pub const K_CC_C          Int = 1
 pub const K_FLAG_NONE     Int = 0
+pub const K_FLAG_NSW      Int = 2
+pub const K_FLAG_NUW      Int = 4
 pub const K_FLAG_OVF      Int = 8
 pub const K_FLAG_NOESCAPE Int = 64
 
@@ -762,12 +764,40 @@ pure fn kbc_sign_is_signed(s MirIntSign, ctx Text) Result[Bool, Text] {
 pure fn kbc_require_mode(actual MirArithMode, expected MirArithMode, ctx Text) Result[Bool, Text] {
     match actual {
         MirArithMode.AmNone => Err("KBC emit fail-closed: missing MirArithMode on " ++ ctx)
-        MirArithMode.AmChecked | MirArithMode.AmWrapping => {
+        MirArithMode.AmChecked | MirArithMode.AmWrapping | MirArithMode.AmProvedNsw
+            | MirArithMode.AmProvedNuw => {
             if actual.tag() == expected.tag() {
                 Ok(true)
             } else {
                 Err("KBC emit fail-closed: mismatched MirArithMode on " ++ ctx)
             }
+        }
+    }
+}
+
+/// Validates checked-or-proved `MirArithMode` strictly against `MirIntSign` (fail-closed!).
+/// Returns `K_FLAG_OVF` for `AmChecked`, `K_FLAG_NSW` for signed `AmProvedNsw`,
+/// `K_FLAG_NUW` for unsigned `AmProvedNuw`, and `Err` on any mismatch.
+pure fn kbc_checked_or_proved_flag(meta MirIntMeta, ctx Text) Result[Int, Text] {
+    let signed = kbc_sign_is_signed(meta.sign, ctx)?
+    match meta.mode {
+        MirArithMode.AmChecked => Ok(K_FLAG_OVF)
+        MirArithMode.AmProvedNsw => {
+            if signed {
+                Ok(K_FLAG_NSW)
+            } else {
+                Err("KBC emit fail-closed: AmProvedNsw forbidden on unsigned op " ++ ctx)
+            }
+        }
+        MirArithMode.AmProvedNuw => {
+            if !signed {
+                Ok(K_FLAG_NUW)
+            } else {
+                Err("KBC emit fail-closed: AmProvedNuw forbidden on signed op " ++ ctx)
+            }
+        }
+        MirArithMode.AmNone | MirArithMode.AmWrapping => {
+            Err("KBC emit fail-closed: invalid MirArithMode on checked op " ++ ctx)
         }
     }
 }

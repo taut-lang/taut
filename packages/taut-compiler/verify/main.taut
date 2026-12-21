@@ -47,7 +47,10 @@ impl PureVerifier {
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
         l0.with_frames(frames)
+        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
         l0.verify_program(parsed.arena, parsed.program, hir.types)
+        hir.private_summaries = l0.private_summaries
+        hir.proved_sites = l0.clean_proved_sites()
         var li = 0
         while li < len(l0.diagnostics) {
             diags.push(l0.diagnostics[li])

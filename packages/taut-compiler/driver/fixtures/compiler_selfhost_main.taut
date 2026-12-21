@@ -253,7 +253,10 @@ pub fn main() Int {
     hir.frames = frames
     var l0 = L0Verifier.with_source(false, sample)
     l0.with_frames(frames)
+    l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
     l0.verify_program(parsed.arena, parsed.program, hir.types)
+    hir.private_summaries = l0.private_summaries
+    hir.proved_sites = l0.clean_proved_sites()
     if len(l0.diagnostics) != 0 {
         println("SELFHOST_COMPILER_FAIL: l0")
         return 11
@@ -296,7 +299,86 @@ pub fn main() Int {
             return 14
         }
     }
-    var m = match AstLowerer.lower_program("stage2_demo", parsed.arena, parsed.program) {
+    // 2d. Build full `IR-1D` `VerifiedHir` -> `MirLowerConfig` handoff (identical to `CompilerPipeline.build_mir_lower_config`)!
+    var m_hints List[MirExprTypeHint] = []
+    var hi = 0
+    while hi < len(hir.expr_types) {
+        let he = hir.expr_types[hi]
+        if he.expr_id.is_some() {
+            let st = hir.types.get(he.ty_id)
+            let mt = match st.kind {
+                TyKind.TyInt8 => MirType.int8()
+                TyKind.TyUInt8 => MirType.uint8()
+                TyKind.TyInt16 => MirType.int16()
+                TyKind.TyUInt16 => MirType.uint16()
+                TyKind.TyInt32 => MirType.int32()
+                TyKind.TyUInt32 => MirType.uint32()
+                TyKind.TyInt64 | TyKind.TyInt => MirType.int64()
+                TyKind.TyUInt64 => MirType.uint64()
+                TyKind.TyBool => MirType.bool_ty()
+                TyKind.TyFloat => MirType.float64()
+                TyKind.TyFloat32 => MirType.float32()
+                TyKind.TyText => MirType.text_ty()
+                TyKind.TyBytes => MirType.bytes_ty()
+                TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+                    | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
+                    | TyKind.TyError => MirType.unit()
+            }
+            if mt.kind.tag() != MirTypeKind.MtUnit.tag() {
+                m_hints.push(MirExprTypeHint { expr_id = he.expr_id, ty = mt })
+            }
+        }
+        hi = mir_inc(hi)
+    }
+    var m_psites List[MirProvedSiteHint] = []
+    var psi = 0
+    while psi < len(hir.proved_sites) {
+        let ps = hir.proved_sites[psi]
+        let bit = match ps.kind {
+            ProvedSiteKind.PsNoSignedWrap => MirProvedFlag.MpfNsw.bit()
+            ProvedSiteKind.PsNoUnsignedWrap => MirProvedFlag.MpfNuw.bit()
+            ProvedSiteKind.PsDivNonZero => MirProvedFlag.MpfDivNz.bit()
+            ProvedSiteKind.PsDivNoOverflow => MirProvedFlag.MpfDivNoOvf.bit()
+            ProvedSiteKind.PsBoundsSafe => MirProvedFlag.MpfBounds.bit()
+            ProvedSiteKind.PsShiftInRange => MirProvedFlag.MpfShift.bit()
+            ProvedSiteKind.PsCastSafe => MirProvedFlag.MpfCast.bit()
+            ProvedSiteKind.PsNone => 0
+        }
+        if ps.expr_id.is_some() && bit != 0 {
+            m_psites.push(MirProvedSiteHint { expr_id = ps.expr_id, flags = bit })
+        }
+        psi = mir_inc(psi)
+    }
+    var m_rcalls List[MirResolvedCallHint] = []
+    var rci = 0
+    while rci < len(hir.resolved_calls) {
+        let rc = hir.resolved_calls[rci]
+        let kt = match rc.kind {
+            ResolvedCallKind.RcDirectFn => MirCallHintKind.MchDirect.code()
+            ResolvedCallKind.RcStaticMethod => MirCallHintKind.MchStatic.code()
+            ResolvedCallKind.RcInstanceMethod => MirCallHintKind.MchInstance.code()
+            ResolvedCallKind.RcEnumCtor => MirCallHintKind.MchEnumCtor.code()
+            ResolvedCallKind.RcBuiltin => MirCallHintKind.MchBuiltin.code()
+            ResolvedCallKind.RcNone => MirCallHintKind.MchNone.code()
+        }
+        if rc.expr_id.is_some() && kt != MirCallHintKind.MchNone.code() {
+            m_rcalls.push(MirResolvedCallHint {
+                    expr_id = rc.expr_id
+                    kind_tag = kt
+                    target = rc.target
+                    owner_type = rc.owner_type
+            })
+        }
+        rci = mir_inc(rci)
+    }
+    let m_cfg = MirLowerConfig {
+        ptr_bits = 64
+        has_hir = true
+        expr_hints = m_hints
+        proved_sites = m_psites
+        resolved_calls = m_rcalls
+    }
+    var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm
         Err(e) => {
             println("SELFHOST_COMPILER_FAIL: lower: " ++ e)

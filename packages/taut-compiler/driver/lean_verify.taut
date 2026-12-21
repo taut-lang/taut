@@ -26,6 +26,7 @@ import std.os.fs
 import std.os.process
 import std.text
 import taut_compiler.loader
+import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
@@ -196,7 +197,22 @@ impl CompilerPipeline {
         src Text,
         rep taut_verify_pure.VerifyReport
     ) Result[LeanExportResult, Text] {
-        let bundle = taut_verify_pure.LeanExporter.export_lean4_bundle(src, rep)?
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
+        }
+        CompilerPipeline.export_lean4_to_dir_parsed(src_path, out_dir, src, parsed, rep)
+    }
+
+    /// Zero-reparse Gate C3 Lean 4 exporter reusing the already-parsed `syntax.ParseOutput`.
+    pub fn export_lean4_to_dir_parsed(
+        src_path Text,
+        out_dir Text,
+        src Text,
+        parsed syntax.ParseOutput,
+        rep taut_verify_pure.VerifyReport
+    ) Result[LeanExportResult, Text] {
+        let bundle = taut_verify_pure.LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)?
         if len(bundle.obligations) == 0 {
             return Err("FAIL-CLOSED: source `" ++ src_path ++ "` produced 0 exportable Lean 4 obligations (non-vacuous export requires >= 1 obligation)")
         }
@@ -294,7 +310,7 @@ impl CompilerPipeline {
 
         let receipt_file = "receipt.json"
         let receipt_path = loader.PathUtil.join(out_dir, receipt_file)
-        let drv_rec = ReceiptEmitter.emit_source_receipt(src_path, src, rep, true, false, false)
+        let drv_rec = ReceiptEmitter.emit_parsed_receipt(src_path, src, parsed, rep, true, false, false)
         match fs.write(receipt_path, drv_rec.receipt_json) {
             Ok(_) => {}
             Err(e) => { return Err("failed to write `" ++ receipt_path ++ "`: " ++ e.message()) }

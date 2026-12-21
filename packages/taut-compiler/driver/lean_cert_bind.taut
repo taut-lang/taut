@@ -329,26 +329,42 @@ pure fn resolve_matching_def_call(
     Some(fd)
 }
 
-/// Verifies recursively that Lean record-update body `{ base with ... }` (or bare `base`)
-/// leaves `field_path` (dot-separated, e.g. `limit` or `inner.cap`) strictly unmodified!
-pure fn record_update_preserves_path(
+/// Verifies recursively that a Lean record-update body `{ base with ... }` (including delegating
+/// compositional `_exec` calls) proves `field_path = expected_rhs` definitionally (both modified
+/// affine field transitions AND untouched sibling frame preservation!).
+pure fn record_update_field_equals_rhs(
+    defs List[AuditedLeanDef],
     btoks List[LeanLexTok],
     base_prefix Text,
+    allowed_bases List[Text],
     field_path Text,
+    expected_rhs Text,
     depth Int
 ) Bool {
     if depth > 8 || len(btoks) == 0 || field_path.is_empty() {
         return false
     }
+    match resolve_matching_def_call(btoks, defs) {
+        Some(cal_fd) => {
+            return record_update_field_equals_rhs(
+                defs, cal_fd.body_toks, base_prefix, cal_fd.param_names, field_path, expected_rhs, d_inc(depth)
+            )
+        }
+        None => {}
+    }
+    let exp_clean = bound_strip_parens(expected_rhs)
     let bstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 0, len(btoks)))
-    if bstr == base_prefix {
-        return true
+    if !base_prefix.is_empty() {
+        if bstr == base_prefix {
+            return exp_clean == base_prefix ++ "." ++ field_path
+        }
+    } else if lean_text_list_contains(allowed_bases, bstr) {
+        return exp_clean == bstr ++ "." ++ field_path
     }
     if len(btoks) < 5 || btoks[0].is_ident || btoks[0].text != "{" || btoks[len(btoks) - 1].is_ident
         || btoks[len(btoks) - 1].text != "}" {
         return false
     }
-    // Locate `with` at depth 1
     var wi = 1
     var d = 0
     while wi < len(btoks) - 1 {
@@ -363,14 +379,15 @@ pure fn record_update_preserves_path(
         return false
     }
     let base_got = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 1, wi))
-    if base_got != base_prefix {
+    if !base_prefix.is_empty() {
+        if base_got != base_prefix { return false }
+    } else if !lean_text_list_contains(allowed_bases, base_got) {
         return false
     }
     let (head_f, tail_f) = match field_path.find(".") {
         Some(dot) => (field_path[0..dot], field_path[d_inc(dot)..field_path.len()])
         None => (field_path, "")
     }
-    // Scan comma-separated `fname := expr` assignments at depth 0 inside `{ base with ... }`
     var pos = d_inc(wi)
     let end_p = len(btoks) - 1
     while pos < end_p {
@@ -391,70 +408,63 @@ pure fn record_update_preserves_path(
         }
         if upd_f == head_f {
             if tail_f.is_empty() {
-                return false
+                let rhs_val = bound_strip_parens(
+                    taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, val_lo, val_hi))
+                )
+                return rhs_val == exp_clean
             }
             let sub_toks = slice_lean_toks(btoks, val_lo, val_hi)
-            return record_update_preserves_path(sub_toks, base_prefix ++ "." ++ head_f, tail_f, d_inc(depth))
+            return record_update_field_equals_rhs(
+                defs, sub_toks, base_got ++ "." ++ head_f, [], tail_f, exp_clean, d_inc(depth)
+            )
         }
         pos = if val_hi < end_p { d_inc(val_hi) } else { end_p }
     }
-    true
+    exp_clean == base_got ++ "." ++ field_path
 }
 
-/// Checks whether a frame goal equality `(g_lhs, g_rhs)` is genuinely proved by `def` projection.
+/// Checks whether a frame or compositional record-transition equality `(g_lhs, g_rhs)` is genuinely proved by `def` projection.
 pure fn frame_equality_justified_by_defs(
     thm AuditedLeanThm,
     defs List[AuditedLeanDef],
     g_lhs Text,
     g_rhs Text
 ) Bool {
-    // Form 1: `(apply_fn p0 ...).field_path = pre_var.field_path`
+    // Form 1: `(apply_or_exec_fn p0 ...).field_path = rhs`
     if g_lhs.starts_with("(") {
-        let dot_opt = match g_lhs.find(").") {
-            Some(p) => Some(p)
-            None => None
-        }
-        match dot_opt {
+        match g_lhs.find(").") {
             Some(dp) => {
                 let call_part = g_lhs[1..dp]
                 let fpath = g_lhs[d_add(dp, 2)..g_lhs.len()]
-                let rdot = match g_rhs.find(".") { Some(p) => p, None => { return false } }
-                let pre_var = g_rhs[0..rdot]
-                let rpath = g_rhs[d_inc(rdot)..g_rhs.len()]
-                if fpath != rpath || fpath.is_empty() {
-                    return false
-                }
-                match LeanStaticAuditor.tokenize(call_part) {
-                    Ok(ctoks) => match resolve_matching_def_call(ctoks, defs) {
-                        Some(fd) => {
-                            if len(fd.param_names) > 0 && fd.param_names[0] == pre_var {
-                                return record_update_preserves_path(fd.body_toks, pre_var, fpath, 0)
+                if !fpath.is_empty() {
+                    match LeanStaticAuditor.tokenize(call_part) {
+                        Ok(ctoks) => match resolve_matching_def_call(ctoks, defs) {
+                            Some(fd) => {
+                                return record_update_field_equals_rhs(
+                                    defs, fd.body_toks, "", fd.param_names, fpath, g_rhs, 0
+                                )
                             }
+                            None => {}
                         }
-                        None => {}
+                        Err(_) => {}
                     }
-                    Err(_) => {}
                 }
             }
             None => {}
         }
     }
-    // Form 2: `let post := apply_fn pre ...; post.field_path = pre.field_path`
+    // Form 2: `let post := apply_or_exec_fn p0 ...; post.field_path = rhs`
     if !thm.let_var.is_empty() && g_lhs.starts_with(thm.let_var ++ ".") {
         let fpath = g_lhs[d_inc(thm.let_var.len())..g_lhs.len()]
-        let rdot = match g_rhs.find(".") { Some(p) => p, None => { return false } }
-        let pre_var = g_rhs[0..rdot]
-        let rpath = g_rhs[d_inc(rdot)..g_rhs.len()]
-        if fpath != rpath || fpath.is_empty() {
-            return false
-        }
-        match resolve_matching_def_call(thm.let_rhs_toks, defs) {
-            Some(fd) => {
-                if len(fd.param_names) > 0 && fd.param_names[0] == pre_var {
-                    return record_update_preserves_path(fd.body_toks, pre_var, fpath, 0)
+        if !fpath.is_empty() {
+            match resolve_matching_def_call(thm.let_rhs_toks, defs) {
+                Some(fd) => {
+                    return record_update_field_equals_rhs(
+                        defs, fd.body_toks, "", fd.param_names, fpath, g_rhs, 0
+                    )
                 }
+                None => {}
             }
-            None => {}
         }
     }
     false

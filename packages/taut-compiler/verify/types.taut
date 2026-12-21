@@ -1112,16 +1112,63 @@ pub record ExprTypeEntry {
     pub ty_id   SemTypeId
 }
 
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ResolvedCallKind {
+    RcNone = 0
+    RcDirectFn = 1
+    RcStaticMethod = 2
+    RcInstanceMethod = 3
+    RcEnumCtor = 4
+    RcBuiltin = 5
+}
+
+pub record ResolvedCallEntry {
+    pub expr_id    syntax.ExprId
+    pub kind       ResolvedCallKind
+    pub target     Text
+    pub owner_type Text
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ProvedSiteKind {
+    PsNone = 0
+    PsNoSignedWrap = 1
+    PsNoUnsignedWrap = 2
+    PsDivNonZero = 3
+    PsDivNoOverflow = 4
+    PsBoundsSafe = 5
+    PsShiftInRange = 6
+    PsCastSafe = 7
+}
+
+pub record ProvedSiteEntry {
+    pub expr_id syntax.ExprId
+    pub kind    ProvedSiteKind
+}
+
 pub record VerifiedHir {
-    pub types      TypeTable
-    pub expr_types List[ExprTypeEntry]
-    pub frames     List[FnFrameSummary]
-    pub effects    List[FnEffectSummary]
+    pub types             TypeTable
+    pub expr_types        List[ExprTypeEntry]
+    pub resolved_calls    List[ResolvedCallEntry]
+    pub proved_sites      List[ProvedSiteEntry]
+    pub frames            List[FnFrameSummary]
+    pub effects           List[FnEffectSummary]
+    pub private_summaries List[PrivateFnSummary]
 }
 
 impl VerifiedHir {
     pub pure fn new(types TypeTable) VerifiedHir {
-        VerifiedHir { types = types, expr_types = [], frames = [], effects = [] }
+        VerifiedHir {
+            types = types
+            expr_types = []
+            resolved_calls = []
+            proved_sites = []
+            frames = []
+            effects = []
+            private_summaries = []
+        }
     }
 
     pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary] {
@@ -1133,10 +1180,55 @@ impl VerifiedHir {
     }
 
     pub pure fn record_expr_ty(inout self, eid syntax.ExprId, tid SemTypeId) {
+        if !eid.is_some() {
+            return
+        }
         self.expr_types.push(ExprTypeEntry { expr_id = eid, ty_id = tid })
     }
 
+    pub pure fn record_resolved_call(
+        inout self,
+        eid syntax.ExprId,
+        kind ResolvedCallKind,
+        target Text,
+        owner_type Text
+    ) {
+        if !eid.is_some() {
+            return
+        }
+        self.resolved_calls.push(ResolvedCallEntry {
+                expr_id = eid
+                kind = kind
+                target = target
+                owner_type = owner_type
+        })
+    }
+
+    pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
+        if !eid.is_some() || kind.tag() == ProvedSiteKind.PsNone.tag() {
+            return
+        }
+        self.proved_sites.push(ProvedSiteEntry { expr_id = eid, kind = kind })
+    }
+
+    pub pure fn has_proved_site(self, eid syntax.ExprId, kind ProvedSiteKind) Bool {
+        if !eid.is_some() {
+            return false
+        }
+        var i = 0
+        while i < len(self.proved_sites) {
+            if self.proved_sites[i].expr_id.raw() == eid.raw() && self.proved_sites[i].kind.tag() == kind.tag() {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pub pure fn expr_ty(self, eid syntax.ExprId) SemTypeId {
+        if !eid.is_some() {
+            return SemTypeId.from(0)
+        }
         var i = len(self.expr_types)
         while i > 0 {
             let idx = v_dec(i)

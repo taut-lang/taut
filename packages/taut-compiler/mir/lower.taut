@@ -2,6 +2,7 @@
 // Pure-Taut AST -> SSA MIR lowerer (module/declaration pass, local environment,
 // control-flow statements, loops, assignments, and helper utilities).
 
+import std.ffi
 import std.text
 import taut_compiler.syntax
 
@@ -21,23 +22,83 @@ pub record LocalScopeEntry {
     pub lid  MirLocalId
 }
 
+@ffi.repr(UInt8)
+pub enum MirProvedFlag {
+    MpfNsw = 1
+    MpfNuw = 2
+    MpfDivNz = 4
+    MpfDivNoOvf = 8
+    MpfBounds = 16
+    MpfShift = 32
+    MpfCast = 64
+}
+
+impl MirProvedFlag {
+    pub pure fn bit(self) Int {
+        self.tag().as(Int)
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum MirCallHintKind {
+    MchNone = 0
+    MchDirect = 1
+    MchStatic = 2
+    MchInstance = 3
+    MchEnumCtor = 4
+    MchBuiltin = 5
+}
+
+impl MirCallHintKind {
+    pub pure fn code(self) Int {
+        self.tag().as(Int)
+    }
+}
+
 pub record MirExprTypeHint {
     pub expr_id syntax.ExprId
     pub ty      MirType
 }
 
+pub record MirProvedSiteHint {
+    pub expr_id syntax.ExprId
+    pub flags   Int
+}
+
+pub record MirResolvedCallHint {
+    pub expr_id    syntax.ExprId
+    pub kind_tag   Int
+    pub target     Text
+    pub owner_type Text
+}
+
 pub record MirLowerConfig {
-    pub ptr_bits   Int
-    pub expr_hints List[MirExprTypeHint]
+    pub ptr_bits       Int
+    pub has_hir        Bool
+    pub expr_hints     List[MirExprTypeHint]
+    pub proved_sites   List[MirProvedSiteHint]
+    pub resolved_calls List[MirResolvedCallHint]
 }
 
 impl MirLowerConfig {
     pub pure fn default() MirLowerConfig {
-        MirLowerConfig { ptr_bits = 64, expr_hints = [] }
+        MirLowerConfig {
+            ptr_bits = 64
+            has_hir = false
+            expr_hints = []
+            proved_sites = []
+            resolved_calls = []
+        }
     }
 
     pub pure fn for_target(ptr_bits Int) MirLowerConfig {
-        MirLowerConfig { ptr_bits = if ptr_bits == 32 { 32 } else { 64 }, expr_hints = [] }
+        MirLowerConfig {
+            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
+            has_hir = false
+            expr_hints = []
+            proved_sites = []
+            resolved_calls = []
+        }
     }
 }
 
@@ -54,7 +115,12 @@ pub record AstLowerer {
     pub next_blk       Int
     pub in_wrapping    Bool
     pub ptr_bits       Int
+    pub has_hir        Bool
     pub expr_hints     List[MirType]
+    pub proved_masks   List[Int]
+    pub call_kinds     List[Int]
+    pub call_targets   List[Text]
+    pub call_owners    List[Text]
     pub coro_xor_lhs   Text
     pub coro_xor_rhs   Text
     pub coro_xor_local MirLocalId
@@ -77,7 +143,12 @@ impl AstLowerer {
     ) Result[MirModule, Text] {
         let pbits = if cfg.ptr_bits == 32 { 32 } else { 64 }
         let n_exprs = len(arena.exprs)
-        var dense_hints = List.filled(mir_inc(n_exprs), MirType.unit())
+        let dense_n = mir_inc(n_exprs)
+        var dense_hints = List.filled(dense_n, MirType.unit())
+        var dense_proved = List.filled(dense_n, 0)
+        var dense_ckinds = List.filled(dense_n, MirCallHintKind.MchNone.code())
+        var dense_ctargets = List.filled(dense_n, "")
+        var dense_cowners = List.filled(dense_n, "")
         var hi = 0
         while hi < len(cfg.expr_hints) {
             let h = cfg.expr_hints[hi]
@@ -86,6 +157,29 @@ impl AstLowerer {
                 dense_hints[eid_raw] = h.ty
             }
             hi = mir_inc(hi)
+        }
+        // Fail-closed: slot 0 (`ExprId(0)` / `DUMMY`) NEVER accepts any proved-site or call hint!
+        if cfg.has_hir {
+            var pi = 0
+            while pi < len(cfg.proved_sites) {
+                let ps = cfg.proved_sites[pi]
+                let pr = ps.expr_id.raw()
+                if pr > 0 && pr < len(dense_proved) {
+                    dense_proved[pr] = dense_proved[pr] | ps.flags
+                }
+                pi = mir_inc(pi)
+            }
+            var ci = 0
+            while ci < len(cfg.resolved_calls) {
+                let rc = cfg.resolved_calls[ci]
+                let cr = rc.expr_id.raw()
+                if cr > 0 && cr < len(dense_ckinds) && cr < len(dense_ctargets) && cr < len(dense_cowners) {
+                    dense_ckinds[cr] = rc.kind_tag
+                    dense_ctargets[cr] = rc.target
+                    dense_cowners[cr] = rc.owner_type
+                }
+                ci = mir_inc(ci)
+            }
         }
         var lo = AstLowerer {
             arena = arena
@@ -100,7 +194,12 @@ impl AstLowerer {
             next_blk = 1
             in_wrapping = false
             ptr_bits = pbits
+            has_hir = cfg.has_hir
             expr_hints = dense_hints
+            proved_masks = dense_proved
+            call_kinds = dense_ckinds
+            call_targets = dense_ctargets
+            call_owners = dense_cowners
             coro_xor_lhs = ""
             coro_xor_rhs = ""
             coro_xor_local = MirLocalId.zero()
@@ -140,7 +239,7 @@ impl AstLowerer {
         }
     }
 
-    /// Returns an optional `VerifiedHir` expression type hint for `eid` (`MtUnit` when unset).
+    /// Returns an optional `VerifiedHir` expression type hint for `eid` (`MtUnit` when unset or `ExprId(0)`).
     pub pure fn hint_expr_type(self, eid syntax.ExprId) MirType {
         let raw = eid.raw()
         if raw > 0 && raw < len(self.expr_hints) {

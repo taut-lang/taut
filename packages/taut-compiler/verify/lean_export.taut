@@ -1204,8 +1204,27 @@ impl LeanExporter {
             Ok(p) => p
             Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
         }
+        LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)
+    }
+
+    /// Exports a verified `ParseOutput` + `VerifyReport` into a canonical Lean 4 proof bundle
+    /// without re-parsing source, supporting BOTH pure scalar/frame exports AND `D-82` Slice 4c /
+    /// Narrow Slice `S-2` compositional private-helper specifications (`take_spec`, `reserve_contract`).
+    pub pure fn export_lean4_bundle_parsed(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport
+    ) Result[LeanExportBundle, Text] {
+        if !rep.ok || !rep.all_clauses_proved() {
+            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
+        }
         let arena = parsed.arena
         let prog = parsed.program
+
+        // 0. D-82 Slice 4c / Narrow Slice S-2: compositional private-helper + caller contract bundle
+        if LeanExporter.has_compositional_contract_callers(arena, prog, rep.hir.private_summaries, src) {
+            return LeanExporter.emit_compositional_lean_bundle_from_hir(arena, prog, rep.hir, src)
+        }
 
         // 1. Frame structures, canonical FNV-64 digests, & unmodified-field preservation theorems (`by rfl`)
         let frame_lean = FrameAnalyzer.emit_lean_frame_theorems(arena, prog, rep.hir.frames)

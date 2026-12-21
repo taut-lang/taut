@@ -644,6 +644,40 @@ impl MirModule {
         Ok(true)
     }
 
+    pure fn check_checked_or_proved_int_meta(fn_name Text, ins MirInst) Result[Bool, Text] {
+        if !ins.ty.kind.is_int() {
+            return Err("SSA error in `" ++ fn_name ++ "`: integer op `" ++ ins.op.name() ++ "` has non-int result type `" ++ ins.ty.name ++ "`")
+        }
+        let exp_w = MirIntWidth.from_type_kind(ins.ty.kind)
+        let exp_s = MirIntSign.from_type_kind(ins.ty.kind)
+        if !ins.int_meta.is_present() {
+            return Err("SSA error in `" ++ fn_name ++ "`: missing explicit MirIntWidth/MirIntSign payload on `" ++ ins.op.name() ++ "`")
+        }
+        if ins.int_meta.width.tag() != exp_w.tag() || ins.int_meta.sign.tag() != exp_s.tag() {
+            return Err("SSA error in `" ++ fn_name ++ "`: MirIntMeta width/sign mismatch on `" ++ ins.op.name() ++ "`")
+        }
+        match ins.int_meta.mode {
+            MirArithMode.AmChecked => Ok(true)
+            MirArithMode.AmProvedNsw => {
+                if exp_s.tag() == MirIntSign.Signed.tag() {
+                    Ok(true)
+                } else {
+                    Err("SSA error in `" ++ fn_name ++ "`: AmProvedNsw forbidden on unsigned `" ++ ins.op.name() ++ "`")
+                }
+            }
+            MirArithMode.AmProvedNuw => {
+                if exp_s.tag() == MirIntSign.Unsigned.tag() {
+                    Ok(true)
+                } else {
+                    Err("SSA error in `" ++ fn_name ++ "`: AmProvedNuw forbidden on signed `" ++ ins.op.name() ++ "`")
+                }
+            }
+            MirArithMode.AmNone | MirArithMode.AmWrapping => {
+                Err("SSA error in `" ++ fn_name ++ "`: MirIntMeta overflow mode mismatch on `" ++ ins.op.name() ++ "`")
+            }
+        }
+    }
+
     /// Fail-closed validation that every integer MIR instruction carries an explicit, non-droppable
     /// `(MirIntWidth, MirIntSign, MirArithMode)` payload matching its opcode & result/operand types.
     pure fn validate_inst_int_meta(
@@ -669,7 +703,7 @@ impl MirModule {
                 if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
                     Ok(true)
                 } else {
-                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmChecked)
+                    MirModule.check_checked_or_proved_int_meta(fn_name, ins)
                 }
             }
             MirOpKind.OpIntCast => {
@@ -681,7 +715,7 @@ impl MirModule {
             }
             MirOpKind.OpIntCastChecked => {
                 if ins.ty.kind.is_int() {
-                    MirModule.check_int_meta_matches_ty(fn_name, ins, MirArithMode.AmChecked)
+                    MirModule.check_checked_or_proved_int_meta(fn_name, ins)
                 } else {
                     Ok(true)
                 }
@@ -831,6 +865,9 @@ impl MirModule {
                     }
                     if ins.cow_guard.tag() != MirCowGuard.CgNone.tag() {
                         b.push(ins.cow_guard.dump_suffix())
+                    }
+                    if ins.proved_safe {
+                        b.push(".proved")
                     }
                     if ins.op.is_const_imm() {
                         b.push(" ")

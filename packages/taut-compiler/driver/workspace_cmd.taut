@@ -1064,11 +1064,7 @@ impl CompilerPipeline {
         } else {
             CompilerPipeline.bundle_source_with_local_imports(path)?
         }
-        let expanded = CompilerPipeline.expand_source_for_pipeline(path, bundled)?
-        let parsed = match syntax.Parser.parse_source(expanded) {
-            Ok(p) => p
-            Err(pe) => { return Err("error[E0100]: parse error in `" ++ path ++ "`: " ++ pe.message) }
-        }
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
         let tests = discover_test_fn_names(parsed.arena, parsed.program)
         if len(tests) == 0 {
             return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")

@@ -65,6 +65,12 @@ pub record L0Verifier {
     pub loop_break_env      L0Env
     pub has_loop_cont       Bool
     pub loop_cont_env       L0Env
+    pub proved_bits         List[Int]
+    pub tainted_bits        List[Int]
+    pub hir_expr_tys        List[SemTypeId]
+    pub has_last_call_lin   Bool
+    pub last_call_eid       syntax.ExprId
+    pub last_call_lin       LinExpr
 }
 
 impl L0Verifier {
@@ -130,6 +136,12 @@ impl L0Verifier {
             loop_break_env = L0Env.new()
             has_loop_cont = false
             loop_cont_env = L0Env.new()
+            proved_bits = []
+            tainted_bits = []
+            hir_expr_tys = []
+            has_last_call_lin = false
+            last_call_eid = syntax.ExprId.none()
+            last_call_lin = LinExpr.constant(0)
         }
     }
 
@@ -143,6 +155,21 @@ impl L0Verifier {
 
     pub pure fn with_private_summaries(inout self, sums List[PrivateFnSummary]) {
         self.private_summaries = sums
+    }
+
+    /// Attaches dense `VerifiedHir.expr_types` for O(1) exact integer width/signedness lookup (`IR-1D`).
+    pub pure fn with_hir_expr_types(inout self, entries List[ExprTypeEntry], expr_count Int) {
+        let cap = v_inc(expr_count)
+        var dense = List.filled(cap, SemTypeId.from(0))
+        var i = 0
+        while i < len(entries) {
+            let r = entries[i].expr_id.raw()
+            if r > 0 && r < len(dense) {
+                dense[r] = entries[i].ty_id
+            }
+            i = v_inc(i)
+        }
+        self.hir_expr_tys = dense
     }
 
     /// Applies path-scoped `env.defers` in TRUE LIFO stack order onto `env` before checking
@@ -415,6 +442,9 @@ impl L0Verifier {
         prog syntax.ProgramNode,
         types TypeTable
     ) {
+        let site_cap = v_inc(len(arena.exprs))
+        self.proved_bits = List.filled(site_cap, 0)
+        self.tainted_bits = List.filled(site_cap, 0)
         self.pos_dec_fns = precompute_verified_pos_dec_fns(arena)
         self.unit_inc_fns = precompute_verified_unit_inc_fns(arena)
         self.pure_bool_fns = precompute_pure_bool_helper_decls(arena)
@@ -769,6 +799,8 @@ impl L0Verifier {
         self.active_ret_bounds = ret_bounds
         self.active_ret_ty_name = ret_ty.display_name()
         self.active_entry_env = env.clone_env()
+        self.has_last_call_lin = false
+        self.last_call_eid = syntax.ExprId.none()
 
         var tail_eid = syntax.ExprId.none()
         var tail_is_branching = false
@@ -826,6 +858,10 @@ impl L0Verifier {
             L0Verifier.snapshot_ret_lengths(arena, tail_eid, env, exit_env)
             self.snapshot_ret_finite(arena, tail_eid, env, exit_env)
             let eff_tail_eid = if !tail_is_branching && tail_stale { syntax.ExprId.none() } else { tail_eid }
+            if eff_tail_eid.is_some() && self.has_last_call_lin
+                && self.last_call_eid.raw() == eff_tail_eid.raw() {
+                exit_env.set_sym_lin("$result", self.last_call_lin)
+            }
             if !ret_bounds.is_top() {
                 self.check_return_refinement(
                     arena,

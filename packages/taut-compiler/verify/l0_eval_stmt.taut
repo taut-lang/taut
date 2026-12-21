@@ -33,7 +33,15 @@ impl L0Verifier {
                             let pre_bind_env = env.clone_env()
                             if !st.name.is_empty() {
                                 let init_lin = if !self.in_wrapping {
-                                    expr_to_lin(arena, st.expr, env, None, false, 0)
+                                    match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                        Some(sl) => Some(sl)
+                                        None => if self.has_last_call_lin
+                                            && self.last_call_eid.raw() == st.expr.raw() {
+                                            Some(self.last_call_lin)
+                                        } else {
+                                            None
+                                        }
+                                    }
                                 } else {
                                     None
                                 }
@@ -790,6 +798,10 @@ impl L0Verifier {
                                 let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                                 let eff_ret_eid = if !ret_is_branching
                                     && ret_stale { syntax.ExprId.none() } else { st.expr }
+                                if eff_ret_eid.is_some() && self.has_last_call_lin
+                                    && self.last_call_eid.raw() == eff_ret_eid.raw() {
+                                    ret_env.set_sym_lin("$result", self.last_call_lin)
+                                }
                                 let act_fn = self.active_fn_name
                                 let act_ret_ty = self.active_ret_ty_name
                                 let act_ret_b = self.active_ret_bounds
@@ -872,9 +884,11 @@ impl L0Verifier {
                                 }
                                 it = v_inc(it)
                             }
-                            self.narrow_while_loop_env(
-                                arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
-                            )
+                            if !prev_sup {
+                                self.narrow_while_loop_env(
+                                    arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
+                                )
+                            }
                             let count_eqs = self.apply_while_invariants_and_counting(
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
