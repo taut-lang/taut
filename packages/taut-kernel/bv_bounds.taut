@@ -350,7 +350,9 @@ impl BvBoundsChecker {
     }
 
     /// Independently checks a bitvector interval soundness certificate fail-closed.
-    pub pure fn verify(self, cert BvBoundsCert) CheckResult {
+    pub pure fn verify(self, cert BvBoundsCert) CheckResult
+        ensures result.checks >= 0 && result.checks <= 1
+    {
         if !bv_valid_width(cert.bits) {
             return CheckResult.rejected(
                 InvalidBitWidth,

@@ -174,6 +174,19 @@ pub pure fn refine_env_from_cond_subst(
         if next.empty { env.unreachable = true }
         return
     }
+    if cn.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match resolve_subst_arr_key(arena, eff_eid, eff_snames, eff_sexprs, env, 0) {
+            Some(fk) => {
+                match env.get_bool_fact(fk) {
+                    Some(prev) => { if prev != polarity { env.unreachable = true } }
+                    None => {}
+                }
+                env.set_bool_fact(fk, polarity)
+            }
+            None => {}
+        }
+        return
+    }
     if cn.kind.tag() == syntax.ExprKind.ExUnary.tag() && cn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
         refine_env_from_cond_subst(
             arena, cn.lhs, !polarity, eff_snames, eff_sexprs, active_vars, visited, env, v_inc(depth)
@@ -185,6 +198,7 @@ pub pure fn refine_env_from_cond_subst(
     }
     // Pure Bool predicate call unfolding: `bv_valid_width(bits)`, `bv_shift_range_valid(...)`, `euf_congruence_arity_ok(...)`
     if cn.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        record_pure_bool_call_fact(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
         match arena_get_expr(arena, cn.lhs) {
             Some(fn_e) => {
                 if fn_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -255,6 +269,47 @@ pub pure fn refine_env_from_cond_subst(
         if depth == 0 {
             env.propagate_rel_le_bounds()
         }
+        return
+    }
+    if polarity && cn.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+        var f_env = env.clone_env()
+        refine_env_from_cond_subst(
+            arena,
+            cn.lhs,
+            false,
+            eff_snames,
+            eff_sexprs,
+            active_vars,
+            visited,
+            f_env,
+            v_inc(depth)
+        )
+        var t_env = env.clone_env()
+        refine_env_from_cond_subst(
+            arena,
+            cn.lhs,
+            true,
+            eff_snames,
+            eff_sexprs,
+            active_vars,
+            visited,
+            t_env,
+            v_inc(depth)
+        )
+        if !t_env.is_unreachable() {
+            refine_env_from_cond_subst(
+                arena,
+                cn.rhs,
+                true,
+                eff_snames,
+                eff_sexprs,
+                active_vars,
+                visited,
+                t_env,
+                v_inc(depth)
+            )
+        }
+        if f_env.is_unreachable() { env = t_env } else if t_env.is_unreachable() { env = f_env } else { env = f_env.join(t_env) }
         return
     }
     if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
@@ -788,121 +843,6 @@ pure fn refine_cmp_pair_subst(
 }
 
 impl L0Verifier {
-    /// Soundly verifies `ExImplies` (`P => Q`) and `ExIf` (`if C { P } else { Q }`) in predicate position.
-    pub pure fn verify_implies_or_if_pred(
-        inout self,
-        arena syntax.AstArena,
-        eid syntax.ExprId,
-        polarity Bool,
-        env L0Env,
-        ret_eid syntax.ExprId,
-        ret_iv Interval,
-        allow_result Bool,
-        types TypeTable,
-        depth Int
-    ) Option[AtomicCheckRes] {
-        let en = match arena_get_expr(arena, eid) {
-            Some(n) => n
-            None => { return None }
-        }
-        // `if C { P } else { Q }` in contract position == `(C => P) && (!C => Q)`!
-        if en.kind.tag() == syntax.ExprKind.ExIf.tag() && polarity && len(en.stmts) == 1 && en.rhs.is_some() {
-            match arena_get_stmt(arena, en.stmts[0]) {
-                Some(tst) => {
-                    if tst.kind.tag() == syntax.StmtKind.StExpr.tag() && tst.expr.is_some() {
-                        let else_expr = unwrap_single_stmt_block_expr(arena, en.rhs)
-                        let r_then = self.verify_implication_parts(
-                            arena, en.cond, true, tst.expr, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
-                        )
-                        let r_else = self.verify_implication_parts(
-                            arena, en.cond, false, else_expr, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
-                        )
-                        return Some(combine_conj_status(r_then, r_else))
-                    }
-                }
-                None => {}
-            }
-            return None
-        }
-        if en.kind.tag() == syntax.ExprKind.ExImplies.tag() && polarity {
-            return Some(self.verify_implication_parts(
-                    arena, en.lhs, true, en.rhs, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
-            ))
-        }
-        None
-    }
-
-    pure fn verify_implication_parts(
-        inout self,
-        arena syntax.AstArena,
-        ant_eid syntax.ExprId,
-        ant_pol Bool,
-        cons_eid syntax.ExprId,
-        env L0Env,
-        ret_eid syntax.ExprId,
-        ret_iv Interval,
-        allow_result Bool,
-        types TypeTable,
-        depth Int
-    ) AtomicCheckRes {
-        // Case A: `result => Q` (or `!result => Q`) on a Bool-returning expression `ret_eid`:
-        if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
-            && expr_is_ident_named(arena, ant_eid, "result")
-            && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
-            && !self.expr_mentions_mutated_param(arena, ret_eid, env)
-            && !self.expr_has_any_mutated_var(arena, ret_eid, env) {
-            var assumed_env = env.clone_env()
-            refine_env_from_cond_subst(
-                arena, ret_eid, ant_pol, [], [], self.active_var_names, [], assumed_env, 0
-            )
-            if assumed_env.is_unreachable() {
-                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication (antecedent false)", false)
-            }
-            return self.verify_pred_expr(
-                arena, cons_eid, true, assumed_env, ret_eid, ret_iv, true, types, v_inc(depth)
-            )
-        }
-        // Case B: Refine current exit env with antecedent `ant_eid` first (fast path!).
-        var exit_assumed = env.clone_env()
-        refine_env_from_cond_subst(
-            arena, ant_eid, ant_pol, [], [], self.active_var_names, [], exit_assumed, 0
-        )
-        if exit_assumed.is_unreachable() {
-            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
-        }
-        let fast = self.verify_pred_expr(
-            arena, cons_eid, true, exit_assumed, ret_eid, ret_iv, allow_result, types, v_inc(depth)
-        )
-        if fast.status.tag() == ClauseStatus.Proved.tag() {
-            return fast
-        }
-        // Case C: Deduction Theorem — ONLY when `ant_eid` mentions immutable, unmutated, non-`inout`
-        // entry parameters (so entry-state == post-state strictly!), re-evaluate `active_body` from
-        // `active_entry_env + ant_eid` and verify EVERY reachable `return` AND tail exit!
-        if allow_result && depth < 6 && len(self.active_body) > 0
-            && !expr_mentions_result_or_old(arena, ant_eid, 0)
-            && self.expr_only_mentions_immutable_entry_params(arena, ant_eid, env) {
-            var entry_assumed = self.active_entry_env.clone_env()
-            refine_env_from_cond_subst(
-                arena, ant_eid, ant_pol, [], [], self.active_all_params, [], entry_assumed, 0
-            )
-            if entry_assumed.is_unreachable() {
-                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication from entry requires", false)
-            }
-            let body_copy = self.active_body
-            let ded = self.verify_body_under_assumed_entry(
-                arena, body_copy, entry_assumed, cons_eid, types, v_inc(depth)
-            )
-            if ded.status.tag() == ClauseStatus.Proved.tag() {
-                return ded
-            }
-            if ded.status.tag() == ClauseStatus.Refuted.tag() {
-                return ded
-            }
-        }
-        fast
-    }
-
     pub pure fn expr_mentions_mutated_param(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {

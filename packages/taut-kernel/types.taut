@@ -267,21 +267,27 @@ pub record I64Math {
 }
 
 impl I64Math {
-    pub pure fn checked_add(a Int, b Int) Option[Int] {
+    pub pure fn checked_add(a Int, b Int) Option[Int]
+        ensures !kernel_i64_add_safe(a, b) => result == None
+    {
         if !kernel_i64_add_safe(a, b) {
             return None
         }
         Some(wrapping { a + b })
     }
 
-    pub pure fn checked_sub(a Int, b Int) Option[Int] {
+    pub pure fn checked_sub(a Int, b Int) Option[Int]
+        ensures !kernel_i64_sub_safe(a, b) => result == None
+    {
         if !kernel_i64_sub_safe(a, b) {
             return None
         }
         Some(wrapping { a - b })
     }
 
-    pub pure fn checked_mul(a Int, b Int) Option[Int] {
+    pub pure fn checked_mul(a Int, b Int) Option[Int]
+        ensures (a == 0 || b == 0) => result == Some(0)
+    {
         if a == 0 || b == 0 {
             return Some(0)
         }
@@ -309,12 +315,15 @@ impl I64Math {
 /// Safe OOP-compliant fixed-fill `List[Int]` builder (zero `list_filled` intrinsic).
 pub pure fn make_int_list(count Int, fill Int) List[Int]
     requires count >= 0
+    ensures len(result) == count
 {
     var out List[Int] = []
     var i = 0
-    while i < count {
+    while i < count
+        invariant i >= 0 && i <= count && len(out) == i
+    {
         out.push(fill)
-        i = wrapping { i + 1 }
+        i = i + 1
     }
     out
 }

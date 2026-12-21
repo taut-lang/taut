@@ -736,7 +736,8 @@ impl L0Verifier {
                         fsi = v_inc(fsi)
                     }
                     if !matched_any_sum && !frame_is_readonly_method(en.text)
-                        && !frame_is_mutating_container_method(en.text) {
+                        && !frame_is_mutating_container_method(en.text)
+                        && !method_is_known_pure_observer(en.text, self.frame_summaries) {
                         let recv_is_value = match arena_get_expr(arena, en.lhs) {
                             Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                 self.is_shadowed_callee(ln.text, env)
@@ -763,7 +764,7 @@ impl L0Verifier {
                     Some(fs) => {
                         var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
                         var ci = 0
-                        while ci < len(fs.clauses) {
+                        while ci < len(fs.clauses) && !list_has_text(self.failed_ensures_fns, en.text) {
                             let cid = fs.clauses[ci]
                             if expr_mentions_ident(arena, cid, "result", 0) {
                                 var req_env = env.empty_preserving_raw_flags()
@@ -837,6 +838,10 @@ impl L0Verifier {
                         }
                         if cn.text == "unquote" && len(arg_ivs) == 1 {
                             return arg_ivs[0]
+                        }
+                        if cn.text.match("Some" | "Ok" | "Err") && len(en.args) == 1
+                            && types.find_fn(cn.text).is_none() {
+                            return Interval.top()
                         }
                         match types.find_fn(cn.text) {
                             Some(fs) => {
@@ -1000,7 +1005,7 @@ impl L0Verifier {
                                     ret_iv = ret_iv.intersect(priv_ret_iv)
                                 }
                                 var ci = 0
-                                while ci < len(fs.clauses) {
+                                while ci < len(fs.clauses) && !list_has_text(self.failed_ensures_fns, cn.text) {
                                     let cid = fs.clauses[ci]
                                     if expr_mentions_ident(arena, cid, "result", 0) {
                                         var req_env = env.empty_preserving_raw_flags()

@@ -490,9 +490,41 @@ pub pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env
             return None
         }
     }
+    match expr_arr_key_in_env(a, tgt, env) {
+        Some(k) => {
+            var ei0 = 0
+            while ei0 < len(env.eq_len) {
+                if env.eq_len[ei0].arr_var == k && env.eq_len[ei0].idx_var.starts_with("#eqlen:") {
+                    return Some(LinExpr.var_term(env.eq_len[ei0].idx_var))
+                }
+                ei0 = v_inc(ei0)
+            }
+        }
+        None => {}
+    }
     match resolve_view_expr(a, tgt, env, false, 0) {
         Some(sv) => Some(sv.cur_len_lin)
-        None => match expr_arr_key_in_env(a, tgt, env) { Some(k) => env.get_sym_len_lin(k), None => None }
+        None => match expr_arr_key_in_env(a, tgt, env) {
+            Some(k) => match env.get_sym_len_lin(k) {
+                Some(sl) => Some(sl)
+                None => {
+                    var best_eq = ""
+                    var ei = 0
+                    while ei < len(env.eq_len) {
+                        if env.eq_len[ei].arr_var == k {
+                            let ivn = env.eq_len[ei].idx_var
+                            if best_eq.is_empty() && !ivn.starts_with("#") && !env.is_mutated(ivn) {
+                                best_eq = ivn
+                            }
+                        }
+                        ei = v_inc(ei)
+                    }
+                    if !best_eq.is_empty() { return Some(LinExpr.var_term(best_eq)) }
+                    Some(LinExpr.var_term(if bare { "#len:" ++ k } else { old_len_sym(k) }))
+                }
+            }
+            None => None
+        }
     }
 }
 
@@ -709,5 +741,253 @@ impl L0Verifier {
             return cmp_lookup(la, lb, env, eq, "Seq view")
         }
         None
+    }
+
+    /// Sound `D-27` `pack_bits[T]` mutual-inverse proof.
+    pure fn verify_pack_bits_mutual_inverse(
+        inout self,
+        arena syntax.AstArena,
+        pack_eid syntax.ExprId,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        let fields = match extract_valid_pack_fields(arena, pack_eid) {
+            Some(fs) => fs
+            None => { return None }
+        }
+        var slice = ResultBitSlice { shift = -1, mask = 0 }
+        var other_eid = syntax.ExprId.none()
+        match extract_result_bitfield_slice(arena, lhs_eid, env) {
+            Some(sl) => {
+                slice = sl
+                other_eid = rhs_eid
+            }
+            None => {
+                match extract_result_bitfield_slice(arena, rhs_eid, env) {
+                    Some(sl) => {
+                        slice = sl
+                        other_eid = lhs_eid
+                    }
+                    None => { return None }
+                }
+            }
+        }
+        var matched_val = syntax.ExprId.none()
+        var fi = 0
+        while fi < len(fields) {
+            if fields[fi].mask > 0 && fields[fi].lo == slice.shift && fields[fi].mask == slice.mask {
+                matched_val = fields[fi].val_eid
+                break
+            }
+            fi = v_inc(fi)
+        }
+        if !matched_val.is_some() {
+            return None
+        }
+        let val_base = unwrap_int_cast_or_raw(arena, matched_val, env, 0)
+        match arena_get_expr(arena, other_eid) {
+            Some(on) => {
+                if on.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && on.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+                    var rhs_val = syntax.ExprId.none()
+                    match eval_const_int_expr(arena, on.rhs, 0) {
+                        Some(m) => { if m == slice.mask { rhs_val = on.lhs } }
+                        None => {
+                            match eval_const_int_expr(arena, on.lhs, 0) {
+                                Some(m) => { if m == slice.mask { rhs_val = on.rhs } }
+                                None => {}
+                            }
+                        }
+                    }
+                    if rhs_val.is_some() {
+                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, env, 0)
+                        if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
+                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, 0, slice.mask, 0, 0)
+                            let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "pack_bits masked mutual-inverse proved", false))
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        let other_base = unwrap_int_cast_or_raw(arena, other_eid, env, 0)
+        if expr_struct_eq_pure(arena, other_base, val_base, env, 0) {
+            let val_iv = self.eval_expr_silent(arena, matched_val, env, types)
+            if !val_iv.empty && iv_subset(val_iv.lo, val_iv.hi, 0, slice.mask) {
+                let fk = KernelProofBridge.certify_range_farkas("pack_field", val_iv.lo, val_iv.hi, 0, slice.mask)
+                let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                return Some(AtomicCheckRes.proved(tier, "pack_bits unmasked mutual-inverse proved", fk))
+            }
+        }
+        None
+    }
+
+    /// Soundly verifies `ExImplies` (`P => Q`) and `ExIf` (`if C { P } else { Q }`) in predicate position.
+    pub pure fn verify_implies_or_if_pred(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) Option[AtomicCheckRes] {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        // `if C { P } else { Q }` in contract position == `(C => P) && (!C => Q)`!
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() && polarity && len(en.stmts) == 1 && en.rhs.is_some() {
+            match arena_get_stmt(arena, en.stmts[0]) {
+                Some(tst) => {
+                    if tst.kind.tag() == syntax.StmtKind.StExpr.tag() && tst.expr.is_some() {
+                        let else_expr = unwrap_single_stmt_block_expr(arena, en.rhs)
+                        let r_then = self.verify_implication_parts(
+                            arena, en.cond, true, tst.expr, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                        )
+                        let r_else = self.verify_implication_parts(
+                            arena, en.cond, false, else_expr, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                        )
+                        return Some(combine_conj_status(r_then, r_else))
+                    }
+                }
+                None => {}
+            }
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExImplies.tag() && polarity {
+            return Some(self.verify_implication_parts(
+                    arena, en.lhs, true, en.rhs, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+            ))
+        }
+        None
+    }
+
+    pure fn verify_implication_parts(
+        inout self,
+        arena syntax.AstArena,
+        ant_eid syntax.ExprId,
+        ant_pol Bool,
+        cons_eid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        // Case A: `result => Q` (or `!result => Q`) on a Bool-returning expression `ret_eid`:
+        if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
+            && expr_is_ident_named(arena, ant_eid, "result")
+            && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
+            && !self.expr_mentions_mutated_param(arena, ret_eid, env)
+            && !self.expr_has_any_mutated_var(arena, ret_eid, env) {
+            var assumed_env = env.clone_env()
+            refine_env_from_cond_subst(
+                arena, ret_eid, ant_pol, [], [], self.active_var_names, [], assumed_env, 0
+            )
+            if assumed_env.is_unreachable() {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication (antecedent false)", false)
+            }
+            return self.verify_pred_expr(
+                arena, cons_eid, true, assumed_env, ret_eid, ret_iv, true, types, v_inc(depth)
+            )
+        }
+        // Case A2: Split disjunctive antecedent `(A || B) => C` into `(A => C) && (B => C)`.
+        match arena_get_expr(arena, ant_eid) {
+            Some(an) => if an.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && ((ant_pol && an.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
+                || (!ant_pol && an.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())) {
+                let r1 = self.verify_implication_parts(
+                    arena,
+                    an.lhs,
+                    ant_pol,
+                    cons_eid,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                let r2 = self.verify_implication_parts(
+                    arena,
+                    an.rhs,
+                    ant_pol,
+                    cons_eid,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                return combine_conj_status(r1, r2)
+            }
+            None => {}
+        }
+        // Case B: Refine current exit env with antecedent `ant_eid` first (fast path!).
+        var exit_assumed = env.clone_env()
+        refine_env_from_cond_subst(arena, ant_eid, ant_pol, [], [], self.active_var_names, [], exit_assumed, 0)
+        if exit_assumed.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
+        }
+        let fast = self.verify_pred_expr(
+            arena,
+            cons_eid,
+            true,
+            exit_assumed,
+            ret_eid,
+            ret_iv,
+            allow_result,
+            types,
+            v_inc(depth)
+        )
+        if fast.status.tag() == ClauseStatus.Proved.tag() { return fast }
+        match self.verify_via_assumed_disj_split(
+            arena,
+            cons_eid,
+            true,
+            exit_assumed,
+            ret_eid,
+            ret_iv,
+            allow_result,
+            types,
+            v_inc(depth)
+        ) {
+            Some(sr) => { return sr }
+            None => {}
+        }
+        // Case C: Deduction Theorem — ONLY when `ant_eid` mentions immutable, unmutated, non-`inout`
+        // entry parameters (so entry-state == post-state strictly!), re-evaluate `active_body` from
+        // `active_entry_env + ant_eid` and verify EVERY reachable `return` AND tail exit!
+        if allow_result && depth < 6 && len(self.active_body) > 0
+            && !expr_mentions_result_or_old(arena, ant_eid, 0)
+            && self.expr_only_mentions_immutable_entry_params(arena, ant_eid, env) {
+            var entry_assumed = self.active_entry_env.clone_env()
+            refine_env_from_cond_subst(arena, ant_eid, ant_pol, [], [], self.active_all_params, [], entry_assumed, 0)
+            if entry_assumed.is_unreachable() {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication from entry requires", false)
+            }
+            let body_copy = self.active_body
+            let ded = self.verify_body_under_assumed_entry(
+                arena,
+                body_copy,
+                entry_assumed,
+                cons_eid,
+                types,
+                v_inc(depth)
+            )
+            if ded.status.tag() == ClauseStatus.Proved.tag() || ded.status.tag() == ClauseStatus.Refuted.tag() {
+                return ded
+            }
+        }
+        fast
     }
 }

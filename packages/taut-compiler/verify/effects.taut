@@ -18,6 +18,7 @@ pub record EffectAnalyzer {
     type_aliases     List[TypeAliasInfo]
     nominal_types    List[Text]
     ffi_repr_enums   List[Text]
+    enum_name_types  List[Text]
     extern_fns       List[Text]
 }
 
@@ -40,6 +41,7 @@ impl EffectAnalyzer {
             type_aliases = []
             nominal_types = []
             ffi_repr_enums = []
+            enum_name_types = []
             extern_fns = []
         }
     }
@@ -211,6 +213,11 @@ impl EffectAnalyzer {
                             if attrs_has(d.attrs, "ffi.repr") && !d.name.is_empty()
                                 && !list_has_text(self.ffi_repr_enums, d.name) {
                                 self.ffi_repr_enums.push(d.name)
+                            }
+                            if (attr_has_arg_ident(arena, d.attrs, "derive", "EnumName")
+                                || attr_has_arg_ident(arena, d.attrs, "derive", "Name"))
+                                && !d.name.is_empty() && !list_has_text(self.enum_name_types, d.name) {
+                                self.enum_name_types.push(d.name)
                             }
                         }
                         syntax.DeclKind.DkRecord => {

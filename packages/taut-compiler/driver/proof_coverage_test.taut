@@ -185,7 +185,7 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
         ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
     )
-    assert tot_fns >= 226 && tot_ext >= 35 && tot_tr >= 90 && tot_cov >= 140
+    assert tot_fns >= 226 && tot_ext >= 35 && tot_tr >= 120 && tot_cov >= 205
 
     // §8 Zero-Friction Counted-Loop Coverage Upgrade + Growing-Container Negative Control
     let s8_src = """
@@ -230,4 +230,153 @@ pub fn growing_loop_neg(inout xs List[Int]) Int
     assert cov_s8.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
     assert cov_s8.entries[2].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
         && cov_s8.entries[2].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+}
+
+@test
+fn test_prb_4_coverage_push_positive_and_adversarial_negative_controls() {
+    let root = cov_test_repo_root()
+
+    // 1. Positive controls for all new sound verifier & coverage rules (100% AutoProvedByKernel)
+    let pos_src = """
+import std.text
+pub record PairRes { pub ok Bool, pub count Int }
+impl PairRes {
+    pub pure fn verified(count Int) PairRes requires count >= 0 { PairRes { ok = true, count } }
+    pub pure fn rejected() PairRes { PairRes { ok = false, count = 0 } }
+}
+pub pure fn safe_nonneg(x Int) Bool {
+    if x >= 0 { true } else { false }
+}
+pub pure fn checked_nonneg(x Int) Option[Int]
+    ensures !safe_nonneg(x) => result == None
+{
+    if !safe_nonneg(x) { return None }
+    Some(x)
+}
+pub pure fn zero_or_none(a Int, b Int) Option[Int]
+    ensures (a == 0 || b == 0) => result == Some(0)
+{
+    if a == 0 || b == 0 { return Some(0) }
+    None
+}
+pure fn priv_bounded_rec(n Int, depth Int) Int {
+    if depth > 16 || n <= 0 { return 0 }
+    priv_bounded_rec(n - 1, depth + 1)
+}
+pure fn priv_triangular_and_const(xs List[Int]) Int {
+    let n = xs.len()
+    var hits = 0
+    var i = 0
+    while i < n {
+        var j = i + 1
+        while j < n {
+            if xs[i] == xs[j] { hits = wrapping { hits + 1 } }
+            j = wrapping { j + 1 }
+        }
+        i = wrapping { i + 1 }
+    }
+    var k = 0
+    while k < 16 { k = k + 1 }
+    hits
+}
+pure fn priv_two_ptr(xs List[Int], lo Int) Int requires lo >= 0 {
+    var hi = xs.len()
+    while hi > lo {
+        hi = hi - 1
+    }
+    hi
+}
+pub pure fn verified_callee(xs List[Int]) PairRes
+    ensures result.count >= 0 && result.count <= xs.len()
+{
+    let n = xs.len()
+    if n == 0 { return PairRes.rejected() }
+    PairRes.verified(n)
+}
+pub pure fn forwarding_caller(xs List[Int]) PairRes
+    ensures result.count >= 0 && result.count <= xs.len()
+{
+    verified_callee(xs)
+}
+pub pure fn format_pair(p PairRes) Text {
+    let b = text.TextBuilder.new()
+    b.push("count=")
+    b.push_int(p.count)
+    b.finish()
+}
+"""
+    let cov_pos = match ProofCoverageReporter.analyze_source("pos_push.taut", pos_src, root, true) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_pos.total_fns == 11 && cov_pos.auto_proved == 11 && cov_pos.needs_proof == 0
+        && cov_pos.require_full_coverage().is_ok()
+
+    // 2. Adversarial negative controls: EVERY SINGLE ONE must fail closed in `NeedsProofOrSpec`!
+    let neg_src = """
+pub pure fn vac_true(x Int) Int ensures true { x + 1 }
+pub pure fn vac_const_eq(x Int) Int ensures 1 == 1 { x + 1 }
+pub pure fn vac_refl(x Int) Int ensures result == result { x + 1 }
+pub pure fn vac_false_imp(x Int) Int ensures false => result > 0 { x }
+pub pure fn vac_imp_true(x Int) Int ensures x > 0 => true { x }
+pub pure fn vac_lem(x Int) Int ensures x > 0 || !(x > 0) { x }
+pub pure fn wrap_le_unbounded_neg(n Int) Int requires n >= 0 ensures result >= 0 {
+    var i = 0
+    while i <= n { i = wrapping { i + 1 } }
+    i
+}
+pure fn nondec_branch_neg(xs List[Int], flag Bool) Int {
+    var i = 0
+    while i < len(xs) { if flag { i = i + 1 } }
+    i
+}
+pure fn unbounded_rec_neg(x Int) Int {
+    if x == 0 { 0 } else { unbounded_rec_neg(x + 1) }
+}
+pure fn and_guard_rec_neg(depth Int, flag Bool) Int {
+    if depth > 16 && flag { return 0 }
+    and_guard_rec_neg(depth + 1, flag)
+}
+@verify.opaque
+pub pure fn opaque_pred(x Int) Bool { x > 0 }
+pub pure fn delegate_opaque_neg(x Int) Bool { opaque_pred(x) }
+pub pure fn false_callee_neg(x Int) Int ensures result >= 10 { x }
+pub pure fn caller_of_false_callee_neg(x Int) Int ensures result >= 10 { false_callee_neg(x) }
+pub pure fn bad_opt_ensures_neg(x Int) Option[Int]
+    ensures x < 0 => result == Some(0)
+{
+    if x < 0 { return None }
+    Some(x)
+}
+"""
+    let cov_neg = match ProofCoverageReporter.analyze_source("neg_push.taut", neg_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_neg.total_fns == 15 && cov_neg.auto_proved == 0 && cov_neg.external_lean == 0
+        && cov_neg.needs_proof == 15 && cov_neg.require_full_coverage().is_err()
+    // Tautological ensures MUST be rejected as MissingEnsures
+    var vi = 0
+    while vi < 6 {
+        assert cov_neg.entries[vi].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+        vi = d_inc(vi)
+    }
+    // Non-terminating / non-decreasing loops MUST be rejected as NeedsInvariant
+    assert cov_neg.entries[6].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov_neg.entries[7].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    // Unbounded / &&-guarded recursion & opaque delegation MUST stay NeedsProofOrSpec
+    assert cov_neg.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[9].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[10].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov_neg.entries[11].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    // Refuted callee MUST NOT propagate its false ensures to caller!
+    assert cov_neg.entries[12].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov_neg.entries[13].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov_neg.entries[14].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
 }

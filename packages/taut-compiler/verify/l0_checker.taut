@@ -25,8 +25,10 @@ pub record L0Verifier {
     pub frame_summaries     List[FnFrameSummary]
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
-    pub fn_may_trap         List[FnTrapInfo]
-    pub fn_safety_summaries List[FnSafetySummary]
+    pub fn_may_trap          List[FnTrapInfo]
+    pub fn_safety_summaries  List[FnSafetySummary]
+    pub verified_ensures_fns List[Text]
+    pub failed_ensures_fns   List[Text]
     pub active_may_trap     Bool
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
@@ -99,6 +101,8 @@ impl L0Verifier {
             defer_helper_ovf = false
             fn_may_trap = []
             fn_safety_summaries = []
+            verified_ensures_fns = []
+            failed_ensures_fns = []
             active_may_trap = false
             diagnostics = []
             proofs = []
@@ -527,6 +531,8 @@ impl L0Verifier {
         }
         let fn_proof_start = len(self.proofs)
         let fn_diag_start = len(self.diagnostics)
+        let fn_ref_start = self.clauses_refuted
+        let fn_unsup_start = self.clauses_unsupported
         var env = L0Env.new()
         env.has_user_raw_override = program_has_user_raw_method(self.frame_summaries, types)
         self.seed_nominal_from_types(types, env)
@@ -898,11 +904,23 @@ impl L0Verifier {
         } else {
             self.active_self_ty ++ "." ++ d.name
         }
+        if !d.is_ghost && !d.is_proof && !self.active_in_test && !self.suppress_diags {
+            self.analyze_bounded_recursion(arena, d)
+        }
         self.fn_may_trap.push(FnTrapInfo { fn_name = qualified_fn, may_trap = self.active_may_trap })
         if !d.is_ghost && !d.is_proof && !self.active_in_test {
             self.fn_safety_summaries.push(
                 FnSafetySummary.from_slices(qualified_fn, self.proofs, fn_proof_start, self.diagnostics, fn_diag_start)
             )
+            if len(ens_clauses) > 0 && len(self.diagnostics) == fn_diag_start
+                && self.clauses_refuted == fn_ref_start && self.clauses_unsupported == fn_unsup_start
+                && !list_has_text(self.verified_ensures_fns, qualified_fn) {
+                self.verified_ensures_fns.push(qualified_fn)
+            } else if len(ens_clauses) > 0
+                && (self.clauses_refuted > fn_ref_start || self.clauses_unsupported > fn_unsup_start)
+                && !list_has_text(self.failed_ensures_fns, qualified_fn) {
+                self.failed_ensures_fns.push(qualified_fn)
+            }
         }
 
         self.active_fn_name = ""

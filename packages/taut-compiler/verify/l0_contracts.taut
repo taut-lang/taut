@@ -666,6 +666,7 @@ impl L0Verifier {
             self.snapshot_ret_container_view(arena, ret_eid, env, ens_eval_env)
             ens_eval_env.clear_ne_consts("result")
             ens_eval_env.clear_sym_lin("result")
+            self.seed_ret_record_fields(arena, "result", ret_eid, env, ens_eval_env, types, 0)
             if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
                 ens_eval_env.record_var_type_tags("result", false, false, false, true)
             }
@@ -896,6 +897,12 @@ impl L0Verifier {
                                 env_with_res.set(old_len_sym(el.name), el.iv)
                                 eli = v_inc(eli)
                             }
+                            var cli = 0
+                            while cli < len(lin_env.len_map) {
+                                let cl = lin_env.len_map[cli]
+                                env_with_res.set("#len:" ++ cl.name, cl.iv)
+                                cli = v_inc(cli)
+                            }
                             env_with_res.set("$result", ret_iv)
                         }
                         match diff.as_diff_pair() {
@@ -911,6 +918,53 @@ impl L0Verifier {
                                 match check_rel_diff_pair(rel_env, dp, op_tag) {
                                     Some(res) => { return res }
                                     None => {}
+                                }
+                                let sl = strip_old_wrapper(dp.lhs)
+                                let sr = strip_old_wrapper(dp.rhs)
+                                if (sl != dp.lhs || sr != dp.rhs)
+                                    && !lin_env.is_path_mutated(key_root_ident(sl), sl)
+                                    && !lin_env.is_path_mutated(key_root_ident(sr), sr) {
+                                    match check_rel_diff_pair(
+                                        lin_env,
+                                        DiffPair { lhs = sl, rhs = sr, offset = dp.offset },
+                                        op_tag
+                                    ) {
+                                        Some(res) => { return res }
+                                        None => {}
+                                    }
+                                }
+                                // Bridge `var - old(len(arr))` via `eq_len` / `le_len` / `lt_len` when `arr` is unmutated!
+                                if dp.rhs.starts_with("old(len(") && dp.rhs.ends_with("))") && dp.rhs.len() > 10 {
+                                    let arr = dp.rhs[8..(dp.rhs.len() - 2)]
+                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr) {
+                                        if lin_env.has_eq_len(dp.lhs, arr) {
+                                            return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
+                                        }
+                                        if lin_env.has_le_len(dp.lhs, arr) && dp.offset <= 0
+                                            && op_tag == syntax.BinOpKind.BinLe.tag() {
+                                            return AtomicCheckRes.proved(
+                                                ProofTier.TierL0Interval,
+                                                "var <= len(arr)",
+                                                false
+                                            )
+                                        }
+                                        if lin_env.has_lt_len(dp.lhs, arr) && dp.offset <= 0
+                                            && (op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinLe.tag()) {
+                                            return AtomicCheckRes.proved(
+                                                ProofTier.TierL0Interval,
+                                                "var < len(arr)",
+                                                false
+                                            )
+                                        }
+                                    }
+                                }
+                                if dp.lhs.starts_with("old(len(") && dp.lhs.ends_with("))") && dp.lhs.len() > 10 {
+                                    let arr = dp.lhs[8..(dp.lhs.len() - 2)]
+                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr) {
+                                        if lin_env.has_eq_len(dp.rhs, arr) {
+                                            return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
+                                        }
+                                    }
                                 }
                             }
                             None => {}
@@ -1144,6 +1198,12 @@ impl L0Verifier {
         if depth > 24 {
             return AtomicCheckRes.unsupported("contract predicate exceeded verification depth limit")
         }
+        var cur_env = env
+        if depth == 0 && allow_result && ret_eid.is_some() {
+            cur_env = env.clone_env()
+            cur_env.set("result", ret_iv)
+            self.seed_ret_record_fields(arena, "result", ret_eid, env, cur_env, types, 0)
+        }
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
             None => { return AtomicCheckRes.unsupported("missing contract predicate AST node") }
@@ -1153,7 +1213,7 @@ impl L0Verifier {
                 arena,
                 en.lhs,
                 !polarity,
-                env,
+                cur_env,
                 ret_eid,
                 ret_iv,
                 allow_result,
@@ -1163,14 +1223,30 @@ impl L0Verifier {
         }
         // Implication (`P => Q`) and conditional (`if C { P } else { Q }`) contracts
         match self.verify_implies_or_if_pred(
-            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+            arena,
+            eid,
+            polarity,
+            cur_env,
+            ret_eid,
+            ret_iv,
+            allow_result,
+            types,
+            depth
         ) {
             Some(ir) => { return ir }
             None => {}
         }
         // Pure Bool predicate calls (`bv_valid_width`), `forall` range quantifiers, & biconditionals
         match self.verify_bool_bicond_or_pred_call(
-            arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, depth
+            arena,
+            eid,
+            polarity,
+            cur_env,
+            ret_eid,
+            ret_iv,
+            allow_result,
+            types,
+            depth
         ) {
             Some(br) => { return br }
             None => {}
@@ -1181,7 +1257,7 @@ impl L0Verifier {
                     arena,
                     en.lhs,
                     true,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1192,7 +1268,7 @@ impl L0Verifier {
                     arena,
                     en.rhs,
                     true,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1206,7 +1282,7 @@ impl L0Verifier {
                     arena,
                     en.lhs,
                     false,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1217,7 +1293,7 @@ impl L0Verifier {
                     arena,
                     en.rhs,
                     false,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1231,7 +1307,7 @@ impl L0Verifier {
                     arena,
                     en.lhs,
                     true,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1242,7 +1318,7 @@ impl L0Verifier {
                     arena,
                     en.rhs,
                     true,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1250,15 +1326,38 @@ impl L0Verifier {
                     v_inc(depth)
                 )
                 let direct = combine_disj_status(a, b)
-                if direct.status.tag() == ClauseStatus.Proved.tag() {
-                    return direct
-                }
+                if direct.status.tag() == ClauseStatus.Proved.tag() { return direct }
                 match self.verify_via_assumed_disj_split(
-                    arena, eid, true, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                    arena,
+                    eid,
+                    true,
+                    cur_env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
                 ) {
                     Some(sr) => { return sr }
                     None => {}
                 }
+                var nl_env = cur_env.clone_env()
+                refine_env_from_cond_subst(arena, en.lhs, false, [], [], self.active_var_names, [], nl_env, 0)
+                if nl_env.is_unreachable() {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjunction LHS holds", false)
+                }
+                let rb = self.verify_pred_expr(
+                    arena,
+                    en.rhs,
+                    true,
+                    nl_env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                if rb.status.tag() == ClauseStatus.Proved.tag() { return rb }
                 return direct
             }
             if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
@@ -1266,7 +1365,7 @@ impl L0Verifier {
                     arena,
                     en.lhs,
                     false,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1277,7 +1376,7 @@ impl L0Verifier {
                     arena,
                     en.rhs,
                     false,
-                    env,
+                    cur_env,
                     ret_eid,
                     ret_iv,
                     allow_result,
@@ -1287,104 +1386,38 @@ impl L0Verifier {
                 let direct = combine_disj_status(a, b)
                 if direct.status.tag() == ClauseStatus.Proved.tag() { return direct }
                 match self.verify_via_assumed_disj_split(
-                    arena, eid, false, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                    arena,
+                    eid,
+                    false,
+                    cur_env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
                 ) {
                     Some(sr) => { return sr }
                     None => { return direct }
                 }
             }
         }
-        let atom = self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
-        if atom.status.tag() == ClauseStatus.Unsupported.tag() {
+        let atom = self.verify_atomic_pred(arena, eid, polarity, cur_env, ret_eid, ret_iv, allow_result, types)
+        if atom.status.tag() != ClauseStatus.Proved.tag() {
             match self.verify_via_assumed_disj_split(
-                arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types, v_inc(depth)
+                arena,
+                eid,
+                polarity,
+                cur_env,
+                ret_eid,
+                ret_iv,
+                allow_result,
+                types,
+                v_inc(depth)
             ) {
                 Some(sr) => { return sr }
                 None => {}
             }
         }
         atom
-    }
-
-    /// Sound `D-27` `pack_bits[T]` mutual-inverse proof.
-    pure fn verify_pack_bits_mutual_inverse(
-        inout self,
-        arena syntax.AstArena,
-        pack_eid syntax.ExprId,
-        lhs_eid syntax.ExprId,
-        rhs_eid syntax.ExprId,
-        env L0Env,
-        types TypeTable
-    ) Option[AtomicCheckRes] {
-        let fields = match extract_valid_pack_fields(arena, pack_eid) {
-            Some(fs) => fs
-            None => { return None }
-        }
-        var slice = ResultBitSlice { shift = -1, mask = 0 }
-        var other_eid = syntax.ExprId.none()
-        match extract_result_bitfield_slice(arena, lhs_eid, env) {
-            Some(sl) => {
-                slice = sl
-                other_eid = rhs_eid
-            }
-            None => {
-                match extract_result_bitfield_slice(arena, rhs_eid, env) {
-                    Some(sl) => {
-                        slice = sl
-                        other_eid = lhs_eid
-                    }
-                    None => { return None }
-                }
-            }
-        }
-        var matched_val = syntax.ExprId.none()
-        var fi = 0
-        while fi < len(fields) {
-            if fields[fi].mask > 0 && fields[fi].lo == slice.shift && fields[fi].mask == slice.mask {
-                matched_val = fields[fi].val_eid
-                break
-            }
-            fi = v_inc(fi)
-        }
-        if !matched_val.is_some() {
-            return None
-        }
-        let val_base = unwrap_int_cast_or_raw(arena, matched_val, env, 0)
-        match arena_get_expr(arena, other_eid) {
-            Some(on) => {
-                if on.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                    && on.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
-                    var rhs_val = syntax.ExprId.none()
-                    match eval_const_int_expr(arena, on.rhs, 0) {
-                        Some(m) => { if m == slice.mask { rhs_val = on.lhs } }
-                        None => {
-                            match eval_const_int_expr(arena, on.lhs, 0) {
-                                Some(m) => { if m == slice.mask { rhs_val = on.rhs } }
-                                None => {}
-                            }
-                        }
-                    }
-                    if rhs_val.is_some() {
-                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, env, 0)
-                        if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
-                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(L0BvOp.BvAdd, 0, slice.mask, 0, 0)
-                            let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
-                            return Some(AtomicCheckRes.proved(tier, "pack_bits masked mutual-inverse proved", false))
-                        }
-                    }
-                }
-            }
-            None => {}
-        }
-        let other_base = unwrap_int_cast_or_raw(arena, other_eid, env, 0)
-        if expr_struct_eq_pure(arena, other_base, val_base, env, 0) {
-            let val_iv = self.eval_expr_silent(arena, matched_val, env, types)
-            if !val_iv.empty && iv_subset(val_iv.lo, val_iv.hi, 0, slice.mask) {
-                let fk = KernelProofBridge.certify_range_farkas("pack_field", val_iv.lo, val_iv.hi, 0, slice.mask)
-                let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
-                return Some(AtomicCheckRes.proved(tier, "pack_bits unmasked mutual-inverse proved", fk))
-            }
-        }
-        None
     }
 }
