@@ -7,19 +7,29 @@
 //     cancel (`released == 1`, `live == 0`), zero double-free, and compressed 3-state frame parity
 //     against naive 2-bool frame across all 4 `(a, b)` boolean inputs!
 
+import std.text
+
 pub record ResourcePool {
-    pub live     Int
-    pub released Int
+    pub log text.TextBuilder
+}
+
+impl ResourcePool {
+    pub pure fn released(self) Int {
+        self.log.finish().len()
+    }
+
+    pub pure fn live(self) Int {
+        1 - self.log.finish().len()
+    }
 }
 
 pub fn new_pool() ResourcePool {
-    ResourcePool { live = 1, released = 0 }
+    ResourcePool { log = text.TextBuilder.new() }
 }
 
 pub fn release_res(pool ResourcePool) Int {
-    pool.live = pool.live - 1
-    pool.released = pool.released + 1
-    pool.released
+    pool.log.push("R")
+    pool.released()
 }
 
 /// Compressed 3-state (`0=closed, 1=pending_false, 2=pending_true`) observable-quotient task:
@@ -52,17 +62,17 @@ fn check_path_a(a Bool, b Bool, expected Int) Bool {
     let p_comp = new_pool()
     let f_comp = xor_resource_task__ctor(a, b, p_comp)
     let r1 = xor_resource_task__poll(f_comp)
-    if r1 != -1 || p_comp.live != 1 || p_comp.released != 0 {
+    if r1 != -1 || p_comp.live() != 1 || p_comp.released() != 0 {
         return false
     }
     let r2 = xor_resource_task__poll(f_comp)
-    if r2 != expected || p_comp.live != 0 || p_comp.released != 1 {
+    if r2 != expected || p_comp.live() != 0 || p_comp.released() != 1 {
         return false
     }
     let r3 = xor_resource_task__poll(f_comp)
     let c_after = xor_resource_task__cancel(f_comp)
     let d_after = xor_resource_task__drop(f_comp)
-    if r3 != -2 || c_after != 0 || d_after != 0 || p_comp.live != 0 || p_comp.released != 1 {
+    if r3 != -2 || c_after != 0 || d_after != 0 || p_comp.live() != 0 || p_comp.released() != 1 {
         return false
     }
 
@@ -76,7 +86,7 @@ fn check_path_a(a Bool, b Bool, expected Int) Bool {
     if n1 != r1 || n2 != r2 || n3 != r3 || nc != c_after {
         return false
     }
-    if p_naive.live != 0 || p_naive.released != 1 {
+    if p_naive.live() != 0 || p_naive.released() != 1 {
         return false
     }
     true
@@ -87,17 +97,17 @@ fn check_path_b(a Bool, b Bool) Bool {
     let p_comp = new_pool()
     let f_comp = xor_resource_task__ctor(a, b, p_comp)
     let r1 = xor_resource_task__poll(f_comp)
-    if r1 != -1 || p_comp.live != 1 || p_comp.released != 0 {
+    if r1 != -1 || p_comp.live() != 1 || p_comp.released() != 0 {
         return false
     }
     let c1 = xor_resource_task__cancel(f_comp)
-    if c1 != 1 || p_comp.live != 0 || p_comp.released != 1 {
+    if c1 != 1 || p_comp.live() != 0 || p_comp.released() != 1 {
         return false
     }
     let c2 = xor_resource_task__cancel(f_comp)
     let d1 = xor_resource_task__drop(f_comp)
     let p_after = xor_resource_task__poll(f_comp)
-    if c2 != 0 || d1 != 0 || p_after != -2 || p_comp.live != 0 || p_comp.released != 1 {
+    if c2 != 0 || d1 != 0 || p_after != -2 || p_comp.live() != 0 || p_comp.released() != 1 {
         return false
     }
 
@@ -112,7 +122,7 @@ fn check_path_b(a Bool, b Bool) Bool {
     if n1 != r1 || nc1 != c1 || nc2 != c2 || nd1 != d1 || np2 != p_after {
         return false
     }
-    if p_naive.live != 0 || p_naive.released != 1 {
+    if p_naive.live() != 0 || p_naive.released() != 1 {
         return false
     }
     true

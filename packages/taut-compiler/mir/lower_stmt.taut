@@ -180,11 +180,296 @@ impl AstLowerer {
         }
         discard self.validate_type_id_supported(s.ty)?
         let ty = if s.ty.is_some() { self.resolve_type_id(s.ty) } else { self.val_type(rhs) }
+        if s.ty.is_some() && ty.kind.tag() == MirTypeKind.MtList.tag() && !ty.elem_name.is_empty() {
+            let bidx = self.cur_bb.raw()
+            if bidx >= 0 && bidx < len(self.cur_fn.blocks) {
+                let n_inst = len(self.cur_fn.blocks[bidx].insts)
+                if n_inst > 0 {
+                    let last_i = n_inst - 1
+                    let li_node = self.cur_fn.blocks[bidx].insts[last_i]
+                    if li_node.dst.raw() == rhs.raw()
+                        && li_node.op.tag() == MirOpKind.OpListNew.tag()
+                        && len(li_node.args) == 0 {
+                        self.cur_fn.blocks[bidx].insts[last_i].ty = ty
+                        if rhs.raw() >= 0 && rhs.raw() < len(self.val_tys) {
+                            self.val_tys[rhs.raw()] = ty
+                        }
+                    }
+                }
+            }
+        }
         let store_rhs = if s.ty.is_some() && ty.kind.is_int() { self.coerce_mir_int(rhs, ty) } else { rhs }
         let lid = self.bind_local(s.name, ty, is_mut)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ty)
         st.local_id = lid
         st.a0 = store_rhs
+        self.emit_inst(st)
+        Ok(true)
+    }
+
+    /// Infers the MIR type of a mutable lvalue place (`x`, `x.f`, `x.0`, `xs[i]`) without emitting code.
+    /// Returns `MirType.unit()` when `eid` is not a statically-typed place.
+    pub pure fn infer_place_type(self, eid syntax.ExprId) MirType {
+        if !eid.is_some() {
+            return MirType.unit()
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return MirType.unit()
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let loc_i = self.find_local(en.text)
+            if loc_i >= 0 && loc_i < len(self.cur_fn.locals) {
+                return self.cur_fn.locals[loc_i].ty
+            }
+            return MirType.unit()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let bty = self.infer_place_type(en.lhs)
+            if bty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                let foff = self.record_field_index(bty.name, en.text)
+                if foff >= 0 {
+                    return self.record_field_type(bty.name, foff)
+                }
+            }
+            return MirType.unit()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
+            let bty = self.infer_place_type(en.lhs)
+            if bty.kind.tag() == MirTypeKind.MtTuple.tag() {
+                let tidx = AstLowerer.parse_int_literal(en.text)
+                return self.tuple_elem_type(bty, if tidx < 0 { 0 } else { tidx })
+            }
+            return MirType.unit()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            let bty = self.infer_place_type(en.lhs)
+            if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
+                return MirType.uint8()
+            }
+            if bty.kind.tag() == MirTypeKind.MtList.tag() {
+                return if !bty.elem_name.is_empty() {
+                    self.resolve_type_name(bty.elem_name)
+                } else {
+                    MirType.int64()
+                }
+            }
+            return MirType.unit()
+        }
+        MirType.unit()
+    }
+
+    /// Recursively enforces MVS Copy-on-Write uniqueness along an lvalue place chain
+    /// (`x`, `x.f`, `x.f.g`, `xs[i]`, `xs[i].f`), emitting `OpCowEnsureUnique` at every link!
+    pub pure fn ensure_place_unique(inout self, eid syntax.ExprId) Result[MirValId, Text] {
+        if !eid.is_some() {
+            return Err("invalid CoW mutation place")
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return Err("CoW mutation place out of bounds")
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let loc_i = self.find_local(en.text)
+            if loc_i >= 0 && loc_i < len(self.cur_fn.locals) {
+                let lty = self.cur_fn.locals[loc_i].ty
+                let addr = self.fresh_val(MirType.ptr_ty())
+                var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+                la.local_id = MirLocalId.from(loc_i)
+                self.emit_inst(la)
+                let uniq = self.fresh_val(lty)
+                var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, lty)
+                cw.a0 = addr
+                self.emit_inst(cw)
+                return Ok(uniq)
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let bty = self.val_type(u_base)
+            let foff = self.record_field_index(bty.name, en.text)
+            if foff < 0 {
+                return Err("unknown field `" ++ en.text ++ "` on record `" ++ bty.name ++ "`")
+            }
+            let fty = self.record_field_type(bty.name, foff)
+            let faddr = self.fresh_val(MirType.ptr_ty())
+            var fa = MirInst.make(faddr, MirOpKind.OpFieldAddr, MirType.ptr_ty())
+            fa.a0 = u_base
+            fa.imm_int = foff
+            self.emit_inst(fa)
+            let uniq = self.fresh_val(fty)
+            var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, fty)
+            cw.a0 = faddr
+            self.emit_inst(cw)
+            return Ok(uniq)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let bty = self.val_type(u_base)
+            let tidx = AstLowerer.parse_int_literal(en.text)
+            let foff = if tidx < 0 { 0 } else { tidx }
+            let ety = self.tuple_elem_type(bty, foff)
+            let faddr = self.fresh_val(MirType.ptr_ty())
+            var fa = MirInst.make(faddr, MirOpKind.OpFieldAddr, MirType.ptr_ty())
+            fa.a0 = u_base
+            fa.imm_int = foff
+            self.emit_inst(fa)
+            let uniq = self.fresh_val(ety)
+            var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, ety)
+            cw.a0 = faddr
+            self.emit_inst(cw)
+            return Ok(uniq)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let bty = self.val_type(u_base)
+            let iv = self.lower_expr(en.rhs)?
+            let ety = if !bty.elem_name.is_empty() {
+                self.resolve_type_name(bty.elem_name)
+            } else {
+                MirType.int64()
+            }
+            let eaddr = self.fresh_val(MirType.ptr_ty())
+            var ea = MirInst.make(eaddr, MirOpKind.OpListElemAddr, MirType.ptr_ty())
+            ea.a0 = u_base
+            ea.a1 = iv
+            self.emit_inst(ea)
+            let uniq = self.fresh_val(ety)
+            var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, ety)
+            cw.a0 = eaddr
+            self.emit_inst(cw)
+            return Ok(uniq)
+        }
+        let v = self.lower_expr(eid)?
+        let vty = self.val_type(v)
+        let tmp_lid = self.cur_fn.add_local_ext("__cow_rval_" ++ text.from_int(v.raw()), vty, true, false)
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, vty)
+        st.local_id = tmp_lid
+        st.a0 = v
+        self.emit_inst(st)
+        let addr = self.fresh_val(MirType.ptr_ty())
+        var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+        la.local_id = tmp_lid
+        self.emit_inst(la)
+        let uniq = self.fresh_val(vty)
+        var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, vty)
+        cw.a0 = addr
+        self.emit_inst(cw)
+        Ok(uniq)
+    }
+
+    /// Lowers an `inout` argument place to its mutable 8-byte slot pointer (`MtPtr`),
+    /// enforcing MVS uniqueness on all parent containers along the path (`a.inner`, `xs[i]`).
+    pub pure fn lower_inout_place_addr(inout self, eid syntax.ExprId) Result[MirValId, Text] {
+        if !eid.is_some() {
+            return Err("invalid `inout` argument place")
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.exprs) {
+            return Err("`inout` argument place out of bounds")
+        }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let loc_i = self.find_local(en.text)
+            if loc_i >= 0 && loc_i < len(self.cur_fn.locals) {
+                let addr = self.fresh_val(MirType.ptr_ty())
+                var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+                la.local_id = MirLocalId.from(loc_i)
+                self.emit_inst(la)
+                return Ok(addr)
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let bty = self.val_type(u_base)
+            let foff = self.record_field_index(bty.name, en.text)
+            if foff < 0 {
+                return Err("unknown field `" ++ en.text ++ "` on record `" ++ bty.name ++ "`")
+            }
+            let faddr = self.fresh_val(MirType.ptr_ty())
+            var fa = MirInst.make(faddr, MirOpKind.OpFieldAddr, MirType.ptr_ty())
+            fa.a0 = u_base
+            fa.imm_int = foff
+            self.emit_inst(fa)
+            return Ok(faddr)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let tidx = AstLowerer.parse_int_literal(en.text)
+            let foff = if tidx < 0 { 0 } else { tidx }
+            let faddr = self.fresh_val(MirType.ptr_ty())
+            var fa = MirInst.make(faddr, MirOpKind.OpFieldAddr, MirType.ptr_ty())
+            fa.a0 = u_base
+            fa.imm_int = foff
+            self.emit_inst(fa)
+            return Ok(faddr)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            let u_base = self.ensure_place_unique(en.lhs)?
+            let iv = self.lower_expr(en.rhs)?
+            let eaddr = self.fresh_val(MirType.ptr_ty())
+            var ea = MirInst.make(eaddr, MirOpKind.OpListElemAddr, MirType.ptr_ty())
+            ea.a0 = u_base
+            ea.a1 = iv
+            self.emit_inst(ea)
+            return Ok(eaddr)
+        }
+        let v = self.lower_expr(eid)?
+        let vty = self.val_type(v)
+        let tmp_lid = self.cur_fn.add_local_ext("__io_rval_" ++ text.from_int(v.raw()), vty, true, false)
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, vty)
+        st.local_id = tmp_lid
+        st.a0 = v
+        self.emit_inst(st)
+        let addr = self.fresh_val(MirType.ptr_ty())
+        var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+        la.local_id = tmp_lid
+        self.emit_inst(la)
+        Ok(addr)
+    }
+
+    /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) with mandatory MVS CoW uniqueness guard.
+    pub pure fn lower_index_assign(
+        inout self,
+        lhs_node syntax.ExprNode,
+        aop syntax.AssignOpKind,
+        rhs MirValId
+    ) Result[Bool, Text] {
+        let idx = self.lower_expr(lhs_node.rhs)?
+        let base = self.ensure_place_unique(lhs_node.lhs)?
+        let bty = self.val_type(base)
+        let is_bytes = bty.kind.tag() == MirTypeKind.MtBytes.tag()
+        let ety = if is_bytes {
+            MirType.uint8()
+        } else if !bty.elem_name.is_empty() {
+            self.resolve_type_name(bty.elem_name)
+        } else {
+            MirType.int64()
+        }
+        var final_v = if ety.kind.is_int() { self.coerce_mir_int(rhs, ety) } else { rhs }
+        if aop.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            let cur = self.fresh_val(ety)
+            var g = MirInst.make(
+                cur,
+                if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet },
+                ety
+            )
+            g.a0 = base
+            g.a1 = idx
+            self.emit_inst(g)
+            final_v = self.emit_compound_binop(aop, cur, rhs)
+        }
+        var st = MirInst.make_guarded(
+            MirValId.none(),
+            if is_bytes { MirOpKind.OpBytesSet } else { MirOpKind.OpListSet },
+            MirType.unit(),
+            MirCowGuard.CgGuarded
+        )
+        st.a0 = base
+        st.a1 = idx
+        st.args = [final_v]
         self.emit_inst(st)
         Ok(true)
     }
@@ -206,12 +491,9 @@ impl AstLowerer {
         if lhs_node.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             return self.lower_index_assign(lhs_node, s.assign_op, rhs)
         }
-        // Field store: `rec.field = rhs`
+        // Field store: `rec.field = rhs` (MVS CoW-guarded along the entire place chain!)
         if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let base_val = match self.lower_expr(lhs_node.lhs) {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
+            let base_val = self.ensure_place_unique(lhs_node.lhs)?
             let rty = self.val_type(base_val)
             let foff = self.record_field_index(rty.name, lhs_node.text)
             if foff < 0 {
@@ -227,7 +509,12 @@ impl AstLowerer {
                 self.emit_inst(ld)
                 final_val = self.emit_compound_binop(s.assign_op, cur_f, rhs)
             }
-            var fs = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, self.val_type(final_val))
+            var fs = MirInst.make_guarded(
+                MirValId.none(),
+                MirOpKind.OpFieldSet,
+                self.val_type(final_val),
+                MirCowGuard.CgGuarded
+            )
             fs.a0 = base_val
             fs.a1 = final_val
             fs.imm_int = foff

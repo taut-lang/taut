@@ -439,8 +439,9 @@ impl AstLowerer {
                 Ok(v) => {
                     if i == 0 {
                         let vt = self.val_type(v)
-                        if !vt.name.is_empty() {
-                            elem_name = vt.name
+                        let vk = AstLowerer.mir_type_key(vt)
+                        if !vk.is_empty() {
+                            elem_name = vk
                         }
                     }
                     elems.push(v)
@@ -632,47 +633,6 @@ impl AstLowerer {
         Ok(pv)
     }
 
-    /// Lowers `xs[idx] = val` (including compound `xs[idx] += val`) for `List[T]` and `Bytes`.
-    pub pure fn lower_index_assign(
-        inout self,
-        lhs_node syntax.ExprNode,
-        aop syntax.AssignOpKind,
-        rhs MirValId
-    ) Result[Bool, Text] {
-        let base = match self.lower_expr(lhs_node.lhs) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
-        let idx = match self.lower_expr(lhs_node.rhs) {
-            Ok(v) => v
-            Err(e) => { return Err(e) }
-        }
-        let is_bytes = self.val_type(base).kind.tag() == MirTypeKind.MtBytes.tag()
-        var final_v = rhs
-        if aop.tag() != syntax.AssignOpKind.AssignEq.tag() {
-            let cur = self.fresh_val(MirType.int64())
-            var g = MirInst.make(
-                cur,
-                if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet },
-                MirType.int64()
-            )
-            g.a0 = base
-            g.a1 = idx
-            self.emit_inst(g)
-            final_v = self.emit_compound_binop(aop, cur, rhs)
-        }
-        var st = MirInst.make(
-            MirValId.none(),
-            if is_bytes { MirOpKind.OpBytesSet } else { MirOpKind.OpListSet },
-            MirType.unit()
-        )
-        st.a0 = base
-        st.a1 = idx
-        st.args = [final_v]
-        self.emit_inst(st)
-        Ok(true)
-    }
-
     /// Lowers free-function `len(xs)` for `List`, `Bytes`, and `Text`.
     pub pure fn lower_len_builtin(inout self, av MirValId) MirValId {
         let aty = self.val_type(av)
@@ -707,7 +667,7 @@ impl AstLowerer {
             return Ok(dst)
         }
         if type_name == "List" && method_name == "filled" && len(arg_vals) == 2 {
-            let elem_nm = self.val_type(arg_vals[1]).name
+            let elem_nm = AstLowerer.mir_type_key(self.val_type(arg_vals[1]))
             let lty = MirType.list_of(elem_nm)
             let dst = self.fresh_val(lty)
             var ins = MirInst.make(dst, MirOpKind.OpListFilled, lty)
@@ -772,7 +732,7 @@ impl AstLowerer {
             let tbty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
             let tb = self.fresh_val(tbty)
             self.emit_inst(MirInst.make(tb, MirOpKind.OpBytesNew, tbty))
-            var bp = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+            var bp = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), MirCowGuard.CgUnique)
             bp.a0 = tb
             bp.a1 = arg_vals[0]
             self.emit_inst(bp)
@@ -973,7 +933,8 @@ impl AstLowerer {
         inout self,
         recv MirValId,
         method_name Text,
-        arg_vals List[MirValId]
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
     ) Result[MirValId, Text] {
         let rty = self.val_type(recv)
         if method_name == "raw" && len(arg_vals) == 0 {
@@ -1061,7 +1022,7 @@ impl AstLowerer {
         }
         if rty.kind.tag() == MirTypeKind.MtList.tag() {
             if method_name == "push" && len(arg_vals) == 1 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpListPush, MirType.unit())
+                var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpListPush, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
@@ -1070,7 +1031,7 @@ impl AstLowerer {
             if method_name == "pop" && len(arg_vals) == 0 {
                 let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name) } else { MirType.int64() }
                 let dst = self.fresh_val(ety)
-                var ins = MirInst.make(dst, MirOpKind.OpListPop, ety)
+                var ins = MirInst.make_guarded(dst, MirOpKind.OpListPop, ety, cow_guard)
                 ins.a0 = recv
                 self.emit_inst(ins)
                 return Ok(dst)
@@ -1098,19 +1059,34 @@ impl AstLowerer {
         }
         if rty.name == "TextBuilder" {
             if method_name == "push" && len(arg_vals) == 1 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpTbPushStr,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
             if method_name == "push_line" && len(arg_vals) == 1 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpTbPushStr,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
                 let nl = self.emit_const_int(10)
-                var bnl = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                var bnl = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpBytesPush,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 bnl.a0 = recv
                 bnl.a1 = nl
                 self.emit_inst(bnl)
@@ -1121,14 +1097,24 @@ impl AstLowerer {
                 var fi = MirInst.make(s, MirOpKind.OpTextFromInt, MirType.text_ty())
                 fi.a0 = arg_vals[0]
                 self.emit_inst(fi)
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpTbPushStr,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 ins.a0 = recv
                 ins.a1 = s
                 self.emit_inst(ins)
                 return Ok(self.emit_const_unit())
             }
             if method_name == "push_byte" && len(arg_vals) == 1 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                var ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpBytesPush,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
@@ -1144,7 +1130,7 @@ impl AstLowerer {
         }
         if rty.kind.tag() == MirTypeKind.MtBytes.tag() {
             if method_name == "push" && len(arg_vals) == 1 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
@@ -1179,7 +1165,7 @@ impl AstLowerer {
                 return Ok(dst)
             }
             if method_name == "set" && len(arg_vals) == 2 {
-                var ins = MirInst.make(MirValId.none(), MirOpKind.OpBytesSet, MirType.unit())
+                var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesSet, MirType.unit(), cow_guard)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 ins.args = [arg_vals[1]]
@@ -1218,7 +1204,7 @@ impl AstLowerer {
                 bg.a0 = src
                 bg.a1 = iv
                 self.emit_inst(bg)
-                var bp = MirInst.make(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit())
+                var bp = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), cow_guard)
                 bp.a0 = recv
                 bp.a1 = bv
                 self.emit_inst(bp)
@@ -1268,7 +1254,12 @@ impl AstLowerer {
                 let dst = self.fresh_val(bty)
                 let new_ins = MirInst.make(dst, MirOpKind.OpBytesNew, bty)
                 self.emit_inst(new_ins)
-                var push_ins = MirInst.make(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit())
+                var push_ins = MirInst.make_guarded(
+                    MirValId.none(),
+                    MirOpKind.OpTbPushStr,
+                    MirType.unit(),
+                    MirCowGuard.CgUnique
+                )
                 push_ins.a0 = dst
                 push_ins.a1 = recv
                 self.emit_inst(push_ins)

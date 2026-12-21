@@ -763,7 +763,11 @@ impl AstLowerer {
     }
 
     pub pure fn bind_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
-        let lid = self.cur_fn.add_local(name, ty, is_mut)
+        self.bind_local_ext(name, ty, is_mut, false)
+    }
+
+    pub pure fn bind_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
+        let lid = self.cur_fn.add_local_ext(name, ty, is_mut, is_inout)
         self.scope_env.push(LocalScopeEntry { name = name, lid = lid })
         lid
     }
@@ -1063,7 +1067,7 @@ impl AstLowerer {
                             let fid = MirFuncId.from(len(self.module.funcs))
                             var f = MirFunc.new(fid, mname, MirType.text_ty(), false)
                             let pv = f.alloc_val()
-                            f.params.push(MirParam { name = "self", ty = MirType.enum_ty(d.name, 2), val = pv })
+                            f.params.push(MirParam { name = "self", ty = MirType.enum_ty(d.name, 2), val = pv, is_inout = false })
                             self.module.funcs.push(f)
                         }
                     }
@@ -1096,7 +1100,7 @@ impl AstLowerer {
                 self.resolve_type_id(p.ty)
             }
             let pv = f.alloc_val()
-            f.params.push(MirParam { name = p.name, ty = pty, val = pv })
+            f.params.push(MirParam { name = p.name, ty = pty, val = pv, is_inout = p.is_inout })
             pi = mir_inc(pi)
         }
         self.self_type = ""
@@ -1211,11 +1215,13 @@ impl AstLowerer {
                 self.val_tys.push(MirType.int64())
             }
             self.val_tys[pm.val.raw()] = pm.ty
-            let lid = self.bind_local(pm.name, pm.ty, false)
-            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, pm.ty)
-            st.local_id = lid
-            st.a0 = pm.val
-            self.emit_inst(st)
+            let lid = self.bind_local_ext(pm.name, pm.ty, pm.is_inout, pm.is_inout)
+            if !pm.is_inout {
+                var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, pm.ty)
+                st.local_id = lid
+                st.a0 = pm.val
+                self.emit_inst(st)
+            }
             pi = mir_inc(pi)
         }
         let tail_val = match self.lower_block_stmts_val(d.body) {

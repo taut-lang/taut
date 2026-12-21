@@ -241,14 +241,18 @@ impl PerceusPlanner {
                 if ins.op.is_cow_mutating() && ins.a0.is_some() {
                     let tv = ins.a0.raw()
                     let ac = if tv >= 0 && tv < cap && alias_count[tv] > 0 { alias_count[tv] } else { 2 }
-                    let is_unique = ac == 1
+                    let (site_ac, site_guard, site_mode) = match ins.cow_guard {
+                        MirCowGuard.CgGuarded => (ac, true, CowMutMode.CowGuarded)
+                        MirCowGuard.CgUnique => (1, false, CowMutMode.CowUniqueInPlace)
+                        MirCowGuard.CgNone | MirCowGuard.CgUnguarded => (ac, false, CowMutMode.CowUnguardedShared)
+                    }
                     cow_sites.push(CowMutationSite {
                             target = ins.a0
                             block = blk.id
                             inst_pos = cursor
-                            alias_count = ac
-                            has_cow_guard = !is_unique
-                            mode = if is_unique { CowMutMode.CowUniqueInPlace } else { CowMutMode.CowGuarded }
+                            alias_count = site_ac
+                            has_cow_guard = site_guard
+                            mode = site_mode
                     })
                 }
                 // Ownership transfer: storing an owned temporary into a local, record, enum, or list transfers ownership
@@ -421,11 +425,11 @@ impl PerceusPlanner {
             cmi = mir_inc(cmi)
         }
 
-        // Collect managed local slots
+        // Collect managed local slots (excluding pass-by-slot `inout` parameters owned by caller)
         var mlocals List[MirLocalId] = []
         var li = 0
         while li < len(f.locals) {
-            if f.locals[li].is_heap {
+            if f.locals[li].is_heap && !f.locals[li].is_inout {
                 mlocals.push(f.locals[li].id)
             }
             li = mir_inc(li)
@@ -502,7 +506,406 @@ impl PerceusPlanner {
         }
     }
 
-    /// Runs Perceus RC planning, fail-closed verification, and shared epilogue rewriting across a module.
+    pure fn mark_rc_use(
+        v MirValId,
+        bi Int,
+        ii Int,
+        in_term Bool,
+        def_blk List[Int],
+        inout used_other_blk List[Bool],
+        inout max_same_inst List[Int],
+        inout used_in_term List[Bool]
+    ) {
+        if !v.is_some() {
+            return
+        }
+        let vr = v.raw()
+        if vr < 0 || vr >= len(def_blk) || vr >= len(used_other_blk)
+            || vr >= len(max_same_inst) || vr >= len(used_in_term) {
+            return
+        }
+        if def_blk[vr] >= 0 && bi != def_blk[vr] {
+            used_other_blk[vr] = true
+        } else if in_term {
+            used_in_term[vr] = true
+        } else if ii > max_same_inst[vr] {
+            max_same_inst[vr] = ii
+        }
+    }
+
+    pure fn branch_args_need_rc_inc(f MirFunc, tgt MirBlockId, args List[MirValId]) Bool {
+        let tb = tgt.raw()
+        if tb < 0 || tb >= len(f.blocks) {
+            return false
+        }
+        var i = 0
+        while i < len(args) && i < len(f.blocks[tb].params) {
+            if f.blocks[tb].params[i].ty.is_rc_managed() {
+                return true
+            }
+            i = mir_inc(i)
+        }
+        false
+    }
+
+    /// Materializes exact Perceus RC (`OpRcInc`, `OpRcDec`, cross-block temp spills, and
+    /// `%__mir_ret_epilogue` `OpRcDropLocal`) on `f` with `DEF-134` transitive borrow safety.
+    pub pure fn materialize_rc(self, inout f MirFunc) {
+        if f.is_extern {
+            return
+        }
+        // Step 0: split `TermBranch` edges that pass RC-managed block params so `OpRcInc` runs ONLY on the taken edge
+        let orig_nb = len(f.blocks)
+        var sbi = 0
+        while sbi < orig_nb && sbi < len(f.blocks) {
+            let tm0 = f.blocks[sbi].term
+            if tm0.kind.tag() == MirTermKind.TermBranch.tag() {
+                if PerceusPlanner.branch_args_need_rc_inc(f, tm0.target, tm0.args) {
+                    let tr_t = f.new_block("__rc_br_t")
+                    f.set_term(tr_t, MirTerm.jump(tm0.target, tm0.args))
+                    if sbi < len(f.blocks) {
+                        f.blocks[sbi].term.target = tr_t
+                        f.blocks[sbi].term.args = []
+                    }
+                }
+                if sbi < len(f.blocks) {
+                    let tm1 = f.blocks[sbi].term
+                    if PerceusPlanner.branch_args_need_rc_inc(f, tm1.else_target, tm1.else_args) {
+                        let tr_e = f.new_block("__rc_br_e")
+                        f.set_term(tr_e, MirTerm.jump(tm1.else_target, tm1.else_args))
+                        if sbi < len(f.blocks) {
+                            f.blocks[sbi].term.else_target = tr_e
+                            f.blocks[sbi].term.else_args = []
+                        }
+                    }
+                }
+            }
+            sbi = mir_inc(sbi)
+        }
+
+        // Step 1: collect value definitions, ownership, and `child -> parent` borrow edges
+        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        var def_blk = List.filled(cap, -1)
+        var def_inst = List.filled(cap, -1)
+        var def_tys = List.filled(cap, MirType.int64())
+        var is_owned = List.filled(cap, false)
+        var borrow_edges List[BorrowEdge] = []
+
+        var pi = 0
+        while pi < len(f.params) {
+            let pv = f.params[pi].val.raw()
+            if pv >= 0 && pv < cap {
+                def_blk[pv] = 0
+                def_tys[pv] = f.params[pi].ty
+            }
+            pi = mir_inc(pi)
+        }
+        var bi = 0
+        while bi < len(f.blocks) {
+            let blk = f.blocks[bi]
+            var bpi = 0
+            while bpi < len(blk.params) {
+                let bp = blk.params[bpi]
+                let pv = bp.val.raw()
+                if pv >= 0 && pv < cap {
+                    def_blk[pv] = bi
+                    def_inst[pv] = -2
+                    def_tys[pv] = bp.ty
+                    if bp.ty.is_rc_managed() {
+                        is_owned[pv] = true
+                    }
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some() {
+                    let dv = ins.dst.raw()
+                    if dv >= 0 && dv < cap {
+                        def_blk[dv] = bi
+                        def_inst[dv] = ii
+                        if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some()
+                            && ins.a0.raw() >= 0 && ins.a0.raw() < cap {
+                            def_tys[dv] = def_tys[ins.a0.raw()]
+                        } else {
+                            def_tys[dv] = ins.ty
+                        }
+                        if ins.op.is_owned_rc_alloc(ins.ty) {
+                            is_owned[dv] = true
+                        }
+                        if ins.op.is_borrow_projection() && ins.a0.is_some() {
+                            borrow_edges.push(BorrowEdge { child = ins.dst, parent = ins.a0 })
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Step 2: compute per-value use extents and Step-5 transitive borrow closure (`DEF-134`)
+        var used_other_blk = List.filled(cap, false)
+        var max_same_inst = List.filled(cap, -1)
+        var used_in_term = List.filled(cap, false)
+        var vi0 = 0
+        while vi0 < cap {
+            if def_inst[vi0] >= 0 {
+                max_same_inst[vi0] = def_inst[vi0]
+            }
+            vi0 = mir_inc(vi0)
+        }
+        bi = 0
+        while bi < len(f.blocks) {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                PerceusPlanner.mark_rc_use(ins.a0, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
+                PerceusPlanner.mark_rc_use(ins.a1, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
+                var ai = 0
+                while ai < len(ins.args) {
+                    PerceusPlanner.mark_rc_use(
+                        ins.args[ai],
+                        bi,
+                        ii,
+                        false,
+                        def_blk,
+                        used_other_blk,
+                        max_same_inst,
+                        used_in_term
+                    )
+                    ai = mir_inc(ai)
+                }
+                ii = mir_inc(ii)
+            }
+            let tm = blk.term
+            PerceusPlanner.mark_rc_use(tm.cond, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
+            PerceusPlanner.mark_rc_use(tm.ret_val, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
+            var tai = 0
+            while tai < len(tm.args) {
+                PerceusPlanner.mark_rc_use(
+                    tm.args[tai],
+                    bi,
+                    0,
+                    true,
+                    def_blk,
+                    used_other_blk,
+                    max_same_inst,
+                    used_in_term
+                )
+                tai = mir_inc(tai)
+            }
+            var eai = 0
+            while eai < len(tm.else_args) {
+                PerceusPlanner.mark_rc_use(
+                    tm.else_args[eai],
+                    bi,
+                    0,
+                    true,
+                    def_blk,
+                    used_other_blk,
+                    max_same_inst,
+                    used_in_term
+                )
+                eai = mir_inc(eai)
+            }
+            bi = mir_inc(bi)
+        }
+        var changed = true
+        var pass_lim = 0
+        while changed && pass_lim <= len(borrow_edges) {
+            changed = false
+            var ei = 0
+            while ei < len(borrow_edges) {
+                let ed = borrow_edges[ei]
+                let c = ed.child.raw()
+                let p = ed.parent.raw()
+                if c >= 0 && c < cap && p >= 0 && p < cap {
+                    if (used_other_blk[c] || def_blk[c] != def_blk[p]) && !used_other_blk[p] {
+                        used_other_blk[p] = true
+                        changed = true
+                    } else if def_blk[c] == def_blk[p] {
+                        if used_in_term[c] && !used_in_term[p] {
+                            used_in_term[p] = true
+                            changed = true
+                        }
+                        if max_same_inst[c] > max_same_inst[p] {
+                            max_same_inst[p] = max_same_inst[c]
+                            changed = true
+                        }
+                    }
+                }
+                ei = mir_inc(ei)
+            }
+            pass_lim = mir_inc(pass_lim)
+        }
+
+        // Step 3: materialize spills, `OpRcInc`, and `OpRcDec` inside every block
+        let nb = len(f.blocks)
+        bi = 0
+        while bi < nb && bi < len(f.blocks) {
+            let blk = f.blocks[bi]
+            var new_insts List[MirInst] = []
+            var same_blk_owned List[Int] = []
+            var bpi = 0
+            while bpi < len(blk.params) {
+                let pv = blk.params[bpi].val
+                let vr = pv.raw()
+                if vr >= 0 && vr < cap && is_owned[vr] {
+                    if used_other_blk[vr] {
+                        let tmp_lid = f.add_local_ext("__rc_bp_" ++ text.from_int(vr), def_tys[vr], false, false)
+                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
+                        st.local_id = tmp_lid
+                        st.a0 = pv
+                        new_insts.push(st)
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        dc.a0 = pv
+                        new_insts.push(dc)
+                    } else if !used_in_term[vr] && max_same_inst[vr] < 0 {
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        dc.a0 = pv
+                        new_insts.push(dc)
+                    } else {
+                        same_blk_owned.push(vr)
+                    }
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < len(blk.insts) {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some() {
+                    let vr = ins.dst.raw()
+                    if vr >= 0 && vr < cap && is_owned[vr] && !used_other_blk[vr] {
+                        same_blk_owned.push(vr)
+                    }
+                }
+                new_insts.push(ins)
+                if ins.dst.is_some() {
+                    let vr = ins.dst.raw()
+                    if vr >= 0 && vr < cap && is_owned[vr] && used_other_blk[vr] {
+                        let tmp_lid = f.add_local_ext("__rc_tmp_" ++ text.from_int(vr), def_tys[vr], false, false)
+                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
+                        st.local_id = tmp_lid
+                        st.a0 = ins.dst
+                        new_insts.push(st)
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        dc.a0 = ins.dst
+                        new_insts.push(dc)
+                    }
+                }
+                var oi = len(same_blk_owned) - 1
+                while oi >= 0 {
+                    let ov = same_blk_owned[oi]
+                    if ov >= 0 && ov < cap && !used_in_term[ov] && max_same_inst[ov] == ii {
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        dc.a0 = MirValId.from(ov)
+                        new_insts.push(dc)
+                    }
+                    oi = oi - 1
+                }
+                ii = mir_inc(ii)
+            }
+            // Terminator `OpRcInc`s strictly BEFORE terminator-use `OpRcDec`s!
+            let tm = blk.term
+            if tm.kind.tag() == MirTermKind.TermJump.tag() {
+                let tgt = tm.target.raw()
+                if tgt >= 0 && tgt < len(f.blocks) {
+                    var tai = 0
+                    while tai < len(tm.args) && tai < len(f.blocks[tgt].params) {
+                        if f.blocks[tgt].params[tai].ty.is_rc_managed() {
+                            var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
+                            inc_i.a0 = tm.args[tai]
+                            new_insts.push(inc_i)
+                        }
+                        tai = mir_inc(tai)
+                    }
+                }
+            } else if tm.kind.tag() == MirTermKind.TermReturn.tag() && tm.ret_val.is_some() {
+                let rv_r = tm.ret_val.raw()
+                let rv_rc = f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed())
+                if rv_rc {
+                    var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
+                    inc_i.a0 = tm.ret_val
+                    new_insts.push(inc_i)
+                }
+            }
+            var toi = len(same_blk_owned) - 1
+            while toi >= 0 {
+                let ov = same_blk_owned[toi]
+                if ov >= 0 && ov < cap && used_in_term[ov] {
+                    var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                    dc.a0 = MirValId.from(ov)
+                    new_insts.push(dc)
+                }
+                toi = toi - 1
+            }
+            if bi < len(f.blocks) {
+                f.blocks[bi].insts = new_insts
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL non-`inout` RC-managed locals
+        var rc_locals List[MirLocalId] = []
+        var li = 0
+        while li < len(f.locals) {
+            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout {
+                rc_locals.push(f.locals[li].id)
+            }
+            li = mir_inc(li)
+        }
+        var ret_blocks = 0
+        var rbi = 0
+        while rbi < len(f.blocks) {
+            if f.blocks[rbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
+                ret_blocks = mir_inc(ret_blocks)
+            }
+            rbi = mir_inc(rbi)
+        }
+        if len(rc_locals) == 0 || ret_blocks == 0 {
+            return
+        }
+        let ep_bb = f.new_block("%__mir_ret_epilogue")
+        let rty_copy = f.ret_ty
+        let has_ret = rty_copy.kind.tag() != MirTypeKind.MtUnit.tag()
+        var ep_ret_val = MirValId.none()
+        if has_ret {
+            ep_ret_val = f.add_block_param(ep_bb, rty_copy)
+        }
+        var dli = 0
+        while dli < len(rc_locals) {
+            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, MirType.unit())
+            drop_ins.local_id = rc_locals[dli]
+            f.push_inst(ep_bb, drop_ins)
+            dli = mir_inc(dli)
+        }
+        f.set_term(ep_bb, MirTerm.ret(ep_ret_val))
+
+        var jbi = 0
+        while jbi < ep_bb.raw() && jbi < len(f.blocks) {
+            if f.blocks[jbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
+                let rv = f.blocks[jbi].term.ret_val
+                if has_ret && rv.is_some() {
+                    f.blocks[jbi].term = MirTerm.jump(ep_bb, [rv])
+                } else if has_ret {
+                    let z = f.alloc_val()
+                    var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
+                    zi.imm_int = 0
+                    if jbi < len(f.blocks) {
+                        f.blocks[jbi].insts.push(zi)
+                        f.blocks[jbi].term = MirTerm.jump(ep_bb, [z])
+                    }
+                } else {
+                    f.blocks[jbi].term = MirTerm.jump(ep_bb, [])
+                }
+            }
+            jbi = mir_inc(jbi)
+        }
+    }
+
+    /// Runs Perceus RC planning, fail-closed verification, and exact RC + epilogue materialization across a module.
     pub pure fn run_module(self, inout m MirModule) Result[List[RcPlan], Text] {
         var plans List[RcPlan] = []
         var fi = 0
@@ -514,7 +917,7 @@ impl PerceusPlanner {
                     Ok(_) => {}
                     Err(e) => { return Err(e) }
                 }
-                self.apply_shared_epilogue(f, plan)
+                self.materialize_rc(f)
                 m.funcs[fi] = f
                 plans.push(plan)
             }
