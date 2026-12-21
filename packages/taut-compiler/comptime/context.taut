@@ -615,7 +615,8 @@ impl ComptimeContext {
                     mi = ct_step_inc(mi)
                 }
             }
-            DkImport | DkUnion | DkTrait | DkExtern | DkComptime | DkMacroCall => {}
+            DkTrait => { self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path) }
+            DkImport | DkUnion | DkExtern | DkComptime | DkMacroCall => {}
         }
     }
 
@@ -764,44 +765,6 @@ impl ComptimeContext {
         while mi < len(self.method_decls) {
             out.push(self.build_fn_info(self.method_decls[mi]))
             mi = ct_step_inc(mi)
-        }
-        out
-    }
-
-    pub pure fn records_with_attr(self, target Text) List[TypeInfo] {
-        let resolved = self.resolve_attr_target(target)
-        let strict_canon = resolved.contains(".")
-        var out List[TypeInfo] = []
-        var i = 0
-        while i < len(self.record_decls) {
-            match self.build_record_type_info_entry(self.record_decls[i], syntax.Span.zero()) {
-                Ok(Some(ti)) => {
-                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
-                        out.push(ti)
-                    }
-                }
-                Ok(None) | Err(_) => {}
-            }
-            i = ct_step_inc(i)
-        }
-        out
-    }
-
-    pub pure fn enums_with_attr(self, target Text) List[TypeInfo] {
-        let resolved = self.resolve_attr_target(target)
-        let strict_canon = resolved.contains(".")
-        var out List[TypeInfo] = []
-        var i = 0
-        while i < len(self.enum_decls) {
-            match self.build_enum_type_info_entry(self.enum_decls[i], syntax.Span.zero()) {
-                Ok(Some(ti)) => {
-                    if (strict_canon && ti.has_attr(resolved)) || (!strict_canon && ti.has_attr(target)) {
-                        out.push(ti)
-                    }
-                }
-                Ok(None) | Err(_) => {}
-            }
-            i = ct_step_inc(i)
         }
         out
     }

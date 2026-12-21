@@ -700,6 +700,25 @@ impl CtHeap {
         )
     }
 
+    pub pure fn box_opt_expr(inout self, eid syntax.ExprId) CtValId {
+        if eid.is_some() {
+            let q = self.alloc_quote_expr(eid)
+            self.alloc_enum("Option", "Some", [q])
+        } else {
+            self.alloc_enum("Option", "None", [])
+        }
+    }
+
+    pub pure fn box_expr_list(inout self, eids List[syntax.ExprId]) CtValId {
+        var ids List[CtValId] = []
+        var i = 0
+        while i < len(eids) {
+            ids.push(self.alloc_quote_expr(eids[i]))
+            i = ct_step_inc(i)
+        }
+        self.alloc_list(ids)
+    }
+
     pub pure fn box_field_info(inout self, f FieldInfo) CtValId {
         let v_name = self.alloc_text(f.name)
         let v_ty = self.alloc_text(f.ty)
@@ -709,8 +728,16 @@ impl CtHeap {
         let v_aents = self.box_attr_list(f.attrs)
         let v_href = self.alloc_bool(f.has_refinement)
         let v_ref = self.alloc_text(f.refinement)
+        let v_ref_ast = self.box_opt_expr(f.refinement_ast)
+        let v_hfref = self.alloc_bool(f.has_field_refinement)
+        let v_fref = self.alloc_text(f.field_refinement)
+        let v_fref_ast = self.box_opt_expr(f.field_refinement_ast)
+        let v_haref = self.alloc_bool(f.has_alias_refinement)
+        let v_aref = self.alloc_text(f.alias_refinement)
+        let v_aref_ast = self.box_opt_expr(f.alias_refinement_ast)
         let v_hd = self.alloc_bool(f.has_default)
         let v_ds = self.alloc_text(f.default_src)
+        let v_dast = self.box_opt_expr(f.default_ast)
         let v_off = self.alloc_int(f.byte_offset)
         let v_sz = self.alloc_int(f.byte_size)
         let v_al = self.alloc_int(f.align)
@@ -719,12 +746,20 @@ impl CtHeap {
         self.alloc_record(
             "FieldInfo",
             [
-                "name", "ty", "base_ty", "index", "attrs", "attr_entries", "has_refinement", "refinement",
-                "has_default", "default_src", "byte_offset", "byte_size", "align", "doc", "span"
+                "name", "ty", "base_ty", "index", "attrs", "attr_entries",
+                "has_refinement", "refinement", "refinement_ast",
+                "has_field_refinement", "field_refinement", "field_refinement_ast",
+                "has_alias_refinement", "alias_refinement", "alias_refinement_ast",
+                "has_default", "default_src", "default_ast",
+                "byte_offset", "byte_size", "align", "doc", "span"
             ],
             [
-                v_name, v_ty, v_bty, v_idx, v_anames, v_aents, v_href, v_ref, v_hd, v_ds, v_off, v_sz, v_al, v_doc,
-                v_sp
+                v_name, v_ty, v_bty, v_idx, v_anames, v_aents,
+                v_href, v_ref, v_ref_ast,
+                v_hfref, v_fref, v_fref_ast,
+                v_haref, v_aref, v_aref_ast,
+                v_hd, v_ds, v_dast,
+                v_off, v_sz, v_al, v_doc, v_sp
             ]
         )
     }
@@ -795,6 +830,7 @@ impl CtHeap {
         let v_anames = self.box_attr_names(ti.attrs)
         let v_aents = self.box_attr_list(ti.attrs)
         let v_wc = self.box_text_list(ti.where_clauses)
+        let v_wc_ast = self.box_expr_list(ti.where_clauses_ast)
         let v_sz = self.alloc_int(ti.size)
         let v_al = self.alloc_int(ti.align)
         let v_doc = self.alloc_text(ti.doc)
@@ -803,12 +839,13 @@ impl CtHeap {
             "TypeInfo",
             [
                 "name", "kind", "field_count", "fields", "is_distinct", "is_comptime", "is_unit_enum", "repr_ty",
-                "type_params", "variants", "variant_infos", "attrs", "attr_entries", "where_clauses", "size",
-                "size_bytes", "align", "align_bytes", "doc", "span"
+                "type_params", "variants", "variant_infos", "attrs", "attr_entries",
+                "where_clauses", "where_clauses_ast",
+                "size", "size_bytes", "align", "align_bytes", "doc", "span"
             ],
             [
                 v_name, v_kind, v_fc, v_fields, v_dist, v_ct, v_ue, v_repr, v_tp, v_vars, v_vis, v_anames, v_aents,
-                v_wc, v_sz, v_sz, v_al, v_al, v_doc, v_sp
+                v_wc, v_wc_ast, v_sz, v_sz, v_al, v_al, v_doc, v_sp
             ]
         )
     }
@@ -878,7 +915,17 @@ impl CtHeap {
         let v1 = self.alloc_text(ai.name)
         let v2 = self.alloc_text(ai.base_ty)
         let v3 = self.alloc_text(ai.refinement)
-        self.alloc_record("AliasInfo", ["exists", "name", "base_ty", "refinement"], [v0, v1, v2, v3])
+        let v4 = self.alloc_bool(ai.has_refinement)
+        let v5 = self.box_opt_expr(ai.refinement_ast)
+        let v6 = self.alloc_bool(ai.has_min)
+        let v7 = self.alloc_int(ai.min_val)
+        let v8 = self.alloc_bool(ai.has_max)
+        let v9 = self.alloc_int(ai.max_val)
+        self.alloc_record(
+            "AliasInfo",
+            ["exists", "name", "base_ty", "refinement", "has_refinement", "refinement_ast", "has_min", "min_val", "has_max", "max_val"],
+            [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9]
+        )
     }
 }
 

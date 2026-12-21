@@ -404,20 +404,27 @@ impl ComptimeEvaluator {
                             while k < len(items) {
                                 env.push_scope()
                                 self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
-                                let bf = self.eval_stmts(fs.body, env)
+                                let sub_res = self.expand_match_arm_splice_stmts(fs.body, env, ct_step_inc(depth))
                                 env.pop_scope()
-                                if !bf.is_normal() {
-                                    return Err(bf.err)
-                                }
-                                let bn = self.heap.get(bf.val)
-                                if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
-                                    var ai = 0
-                                    while ai < len(bn.ast_arms) {
-                                        out.push(bn.ast_arms[ai])
-                                        ai = ct_step_inc(ai)
-                                    }
+                                let sub_arms = sub_res?
+                                var ai = 0
+                                while ai < len(sub_arms) {
+                                    out.push(sub_arms[ai])
+                                    ai = ct_step_inc(ai)
                                 }
                                 k = ct_step_inc(k)
+                            }
+                            i = ct_step_inc(i)
+                            continue
+                        }
+                        if be.kind.tag() == syntax.ExprKind.ExComptime.tag()
+                            && (be.text == "comptime_if" || be.text == "comptime_match") {
+                            let selected = self.select_comptime_branch_stmts(be, env, ct_step_inc(depth))?
+                            let sub_arms = self.expand_match_arm_splice_stmts(selected, env, ct_step_inc(depth))?
+                            var ai = 0
+                            while ai < len(sub_arms) {
+                                out.push(sub_arms[ai])
+                                ai = ct_step_inc(ai)
                             }
                             i = ct_step_inc(i)
                             continue
@@ -750,34 +757,40 @@ impl ComptimeEvaluator {
             ExRecordLit => {
                 var rname = e.text
                 var rlhs = e.lhs
-                if rname == "__unquote_path" && rlhs.is_some() {
+                if (rname == "__unquote_path" || rname == "__unquote_ident") && rlhs.is_some() {
+                    let is_ident_only = rname == "__unquote_ident"
                     let ue = match self.ctx.get_expr(rlhs) {
                         Some(x) => x
-                        None => { return Err(ComptimeError.invalid_path("missing `unquote_path` in record literal", e.span)) }
+                        None => { return Err(ComptimeError.invalid_path("missing `unquote_path`/`unquote_ident` in record literal", e.span)) }
                     }
                     if len(ue.args) != 1 {
-                        return Err(ComptimeError.invalid_path("`unquote_path` expects 1 argument", e.span))
+                        return Err(ComptimeError.invalid_path("`" ++ ue.text ++ "` expects 1 argument", e.span))
                     }
                     let vf = self.eval_unquote_arg(ue.args[0], env)
                     if !vf.is_normal() {
                         return Err(vf.err)
                     }
                     let raw_p = self.heap.get(vf.val).text_val
-                    let segs = validate_path_strict(raw_p, e.span)?
-                    if len(segs) == 0 {
-                        return Err(ComptimeError.invalid_path("empty path in `unquote_path`", e.span))
-                    }
-                    rname = segs[len(segs) - 1]
-                    if len(segs) > 1 {
-                        var prefix List[Text] = []
-                        var pi = 0
-                        while pi < len(segs) - 1 {
-                            prefix.push(segs[pi])
-                            pi = ct_step_inc(pi)
-                        }
-                        rlhs = self.build_path_expr(prefix, e.span)
-                    } else {
+                    if is_ident_only {
+                        rname = validate_ident_strict(raw_p, e.span)?
                         rlhs = syntax.ExprId.none()
+                    } else {
+                        let segs = validate_path_strict(raw_p, e.span)?
+                        if len(segs) == 0 {
+                            return Err(ComptimeError.invalid_path("empty path in `unquote_path`", e.span))
+                        }
+                        rname = segs[len(segs) - 1]
+                        if len(segs) > 1 {
+                            var prefix List[Text] = []
+                            var pi = 0
+                            while pi < len(segs) - 1 {
+                                prefix.push(segs[pi])
+                                pi = ct_step_inc(pi)
+                            }
+                            rlhs = self.build_path_expr(prefix, e.span)
+                        } else {
+                            rlhs = syntax.ExprId.none()
+                        }
                     }
                 } else if rlhs.is_some() {
                     rlhs = self.instantiate_expr(rlhs, env, ct_step_inc(depth))?
@@ -1341,103 +1354,5 @@ impl ComptimeEvaluator {
             i = ct_step_inc(i)
         }
         Ok(out)
-    }
-
-    pure fn instantiate_single_decl(
-        inout self,
-        did syntax.DeclId,
-        d syntax.DeclNode,
-        inout env CtEnv,
-        depth Int
-    ) Result[syntax.DeclId, ComptimeError] {
-        var nname = self.resolve_unquote_name(d.name, env, d.span)?
-        let ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
-        let nparams = self.instantiate_params(d.params, env, ct_step_inc(depth))?
-        let nret = self.instantiate_type(d.ret_ty, env, ct_step_inc(depth))?
-        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-            if nret.is_some() {
-                match self.ctx.get_type(nret) {
-                    Some(rt) => {
-                        if !rt.name.is_empty() {
-                            nname = rt.name
-                        }
-                    }
-                    None => {}
-                }
-            } else if !list_contains_name(self.generic_type_params, nname) {
-                match env.lookup(nname) {
-                    Some(vid) => {
-                        let vn = self.heap.get(vid)
-                        if vn.kind.tag() == CtValKind.CvType.tag() && !vn.type_name.is_empty() {
-                            nname = vn.type_name
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        let nfields = self.instantiate_fields(d.fields, env, ct_step_inc(depth))?
-        let nvars = self.instantiate_variants(d.variants, env, ct_step_inc(depth))?
-        let nmeths = self.instantiate_decls(d.methods, env, ct_step_inc(depth))?
-        let saved_decl_rt = self.runtime_locals
-        var rpi = 0
-        while rpi < len(nparams) {
-            if !nparams[rpi].name.is_empty() {
-                self.runtime_locals.push(nparams[rpi].name)
-            }
-            rpi = ct_step_inc(rpi)
-        }
-        var nclauses List[syntax.ExprId] = []
-        var ci = 0
-        while ci < len(d.clauses) {
-            match self.instantiate_expr(d.clauses[ci], env, ct_step_inc(depth)) {
-                Ok(ce) => { nclauses.push(ce) }
-                Err(err) => {
-                    self.runtime_locals = saved_decl_rt
-                    return Err(err)
-                }
-            }
-            ci = ct_step_inc(ci)
-        }
-        let nbody_res = self.instantiate_stmts(d.body, env, ct_step_inc(depth))
-        self.runtime_locals = saved_decl_rt
-        let nbody = nbody_res?
-        let nexpr = self.instantiate_expr(d.expr, env, ct_step_inc(depth))?
-        var nattrs List[syntax.AttrNode] = []
-        var ai = 0
-        while ai < len(d.attrs) {
-            let a = d.attrs[ai]
-            var a_args List[syntax.ExprId] = []
-            var aj = 0
-            while aj < len(a.args) {
-                a_args.push(self.instantiate_expr(a.args[aj], env, ct_step_inc(depth))?)
-                aj = ct_step_inc(aj)
-            }
-            nattrs.push(syntax.AttrNode {
-                    id = a.id
-                    path = a.path
-                    args = a_args
-                    arg_names = a.arg_names
-                    span = a.span
-            })
-            ai = ct_step_inc(ai)
-        }
-        let idx = did.raw() - 1
-        if idx >= 0 && idx < len(self.ctx.arena.decls) {
-            var nd = self.ctx.arena.decls[idx]
-            nd.name = nname
-            nd.target_name = ntgt
-            nd.attrs = nattrs
-            nd.params = nparams
-            nd.ret_ty = nret
-            nd.fields = nfields
-            nd.variants = nvars
-            nd.methods = nmeths
-            nd.body = nbody
-            nd.expr = nexpr
-            nd.clauses = nclauses
-            self.ctx.arena.decls[idx] = nd
-        }
-        Ok(did)
     }
 }

@@ -108,6 +108,8 @@ pub record CompileOptions {
     pub json_output           Bool
     pub fmt_check_only        Bool
     pub no_origins            Bool
+    pub show_erased           Bool
+    pub show_spans            Bool
 }
 
 impl CompileOptions {
@@ -136,6 +138,8 @@ impl CompileOptions {
             json_output = false
             fmt_check_only = false
             no_origins = false
+            show_erased = false
+            show_spans = false
         }
     }
 }

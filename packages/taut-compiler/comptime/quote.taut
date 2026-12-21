@@ -315,15 +315,19 @@ impl ComptimeEvaluator {
                 Err(err) => { return CtFlow.fail(err) }
             }
             // Hygienize macro-originated quote item bodies, contracts (`requires`/`ensures`/`where`),
-            // const exprs, and nested methods BEFORE instantiating caller `unquote(...)` (P0-4, R5-4)!
-            if self.active_macro_hyg_id.is_valid() {
-                var di = 0
-                while di < len(imported) {
+            // const exprs, and nested methods BEFORE instantiating caller `unquote(...)` (P0-4, R5-4),
+            // and rewrite definition-site cross-package import aliases BEFORE caller splices!
+            var di = 0
+            while di < len(imported) {
+                if self.active_macro_hyg_id.is_valid() {
                     var hyg = Hygienizer.new_with_avoid(self.active_macro_hyg_id, [], self.active_macro_avoid)
                     hyg.hygienize_decl(self.ctx.arena, imported[di], 0)
                     self.active_macro_avoid = hyg.avoid_names
-                    di = ct_step_inc(di)
                 }
+                if !self.quote_target_pkg.is_empty() && self.quote_target_pkg != self.ctx.active_pkg {
+                    self.rewrite_def_site_imports_in_decl(imported[di], 0)
+                }
+                di = ct_step_inc(di)
             }
             match self.instantiate_decls(imported, env, 0) {
                 Err(err) => { return CtFlow.fail(err) }
@@ -358,6 +362,7 @@ impl ComptimeEvaluator {
                                                     self.active_macro_avoid
                                                 )
                                                 hyg.hygienize_expr(self.ctx.arena, st.expr, 0)
+                                                self.active_macro_avoid = hyg.avoid_names
                                             }
                                             let me_after = self.ctx.get_expr(st.expr) ?? me
                                             match self.instantiate_match_arms(me_after.arms, env, 0) {
@@ -508,12 +513,7 @@ impl ComptimeEvaluator {
             }
             if t.name == "unquote_ident" {
                 let valid = validate_ident_strict(raw_ty, t.span)?
-                var nargs List[syntax.TypeId] = []
-                var ai = 0
-                while ai < len(t.args) {
-                    nargs.push(self.instantiate_type(t.args[ai], env, ct_step_inc(depth))?)
-                    ai = ct_step_inc(ai)
-                }
+                let nargs = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
                 let nid = self.ctx.arena.alloc_node_id()
                 var nt = syntax.TypeNode.make(nid, t.kind, valid, t.span)
                 nt.args = nargs
@@ -532,12 +532,13 @@ impl ComptimeEvaluator {
             var res_tid = ad.ret_ty
             // Merge any outer generic args e.g. `unquote_path("std.core.Option")[Int]`
             if len(t.args) > 0 && res_tid.is_some() {
+                let extra_args = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
                 let ridx = res_tid.raw() - 1
                 if ridx >= 0 && ridx < len(self.ctx.arena.types) {
                     var rn = self.ctx.arena.types[ridx]
                     var ai = 0
-                    while ai < len(t.args) {
-                        rn.args.push(self.instantiate_type(t.args[ai], env, ct_step_inc(depth))?)
+                    while ai < len(extra_args) {
+                        rn.args.push(extra_args[ai])
                         ai = ct_step_inc(ai)
                     }
                     if ridx < len(self.ctx.arena.types) {
@@ -547,12 +548,7 @@ impl ComptimeEvaluator {
             }
             return Ok(res_tid)
         }
-        var nargs List[syntax.TypeId] = []
-        var i = 0
-        while i < len(t.args) {
-            nargs.push(self.instantiate_type(t.args[i], env, ct_step_inc(depth))?)
-            i = ct_step_inc(i)
-        }
+        let nargs = self.instantiate_type_args_list(t.args, env, ct_step_inc(depth))?
         let nret = self.instantiate_type(t.ret_ty, env, ct_step_inc(depth))?
         let nlen = if t.arr_len.is_some() {
             self.instantiate_expr(t.arr_len, env, ct_step_inc(depth))?
@@ -896,11 +892,16 @@ impl ComptimeEvaluator {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("comptime branch nesting limit exceeded", ce.span))
         }
-        if ce.text.match("comptime_if" | "comptime_if_fields" | "comptime_if_variants" | "comptime_if_params") {
+        if ce.text.match(
+            "comptime_if" | "comptime_if_fields" | "comptime_if_variants" | "comptime_if_params"
+            | "comptime_if_type_params" | "comptime_if_type_args"
+        ) {
             return self.select_if_chain_stmts(ce.lhs, env, ct_step_inc(depth))
         }
-        if ce.text.match("comptime_match" | "comptime_match_fields" | "comptime_match_variants" |
-            "comptime_match_params") {
+        if ce.text.match(
+            "comptime_match" | "comptime_match_fields" | "comptime_match_variants" | "comptime_match_params"
+            | "comptime_match_type_params" | "comptime_match_type_args"
+        ) {
             let me = match self.ctx.get_expr(ce.lhs) {
                 Some(x) => x
                 None => { return Ok([]) }
@@ -1013,6 +1014,16 @@ impl ComptimeEvaluator {
             self.rt_shadow_depth = prev_sd
             if !cf.is_normal() {
                 return Err(cf.err)
+            }
+            if ie.pat.is_some() {
+                env.push_scope()
+                if self.match_pattern(ie.pat, cf.val, env) {
+                    let res = self.eval_comptime_match_block_arm(ie.stmts, ie.span, env, ct_step_inc(depth))
+                    env.pop_scope()
+                    return res
+                }
+                env.pop_scope()
+                return self.select_if_chain_stmts(ie.rhs, env, ct_step_inc(depth))
             }
             if self.heap.get(cf.val).bool_val {
                 var cloned List[syntax.StmtId] = []

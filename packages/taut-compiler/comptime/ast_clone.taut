@@ -366,6 +366,13 @@ impl AstCloner {
             pi = ct_step_inc(pi)
         }
         let nret = self.clone_type_m(src, dst, d.ret_ty, ct_step_inc(depth))
+        let ntrait_ty = self.clone_type_m(src, dst, d.trait_ty, ct_step_inc(depth))
+        var ntpsplices List[syntax.ExprId] = []
+        var tsi = 0
+        while tsi < len(d.type_param_splices) {
+            ntpsplices.push(self.clone_expr_m(src, dst, d.type_param_splices[tsi], ct_step_inc(depth)))
+            tsi = ct_step_inc(tsi)
+        }
         var nfields List[syntax.FieldNode] = []
         var fi = 0
         while fi < len(d.fields) {
@@ -400,6 +407,7 @@ impl AstCloner {
         var nd = syntax.DeclNode.make(dst.alloc_node_id(), d.kind, d.vis, nattrs, d.name, d.span)
         nd.doc = d.doc
         nd.target_name = d.target_name
+        nd.trait_ty = ntrait_ty
         nd.is_pure = d.is_pure
         nd.is_async = d.is_async
         nd.is_unsafe = d.is_unsafe
@@ -408,6 +416,8 @@ impl AstCloner {
         nd.is_comptime = d.is_comptime
         nd.is_distinct = d.is_distinct
         nd.type_params = d.type_params
+        nd.type_param_bounds = d.type_param_bounds
+        nd.type_param_splices = ntpsplices
         nd.effect_params = d.effect_params
         nd.effects = d.effects
         nd.supertraits = d.supertraits
@@ -540,6 +550,12 @@ impl AstCloner {
             pi = ct_step_inc(pi)
         }
         AstCloner.check_type_depth(arena, d.ret_ty, ct_step_inc(depth), max_depth)?
+        AstCloner.check_type_depth(arena, d.trait_ty, ct_step_inc(depth), max_depth)?
+        var tsi = 0
+        while tsi < len(d.type_param_splices) {
+            AstCloner.check_expr_depth(arena, d.type_param_splices[tsi], ct_step_inc(depth), max_depth)?
+            tsi = ct_step_inc(tsi)
+        }
         var fi = 0
         while fi < len(d.fields) {
             let f = d.fields[fi]

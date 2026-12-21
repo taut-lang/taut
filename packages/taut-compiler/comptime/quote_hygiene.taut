@@ -1,0 +1,1124 @@
+// packages/taut-compiler/comptime/quote_hygiene.taut
+// Stage-1 cross-package `quote items` definition-site import hygiene, hygienic `@derive_impl`
+// invocation, and generic-header / type-argument `comptime for`/`if` instantiation.
+
+import std.text
+import taut_compiler.syntax
+
+impl ComptimeEvaluator {
+    // ========================================================================
+    // 1. Generic Header (`impl[...]`, `fn[...]`, `record[...]`) & Type-Arg Splicing
+    // ========================================================================
+
+    /// Resolves any `unquote_ident(...)` or `unquote_path(...)` occurrences inside a type-param bound string
+    /// (e.g. `unquote_ident(trait_name)` or `PartialOrd + unquote_ident(b)`).
+    pure fn resolve_bound_text(
+        inout self,
+        raw_bound Text,
+        inout env CtEnv,
+        sp syntax.Span
+    ) Result[Text, ComptimeError] {
+        if raw_bound.is_empty() || (!raw_bound.contains("unquote_ident(") && !raw_bound.contains("unquote_path(")) {
+            return Ok(raw_bound)
+        }
+        let parts = raw_bound.split("+")
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(parts) {
+            if i > 0 {
+                b.push(" + ")
+            }
+            let seg = parts[i].trim()
+            let wrapped = "alias __BoundTmp = " ++ seg ++ "\n"
+            let parsed = match syntax.Parser.parse_source(wrapped) {
+                Ok(p) => p
+                Err(se) => {
+                    discard b.finish()
+                    return Err(ComptimeError.parse_err("invalid type-param bound `" ++ seg ++ "`: " ++ se.message, sp))
+                }
+            }
+            let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
+            if len(imported) == 1 {
+                match self.ctx.get_decl(imported[0]) {
+                    Some(ad) => {
+                        let inst_tid = self.instantiate_type(ad.ret_ty, env, 0)?
+                        b.push(self.ctx.type_to_str(inst_tid))
+                    }
+                    None => { b.push(seg) }
+                }
+            } else {
+                b.push(seg)
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(b.finish())
+    }
+
+    pure fn extract_type_params_from_stmts(
+        inout self,
+        stmts List[syntax.StmtId],
+        inout env CtEnv,
+        depth Int
+    ) Result[(List[Text], List[Text]), ComptimeError] {
+        var out_tps List[Text] = []
+        var out_bnds List[Text] = []
+        var i = 0
+        while i < len(stmts) {
+            match self.ctx.get_stmt(stmts[i]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
+                        let snap = self.ctx.arena
+                        let cdid = AstCloner.clone_decl(snap, self.ctx.arena, st.decl_id, 0)?
+                        match self.ctx.get_decl(cdid) {
+                            Some(dn) => {
+                                let (tps, bnds) = self.instantiate_type_params(
+                                    dn.type_params,
+                                    dn.type_param_bounds,
+                                    dn.type_param_splices,
+                                    env,
+                                    dn.span,
+                                    ct_step_inc(depth)
+                                )?
+                                var ti = 0
+                                while ti < len(tps) {
+                                    out_tps.push(tps[ti])
+                                    out_bnds.push(if ti < len(bnds) { bnds[ti] } else { "" })
+                                    ti = ct_step_inc(ti)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = ct_step_inc(i)
+        }
+        Ok((out_tps, out_bnds))
+    }
+
+    /// Instantiates generic declaration parameters (`impl[comptime for tp in info.type_params { unquote_ident(tp) Eq }]`),
+    /// returning `(expanded_type_params, expanded_type_param_bounds)`.
+    pub pure fn instantiate_type_params(
+        inout self,
+        tps List[Text],
+        bounds List[Text],
+        splices List[syntax.ExprId],
+        inout env CtEnv,
+        sp syntax.Span,
+        depth Int
+    ) Result[(List[Text], List[Text]), ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("generic type-parameter splice depth exceeded", sp))
+        }
+        var out_tps List[Text] = []
+        var out_bnds List[Text] = []
+        var i = 0
+        while i < len(tps) {
+            let tp = tps[i]
+            let bnd = if i < len(bounds) { bounds[i] } else { "" }
+            let sp_eid = if i < len(splices) { splices[i] } else { syntax.ExprId.none() }
+            if tp == "__comptime_splice" && sp_eid.is_some() {
+                match self.ctx.get_expr(sp_eid) {
+                    Some(ce) => {
+                        if ce.text == "comptime_for_type_params" && len(ce.stmts) == 1 {
+                            let fs = match self.ctx.get_stmt(ce.stmts[0]) {
+                                Some(s) => s
+                                None => {
+                                    i = ct_step_inc(i)
+                                    continue
+                                }
+                            }
+                            let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                            var k = 0
+                            while k < len(items) {
+                                env.push_scope()
+                                self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                let (itps, ibnds) = self.extract_type_params_from_stmts(fs.body, env, ct_step_inc(depth))?
+                                env.pop_scope()
+                                var ti = 0
+                                while ti < len(itps) {
+                                    out_tps.push(itps[ti])
+                                    out_bnds.push(if ti < len(ibnds) { ibnds[ti] } else { "" })
+                                    ti = ct_step_inc(ti)
+                                }
+                                k = ct_step_inc(k)
+                            }
+                        } else if ce.text == "comptime_if_type_params" || ce.text == "comptime_match_type_params" {
+                            let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
+                            let (itps, ibnds) = self.extract_type_params_from_stmts(selected, env, ct_step_inc(depth))?
+                            var ti = 0
+                            while ti < len(itps) {
+                                out_tps.push(itps[ti])
+                                out_bnds.push(if ti < len(ibnds) { ibnds[ti] } else { "" })
+                                ti = ct_step_inc(ti)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            } else {
+                let resolved_tp = self.resolve_unquote_name(tp, env, sp)?
+                let resolved_bnd = self.resolve_bound_text(bnd, env, sp)?
+                out_tps.push(resolved_tp)
+                out_bnds.push(resolved_bnd)
+            }
+            i = ct_step_inc(i)
+        }
+        Ok((out_tps, out_bnds))
+    }
+
+    pure fn extract_type_args_from_stmts(
+        inout self,
+        stmts List[syntax.StmtId],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.TypeId], ComptimeError] {
+        var out List[syntax.TypeId] = []
+        var i = 0
+        while i < len(stmts) {
+            match self.ctx.get_stmt(stmts[i]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
+                        let snap = self.ctx.arena
+                        let cdid = AstCloner.clone_decl(snap, self.ctx.arena, st.decl_id, 0)?
+                        match self.ctx.get_decl(cdid) {
+                            Some(dn) => {
+                                match self.ctx.get_type(dn.ret_ty) {
+                                    Some(tn) => {
+                                        let sub = self.instantiate_type_args_list(tn.args, env, ct_step_inc(depth))?
+                                        var si = 0
+                                        while si < len(sub) {
+                                            out.push(sub[si])
+                                            si = ct_step_inc(si)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Instantiates generic type arguments (`Target[comptime for tp in info.type_params { unquote_ident(tp) }]`).
+    pub pure fn instantiate_type_args_list(
+        inout self,
+        args List[syntax.TypeId],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.TypeId], ComptimeError] {
+        var out List[syntax.TypeId] = []
+        var i = 0
+        while i < len(args) {
+            let aid = args[i]
+            match self.ctx.get_type(aid) {
+                Some(t) => {
+                    if t.name == "__comptime_splice" && t.arr_len.is_some() {
+                        match self.ctx.get_expr(t.arr_len) {
+                            Some(ce) => {
+                                if ce.text == "comptime_for_type_args" && len(ce.stmts) == 1 {
+                                    let fs = match self.ctx.get_stmt(ce.stmts[0]) {
+                                        Some(s) => s
+                                        None => {
+                                            i = ct_step_inc(i)
+                                            continue
+                                        }
+                                    }
+                                    let items = self.eval_iter_list(fs.expr, env, fs.span)?
+                                    var k = 0
+                                    while k < len(items) {
+                                        env.push_scope()
+                                        self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k])
+                                        let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
+                                        env.pop_scope()
+                                        var si = 0
+                                        while si < len(sub) {
+                                            out.push(sub[si])
+                                            si = ct_step_inc(si)
+                                        }
+                                        k = ct_step_inc(k)
+                                    }
+                                } else if ce.text == "comptime_if_type_args" || ce.text == "comptime_match_type_args" {
+                                    let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
+                                    let sub = self.extract_type_args_from_stmts(selected, env, ct_step_inc(depth))?
+                                    var si = 0
+                                    while si < len(sub) {
+                                        out.push(sub[si])
+                                        si = ct_step_inc(si)
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        i = ct_step_inc(i)
+                        continue
+                    }
+                }
+                None => {}
+            }
+            out.push(self.instantiate_type(aid, env, ct_step_inc(depth))?)
+            i = ct_step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Expands the body of a `comptime for`/`comptime if`/`comptime match` inside `match { ... }`,
+    /// supporting BOTH direct match-arm syntax (`__match_arms_splice` with nested `comptime` arms!)
+    /// AND procedural statement blocks evaluating to `CvQuoteMatchArms` (`quote match_arms { ... }`).
+    pub pure fn expand_match_arm_splice_stmts(
+        inout self,
+        stmts List[syntax.StmtId],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.MatchArmNode], ComptimeError] {
+        if len(stmts) == 1 {
+            match self.ctx.get_stmt(stmts[0]) {
+                Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
+                        match self.ctx.get_expr(st.expr) {
+                            Some(ex) => {
+                                if ex.kind.tag() == syntax.ExprKind.ExMatch.tag() && ex.text == "__match_arms_splice" {
+                                    let snap = self.ctx.arena
+                                    let cloned_e = AstCloner.clone_expr(snap, self.ctx.arena, st.expr, 0)?
+                                    match self.ctx.get_expr(cloned_e) {
+                                        Some(cex) => {
+                                            return self.instantiate_match_arms(cex.arms, env, ct_step_inc(depth))
+                                        }
+                                        None => { return Ok([]) }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let bf = self.eval_stmts(stmts, env)
+        if !bf.is_normal() {
+            return Err(bf.err)
+        }
+        let bn = self.heap.get(bf.val)
+        if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
+            return Ok(bn.ast_arms)
+        }
+        Ok([])
+    }
+
+    // ========================================================================
+    // 2. Cross-Package `quote items` Definition-Site Import Hygiene
+    // ========================================================================
+
+    pure fn find_or_inject_target_import_alias(inout self, dep_pkg Text) Text {
+        if dep_pkg == self.quote_target_pkg || dep_pkg.is_empty() {
+            return ""
+        }
+        // 1. Reuse existing import in target module or already-injected import!
+        var i = 0
+        while i < len(self.quote_target_imports) {
+            if self.quote_target_imports[i].pkg_path == dep_pkg {
+                return self.quote_target_imports[i].alias_name
+            }
+            i = ct_step_inc(i)
+        }
+        var j = 0
+        while j < len(self.quote_injected_imports) {
+            if self.quote_injected_imports[j].pkg_path == dep_pkg {
+                return self.quote_injected_imports[j].alias_name
+            }
+            j = ct_step_inc(j)
+        }
+        // 2. Choose collision-free alias: default pkg leaf if unused in target module, else hygienic alias!
+        let leaf = match dep_pkg.rfind(".") {
+            Some(dot) => dep_pkg[ct_step_inc(dot)..dep_pkg.len()]
+            None => dep_pkg
+        }
+        var alias_cand = leaf
+        var collides = self.alias_collides_in_target(alias_cand)
+        var salt = 0
+        while collides {
+            salt = ct_step_inc(salt)
+            alias_cand = "__hyg_imp_" ++ leaf ++ "_" ++ text.from_int(salt)
+            collides = self.alias_collides_in_target(alias_cand)
+        }
+        let imp = ImportBinding {
+            raw_path = dep_pkg
+            pkg_path = dep_pkg
+            alias_name = alias_cand
+            selective_names = []
+            is_glob = false
+        }
+        self.quote_injected_imports.push(imp)
+        alias_cand
+    }
+
+    pure fn alias_collides_in_target(self, alias_name Text) Bool {
+        if list_contains_name(self.active_macro_avoid, alias_name) {
+            return true
+        }
+        var i = 0
+        while i < len(self.quote_target_imports) {
+            if self.quote_target_imports[i].alias_name == alias_name {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        var j = 0
+        while j < len(self.quote_injected_imports) {
+            if self.quote_injected_imports[j].alias_name == alias_name {
+                return true
+            }
+            j = ct_step_inc(j)
+        }
+        false
+    }
+
+    pure fn target_imports_bare_symbol(self, def_pkg Text, sym Text) Bool {
+        var i = 0
+        while i < len(self.quote_target_imports) {
+            let imp = self.quote_target_imports[i]
+            if imp.pkg_path == def_pkg && (imp.is_glob || list_contains_name(imp.selective_names, sym)) {
+                return true
+            }
+            i = ct_step_inc(i)
+        }
+        false
+    }
+
+    pure fn resolve_def_site_pkg_alias(self, alias_name Text) Option[Text] {
+        var i = 0
+        while i < len(self.ctx.active_imports) {
+            let imp = self.ctx.active_imports[i]
+            if imp.alias_name == alias_name || imp.pkg_path == alias_name {
+                return Some(imp.pkg_path)
+            }
+            i = ct_step_inc(i)
+        }
+        None
+    }
+
+    pure fn is_pub_symbol_of_def_pkg(self, sym Text) Bool {
+        if sym.is_empty() || self.ctx.active_pkg.is_empty() {
+            return false
+        }
+        match self.ctx.exports.lookup(self.ctx.active_pkg, sym) {
+            Some(e) => e.vis.tag() == syntax.VisKind.VisPub.tag()
+            None => false
+        }
+    }
+
+    /// Rewrites definition-site package aliases and bare `pub` references inside a cross-package
+    /// `quote items` template BEFORE `unquote(...)` instantiation, ensuring zero collision with
+    /// call-site import aliases and zero leakage into call-site types!
+    pub pure fn rewrite_def_site_imports_in_decl(
+        inout self,
+        did syntax.DeclId,
+        depth Int
+    ) {
+        if !did.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        if self.quote_target_pkg.is_empty() || self.quote_target_pkg == self.ctx.active_pkg {
+            return
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= len(self.ctx.arena.decls) {
+            return
+        }
+        let d = self.ctx.arena.decls[idx]
+        var locals List[Text] = []
+        var pi = 0
+        while pi < len(d.params) {
+            self.rewrite_def_site_imports_in_type(d.params[pi].ty, ct_step_inc(depth))
+            self.rewrite_def_site_imports_in_expr(d.params[pi].def_expr, locals, ct_step_inc(depth))
+            locals.push(d.params[pi].name)
+            pi = ct_step_inc(pi)
+        }
+        self.rewrite_def_site_imports_in_type(d.ret_ty, ct_step_inc(depth))
+        if d.trait_ty.is_some() {
+            self.rewrite_def_site_imports_in_type(d.trait_ty, ct_step_inc(depth))
+        }
+        // Rewrite bare trait name in `impl MyTrait for Target` when `MyTrait` is exported by `def_pkg`!
+        let apkg = self.ctx.active_pkg
+        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty()
+            && !d.target_name.contains(".") && !d.target_name.starts_with("__unquote")
+            && d.target_name != "unquote_ident" && d.target_name != "unquote_path" {
+            if self.is_pub_symbol_of_def_pkg(d.target_name)
+                && !self.target_imports_bare_symbol(apkg, d.target_name) {
+                let def_alias = self.find_or_inject_target_import_alias(apkg)
+                if !def_alias.is_empty() && idx < len(self.ctx.arena.decls) {
+                    var nd = self.ctx.arena.decls[idx]
+                    nd.target_name = def_alias ++ "." ++ d.target_name
+                    self.ctx.arena.decls[idx] = nd
+                }
+            }
+        }
+        var fi = 0
+        while fi < len(d.fields) {
+            self.rewrite_def_site_imports_in_type(d.fields[fi].ty, ct_step_inc(depth))
+            self.rewrite_def_site_imports_in_expr(d.fields[fi].pred, locals, ct_step_inc(depth))
+            self.rewrite_def_site_imports_in_expr(d.fields[fi].def_expr, locals, ct_step_inc(depth))
+            fi = ct_step_inc(fi)
+        }
+        var ci = 0
+        while ci < len(d.clauses) {
+            self.rewrite_def_site_imports_in_expr(d.clauses[ci], locals, ct_step_inc(depth))
+            ci = ct_step_inc(ci)
+        }
+        self.rewrite_def_site_imports_in_stmts(d.body, locals, ct_step_inc(depth))
+        self.rewrite_def_site_imports_in_expr(d.expr, locals, ct_step_inc(depth))
+        var mi = 0
+        while mi < len(d.methods) {
+            self.rewrite_def_site_imports_in_decl(d.methods[mi], ct_step_inc(depth))
+            mi = ct_step_inc(mi)
+        }
+    }
+
+    pure fn rewrite_def_site_imports_in_type(inout self, tid syntax.TypeId, depth Int) {
+        if !tid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(self.ctx.arena.types) {
+            return
+        }
+        var t = self.ctx.arena.types[idx]
+        if t.name.match("unquote_ident" | "unquote_path" | "__comptime_splice") {
+            return
+        }
+        match t.name.find(".") {
+            Some(dot) => {
+                let q = t.name[0..dot]
+                let rest = t.name[ct_step_inc(dot)..t.name.len()]
+                match self.resolve_def_site_pkg_alias(q) {
+                    Some(dep_pkg) => {
+                        let new_alias = self.find_or_inject_target_import_alias(dep_pkg)
+                        t.name = if new_alias.is_empty() { rest } else { new_alias ++ "." ++ rest }
+                        self.ctx.arena.types[idx] = t
+                    }
+                    None => {}
+                }
+            }
+            None => {
+                let apkg = self.ctx.active_pkg
+                if !t.name.is_empty() && self.is_pub_symbol_of_def_pkg(t.name)
+                    && !self.target_imports_bare_symbol(apkg, t.name) {
+                    let def_alias = self.find_or_inject_target_import_alias(apkg)
+                    if !def_alias.is_empty() {
+                        t.name = def_alias ++ "." ++ t.name
+                        self.ctx.arena.types[idx] = t
+                    }
+                }
+            }
+        }
+        var ai = 0
+        while ai < len(t.args) {
+            self.rewrite_def_site_imports_in_type(t.args[ai], ct_step_inc(depth))
+            ai = ct_step_inc(ai)
+        }
+        self.rewrite_def_site_imports_in_type(t.ret_ty, ct_step_inc(depth))
+    }
+
+    pure fn rewrite_def_site_imports_in_stmts(
+        inout self,
+        stmts List[syntax.StmtId],
+        base_locals List[Text],
+        depth Int
+    ) {
+        if depth > MAX_AST_DEPTH {
+            return
+        }
+        var locals = base_locals
+        var i = 0
+        while i < len(stmts) {
+            let sid = stmts[i]
+            if sid.is_some() {
+                let idx = sid.raw() - 1
+                if idx >= 0 && idx < len(self.ctx.arena.stmts) {
+                    let s = self.ctx.arena.stmts[idx]
+                    self.rewrite_def_site_imports_in_type(s.ty, ct_step_inc(depth))
+                    self.rewrite_def_site_imports_in_expr(s.lhs, locals, ct_step_inc(depth))
+                    self.rewrite_def_site_imports_in_expr(s.expr, locals, ct_step_inc(depth))
+                    var body_locals = locals
+                    if s.kind.tag() == syntax.StmtKind.StFor.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(self.ctx.arena, s.pat, body_locals, 0)
+                        } else {
+                            collect_for_binders(s.name, body_locals)
+                        }
+                    }
+                    self.rewrite_def_site_imports_in_stmts(s.body, body_locals, ct_step_inc(depth))
+                    self.rewrite_def_site_imports_in_stmts(s.else_body, locals, ct_step_inc(depth))
+                    if s.kind.tag() == syntax.StmtKind.StLet.tag() || s.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        if s.pat.is_some() {
+                            collect_pat_binders(self.ctx.arena, s.pat, locals, 0)
+                        } else if !s.name.is_empty() {
+                            locals.push(s.name)
+                        }
+                    }
+                }
+            }
+            i = ct_step_inc(i)
+        }
+    }
+
+    pure fn rewrite_def_site_imports_in_expr(
+        inout self,
+        eid syntax.ExprId,
+        locals List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > MAX_AST_DEPTH {
+            return
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= len(self.ctx.arena.exprs) {
+            return
+        }
+        let e = self.ctx.arena.exprs[idx]
+        match e.kind {
+            ExUnquote | ExQuote => {
+                // Never rewrite inside `unquote(...)` — operands belong to evaluation/caller!
+            }
+            ExField | ExMethodCall => {
+                // Check qualified definition-site alias: `h.foo(...)` or `h.CONST`
+                var handled_lhs = false
+                match self.ctx.get_expr(e.lhs) {
+                    Some(le) => {
+                        if le.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_contains_name(locals, le.text) {
+                            match self.resolve_def_site_pkg_alias(le.text) {
+                                Some(dep_pkg) => {
+                                    let new_alias = self.find_or_inject_target_import_alias(dep_pkg)
+                                    let lidx = e.lhs.raw() - 1
+                                    if !new_alias.is_empty() && lidx >= 0 && lidx < len(self.ctx.arena.exprs) {
+                                        var nle = self.ctx.arena.exprs[lidx]
+                                        nle.text = new_alias
+                                        self.ctx.arena.exprs[lidx] = nle
+                                    }
+                                    handled_lhs = true
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                if !handled_lhs {
+                    self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                }
+                var ai = 0
+                while ai < len(e.args) {
+                    self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
+                    ai = ct_step_inc(ai)
+                }
+            }
+            ExIdent => {
+                let apkg = self.ctx.active_pkg
+                if !list_contains_name(locals, e.text) && self.is_pub_symbol_of_def_pkg(e.text)
+                    && !self.target_imports_bare_symbol(apkg, e.text) {
+                    let def_alias = self.find_or_inject_target_import_alias(apkg)
+                    if !def_alias.is_empty() {
+                        let an = self.ctx.arena.alloc_node_id()
+                        let alias_eid = self.ctx.arena.alloc_expr(
+                            syntax.ExprNode.make(an, syntax.ExprKind.ExIdent, def_alias, e.span)
+                        )
+                        if idx < len(self.ctx.arena.exprs) {
+                            var ne = self.ctx.arena.exprs[idx]
+                            ne.kind = syntax.ExprKind.ExField
+                            ne.lhs = alias_eid
+                            self.ctx.arena.exprs[idx] = ne
+                        }
+                    }
+                }
+            }
+            ExRecordLit => {
+                let apkg = self.ctx.active_pkg
+                if e.lhs.is_some() {
+                    self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                } else if !e.text.is_empty() && !e.text.starts_with("__unquote")
+                    && self.is_pub_symbol_of_def_pkg(e.text)
+                    && !self.target_imports_bare_symbol(apkg, e.text) {
+                    let def_alias = self.find_or_inject_target_import_alias(apkg)
+                    if !def_alias.is_empty() {
+                        let an = self.ctx.arena.alloc_node_id()
+                        let alias_eid = self.ctx.arena.alloc_expr(
+                            syntax.ExprNode.make(an, syntax.ExprKind.ExIdent, def_alias, e.span)
+                        )
+                        if idx < len(self.ctx.arena.exprs) {
+                            var ne = self.ctx.arena.exprs[idx]
+                            ne.lhs = alias_eid
+                            self.ctx.arena.exprs[idx] = ne
+                        }
+                    }
+                }
+                self.rewrite_def_site_imports_in_expr(e.rhs, locals, ct_step_inc(depth))
+                var ai = 0
+                while ai < len(e.args) {
+                    self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
+                    ai = ct_step_inc(ai)
+                }
+            }
+            ExComptime => {
+                // Rewrite inside `comptime for`/`if`/`match` bodies (leaving control exprs in def-site scope!)
+                if e.text.starts_with("comptime_for") && len(e.stmts) == 1 {
+                    match self.ctx.get_stmt(e.stmts[0]) {
+                        Some(fs) => {
+                            var body_locals = locals
+                            if fs.pat.is_some() {
+                                collect_pat_binders(self.ctx.arena, fs.pat, body_locals, 0)
+                            } else {
+                                collect_for_binders(fs.name, body_locals)
+                            }
+                            self.rewrite_def_site_imports_in_stmts(fs.body, body_locals, ct_step_inc(depth))
+                        }
+                        None => {}
+                    }
+                } else if e.text.starts_with("comptime_if") {
+                    self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                } else if e.text.starts_with("comptime_match") && e.lhs.is_some() {
+                    match self.ctx.get_expr(e.lhs) {
+                        Some(me) => {
+                            var mi = 0
+                            while mi < len(me.arms) {
+                                var arm_l = locals
+                                collect_pat_binders(self.ctx.arena, me.arms[mi].pat, arm_l, 0)
+                                self.rewrite_def_site_imports_in_expr(me.arms[mi].body, arm_l, ct_step_inc(depth))
+                                mi = ct_step_inc(mi)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            ExIf => {
+                self.rewrite_def_site_imports_in_expr(e.cond, locals, ct_step_inc(depth))
+                var then_l = locals
+                if e.pat.is_some() {
+                    collect_pat_binders(self.ctx.arena, e.pat, then_l, 0)
+                }
+                self.rewrite_def_site_imports_in_stmts(e.stmts, then_l, ct_step_inc(depth))
+                self.rewrite_def_site_imports_in_expr(e.rhs, locals, ct_step_inc(depth))
+            }
+            ExMatch => {
+                self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                var mi = 0
+                while mi < len(e.arms) {
+                    var arm_l = locals
+                    collect_pat_binders(self.ctx.arena, e.arms[mi].pat, arm_l, 0)
+                    self.rewrite_def_site_imports_in_expr(e.arms[mi].guard, arm_l, ct_step_inc(depth))
+                    self.rewrite_def_site_imports_in_expr(e.arms[mi].body, arm_l, ct_step_inc(depth))
+                    mi = ct_step_inc(mi)
+                }
+            }
+            ExLambda => {
+                var lam_l = locals
+                var li = 0
+                while li < len(e.arg_names) {
+                    lam_l.push(e.arg_names[li])
+                    li = ct_step_inc(li)
+                }
+                self.rewrite_def_site_imports_in_expr(e.lhs, lam_l, ct_step_inc(depth))
+            }
+            ExBlock | ExUnsafe | ExWrapping => {
+                self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                self.rewrite_def_site_imports_in_stmts(e.stmts, locals, ct_step_inc(depth))
+            }
+            ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExTupleIdx | ExIndex
+                | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat | ExPackBits | ExOld
+                | ExBreak | ExForall | ExExists => {
+                self.rewrite_def_site_imports_in_type(e.ty, ct_step_inc(depth))
+                self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
+                self.rewrite_def_site_imports_in_expr(e.rhs, locals, ct_step_inc(depth))
+                self.rewrite_def_site_imports_in_expr(e.cond, locals, ct_step_inc(depth))
+                var ai = 0
+                while ai < len(e.args) {
+                    self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
+                    ai = ct_step_inc(ai)
+                }
+            }
+            ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExContinue => {}
+        }
+    }
+
+    /// Instantiates a single declaration (expanding generic headers `[comptime for ...]`,
+    /// `trait_ty`, `ret_ty`, params, fields, variants, contracts, methods, body, and attrs).
+    pub pure fn instantiate_single_decl(
+        inout self,
+        did syntax.DeclId,
+        d syntax.DeclNode,
+        inout env CtEnv,
+        depth Int
+    ) Result[syntax.DeclId, ComptimeError] {
+        var nname = self.resolve_unquote_name(d.name, env, d.span)?
+        var ntgt = self.resolve_unquote_name(d.target_name, env, d.span)?
+        let (ntps, ntbnds) = self.instantiate_type_params(
+            d.type_params,
+            d.type_param_bounds,
+            d.type_param_splices,
+            env,
+            d.span,
+            ct_step_inc(depth)
+        )?
+        let saved_gtp_inner = ComptimeExpander.push_decl_generic_params(self, ntps)
+        let ntrait_ty = match self.instantiate_type(d.trait_ty, env, ct_step_inc(depth)) {
+            Ok(tt) => tt
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let nparams = match self.instantiate_params(d.params, env, ct_step_inc(depth)) {
+            Ok(ps) => ps
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let nret = match self.instantiate_type(d.ret_ty, env, ct_step_inc(depth)) {
+            Ok(rt) => rt
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+            if ntrait_ty.is_some() {
+                match self.ctx.get_type(ntrait_ty) {
+                    Some(tt) => {
+                        if !tt.name.is_empty() {
+                            ntgt = tt.name
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if nret.is_some() {
+                match self.ctx.get_type(nret) {
+                    Some(rt) => {
+                        if !rt.name.is_empty() {
+                            nname = rt.name
+                        }
+                    }
+                    None => {}
+                }
+            } else if !list_contains_name(self.generic_type_params, nname) {
+                match env.lookup(nname) {
+                    Some(vid) => {
+                        let vn = self.heap.get(vid)
+                        if vn.kind.tag() == CtValKind.CvType.tag() && !vn.type_name.is_empty() {
+                            nname = vn.type_name
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        let nfields = match self.instantiate_fields(d.fields, env, ct_step_inc(depth)) {
+            Ok(fs) => fs
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let nvars = match self.instantiate_variants(d.variants, env, ct_step_inc(depth)) {
+            Ok(vs) => vs
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let nmeths = match self.instantiate_decls(d.methods, env, ct_step_inc(depth)) {
+            Ok(ms) => ms
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let saved_decl_rt = self.runtime_locals
+        var rpi = 0
+        while rpi < len(nparams) {
+            if !nparams[rpi].name.is_empty() {
+                self.runtime_locals.push(nparams[rpi].name)
+            }
+            rpi = ct_step_inc(rpi)
+        }
+        var nclauses List[syntax.ExprId] = []
+        var ci = 0
+        while ci < len(d.clauses) {
+            match self.instantiate_expr(d.clauses[ci], env, ct_step_inc(depth)) {
+                Ok(ce) => { nclauses.push(ce) }
+                Err(err) => {
+                    self.runtime_locals = saved_decl_rt
+                    self.generic_type_params = saved_gtp_inner
+                    return Err(err)
+                }
+            }
+            ci = ct_step_inc(ci)
+        }
+        let nbody_res = self.instantiate_stmts(d.body, env, ct_step_inc(depth))
+        self.runtime_locals = saved_decl_rt
+        let nbody = match nbody_res {
+            Ok(bs) => bs
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        let nexpr = match self.instantiate_expr(d.expr, env, ct_step_inc(depth)) {
+            Ok(ex) => ex
+            Err(err) => {
+                self.generic_type_params = saved_gtp_inner
+                return Err(err)
+            }
+        }
+        self.generic_type_params = saved_gtp_inner
+        var nattrs List[syntax.AttrNode] = []
+        var ai = 0
+        while ai < len(d.attrs) {
+            let a = d.attrs[ai]
+            var a_args List[syntax.ExprId] = []
+            var aj = 0
+            while aj < len(a.args) {
+                a_args.push(self.instantiate_expr(a.args[aj], env, ct_step_inc(depth))?)
+                aj = ct_step_inc(aj)
+            }
+            nattrs.push(syntax.AttrNode {
+                    id = a.id
+                    path = a.path
+                    args = a_args
+                    arg_names = a.arg_names
+                    span = a.span
+            })
+            ai = ct_step_inc(ai)
+        }
+        let idx = did.raw() - 1
+        if idx >= 0 && idx < len(self.ctx.arena.decls) {
+            var nd = self.ctx.arena.decls[idx]
+            nd.name = nname
+            nd.target_name = ntgt
+            nd.trait_ty = ntrait_ty
+            nd.type_params = ntps
+            nd.type_param_bounds = ntbnds
+            nd.type_param_splices = []
+            nd.attrs = nattrs
+            nd.params = nparams
+            nd.ret_ty = nret
+            nd.fields = nfields
+            nd.variants = nvars
+            nd.methods = nmeths
+            nd.body = nbody
+            nd.expr = nexpr
+            nd.clauses = nclauses
+            self.ctx.arena.decls[idx] = nd
+        }
+        Ok(did)
+    }
+}
+
+/// Result of expanding a top-level macro (`expand_top_level_macro`) carrying both generated
+/// declarations and any cross-package imports introduced hygienically by `quote items`.
+pub record TopMacroExpandOut {
+    pub decls List[syntax.DeclId]
+    pub injected List[ImportBinding]
+}
+
+/// Concatenates `prefix` ahead of `body` without mutating either slice during iteration.
+pub pure fn prepend_decls(prefix List[syntax.DeclId], body List[syntax.DeclId]) List[syntax.DeclId] {
+    if len(prefix) == 0 {
+        return body
+    }
+    var out List[syntax.DeclId] = []
+    var i = 0
+    while i < len(prefix) {
+        out.push(prefix[i])
+        i = ct_step_inc(i)
+    }
+    var j = 0
+    while j < len(body) {
+        out.push(body[j])
+        j = ct_step_inc(j)
+    }
+    out
+}
+
+impl ComptimeContext {
+    /// Allocates synthetic `import <pkg> [as <alias>]` declarations for any cross-package imports
+    /// introduced hygienically by `quote items`, records them in `target_mod.imports`, and appends
+    /// the new `DkImport` declaration IDs into `out_imp_decls` (without mutating `target_mod.decls`
+    /// mid-iteration!).
+    pub pure fn apply_injected_quote_imports(
+        inout self,
+        inout target_mod ExpandedModule,
+        injected List[ImportBinding],
+        inout out_imp_decls List[syntax.DeclId]
+    ) {
+        if len(injected) == 0 {
+            return
+        }
+        var added = false
+        var i = 0
+        while i < len(injected) {
+            let imp = injected[i]
+            var already = false
+            var j = 0
+            while j < len(target_mod.imports) {
+                if target_mod.imports[j].pkg_path == imp.pkg_path
+                    && target_mod.imports[j].alias_name == imp.alias_name {
+                    already = true
+                    break
+                }
+                j = ct_step_inc(j)
+            }
+            if !already {
+                target_mod.imports.push(imp)
+                let leaf = match imp.pkg_path.rfind(".") {
+                    Some(dot) => imp.pkg_path[ct_step_inc(dot)..imp.pkg_path.len()]
+                    None => imp.pkg_path
+                }
+                let nid = self.arena.alloc_node_id()
+                var d = syntax.DeclNode.make(
+                    nid,
+                    syntax.DeclKind.DkImport,
+                    syntax.VisKind.VisPrivate,
+                    [],
+                    imp.pkg_path,
+                    syntax.Span.zero()
+                )
+                if imp.alias_name != leaf {
+                    d.target_name = imp.alias_name
+                }
+                let did = self.arena.alloc_decl(d)
+                self.record_origin(
+                    nid,
+                    "quote_import",
+                    imp.pkg_path,
+                    target_mod.pkg_name,
+                    target_mod.file_path,
+                    syntax.Span.zero()
+                )
+                out_imp_decls.push(did)
+                added = true
+            }
+            i = ct_step_inc(i)
+        }
+        if added {
+            self.set_file_scope(target_mod.pkg_name, target_mod.file_path, target_mod.imports, target_mod.attr_scope)
+        }
+    }
+
+    /// Invokes a `@derive_impl` comptime generator with:
+    ///   1. `TypeInfo` built in the target type's defining file scope (so field aliases/refinements resolve there),
+    ///   2. Fresh `HygieneId` + caller-module `avoid_names` (preventing macro-local capture!),
+    ///   3. Active file scope switched to the `@derive_impl`'s defining module (so private helpers & imports resolve!),
+    ///   4. Definition-site import hygiene for cross-package `quote items`.
+    pub pure fn invoke_derive_impl_hygienic(
+        inout self,
+        inout target_mod ExpandedModule,
+        inout out_imp_decls List[syntax.DeclId],
+        target_decl syntax.DeclNode,
+        trait_name Text,
+        gen_ref IndexedDecl,
+        gen_fn syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        var ev = ComptimeEvaluator.new(self)
+        // 1. Build TypeInfo strictly in the target record/enum's defining scope
+        let ti = ev.ctx.build_type_info_checked(target_decl.name, target_decl.span)?
+        let ti_val = ev.heap.box_type_info(ti)
+        // 2. Collect caller names + allocate fresh HygieneId
+        var avoid List[Text] = []
+        Hygienizer.collect_names_decls(ev.ctx.arena, target_mod.decls, avoid, 0)
+        let hyg_id = ev.ctx.fresh_hygiene_id()
+        // 3. Switch to @derive_impl defining module scope & bind cross-package quote target
+        let prev_pkg = ev.ctx.active_pkg
+        let prev_file = ev.ctx.active_file
+        let prev_imps = ev.ctx.active_imports
+        let prev_attrs = ev.ctx.active_attr_scope
+        ev.active_macro_hyg_id = hyg_id
+        ev.active_macro_avoid = avoid
+        ev.quote_target_pkg = target_mod.pkg_name
+        ev.quote_target_imports = target_mod.imports
+        ev.quote_injected_imports = []
+        if !gen_ref.pkg_name.is_empty() {
+            ev.ctx.activate_file_scope(gen_ref.pkg_name, gen_ref.file_path)
+        }
+        let outcome = ev.invoke_fn_with_writebacks(gen_fn, [ti_val], target_decl.span)
+        let injected = ev.quote_injected_imports
+        ev.ctx.active_pkg = prev_pkg
+        ev.ctx.active_file = prev_file
+        ev.ctx.active_imports = prev_imps
+        ev.ctx.active_attr_scope = prev_attrs
+        ev.active_macro_hyg_id = HygieneId.none()
+        ev.quote_target_pkg = ""
+        ev.quote_target_imports = []
+        ev.quote_injected_imports = []
+        if !outcome.flow.is_normal() {
+            return Err(outcome.flow.err)
+        }
+        let res_node = ev.heap.get(outcome.flow.val)
+        var out List[syntax.DeclId] = []
+        if res_node.kind.tag() == CtValKind.CvQuoteItems.tag() {
+            self = ev.ctx
+            var gi = 0
+            while gi < len(res_node.ast_decls) {
+                let gdid = res_node.ast_decls[gi]
+                match self.get_decl(gdid) {
+                    Some(gd) => {
+                        self.record_origin(
+                            gd.id,
+                            "derive_impl",
+                            trait_name ++ "(" ++ target_decl.name ++ ")",
+                            target_mod.pkg_name,
+                            target_mod.file_path,
+                            target_decl.span
+                        )
+                    }
+                    None => {}
+                }
+                out.push(gdid)
+                gi = ct_step_inc(gi)
+            }
+        } else if res_node.kind.tag() == CtValKind.CvText.tag() && !res_node.text_val.trim().is_empty() {
+            let parsed = match syntax.Parser.parse_source(res_node.text_val) {
+                Ok(p) => p
+                Err(se) => {
+                    return Err(ComptimeError.parse_err(
+                            "parse error in `@derive_impl(" ++ trait_name ++ ")`: " ++ se.message,
+                            target_decl.span
+                    ))
+                }
+            }
+            self = ev.ctx
+            let imp = AstCloner.import_program_decls(parsed.arena, parsed.program, self.arena)?
+            var gi = 0
+            while gi < len(imp) {
+                match self.get_decl(imp[gi]) {
+                    Some(gd) => {
+                        self.record_origin(
+                            gd.id,
+                            "derive_impl",
+                            trait_name ++ "(" ++ target_decl.name ++ ")",
+                            target_mod.pkg_name,
+                            target_mod.file_path,
+                            target_decl.span
+                        )
+                    }
+                    None => {}
+                }
+                out.push(imp[gi])
+                gi = ct_step_inc(gi)
+            }
+        } else {
+            self = ev.ctx
+        }
+        self.apply_injected_quote_imports(target_mod, injected, out_imp_decls)
+        Ok(out)
+    }
+}

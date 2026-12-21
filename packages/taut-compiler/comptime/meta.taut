@@ -513,23 +513,31 @@ impl ParamInfo {
 }
 
 pub record FieldInfo {
-    pub name           Text
-    pub ty             Text
-    pub base_ty        Text
-    pub index          Int
-    pub vis            syntax.VisKind
-    pub is_ghost       Bool
-    pub bit_width      Int
-    pub attrs          List[AttrInfo]
-    pub has_refinement Bool
-    pub refinement     Text
-    pub has_default    Bool
-    pub default_src    Text
-    pub byte_offset    Int
-    pub byte_size      Int
-    pub align          Int
-    pub doc            Text
-    pub span           SpanInfo
+    pub name                 Text
+    pub ty                   Text
+    pub base_ty              Text
+    pub index                Int
+    pub vis                  syntax.VisKind
+    pub is_ghost             Bool
+    pub bit_width            Int
+    pub attrs                List[AttrInfo]
+    pub has_refinement       Bool
+    pub refinement           Text
+    pub refinement_ast       syntax.ExprId
+    pub has_field_refinement Bool
+    pub field_refinement     Text
+    pub field_refinement_ast syntax.ExprId
+    pub has_alias_refinement Bool
+    pub alias_refinement     Text
+    pub alias_refinement_ast syntax.ExprId
+    pub has_default          Bool
+    pub default_src          Text
+    pub default_ast          syntax.ExprId
+    pub byte_offset          Int
+    pub byte_size            Int
+    pub align                Int
+    pub doc                  Text
+    pub span                 SpanInfo
 }
 
 impl FieldInfo {
@@ -579,9 +587,10 @@ pub record TypeInfo {
     pub type_params   List[Text]
     pub fields        List[FieldInfo]
     pub variants      List[VariantInfo]
-    pub attrs         List[AttrInfo]
-    pub where_clauses List[Text]
-    pub size          Int
+    pub attrs             List[AttrInfo]
+    pub where_clauses     List[Text]
+    pub where_clauses_ast List[syntax.ExprId]
+    pub size              Int
     pub align         Int
     pub doc           Text
     pub span          SpanInfo
@@ -666,10 +675,16 @@ impl FnInfo {
 }
 
 pub record AliasInfo {
-    pub exists     Bool
-    pub name       Text
-    pub base_ty    Text
-    pub refinement Text
+    pub exists         Bool
+    pub name           Text
+    pub base_ty        Text
+    pub refinement     Text
+    pub has_refinement Bool
+    pub refinement_ast syntax.ExprId
+    pub has_min        Bool
+    pub min_val        Int
+    pub has_max        Bool
+    pub max_val        Int
 }
 
 impl AttrInfo {

@@ -247,7 +247,18 @@ impl Hygienizer {
             // Hygienize `cond` using enclosing hygienic map so references to macro-introduced binders
             // (e.g. `forall x Bool => comptime if x`) rename to `__hyg_N_x` and fail closed `E0900` (`R7-1`)!
             self.hygienize_expr(arena, ie.cond, ct_step_inc(depth))
+            let saved_len = len(self.renames)
+            if ie.pat.is_some() {
+                var pnames List[Text] = []
+                collect_pat_binders(arena, ie.pat, pnames, 0)
+                var pi = 0
+                while pi < len(pnames) {
+                    self.renames.push(NameRename { from_name = pnames[pi], to_name = pnames[pi] })
+                    pi = ct_step_inc(pi)
+                }
+            }
             self.hygienize_stmts(arena, ie.stmts, ct_step_inc(depth))
+            self.restore_renames(saved_len)
             self.hygienize_comptime_if_branches(arena, ie.rhs, ct_step_inc(depth))
         }
     }
