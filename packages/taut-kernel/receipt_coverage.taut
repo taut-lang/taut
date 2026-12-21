@@ -1322,7 +1322,6 @@ impl ReceiptCoverageAuditor {
         )
         if !r_fs_v.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, r_fs_v) }
 
-        // S-3b: Fail-closed per-property `property_endpoints` audit against verified layer ceilings
         match root.get("property_endpoints") {
             None => {}
             Some(pv) => {
@@ -1332,9 +1331,7 @@ impl ReceiptCoverageAuditor {
                     receipt_verdict,
                     strict
                 )
-                if !pe_res.is_verified() {
-                    return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, pe_res)
-                }
+                if !pe_res.is_verified() { return AuditReport.fail(VERIFICATION_RECEIPT_FORMAT, n, 0, pe_res) }
             }
         }
 
@@ -1357,40 +1354,28 @@ impl ReceiptCoverageAuditor {
         AuditReport.ok(VERIFICATION_RECEIPT_FORMAT, n, n)
     }
 
-    /// Audits per-property `property_endpoints` against verified `layer_coverage` ceilings so
-    /// no property can fabricate an endpoint above its corresponding verified layer role
-    /// (preventing conflation of safety lowering endpoints with functional-spec endpoints).
     @deny(wildcard_match)
     pure fn check_property_endpoints_against_layers(
         pv json.JsonValue,
-        entries List[LayerCoverageRecord],
-        receipt_verdict ReceiptVerdict,
+        es List[LayerCoverageRecord],
+        rv ReceiptVerdict,
         strict Bool
     ) CheckResult {
         let eps = match PropertyEndpoint.parse_list(pv) {
             Ok(xs) => xs
-            Err(e) => {
-                if e.code == DigestMismatch {
-                    return CheckResult.tampered(e.detail)
-                }
-                return CheckResult.rejected(e.code, e.detail)
-            }
+            Err(e) => { return if e.code == DigestMismatch { CheckResult.tampered(e.detail) } else { CheckResult.rejected(e.code, e.detail) } }
         }
-        var max_fs_rank = -1
-        var max_sl_rank = -1
-        var ei = 0
-        while ei < entries.len() {
-            let e = entries[ei]
+        var max_fs = -1; var max_sl = -1; var ei = 0
+        while ei < es.len() {
+            let e = es[ei]
             if e.verified_obligations.raw() > 0 && !e.has_disallowed_axiom() && !e.has_incomplete_lean_replay() {
                 let er = e.endpoint.rank()
                 match e.role() {
                     LayerRole.FunctionalSpec => {
-                        if er > max_fs_rank { max_fs_rank = er }
-                        if er > max_sl_rank { max_sl_rank = er }
+                        if er > max_fs { max_fs = er }
+                        if er > max_sl { max_sl = er }
                     }
-                    LayerRole.LoweringTv => {
-                        if er > max_sl_rank { max_sl_rank = er }
-                    }
+                    LayerRole.LoweringTv => if er > max_sl { max_sl = er }
                     LayerRole.ExportOnly | LayerRole.Unknown => {}
                 }
             }
@@ -1400,36 +1385,16 @@ impl ReceiptCoverageAuditor {
         while pi < eps.len() {
             let p = eps[pi]
             if !p.is_proved() {
-                if receipt_verdict == ReceiptVerdict.ProvedClean {
-                    return CheckResult.tampered(
-                        "`PROVED_CLEAN` receipt cannot carry unproved property `" ++ p.root_id ++ "`"
-                    )
+                if rv == ReceiptVerdict.ProvedClean {
+                    return CheckResult.tampered("`PROVED_CLEAN` has unproved `" ++ p.root_id ++ "`")
                 }
                 if strict {
-                    return CheckResult.rejected(
-                        InvalidFormat,
-                        "strict gate rejected unproved property `" ++ p.root_id ++ "`"
-                    )
+                    return CheckResult.rejected(InvalidFormat, "strict gate rejected unproved `" ++ p.root_id ++ "`")
                 }
             } else {
-                match p.endpoint_option() {
-                    Some(ep) => {
-                        let ceiling = match p.kind {
-                            PropertyKind.FunctionalSpec => max_fs_rank
-                            PropertyKind.Safety | PropertyKind.Frame => max_sl_rank
-                        }
-                        if ep.rank() > ceiling {
-                            return CheckResult.tampered(
-                                "property `" ++ p.root_id ++ "` (" ++ p.kind.label()
-                                ++ ") claims endpoint `" ++ ep.label()
-                                ++ "` exceeding verified layer ceiling"
-                            )
-                        }
-                    }
-                    None => {
-                        return CheckResult.tampered("proved property `" ++ p.root_id ++ "` missing endpoint")
-                    }
-                }
+                let ep = p.endpoint_option() ?? return CheckResult.tampered("proved `" ++ p.root_id ++ "` missing endpoint")
+                let ceil = match p.kind { PropertyKind.FunctionalSpec | PropertyKind.Frame => max_fs, PropertyKind.Safety => max_sl }
+                if ep.rank() > ceil { return CheckResult.tampered("`" ++ p.root_id ++ "` exceeds layer ceiling") }
             }
             pi = step_inc(pi)
         }

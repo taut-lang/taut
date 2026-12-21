@@ -766,10 +766,9 @@ impl ReceiptEmitter {
         .set("translation_validation", json.JInt(0))
 
         let prop_eps = ReceiptPropertyBuilder.collect_property_endpoints(
-            src,
-            parsed,
             rep,
             mir_verified,
+            false,
             skip_verify
         )
 

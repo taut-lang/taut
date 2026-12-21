@@ -406,10 +406,7 @@ impl ReceiptSealVerifier {
             Ok(c) => { return crypto.crypto_sha256_hex(c) }
             Err(_) => {}
         }
-        match ReceiptCanonicalizer.canon_property_endpoints(val) {
-            Ok(c) => { return crypto.crypto_sha256_hex(c) }
-            Err(_) => {}
-        }
+        match ReceiptCanonicalizer.canon_property_endpoints(val) { Ok(c) => { return crypto.crypto_sha256_hex(c) }, Err(_) => {} }
         crypto.crypto_sha256_hex(serde_rewrite_fallback_str(val.stringify()))
     }
 
@@ -467,18 +464,9 @@ impl ReceiptSealVerifier {
             None => {}
         }
         match cur.get("property_endpoints") {
-            Some(pv) => {
-                let has_items = match json_as_array_strict(pv) {
-                    Some(arr) => arr.len() > 0
-                    None => false
-                }
-                if has_items {
-                    let pe_str = match ReceiptCanonicalizer.canon_property_endpoints(pv) {
-                        Ok(c) => c
-                        Err(_) => serde_rewrite_fallback_str(pv.stringify())
-                    }
-                    cur = cur.set("property_endpoints_sha256", json.JStr(crypto.crypto_sha256_hex(pe_str)))
-                }
+            Some(pv) => if (match json_as_array_strict(pv) { Some(arr) => arr.len() > 0, None => false }) {
+                let pe_str = match ReceiptCanonicalizer.canon_property_endpoints(pv) { Ok(c) => c, Err(_) => serde_rewrite_fallback_str(pv.stringify()) }
+                cur = cur.set("property_endpoints_sha256", json.JStr(crypto.crypto_sha256_hex(pe_str)))
             }
             None => {}
         }
@@ -607,53 +595,33 @@ impl ReceiptSealVerifier {
             }
         }
 
-        // Verify `property_endpoints_sha256` <-> `property_endpoints` symmetrically (`S-3b`)
         var pe_sha_opt Option[Text] = None
         match root.get("property_endpoints_sha256") {
-            None => {}
             Some(v) => {
-                let s = v.as_str() ?? return CheckResult.rejected(
-                    InvalidFormat,
-                    "`property_endpoints_sha256` must be a string"
-                )
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`property_endpoints_sha256` must be string")
                 if s.len() > 0 {
-                    if !is_lower_hex_digest(s) {
-                        return CheckResult.tampered("malformed `property_endpoints_sha256` digest")
-                    }
+                    if !is_lower_hex_digest(s) { return CheckResult.tampered("malformed `property_endpoints_sha256`") }
                     pe_sha_opt = Some(s)
                 }
             }
+            None => {}
         }
         match root.get("property_endpoints") {
-            None => {
-                if pe_sha_opt.is_some() {
-                    return CheckResult.tampered("non-empty `property_endpoints_sha256` without `property_endpoints`")
-                }
-            }
+            None => if pe_sha_opt.is_some() { return CheckResult.tampered("`property_endpoints_sha256` without `property_endpoints`") }
             Some(pv) => {
-                let arr = json_as_array_strict(pv) ?? return CheckResult.rejected(
-                    InvalidFormat,
-                    "`property_endpoints` is not an array"
-                )
+                let arr = json_as_array_strict(pv) ?? return CheckResult.rejected(InvalidFormat, "`property_endpoints` not array")
                 if arr.len() == 0 {
                     if pe_sha_opt.is_some() {
-                        return CheckResult.tampered("non-empty `property_endpoints_sha256` with empty `property_endpoints`")
+                        return CheckResult.tampered("`property_endpoints_sha256` with empty `property_endpoints`")
                     }
                 } else {
-                    let pe_sha = pe_sha_opt ?? return CheckResult.tampered(
-                        "non-empty `property_endpoints` missing `property_endpoints_sha256` seal"
-                    )
+                    let pe_sha = pe_sha_opt ?? return CheckResult.tampered("`property_endpoints` missing `property_endpoints_sha256`")
                     let canon_pe = match ReceiptCanonicalizer.canon_property_endpoints(pv) {
                         Ok(c) => c
-                        Err(e) => {
-                            if e.code == DigestMismatch {
-                                return CheckResult.tampered(e.detail)
-                            }
-                            return CheckResult.rejected(e.code, e.detail)
-                        }
+                        Err(e) => { return if e.code == DigestMismatch { CheckResult.tampered(e.detail) } else { CheckResult.rejected(e.code, e.detail) } }
                     }
                     if !crypto.ct_eq(pe_sha, crypto.crypto_sha256_hex(canon_pe)) {
-                        return CheckResult.tampered("`property_endpoints_sha256` does not match canonical `property_endpoints`")
+                        return CheckResult.tampered("`property_endpoints_sha256` mismatch")
                     }
                 }
             }

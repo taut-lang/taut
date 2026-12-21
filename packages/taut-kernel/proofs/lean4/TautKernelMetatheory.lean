@@ -999,558 +999,201 @@ theorem thm_prod_farkas_rejects_i64_overflow :
   decide
 
 -- =========================================================================
--- 2c. Narrow Slice S-3a: End-to-End Wire Column-Mapped Decoding + Bijection
+-- 2c. Narrow Slice S-3a: Wire Column-Mapped Decoding + Bijection
 --     + Checked i64/i128 Overflow Guards → `thm_farkas_matrix_sound`
---     (Mirrors `packages/taut-kernel/farkas.taut`: `FarkasWireCert` +
---      `FarkasChecker.verify_wire_i64` / `verify_wire_i128`)
 -- =========================================================================
 
-/-- Wire-level indexed sparse linear term `(colIdx, coeff)`. -/
 structure WireFarkasTerm where
   colIdx : Int
-  coeff  : Int
+  coeff : Int
   deriving DecidableEq
-
-/-- Wire-level indexed linear inequality row. -/
 structure WireFarkasRow where
   terms : List WireFarkasTerm
-  rhs   : Int
+  rhs : Int
   deriving DecidableEq
-
-/-- Production wire Farkas certificate with explicit column-name table (`colTable`). -/
 structure WireFarkasCert where
   colTable : List String
-  rows     : List WireFarkasRow
-  weights  : List Int
+  rows : List WireFarkasRow
+  weights : List Int
   deriving DecidableEq
 
-/-- Executable duplicate-free predicate matching `FarkasWireCert.validate_col_table`. -/
-def listNoDupBool : List String → Bool
-  | [] => true
-  | x :: xs => !xs.contains x && listNoDupBool xs
-
-/-- Column-table well-formedness: non-empty, all variable names non-empty, pairwise distinct. -/
-def colTableValid (cols : List String) : Bool :=
-  !cols.isEmpty && cols.all (fun s => !s.isEmpty) && listNoDupBool cols
-
-/-- Fail-closed bounds-checked column lookup `0 ≤ idx < cols.length` (returns `none` OOB). -/
+def listNoDupBool : List String → Bool | [] => true | x :: xs => !xs.contains x && listNoDupBool xs
+def colTableValid (cols : List String) : Bool := !cols.isEmpty && cols.all (fun s => !s.isEmpty) && listNoDupBool cols
 def lookupCol (cols : List String) (idx : Int) : Option String :=
-  if h0 : 0 ≤ idx then
-    if hk : idx.toNat < cols.length then
-      some cols[idx.toNat]
-    else
-      none
-  else
-    none
-
-/-- Decodes one wire term via `lookupCol` (rejects any out-of-bounds `colIdx`). -/
+  if h0 : 0 ≤ idx then if hk : idx.toNat < cols.length then some cols[idx.toNat] else none else none
 def decodeWireTerm (cols : List String) (t : WireFarkasTerm) : Option ProdFarkasTerm :=
-  match lookupCol cols t.colIdx with
-  | none => none
-  | some name => some { varName := name, coeff := t.coeff }
-
-/-- Decodes all wire terms in a row fail-closed. -/
-def decodeWireTerms (cols : List String) : List WireFarkasTerm → Option (List ProdFarkasTerm)
-  | [] => some []
-  | t :: ts =>
-    match decodeWireTerm cols t, decodeWireTerms cols ts with
-    | some pt, some pts => some (pt :: pts)
-    | _, _ => none
-
-/-- Decodes one wire row fail-closed. -/
+  (lookupCol cols t.colIdx).map (fun name => { varName := name, coeff := t.coeff })
 def decodeWireRow (cols : List String) (r : WireFarkasRow) : Option ProdFarkasRow :=
-  match decodeWireTerms cols r.terms with
-  | none => none
-  | some pts => some { terms := pts, rhs := r.rhs }
-
-/-- Decodes all wire rows fail-closed. -/
-def decodeWireRows (cols : List String) : List WireFarkasRow → Option (List ProdFarkasRow)
-  | [] => some []
-  | r :: rs =>
-    match decodeWireRow cols r, decodeWireRows cols rs with
-    | some pr, some prs => some (pr :: prs)
-    | _, _ => none
-
-/-- Full production wire Farkas decoder mirroring `FarkasWireCert.decode_to_big_cert`. -/
+  (r.terms.mapM (decodeWireTerm cols)).map (fun pts => { terms := pts, rhs := r.rhs })
 def decodeWireFarkasCert (wire : WireFarkasCert) : Option ProdFarkasCert :=
-  if !colTableValid wire.colTable then
-    none
-  else if wire.rows.isEmpty || wire.rows.length != wire.weights.length then
-    none
-  else
-    match decodeWireRows wire.colTable wire.rows with
-    | none => none
-    | some prows => some { rows := prows, weights := wire.weights }
-
-/-- Direct semantic evaluation of wire terms via column index assignment `colVal : Int → Int`. -/
-def evalWireTerms (terms : List WireFarkasTerm) (colVal : Int → Int) : Int :=
-  match terms with
-  | [] => 0
-  | t :: ts => t.coeff * colVal t.colIdx + evalWireTerms ts colVal
-
-/-- Direct semantic satisfaction of a wire row under column environment. -/
-def holdsWireRow (r : WireFarkasRow) (colVal : Int → Int) : Prop :=
-  evalWireTerms r.terms colVal ≤ r.rhs
-
-/-- Checks every input integer in a wire certificate fits within `[lo, hi]`. -/
+  if !colTableValid wire.colTable || wire.rows.isEmpty || wire.rows.length != wire.weights.length then none
+  else (wire.rows.mapM (decodeWireRow wire.colTable)).map (fun prows => { rows := prows, weights := wire.weights })
 def wireInputsInRange (lo hi : Int) (wire : WireFarkasCert) : Bool :=
-  wire.weights.all (inIntRange lo hi) &&
-  wire.rows.all (fun r => inIntRange lo hi r.rhs && r.terms.all (fun t => inIntRange lo hi t.coeff))
+  wire.weights.all (inIntRange lo hi) && wire.rows.all (fun r => inIntRange lo hi r.rhs && r.terms.all (fun t => inIntRange lo hi t.coeff))
 
-/-- End-to-end production wire Farkas checker (`accept`) combining:
-    1. Column-table bijection validation (`colTableValid`),
-    2. Bounds-checked wire decoding (`decodeWireFarkasCert`),
-    3. Input range validation `[lo, hi]`,
-    4. Strict positivity (`∃ w > 0`),
-    5. Checked `[lo, hi]` arithmetic + zero column residuals + strict negative RHS + premise binding. -/
-def acceptWireFarkasCert (lo hi : Int)
-    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
+def acceptWireFarkasCert (lo hi : Int) (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
     (wire : WireFarkasCert) : ProdFarkasVerdict :=
-  if !colTableValid wire.colTable then
-    .uncertified "invalid_col_table"
-  else if !wireInputsInRange lo hi wire then
-    .uncertified "input_out_of_range"
-  else if !wire.weights.any (fun w => decide (w > 0)) then
-    .uncertified "weights_all_zero"
-  else
-    match decodeWireFarkasCert wire with
+  if !colTableValid wire.colTable then .uncertified "invalid_col_table"
+  else if !wireInputsInRange lo hi wire then .uncertified "input_out_of_range"
+  else if !wire.weights.any (fun w => decide (w > 0)) then .uncertified "weights_all_zero"
+  else match decodeWireFarkasCert wire with
     | none => .uncertified "wire_decode_oob_or_mismatch"
     | some cert => checkProdFarkasCert lo hi premises negGoal cert
 
 def acceptWireFarkasCertI64 := acceptWireFarkasCert I64_MIN I64_MAX
 def acceptWireFarkasCertI128 := acceptWireFarkasCert I128_MIN I128_MAX
+def acceptWireFarkasUnbound (lo hi : Int) (wire : WireFarkasCert) : Bool :=
+  match decodeWireFarkasCert wire with | none => false | some cert => acceptWireFarkasCert lo hi cert.rows none wire == .certified
 
-private theorem listNoDupBool_implies_nodup (xs : List String)
-    (h : listNoDupBool xs = true) : NoDupList xs := by
-  induction xs with
-  | nil => exact NoDupList.nil
-  | cons x rest ih =>
-    unfold listNoDupBool at h
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-    rcases h with ⟨hnotc, hrest⟩
-    refine NoDupList.cons ?_ (ih hrest)
-    intro hmem
-    have hc : rest.contains x = true := List.contains_iff_mem.mpr hmem
-    rw [hnotc] at hc
-    cases hc
+private theorem listNoDupBool_nodup : ∀ xs, listNoDupBool xs = true → NoDupList xs
+  | [], _ => NoDupList.nil
+  | x :: xs, h => by simp [listNoDupBool] at h; exact NoDupList.cons h.1 (listNoDupBool_nodup xs h.2)
 
-/-- Column-table validation guarantees duplicate-freedom (`NoDupList cols`). -/
-theorem thm_colTableValid_nodup (cols : List String)
-    (h : colTableValid cols = true) : NoDupList cols := by
-  unfold colTableValid at h
-  simp only [Bool.and_eq_true] at h
-  exact listNoDupBool_implies_nodup cols h.2
+theorem thm_colTableValid_nodup (cols : List String) (h : colTableValid cols = true) : NoDupList cols :=
+  listNoDupBool_nodup cols (by unfold colTableValid at h; simp only [Bool.and_eq_true] at h; exact h.2)
 
-private theorem nodup_getElem_inj (cols : List String) (hnd : NoDupList cols)
-    (i j : Nat) (hi : i < cols.length) (hj : j < cols.length)
-    (heq : cols[i] = cols[j]) : i = j := by
-  induction hnd generalizing i j with
-  | nil => cases hi
-  | @cons c cs hnot _ ih =>
-    cases i with
-    | zero =>
-      cases j with
-      | zero => rfl
-      | succ j' =>
-        have hj' : j' < cs.length := Nat.lt_of_succ_lt_succ hj
-        have hmem : cs[j'] ∈ cs := List.getElem_mem hj'
-        have hce : c = cs[j'] := heq
-        rw [hce] at hnot
-        exact absurd hmem hnot
-    | succ i' =>
-      cases j with
-      | zero =>
-        have hi' : i' < cs.length := Nat.lt_of_succ_lt_succ hi
-        have hmem : cs[i'] ∈ cs := List.getElem_mem hi'
-        have hce : cs[i'] = c := heq
-        rw [← hce] at hnot
-        exact absurd hmem hnot
-      | succ j' =>
-        have hrec := ih i' j' (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hj) heq
-        omega
+private theorem nodup_getElem_inj : ∀ {cols : List String}, NoDupList cols →
+    ∀ i j (hi : i < cols.length) (hj : j < cols.length), cols[i] = cols[j] → i = j
+  | [], .nil, _, _, hi, _, _ => absurd hi (Nat.not_lt_zero _)
+  | _ :: _, .cons _ _, 0, 0, _, _, _ => rfl
+  | _ :: _, .cons hnot _, 0, _ + 1, _, hj, heq => by
+    simp only [List.getElem_cons_zero, List.getElem_cons_succ] at heq
+    exact absurd (heq ▸ List.getElem_mem (Nat.lt_of_succ_lt_succ hj)) hnot
+  | _ :: _, .cons hnot _, _ + 1, 0, hi, _, heq => by
+    simp only [List.getElem_cons_zero, List.getElem_cons_succ] at heq
+    exact absurd (heq.symm ▸ List.getElem_mem (Nat.lt_of_succ_lt_succ hi)) hnot
+  | _ :: _, .cons _ hnd, _ + 1, _ + 1, hi, hj, heq => by
+    simp only [List.getElem_cons_succ] at heq
+    exact congrArg Nat.succ (nodup_getElem_inj hnd _ _ (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hj) heq)
 
-/-- Column-Index Bijection Theorem (Injectivity): under a valid column table,
-    distinct column indices ALWAYS map to distinct variable names (`lookupCol` is injective). -/
-theorem thm_colIdx_bijection_injective (cols : List String)
-    (hvalid : colTableValid cols = true)
-    (i j : Int) (s : String)
-    (hi : lookupCol cols i = some s)
-    (hj : lookupCol cols j = some s) : i = j := by
-  have hnd : NoDupList cols := thm_colTableValid_nodup cols hvalid
+theorem thm_colIdx_bijection_injective (cols : List String) (hv : colTableValid cols = true)
+    (i j : Int) (s : String) (hi : lookupCol cols i = some s) (hj : lookupCol cols j = some s) : i = j := by
   unfold lookupCol at hi hj
-  split at hi
-  · rename_i hi0
-    split at hi
-    · rename_i hilt
-      split at hj
-      · rename_i hj0
-        split at hj
-        · rename_i hjlt
-          injection hi with hsi
-          injection hj with hsj
-          have hnat := nodup_getElem_inj cols hnd i.toNat j.toNat hilt hjlt (hsi.trans hsj.symm)
-          omega
-        · cases hj
-      · cases hj
-    · cases hi
-  · cases hi
+  repeat (first | (split at hi <;> try cases hi) | (split at hj <;> try cases hj))
+  injection hj with heq; have := nodup_getElem_inj (thm_colTableValid_nodup cols hv) j.toNat i.toNat ‹_› ‹_› heq; omega
 
-/-- Column-Index Bijection Theorem (Surjectivity onto `cols`): every `s ∈ cols` is hit by
-    a unique in-bounds column index `0 ≤ idx < cols.length`. -/
-theorem thm_colIdx_bijection_surjective (cols : List String) (s : String)
-    (hmem : s ∈ cols) :
+theorem thm_colIdx_bijection_surjective (cols : List String) (s : String) (hm : s ∈ cols) :
     ∃ idx : Int, 0 ≤ idx ∧ idx < cols.length ∧ lookupCol cols idx = some s := by
   induction cols with
-  | nil => cases hmem
+  | nil => cases hm
   | cons c cs ih =>
-    cases hmem with
-    | head =>
-      refine ⟨0, by omega, by simp, ?_⟩
-      simp [lookupCol]
-    | tail _ hm =>
-      rcases ih hm with ⟨idx, h0, hlt, hlu⟩
+    cases hm with
+    | head => exact ⟨0, by omega, by simp, by simp [lookupCol]⟩
+    | tail _ h =>
+      rcases ih h with ⟨idx, h0, hlt, hlu⟩
       refine ⟨idx + 1, by omega, by simp; omega, ?_⟩
       unfold lookupCol at hlu ⊢
-      have h0' : 0 ≤ idx + 1 := by omega
-      have hnat : (idx + 1).toNat = idx.toNat + 1 := by omega
-      have hlt_nat : idx.toNat < cs.length := by omega
-      have hlt' : idx.toNat + 1 < (c :: cs).length := by simp; omega
-      simp only [h0, hlt_nat, ↓reduceDIte] at hlu
-      simp only [h0', hnat, hlt', ↓reduceDIte, List.getElem_cons_succ]
-      exact hlu
+      have hlt_n : idx.toNat < cs.length := by omega
+      simp only [h0, hlt_n, ↓reduceDIte] at hlu
+      simp only [show 0 ≤ idx + 1 by omega, show (idx + 1).toNat = idx.toNat + 1 by omega, show idx.toNat + 1 < (c :: cs).length by simp; omega, ↓reduceDIte, List.getElem_cons_succ, hlu]
 
-private theorem decodeWireTerms_cov (cols : List String)
-    (wterms : List WireFarkasTerm) (pterms : List ProdFarkasTerm)
-    (hdec : decodeWireTerms cols wterms = some pterms) :
-    ∀ pt ∈ pterms, pt.varName ∈ cols := by
-  induction wterms generalizing pterms with
-  | nil =>
-    unfold decodeWireTerms at hdec
-    injection hdec with heq
-    subst heq
-    intro pt hpt; cases hpt
-  | cons wt wts ih =>
-    unfold decodeWireTerms at hdec
-    cases ht : decodeWireTerm cols wt with
-    | none => simp [ht] at hdec
-    | some pt0 =>
-      cases hts : decodeWireTerms cols wts with
-      | none => simp [ht, hts] at hdec
-      | some pts =>
-        simp [ht, hts] at hdec
-        subst hdec
-        intro pt hpt
-        cases hpt with
-        | head =>
-          unfold decodeWireTerm at ht
-          cases hlu : lookupCol cols wt.colIdx with
-          | none => simp [hlu] at ht
-          | some nm =>
-            simp [hlu] at ht
-            subst ht
-            unfold lookupCol at hlu
-            split at hlu
-            · split at hlu
-              · rename_i hlt
-                injection hlu with hnm
-                subst hnm
-                exact List.getElem_mem hlt
-              · cases hlu
-            · cases hlu
-        | tail _ hmem => exact ih pts hts pt hmem
+private theorem lookupCol_mem {cols : List String} {idx : Int} {s : String} (h : lookupCol cols idx = some s) : s ∈ cols := by
+  unfold lookupCol at h; repeat (split at h <;> try cases h)
+  exact List.getElem_mem ‹_›
 
-private theorem decodeWireRows_cov (cols : List String)
-    (wrows : List WireFarkasRow) (prows : List ProdFarkasRow)
-    (hdec : decodeWireRows cols wrows = some prows) :
-    ∀ pr ∈ prows, ∀ pt ∈ pr.terms, pt.varName ∈ cols := by
-  induction wrows generalizing prows with
-  | nil =>
-    unfold decodeWireRows at hdec
-    injection hdec with heq
-    subst heq
-    intro pr hpr; cases hpr
-  | cons wr wrs ih =>
-    unfold decodeWireRows at hdec
-    cases hr : decodeWireRow cols wr with
-    | none => simp [hr] at hdec
-    | some pr0 =>
-      cases hrs : decodeWireRows cols wrs with
-      | none => simp [hr, hrs] at hdec
-      | some prs =>
-        simp [hr, hrs] at hdec
-        subst hdec
-        intro pr hpr
-        cases hpr with
-        | head =>
-          unfold decodeWireRow at hr
-          cases ht : decodeWireTerms cols wr.terms with
-          | none => simp [ht] at hr
-          | some pts =>
-            simp [ht] at hr
-            subst hr
-            exact decodeWireTerms_cov cols wr.terms pts ht
-        | tail _ hmem => exact ih prs hrs pr hmem
+private theorem decodeWireTerms_cov (cols : List String) : ∀ {wts : List WireFarkasTerm} {pts : List ProdFarkasTerm},
+    wts.mapM (decodeWireTerm cols) = some pts → ∀ pt ∈ pts, pt.varName ∈ cols
+  | [], _, h => by simp at h; subst h; intro _ hp; cases hp
+  | wt :: wts, _, h => by
+    simp only [List.mapM_cons] at h
+    cases h0 : decodeWireTerm cols wt <;> cases hts : wts.mapM (decodeWireTerm cols) <;> simp [h0, hts] at h
+    subst h; intro pt hp; cases hp with
+    | head => unfold decodeWireTerm at h0; cases hlu : lookupCol cols wt.colIdx <;> simp [hlu] at h0; subst h0; exact lookupCol_mem hlu
+    | tail _ hm => exact decodeWireTerms_cov cols hts pt hm
 
-/-- Exact semantic preservation of wire decoding: evaluating wire terms through the
-    column table `cols` equals evaluating the decoded sparse terms under `env`! -/
-theorem thm_evalWireTerms_eq_evalProdTerms (cols : List String)
-    (wterms : List WireFarkasTerm) (pterms : List ProdFarkasTerm)
-    (env : String → Int)
-    (hdec : decodeWireTerms cols wterms = some pterms) :
-    evalWireTerms wterms (fun idx => match lookupCol cols idx with | some s => env s | none => 0) =
-      evalProdTerms pterms env := by
-  induction wterms generalizing pterms with
-  | nil =>
-    unfold decodeWireTerms at hdec
-    injection hdec with heq
-    subst heq
-    rfl
-  | cons wt wts ih =>
-    unfold decodeWireTerms at hdec
-    cases ht : decodeWireTerm cols wt with
-    | none => simp [ht] at hdec
-    | some pt0 =>
-      cases hts : decodeWireTerms cols wts with
-      | none => simp [ht, hts] at hdec
-      | some pts =>
-        simp [ht, hts] at hdec
-        subst hdec
-        unfold decodeWireTerm at ht
-        cases hlu : lookupCol cols wt.colIdx with
-        | none => simp [hlu] at ht
-        | some s =>
-          simp [hlu] at ht
-          subst ht
-          simp only [evalWireTerms, evalProdTerms, hlu]
-          rw [ih pts hts]
+private theorem decodeWireRows_cov (cols : List String) : ∀ {wrs : List WireFarkasRow} {prs : List ProdFarkasRow},
+    wrs.mapM (decodeWireRow cols) = some prs → ∀ pr ∈ prs, ∀ pt ∈ pr.terms, pt.varName ∈ cols
+  | [], _, h => by simp at h; subst h; intro _ hp; cases hp
+  | wr :: wrs, _, h => by
+    simp only [List.mapM_cons] at h
+    cases h0 : decodeWireRow cols wr <;> cases hrs : wrs.mapM (decodeWireRow cols) <;> simp [h0, hrs] at h
+    subst h; intro pr hp; cases hp with
+    | head => unfold decodeWireRow at h0; cases ht : wr.terms.mapM (decodeWireTerm cols) <;> simp [ht] at h0; subst h0; exact decodeWireTerms_cov cols ht
+    | tail _ hm => exact decodeWireRows_cov cols hrs pr hm
 
-/-- End-to-End Production Wire Farkas -> `thm_farkas_matrix_sound` Correspondence Theorem:
-    whenever `acceptWireFarkasCert` returns `.certified`, `wire` decodes via the valid column
-    bijection `wire.colTable` into `cert` whose dense matrix projection directly satisfies ALL
-    hypotheses of `thm_farkas_matrix_sound` (non-negative + strictly positive weights, exact
-    zero column sums, strict negative combined RHS, and premise binding). -/
+/-- End-to-End Wire Farkas → `thm_farkas_matrix_sound` Correspondence Theorem. -/
 theorem thm_wire_farkas_matrix_correspondence (lo hi : Int)
-    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
-    (wire : WireFarkasCert)
+    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow) (wire : WireFarkasCert)
     (hacc : acceptWireFarkasCert lo hi premises negGoal wire = .certified) :
     ∃ cert : ProdFarkasCert,
-      decodeWireFarkasCert wire = some cert ∧
-      NoDupList wire.colTable ∧
+      decodeWireFarkasCert wire = some cert ∧ NoDupList wire.colTable ∧
       (∀ r ∈ cert.rows, ∀ t ∈ r.terms, t.varName ∈ wire.colTable) ∧
       (∀ r ∈ cert.rows, rowAllowed premises negGoal r = true) ∧
-      (∀ wi ∈ cert.weights, 0 ≤ wi) ∧
-      (∃ wi ∈ cert.weights, 0 < wi) ∧
+      (∀ wi ∈ cert.weights, 0 ≤ wi) ∧ (∃ wi ∈ cert.weights, 0 < wi) ∧
       (∀ c ∈ weightedRowSum cert.weights (cert.rows.map (encodeDenseRow wire.colTable)), c = 0) ∧
       dotInt cert.weights (cert.rows.map ProdFarkasRow.rhs) < 0 := by
   unfold acceptWireFarkasCert at hacc
-  split at hacc; · cases hacc
-  rename_i hcol_not
-  have hcol_valid : colTableValid wire.colTable = true := by
-    cases h : colTableValid wire.colTable
-    · exact absurd (by simp [h]) hcol_not
-    · rfl
-  split at hacc; · cases hacc
-  split at hacc; · cases hacc
-  rename_i hpos_not
-  have hpos_any : wire.weights.any (fun w => decide (w > 0)) = true := by
-    cases h : wire.weights.any (fun w => decide (w > 0))
-    · exact absurd (by simp [h]) hpos_not
-    · rfl
+  (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc)
+  rename_i hcol_n _ hpos_n
+  have hcol : colTableValid wire.colTable = true := Bool.of_not_eq_false (by simpa using hcol_n)
+  have hpos_b : wire.weights.any (fun w => decide (w > 0)) = true := Bool.of_not_eq_false (by simpa using hpos_n)
   cases hdec : decodeWireFarkasCert wire with
   | none => simp [hdec] at hacc
   | some cert =>
-    simp only [hdec] at hacc
-    have hnd : NoDupList wire.colTable := thm_colTableValid_nodup wire.colTable hcol_valid
-    have hcov : ∀ r ∈ cert.rows, ∀ t ∈ r.terms, t.varName ∈ wire.colTable := by
-      unfold decodeWireFarkasCert at hdec
-      split at hdec; · cases hdec
-      split at hdec; · cases hdec
-      cases hdr : decodeWireRows wire.colTable wire.rows with
-      | none => simp [hdr] at hdec
-      | some prows =>
-        simp [hdr] at hdec
-        subst hdec
-        exact decodeWireRows_cov wire.colTable wire.rows prows hdr
-    have hweights_eq : cert.weights = wire.weights := by
-      unfold decodeWireFarkasCert at hdec
-      split at hdec; · cases hdec
-      split at hdec; · cases hdec
-      cases hdr : decodeWireRows wire.colTable wire.rows with
-      | none => simp [hdr] at hdec
-      | some prows =>
-        simp [hdr] at hdec
-        subst hdec
-        rfl
-    have hpos_ex : ∃ wi ∈ cert.weights, 0 < wi := by
-      rw [hweights_eq]
-      rcases List.any_eq_true.mp hpos_any with ⟨w, hw_mem, hw_gt⟩
-      exact ⟨w, hw_mem, of_decide_eq_true hw_gt⟩
-    -- Extract remaining checkProdFarkasCert postconditions
-    unfold checkProdFarkasCert at hacc
-    split at hacc; · cases hacc
-    rename_i hnonempty
-    split at hacc; · cases hacc
-    split at hacc; · cases hacc
-    rename_i hbound_not
-    split at hacc; · cases hacc
-    cases hrows_acc : checkedAccumRows lo hi cert.rows cert.weights [] 0 with
-    | none => simp [hrows_acc] at hacc
-    | some pair =>
-      rcases pair with ⟨acc, rhsSum⟩
-      simp only [hrows_acc] at hacc
-      split at hacc; · cases hacc
-      rename_i hres_not
-      split at hacc; · cases hacc
-      rename_i hrhs_not
-      have hall_bound : cert.rows.all (rowAllowed premises negGoal) = true := by
-        cases h : cert.rows.all (rowAllowed premises negGoal)
-        · exact absurd (by simp [h]) hbound_not
-        · rfl
-      have hall_zero : acc.all (fun p => p.2 == 0) = true := by
-        cases h : acc.all (fun p => p.2 == 0)
-        · exact absurd (by simp [h]) hres_not
-        · rfl
-      have hrhs_neg : farkas_rhs_contradiction rhsSum = true := by
-        cases h : farkas_rhs_contradiction rhsSum
-        · exact absurd (by simp [h]) hrhs_not
-        · rfl
-      rcases checkedAccumRows_sound lo hi cert.rows cert.weights [] 0 acc rhsSum hrows_acc with
-        ⟨hlen, hw, hrhs_eq, hacc_eq⟩
-      have hrhs_lt : dotInt cert.weights (cert.rows.map ProdFarkasRow.rhs) < 0 := by
-        have hlt : rhsSum < 0 := (thm_farkas_rhs_contradiction rhsSum).mp hrhs_neg
-        omega
-      have hweights_ne : cert.weights ≠ [] := by
-        intro hw_nil
-        rw [hw_nil] at hlen
-        cases hrows : cert.rows with
-        | nil => exact hnonempty (by simp [hrows])
-        | cons _ _ => simp [hrows] at hlen
-      have hcancel :
-          ∀ c ∈ weightedRowSum cert.weights (cert.rows.map (encodeDenseRow wire.colTable)), c = 0 := by
-        rw [weightedRowSum_encodeDenseRows_eq wire.colTable cert.weights cert.rows hlen.symm hweights_ne]
-        intro c hc
-        rcases List.mem_map.mp hc with ⟨v, _, rfl⟩
-        have hz := accumLookup_zero_of_all_zero acc hall_zero v
-        have heq := hacc_eq v
-        simp only [accumLookup] at heq
-        omega
-      exact ⟨cert, rfl, hnd, hcov, List.all_eq_true.mp hall_bound, hw, hpos_ex, hcancel, hrhs_lt⟩
+    simp only [hdec] at hacc; have hdec_body := hdec; unfold decodeWireFarkasCert at hdec_body
+    split at hdec_body <;> try cases hdec_body
+    cases hdr : wire.rows.mapM (decodeWireRow wire.colTable) with
+    | none => simp [hdr] at hdec_body
+    | some prows =>
+      simp [hdr] at hdec_body; subst hdec_body
+      rcases List.any_eq_true.mp hpos_b with ⟨w0, hw0_m, hw0_p⟩
+      unfold checkProdFarkasCert at hacc
+      (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc)
+      rename_i hne _ hbd_n _
+      cases hrows : checkedAccumRows lo hi prows wire.weights [] 0 with
+      | none => simp [hrows] at hacc
+      | some pair =>
+        rcases pair with ⟨acc, rhsSum⟩; simp only [hrows] at hacc
+        (split at hacc <;> try cases hacc); (split at hacc <;> try cases hacc)
+        rename_i hres_n hrhs_n
+        have hbd : prows.all (rowAllowed premises negGoal) = true := Bool.of_not_eq_false (by simpa using hbd_n)
+        have hres : acc.all (fun p => p.2 == 0) = true := Bool.of_not_eq_false (by simpa using hres_n)
+        have hrhs : farkas_rhs_contradiction rhsSum = true := Bool.of_not_eq_false (by simpa using hrhs_n)
+        rcases checkedAccumRows_sound lo hi prows wire.weights [] 0 acc rhsSum hrows with ⟨hlen, hw, hrhs_eq, hacc_eq⟩
+        have hrhs_lt : dotInt wire.weights (prows.map ProdFarkasRow.rhs) < 0 := by have := (thm_farkas_rhs_contradiction rhsSum).mp hrhs; omega
+        have hw_ne : wire.weights ≠ [] := fun h => by rw [h] at hlen; cases prows <;> simp at hne hlen
+        have hcancel : ∀ c ∈ weightedRowSum wire.weights (prows.map (encodeDenseRow wire.colTable)), c = 0 := by
+          rw [weightedRowSum_encodeDenseRows_eq wire.colTable wire.weights prows hlen.symm hw_ne]
+          intro c hc; rcases List.mem_map.mp hc with ⟨v, _, rfl⟩
+          have hz := accumLookup_zero_of_all_zero acc hres v; have he := hacc_eq v; simp only [accumLookup] at he; omega
+        exact ⟨{ rows := prows, weights := wire.weights }, rfl, thm_colTableValid_nodup _ hcol,
+          decodeWireRows_cov wire.colTable hdr, List.all_eq_true.mp hbd,
+          hw, ⟨w0, hw0_m, of_decide_eq_true hw0_p⟩, hcancel, hrhs_lt⟩
 
-/-- Main End-to-End Wire Farkas Soundness Theorem (closing `acceptWireFarkasCert` directly
-    through `thm_wire_farkas_matrix_correspondence` and `thm_farkas_matrix_sound`):
-    if the production wire decoder + checked `[lo, hi]` Farkas checker accepts, then NO
-    integer assignment `env : String → Int` satisfies `premises ∪ {negGoal}`. -/
-theorem thm_wire_farkas_accept_unsat (lo hi : Int)
-    (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
+theorem thm_wire_farkas_accept_unsat (lo hi : Int) (premises : List ProdFarkasRow) (negGoal : Option ProdFarkasRow)
     (wire : WireFarkasCert) (env : String → Int)
     (hacc : acceptWireFarkasCert lo hi premises negGoal wire = .certified)
-    (hprem : ∀ p ∈ premises, holdsProdRow p env)
-    (hneg : ∀ ng, negGoal = some ng → holdsProdRow ng env) :
-    False := by
-  rcases thm_wire_farkas_matrix_correspondence lo hi premises negGoal wire hacc with
-    ⟨cert, _, hnd, hcov, hbound, hw, _, hcancel, hrhs_lt⟩
+    (hprem : ∀ p ∈ premises, holdsProdRow p env) (hneg : ∀ ng, negGoal = some ng → holdsProdRow ng env) : False := by
+  rcases thm_wire_farkas_matrix_correspondence lo hi premises negGoal wire hacc with ⟨cert, _, hnd, hcov, hbound, hw, _, hcancel, hrhs_lt⟩
   have hcert_sat : ∀ r ∈ cert.rows, holdsProdRow r env := by
-    intro r hr
-    have hall := hbound r hr
-    unfold rowAllowed at hall
-    rw [Bool.or_eq_true] at hall
+    intro r hr; have hall := hbound r hr; unfold rowAllowed at hall; rw [Bool.or_eq_true] at hall
     cases hall with
-    | inl hpm => exact hprem r (List.contains_iff_mem.mp hpm)
-    | inr hng =>
-      cases hopt : negGoal with
-      | none => simp [hopt] at hng
-      | some ng =>
-        simp only [hopt, decide_eq_true_eq] at hng
-        subst hng
-        exact hneg r hopt
-  have hsat_pairs := allPairs_evalRows_of_holds wire.colTable cert.rows env hnd hcov hcert_sat
-  exact thm_farkas_matrix_sound
-    cert.weights
-    (cert.rows.map (encodeDenseRow wire.colTable))
-    (cert.rows.map ProdFarkasRow.rhs)
-    (wire.colTable.map env)
-    hw hcancel hrhs_lt hsat_pairs
+    | inl hp => exact hprem r (List.contains_iff_mem.mp hp)
+    | inr hn => cases hopt : negGoal with | none => simp [hopt] at hn | some ng => simp only [hopt, decide_eq_true_eq] at hn; subst hn; exact hneg r hopt
+  exact thm_farkas_matrix_sound cert.weights (cert.rows.map (encodeDenseRow wire.colTable))
+    (cert.rows.map ProdFarkasRow.rhs) (wire.colTable.map env) hw hcancel hrhs_lt
+    (allPairs_evalRows_of_holds wire.colTable cert.rows env hnd hcov hcert_sat)
 
-theorem thm_wire_farkas_i64_sound
-    (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow)
-    (wire : WireFarkasCert) (env : String → Int)
-    (hacc : acceptWireFarkasCertI64 premises (some negGoal) wire = .certified)
-    (hprem : ∀ p ∈ premises, holdsProdRow p env) :
-    ¬ holdsProdRow negGoal env := by
-  intro hng
-  exact thm_wire_farkas_accept_unsat I64_MIN I64_MAX premises (some negGoal) wire env hacc hprem
-    (fun _ heq => by injection heq with h; subst h; exact hng)
+theorem thm_wire_farkas_i64_sound (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow) (wire : WireFarkasCert) (env : String → Int)
+    (hacc : acceptWireFarkasCertI64 premises (some negGoal) wire = .certified) (hprem : ∀ p ∈ premises, holdsProdRow p env) : ¬ holdsProdRow negGoal env :=
+  fun hng => thm_wire_farkas_accept_unsat I64_MIN I64_MAX premises (some negGoal) wire env hacc hprem (fun _ h => by injection h with e; subst e; exact hng)
 
-theorem thm_wire_farkas_i128_sound
-    (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow)
-    (wire : WireFarkasCert) (env : String → Int)
-    (hacc : acceptWireFarkasCertI128 premises (some negGoal) wire = .certified)
-    (hprem : ∀ p ∈ premises, holdsProdRow p env) :
-    ¬ holdsProdRow negGoal env := by
-  intro hng
-  exact thm_wire_farkas_accept_unsat I128_MIN I128_MAX premises (some negGoal) wire env hacc hprem
-    (fun _ heq => by injection heq with h; subst h; exact hng)
+theorem thm_wire_farkas_i128_sound (premises : List ProdFarkasRow) (negGoal : ProdFarkasRow) (wire : WireFarkasCert) (env : String → Int)
+    (hacc : acceptWireFarkasCertI128 premises (some negGoal) wire = .certified) (hprem : ∀ p ∈ premises, holdsProdRow p env) : ¬ holdsProdRow negGoal env :=
+  fun hng => thm_wire_farkas_accept_unsat I128_MIN I128_MAX premises (some negGoal) wire env hacc hprem (fun _ h => by injection h with e; subst e; exact hng)
 
--- Wire-Level Fail-Closed Negative-Control Theorems (`by decide`)
-
-private def ncWireP1 : WireFarkasRow :=
-  { terms := [{ colIdx := 0, coeff := 1 }, { colIdx := 1, coeff := -1 }], rhs := 3 }
-
-private def ncWireP2 : WireFarkasRow :=
-  { terms := [{ colIdx := 1, coeff := 1 }], rhs := 2 }
-
-private def ncWireNegGoal : WireFarkasRow :=
-  { terms := [{ colIdx := 0, coeff := -1 }], rhs := -6 }
-
-theorem thm_wire_farkas_positive_accepts :
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [1, 1, 1] } = .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_oob_col_neg :
-    let badRow : WireFarkasRow := { terms := [{ colIdx := -1, coeff := 1 }], rhs := -1 }
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "y"], rows := [badRow], weights := [1] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_oob_col_high :
-    let badRow : WireFarkasRow := { terms := [{ colIdx := 2, coeff := 1 }], rhs := -1 }
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "y"], rows := [badRow], weights := [1] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_dup_col_table :
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "x"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [1, 1, 1] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_negative_multiplier :
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [-1, 1, 1] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_all_zero_weights :
-    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal)
-      { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [0, 0, 0] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_i64_overflow :
-    let r1 : ProdFarkasRow := { terms := [{ varName := "x", coeff := I64_MAX }], rhs := -1 }
-    let r2 : ProdFarkasRow := { terms := [{ varName := "x", coeff := -I64_MAX }], rhs := -1 }
-    let w1 : WireFarkasRow := { terms := [{ colIdx := 0, coeff := I64_MAX }], rhs := -1 }
-    let w2 : WireFarkasRow := { terms := [{ colIdx := 0, coeff := -I64_MAX }], rhs := -1 }
-    acceptWireFarkasCertI64 [r1, r2] none
-      { colTable := ["x"], rows := [w1, w2], weights := [2, 2] } ≠ .certified := by
-  decide
-
-theorem thm_wire_farkas_rejects_i128_overflow :
-    let r1 : ProdFarkasRow := { terms := [{ varName := "x", coeff := I128_MAX }], rhs := -1 }
-    let r2 : ProdFarkasRow := { terms := [{ varName := "x", coeff := -I128_MAX }], rhs := -1 }
-    let w1 : WireFarkasRow := { terms := [{ colIdx := 0, coeff := I128_MAX }], rhs := -1 }
-    let w2 : WireFarkasRow := { terms := [{ colIdx := 0, coeff := -I128_MAX }], rhs := -1 }
-    acceptWireFarkasCertI128 [r1, r2] none
-      { colTable := ["x"], rows := [w1, w2], weights := [2, 2] } ≠ .certified := by
-  decide
+private def ncWireP1 : WireFarkasRow := { terms := [{ colIdx := 0, coeff := 1 }, { colIdx := 1, coeff := -1 }], rhs := 3 }
+private def ncWireP2 : WireFarkasRow := { terms := [{ colIdx := 1, coeff := 1 }], rhs := 2 }
+private def ncWireNegGoal : WireFarkasRow := { terms := [{ colIdx := 0, coeff := -1 }], rhs := -6 }
+theorem thm_wire_farkas_controls :
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [1, 1, 1] } = .certified ∧
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "y"], rows := [{ terms := [{ colIdx := -1, coeff := 1 }], rhs := -1 }], weights := [1] } ≠ .certified ∧
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "y"], rows := [{ terms := [{ colIdx := 2, coeff := 1 }], rhs := -1 }], weights := [1] } ≠ .certified ∧
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "x"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [1, 1, 1] } ≠ .certified ∧
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [-1, 1, 1] } ≠ .certified ∧
+    acceptWireFarkasCertI64 [ncRowP1, ncRowP2] (some ncRowNegGoal) { colTable := ["x", "y"], rows := [ncWireP1, ncWireP2, ncWireNegGoal], weights := [0, 0, 0] } ≠ .certified ∧
+    acceptWireFarkasCertI64 [{ terms := [{ varName := "x", coeff := I64_MAX }], rhs := -1 }, { terms := [{ varName := "x", coeff := -I64_MAX }], rhs := -1 }] none { colTable := ["x"], rows := [{ terms := [{ colIdx := 0, coeff := I64_MAX }], rhs := -1 }, { terms := [{ colIdx := 0, coeff := -I64_MAX }], rhs := -1 }], weights := [2, 2] } ≠ .certified ∧
+    acceptWireFarkasCertI128 [{ terms := [{ varName := "x", coeff := I128_MAX }], rhs := -1 }, { terms := [{ varName := "x", coeff := -I128_MAX }], rhs := -1 }] none { colTable := ["x"], rows := [{ terms := [{ colIdx := 0, coeff := I128_MAX }], rhs := -1 }, { terms := [{ colIdx := 0, coeff := -I128_MAX }], rhs := -1 }], weights := [2, 2] } ≠ .certified := by decide
 
 -- =========================================================================
 -- 3. EUF Congruence Closure Soundness (`euf.taut`)

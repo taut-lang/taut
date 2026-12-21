@@ -26,6 +26,7 @@ pub record L0Verifier {
     pub private_summaries   List[PrivateFnSummary]
     pub defer_helper_ovf    Bool
     pub fn_may_trap         List[FnTrapInfo]
+    pub fn_safety_summaries List[FnSafetySummary]
     pub active_may_trap     Bool
     pub diagnostics         List[Diag]
     pub proofs              List[ProofEntry]
@@ -97,6 +98,7 @@ impl L0Verifier {
             private_summaries = []
             defer_helper_ovf = false
             fn_may_trap = []
+            fn_safety_summaries = []
             active_may_trap = false
             diagnostics = []
             proofs = []
@@ -523,6 +525,8 @@ impl L0Verifier {
         if len(d.body) == 0 {
             return
         }
+        let fn_proof_start = len(self.proofs)
+        let fn_diag_start = len(self.diagnostics)
         var env = L0Env.new()
         env.has_user_raw_override = program_has_user_raw_method(self.frame_summaries, types)
         self.seed_nominal_from_types(types, env)
@@ -900,6 +904,11 @@ impl L0Verifier {
             self.active_self_ty ++ "." ++ d.name
         }
         self.fn_may_trap.push(FnTrapInfo { fn_name = qualified_fn, may_trap = self.active_may_trap })
+        if !d.is_ghost && !d.is_proof && !self.active_in_test {
+            self.fn_safety_summaries.push(
+                FnSafetySummary.from_slices(qualified_fn, self.proofs, fn_proof_start, self.diagnostics, fn_diag_start)
+            )
+        }
 
         self.active_fn_name = ""
         self.defer_helper_ovf = false

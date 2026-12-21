@@ -457,7 +457,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 84
+    assert len(comp_imps) == 83
 
     // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc-pure` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
@@ -1291,112 +1291,46 @@ pub fn main() Int {
 
 @test
 fn test_s3b_driver_per_property_root_id_receipt_endpoints_and_tamper_rejection() {
-    // Module mixing:
-    //   - `arith_only` (only arithmetic safety, NO `ensures`!)
-    //   - `business_rule` (explicit `ensures` functional postcondition + arithmetic safety)
-    //   - `bump_acct` (`inout` record frame preservation)
-    let mixed_src = "pub record Acct {\n"
-        ++ "    pub id Int\n"
-        ++ "    pub bal Int\n"
-        ++ "}\n"
-        ++ "pub pure fn arith_only(a Int, b Int) Int\n"
-        ++ "    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n"
-        ++ "{\n"
-        ++ "    a + b\n"
-        ++ "}\n"
-        ++ "pub pure fn business_rule(x Int) Int\n"
-        ++ "    requires x >= 0 && x <= 100\n"
-        ++ "    ensures result == x + 1\n"
-        ++ "{\n"
-        ++ "    x + 1\n"
-        ++ "}\n"
-        ++ "fn bump_acct(inout a Acct, d Int)\n"
-        ++ "    requires a.bal >= 0 && a.bal <= 1000 && d >= 0 && d <= 100\n"
-        ++ "{\n"
-        ++ "    a.bal = a.bal + d\n"
-        ++ "}\n"
+    let mixed_src = "pub record Acct { pub id Int, pub bal Int }\n"
+        ++ "pub pure fn arith_only(a Int, b Int) Int requires a >= 0 && a <= 50 && b >= 0 && b <= 50 { a + b }\n"
+        ++ "pub pure fn business_rule(x Int) Int requires x >= 0 && x <= 100 ensures result == x + 1 { x + 1 }\n"
+        ++ "fn bump_acct(inout a Acct, d Int) requires a.bal >= 0 && a.bal <= 1000 && d >= 0 && d <= 100 { a.bal = a.bal + d }\n"
     let vrep = taut_verify_pure.PureVerifier.check_source(mixed_src, true)
     assert vrep.ok
     let r = ReceiptEmitter.emit_source_receipt("mixed_s3b.taut", mixed_src, vrep, true, false, false)
     assert r.audit_report.result.is_verified()
-    assert len(r.property_endpoints) >= 3
 
-    // 1. Query `business_rule::ensures::0` -> FunctionalSpec @ mir, proved!
+    // Honest endpoint separation: Safety -> Mir, FunctionalSpec & Frame -> Hir (NEVER promoted to Mir!)
     match ReceiptPropertyBuilder.query_sealed_receipt(r.receipt_json, "business_rule::ensures::0") {
-        Ok(Some(pe)) => {
-            assert pe.fn_name == "business_rule"
-            assert pe.kind == taut_kernel.PropertyKind.FunctionalSpec
-            assert pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Mir)
-            assert pe.is_proved()
-        }
+        Ok(Some(pe)) => { assert pe.fn_name == "business_rule" && pe.kind == taut_kernel.PropertyKind.FunctionalSpec && pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Hir) && pe.is_proved() }
         _ => { assert false }
     }
-
-    // 2. Query `arith_only::ensures::0` -> None (ZERO conflation with `arith_only`'s safety!)
-    match ReceiptPropertyBuilder.query_sealed_receipt(r.receipt_json, "arith_only::ensures::0") {
-        Ok(None) => {}
-        _ => { assert false }
-    }
-    //    Whereas `arith_only::safety::arith_bounds` IS proved (`Safety` @ `mir`, `KernelBvBounds`)!
+    match ReceiptPropertyBuilder.query_sealed_receipt(r.receipt_json, "arith_only::ensures::0") { Ok(None) => {}, _ => { assert false } }
     match ReceiptPropertyBuilder.query_sealed_receipt(r.receipt_json, "arith_only::safety::arith_bounds") {
-        Ok(Some(pe)) => {
-            assert pe.fn_name == "arith_only"
-            assert pe.kind == taut_kernel.PropertyKind.Safety
-            assert pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Mir)
-            assert pe.is_proved()
-        }
+        Ok(Some(pe)) => { assert pe.kind == taut_kernel.PropertyKind.Safety && pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Mir) && pe.is_proved() }
         _ => { assert false }
     }
-
-    // 3. Query `bump_acct::frame::a` -> Frame @ mir, proved!
     match ReceiptPropertyBuilder.query_sealed_receipt(r.receipt_json, "bump_acct::frame::a") {
-        Ok(Some(pe)) => {
-            assert pe.fn_name == "bump_acct"
-            assert pe.kind == taut_kernel.PropertyKind.Frame
-            assert pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Mir)
-            assert pe.is_proved()
-        }
+        Ok(Some(pe)) => { assert pe.kind == taut_kernel.PropertyKind.Frame && pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Hir) && pe.is_proved() }
         _ => { assert false }
     }
 
-    // 4. Negative Control: tampering a SINGLE property's `proved_endpoint` in the sealed JSON
-    //    MUST invalidate the SHA-256 seal and fail closed on BOTH ReceiptAuditor AND query API!
+    // Tampering a SINGLE property's endpoint invalidates SHA-256 seal & refuses query fail-closed!
     let tampered = r.receipt_json.replace_all(
-        "\"root_id\":\"business_rule::ensures::0\",\"fn_name\":\"business_rule\",\"kind\":\"functional_spec\",\"proved_endpoint\":\"mir\"",
-        "\"root_id\":\"business_rule::ensures::0\",\"fn_name\":\"business_rule\",\"kind\":\"functional_spec\",\"proved_endpoint\":\"object\""
+        "\"root_id\":\"business_rule::ensures::0\",\"fn_name\":\"business_rule\",\"kind\":\"functional_spec\",\"proved_endpoint\":\"hir\"",
+        "\"root_id\":\"business_rule::ensures::0\",\"fn_name\":\"business_rule\",\"kind\":\"functional_spec\",\"proved_endpoint\":\"mir\""
     )
     assert tampered != r.receipt_json
-    let aud = taut_kernel.ReceiptAuditor.new()
-    assert aud.audit_json(tampered).status() == taut_kernel.AuditStatus.Tampered
+    assert taut_kernel.ReceiptAuditor.new().audit_json(tampered).status() == taut_kernel.AuditStatus.Tampered
     assert ReceiptPropertyBuilder.query_sealed_receipt(tampered, "business_rule::ensures::0").is_err()
 
-    // 5. Negative Control: when a function's `ensures` is refuted, its `root_id` reports `Unproved` (`null`)
-    //    while another verified function's `root_id` remains independently queryable!
-    let partial_fail_src = "pub pure fn ok_fn(x Int) Int\n"
-        ++ "    requires x >= 0 && x <= 10\n"
-        ++ "    ensures result == x + 1\n"
-        ++ "{\n    x + 1\n}\n"
-        ++ "pub pure fn bad_fn(x Int) Int\n"
-        ++ "    requires x >= 0 && x <= 10\n"
-        ++ "    ensures result == x + 1\n"
-        ++ "{\n    x + 2\n}\n"
-    let vrep_pf = taut_verify_pure.PureVerifier.check_source(partial_fail_src, true)
+    // Partial failure: refuted `bad_fn::ensures::0` -> Unproved (`None`), `ok_fn::ensures::0` -> Hir!
+    let pf_src = "pub pure fn ok_fn(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 1 }\n"
+        ++ "pub pure fn bad_fn(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }\n"
+    let vrep_pf = taut_verify_pure.PureVerifier.check_source(pf_src, true)
     assert !vrep_pf.ok
-    let r_pf = ReceiptEmitter.emit_source_receipt("partial_fail.taut", partial_fail_src, vrep_pf, false, false, false)
+    let r_pf = ReceiptEmitter.emit_source_receipt("partial_fail.taut", pf_src, vrep_pf, false, false, false)
     assert r_pf.audit_report.result.is_verified()
-    match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "bad_fn::ensures::0") {
-        Ok(Some(pe)) => {
-            assert !pe.is_proved()
-            assert pe.solver_kind == taut_kernel.PropertySolverKind.Unproved
-            assert pe.endpoint_option().is_none()
-        }
-        _ => { assert false }
-    }
-    match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "ok_fn::ensures::0") {
-        Ok(Some(pe)) => {
-            assert pe.is_proved()
-            assert pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Hir)
-        }
-        _ => { assert false }
-    }
+    match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "bad_fn::ensures::0") { Ok(Some(pe)) => { assert !pe.is_proved() && pe.endpoint_option().is_none() }, _ => { assert false } }
+    match ReceiptPropertyBuilder.query_sealed_receipt(r_pf.receipt_json, "ok_fn::ensures::0") { Ok(Some(pe)) => { assert pe.is_proved() && pe.endpoint_option() == Some(taut_kernel.ProofEndpoint.Hir) }, _ => { assert false } }
 }

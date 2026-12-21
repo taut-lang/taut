@@ -883,152 +883,63 @@ impl ReceiptAuditor {
         let use_i128 = match body.get("arith") {
             None => false
             Some(av) => {
-                let s = match av.as_str() {
-                    Some(x) => x
-                    None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat `arith` must be string") }
-                }
-                if s == "i64" {
-                    false
-                } else if s == "i128" {
-                    true
-                } else {
-                    return CheckResult.rejected(InvalidFormat, "FarkasUnsat unknown `arith` mode `" ++ s ++ "`")
-                }
+                let s = av.as_str() ?? return CheckResult.rejected(InvalidFormat, "FarkasUnsat `arith` must be string")
+                if s == "i64" { false } else if s == "i128" { true } else { return CheckResult.rejected(InvalidFormat, "FarkasUnsat unknown `arith` `" ++ s ++ "`") }
             }
         }
-
-        // Indexed column-mapped wire format: `"vars": ["x", "y", ...]` + `[col_idx, coeff]` pairs
-        match body.get("vars") {
-            Some(vars_val) => {
-                let vars_arr = match json_as_array(vars_val) {
-                    Some(a) => a
-                    None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat `vars` not array") }
+        let has_vars = body.get("vars").is_some()
+        if has_vars || use_i128 {
+            var col_names List[Text] = []
+            match body.get("vars") {
+                Some(vv) => {
+                    let va = json_as_array(vv) ?? return CheckResult.rejected(InvalidFormat, "FarkasUnsat `vars` not array")
+                    var vi = 0
+                    while vi < va.len() {
+                        col_names.push(va[vi].as_str() ?? return CheckResult.rejected(InvalidFormat, "`vars` entry not string"))
+                        vi = step_inc(vi)
+                    }
                 }
-                var col_names List[Text] = []
-                var vi = 0
-                while vi < vars_arr.len() {
-                    let vn = match vars_arr[vi].as_str() {
-                        Some(s) => s
-                        None => { return CheckResult.rejected(InvalidFormat, "FarkasUnsat `vars` entry not string") }
-                    }
-                    col_names.push(vn)
-                    vi = step_inc(vi)
-                }
-                var wrows List[FarkasIndexedRow] = []
-                var wi = 0
-                while wi < cs.len() {
-                    let cobj = cs[wi]
-                    let rhs_bi = match get_req_bigint(cobj, "rhs") {
-                        Ok(r) => r
-                        Err(e) => { return CheckResult.rejected(e.code, e.detail) }
-                    }
-                    let coeffs_val = match cobj.get("terms") {
-                        Some(v) => v
-                        None => match cobj.get("coeffs") {
-                            Some(v2) => v2
-                            None => { return CheckResult.rejected(InvalidFormat, "Farkas wire constraint missing `terms`/`coeffs`") }
-                        }
-                    }
-                    let coeffs = match json_as_array(coeffs_val) {
-                        Some(a) => a
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas wire `terms`/`coeffs` not array") }
-                    }
-                    var wterms List[FarkasIndexedTerm] = []
-                    var wj = 0
-                    while wj < coeffs.len() {
-                        let pair = match json_as_array(coeffs[wj]) {
-                            Some(a) => a
-                            None => { return CheckResult.rejected(InvalidFormat, "Farkas wire term pair not array") }
-                        }
-                        if pair.len() != 2 {
-                            return CheckResult.rejected(InvalidFormat, "Farkas wire term pair length != 2")
-                        }
-                        let col_idx = match pair[0].as_int() {
-                            Some(n) => n
-                            None => { return CheckResult.rejected(InvalidFormat, "Farkas wire column index not int") }
-                        }
-                        let cval = match parse_json_bigint(pair[1]) {
-                            Some(b) => b
-                            None => { return CheckResult.rejected(InvalidFormat, "Farkas wire coeff not int") }
-                        }
-                        wterms.push(FarkasIndexedTerm.new(col_idx, cval))
-                        wj = step_inc(wj)
-                    }
-                    wrows.push(FarkasIndexedRow.new(wterms, rhs_bi))
-                    wi = step_inc(wi)
-                }
-                var wmults List[bi.BigInt] = []
-                var wk = 0
-                while wk < ms.len() {
-                    match parse_json_bigint(ms[wk]) {
-                        Some(w) => wmults.push(w)
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas wire multiplier not integer") }
-                    }
-                    wk = step_inc(wk)
-                }
-                let wire = FarkasWireCert.new(col_names, wrows, wmults)
-                if use_i128 {
-                    return self.farkas.verify_wire_i128(wire)
-                }
-                return self.farkas.verify_wire_i64(wire)
+                None => {}
             }
-            None => {}
-        }
-
-        if use_i128 {
-            var brows List[FarkasBigRow] = []
-            var bi_i = 0
-            while bi_i < cs.len() {
-                let cobj = cs[bi_i]
-                let rhs_bi = match get_req_bigint(cobj, "rhs") {
-                    Ok(r) => r
-                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
-                }
-                let coeffs_val = match cobj.get("terms") {
-                    Some(v) => v
-                    None => match cobj.get("coeffs") {
-                        Some(v2) => v2
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas constraint missing `terms`/`coeffs`") }
-                    }
-                }
-                let coeffs = match json_as_array(coeffs_val) {
-                    Some(a) => a
-                    None => { return CheckResult.rejected(InvalidFormat, "Farkas `coeffs` not array") }
-                }
-                var bterms List[FarkasBigTerm] = []
-                var bi_j = 0
-                while bi_j < coeffs.len() {
-                    let pair = match json_as_array(coeffs[bi_j]) {
-                        Some(a) => a
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas coeff pair not array") }
-                    }
+            var wrows List[FarkasWireRow] = []; var wi = 0
+            while wi < cs.len() {
+                let cobj = cs[wi]
+                let rhs_bi = match get_req_bigint(cobj, "rhs") { Ok(r) => r, Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+                let cv = cobj.get("terms") ?? cobj.get("coeffs") ?? return CheckResult.rejected(InvalidFormat, "Farkas wire missing `terms`/`coeffs`")
+                let coeffs = json_as_array(cv) ?? return CheckResult.rejected(InvalidFormat, "Farkas wire `terms` not array")
+                var wterms List[FarkasWireTerm] = []; var wj = 0
+                while wj < coeffs.len() {
+                    let pair = json_as_array(coeffs[wj]) ?? return CheckResult.rejected(InvalidFormat, "Farkas wire term pair not array")
                     if pair.len() != 2 {
-                        return CheckResult.rejected(InvalidFormat, "Farkas coeff pair length != 2")
+                        return CheckResult.rejected(InvalidFormat, "Farkas wire term pair length != 2")
                     }
-                    let vname = match pair[0].as_str() {
-                        Some(s) => s
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas var name not string") }
+                    let col_idx = if has_vars { pair[0].as_int() ?? return CheckResult.rejected(InvalidFormat, "wire col_idx not int") } else {
+                        let vn = pair[0].as_str() ?? return CheckResult.rejected(InvalidFormat, "Farkas var name not string")
+                        var found = -1; var ci = 0
+                        while ci < col_names.len() {
+                            if col_names[ci] == vn {
+                                found = ci
+                                break
+                            }
+                            ci = step_inc(ci)
+                        }
+                        if found < 0 {
+                            found = col_names.len()
+                            col_names.push(vn)
+                        }
+                        found
                     }
-                    let cval = match parse_json_bigint(pair[1]) {
-                        Some(b) => b
-                        None => { return CheckResult.rejected(InvalidFormat, "Farkas coeff not int") }
-                    }
-                    bterms.push(FarkasBigTerm.named(vname, cval))
-                    bi_j = step_inc(bi_j)
+                    let cval = parse_json_bigint(pair[1]) ?? return CheckResult.rejected(InvalidFormat, "Farkas wire coeff not int")
+                    wterms.push(FarkasWireTerm.new(col_idx, cval)); wj = step_inc(wj)
                 }
-                brows.push(FarkasBigRow.new(bterms, rhs_bi))
-                bi_i = step_inc(bi_i)
+                wrows.push(FarkasWireRow.new(wterms, rhs_bi)); wi = step_inc(wi)
             }
-            var bweights List[bi.BigInt] = []
-            var bi_k = 0
-            while bi_k < ms.len() {
-                match parse_json_bigint(ms[bi_k]) {
-                    Some(w) => bweights.push(w)
-                    None => { return CheckResult.rejected(InvalidFormat, "Farkas multiplier not integer") }
-                }
-                bi_k = step_inc(bi_k)
+            var wmults List[bi.BigInt] = []; var wk = 0
+            while wk < ms.len() {
+                wmults.push(parse_json_bigint(ms[wk]) ?? return CheckResult.rejected(InvalidFormat, "wire multiplier not int"))
+                wk = step_inc(wk)
             }
-            return self.farkas.verify_i128(FarkasBigCert.new(brows, bweights))
+            return self.farkas.verify_wire_bounded(FarkasWireCert.new(col_names, wrows, wmults), use_i128)
         }
 
         var rows List[FarkasRow] = []

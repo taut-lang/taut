@@ -1,1100 +1,713 @@
 // packages/taut-compiler/verify/l0_container_view.taut
-// D-82 Slice 2: Container Abstract `View` State & Branch-Merge Join (`List[T]`, `Bytes`, `Map[K, V]`).
-//
-// Embedded inside `L0Env.ext.views` and atomically scrubbed by `L0Env.clear_facts_for_key`
-// (single unified invalidation choke-point, FTDD §4). Resolution, symbolic length bridging,
-// read-over-write lookup evaluators, and `L0Verifier` hooks live in `l0_container_view_eval.taut`.
-// Zero `_ =>` wildcards on closed compiler enums (`H22`), fail-closed everywhere.
+// D-82 Slice 2: Consolidated Container Abstract `View` Axioms & Verification (`List[T]`, `Bytes`, `Map[K, V]`).
+// Embedded in `L0Env.ext.views`, atomically scrubbed via `L0Env.clear_facts_for_key`, fail-closed on `> 16` ops.
 
 import std.ffi
+import taut_compiler.syntax
+
+pub const MAX_CONTAINER_VIEW_OPS Int = 16
+pub pure fn old_len_sym(k Text) Text { "old(len(" ++ k ++ "))" }
 
 @ffi.repr(UInt8)
 @derive(Eq)
-pub enum ViewValKind {
-    VvUnknown = 0
-    VvInt     = 1
-    VvLin     = 2
-    VvText    = 3
-    VvBool    = 4
-    VvSym     = 5
-}
+pub enum ViewValKind { VvUnknown = 0, VvLin = 1, VvConst = 2, VvSym = 3 }
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ViewCmpStatus { VcUnknown = 0, VcEqual = 1, VcNotEq = 2 }
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ViewOpKind { VoPush = 0, VoPop = 1, VoSet = 2, VoRemove = 3, VoUnknown = 4 }
 
-/// Immutable value snapshot captured at the exact point of a container write (`push`/`set`/`remove`),
-/// preventing later local-variable reassignments from corrupting historical container facts.
-pub record ViewVal {
-    pub kind     ViewValKind
-    pub int_val  Int
-    pub lin_val  LinExpr
-    pub text_val Text
-    pub bool_val Bool
+pub record ViewVal { pub kind ViewValKind, pub lin LinExpr, pub text Text }
+pub record ViewOp { pub kind ViewOpKind, pub key ViewVal, pub val ViewVal }
+pub record ViewNePair { pub a Text, pub b Text }
+pub record ContainerViewEntry {
+    pub key Text, pub origin Text, pub is_map Bool, pub fresh Bool, pub cur_len_lin LinExpr, pub ops List[ViewOp]
 }
+pub record ContainerViewState { pub entries List[ContainerViewEntry], pub ne List[ViewNePair], pub invalidated List[Text] }
 
 impl ViewVal {
-    pub pure fn unknown() ViewVal {
-        ViewVal {
-            kind = ViewValKind.VvUnknown
-            int_val = 0
-            lin_val = LinExpr.constant(0)
-            text_val = ""
-            bool_val = false
-        }
-    }
-
-    pub pure fn of_int(v Int) ViewVal {
-        ViewVal {
-            kind = ViewValKind.VvInt
-            int_val = v
-            lin_val = LinExpr.constant(v)
-            text_val = ""
-            bool_val = false
-        }
-    }
-
-    pub pure fn of_lin(l LinExpr) ViewVal {
-        if l.is_const() {
-            return ViewVal.of_int(l.const_val)
-        }
-        ViewVal {
-            kind = ViewValKind.VvLin
-            int_val = 0
-            lin_val = l
-            text_val = ""
-            bool_val = false
-        }
-    }
-
-    pub pure fn of_text(s Text) ViewVal {
-        ViewVal {
-            kind = ViewValKind.VvText
-            int_val = 0
-            lin_val = LinExpr.constant(0)
-            text_val = s
-            bool_val = false
-        }
-    }
-
-    pub pure fn of_bool(b Bool) ViewVal {
-        ViewVal {
-            kind = ViewValKind.VvBool
-            int_val = 0
-            lin_val = LinExpr.constant(0)
-            text_val = ""
-            bool_val = b
-        }
-    }
-
-    pub pure fn of_sym(name Text) ViewVal {
-        ViewVal {
-            kind = ViewValKind.VvSym
-            int_val = 0
-            lin_val = LinExpr.constant(0)
-            text_val = name
-            bool_val = false
-        }
-    }
-
-    pub pure fn is_unknown(self) Bool {
-        self.kind.tag() == ViewValKind.VvUnknown.tag()
-    }
-
-    pub pure fn as_lin(self) Option[LinExpr] {
-        if self.kind.tag() == ViewValKind.VvInt.tag() {
-            Some(LinExpr.constant(self.int_val))
-        } else if self.kind.tag() == ViewValKind.VvLin.tag() {
-            Some(self.lin_val)
-        } else {
-            None
-        }
-    }
-
-    /// Extracts canonical bare variable name when `self` represents an unshifted single variable
-    /// (`VvSym(x)` or `VvLin(1*x + 0)`), unifying int and non-int snapshots across `old(...)`.
-    pub pure fn as_single_var_name(self) Option[Text] {
-        if self.kind.tag() == ViewValKind.VvSym.tag() && !self.text_val.is_empty() {
-            return Some(self.text_val)
-        }
-        if self.kind.tag() == ViewValKind.VvLin.tag() && self.lin_val.const_val == 0 {
-            match self.lin_val.single_term() {
-                Some(t) => if t.coeff == 1 { return Some(t.name) }
-                None => {}
-            }
+    pub pure fn unk() ViewVal { ViewVal { kind = ViewValKind.VvUnknown, lin = LinExpr.constant(0), text = "" } }
+    pub pure fn of_lin(l LinExpr) ViewVal { ViewVal { kind = ViewValKind.VvLin, lin = l, text = "" } }
+    pub pure fn of_tag(kind ViewValKind, text Text) ViewVal { ViewVal { kind, lin = LinExpr.constant(0), text } }
+    pub pure fn is_unk(self) Bool { self.kind == ViewValKind.VvUnknown }
+    pub pure fn as_var(self) Option[Text] {
+        if self.kind == ViewValKind.VvSym && !self.text.is_empty() { return Some(self.text) }
+        if self.kind == ViewValKind.VvLin && self.lin.const_val == 0 {
+            let t = self.lin.single_term() ?? return None
+            if t.coeff == 1 { return Some(t.name) }
         }
         None
     }
-
-    pub pure fn exact_eq(self, other ViewVal) Bool {
-        if self.kind.tag() != other.kind.tag() {
-            match self.as_single_var_name() {
-                Some(a) => match other.as_single_var_name() {
-                    Some(b) => { return a == b }
-                    None => { return false }
-                }
-                None => { return false }
-            }
-        }
+    pub pure fn exact_eq(self, o ViewVal) Bool {
+        if self.kind != o.kind { return (self.as_var() ?? return false) == (o.as_var() ?? return false) }
         match self.kind {
             ViewValKind.VvUnknown => false
-            ViewValKind.VvInt => self.int_val == other.int_val
-            ViewValKind.VvLin => lin_eq_exact(self.lin_val, other.lin_val)
-            ViewValKind.VvText => self.text_val == other.text_val
-            ViewValKind.VvBool => self.bool_val == other.bool_val
-            ViewValKind.VvSym => self.text_val == other.text_val
+            ViewValKind.VvLin => lin_eq_exact(self.lin, o.lin)
+            ViewValKind.VvConst | ViewValKind.VvSym => self.text == o.text
         }
     }
-
-    pub pure fn mentions_overlapping(self, target Text) Bool {
+    pub pure fn hits(self, t Text) Bool {
         match self.kind {
-            ViewValKind.VvUnknown | ViewValKind.VvInt | ViewValKind.VvText | ViewValKind.VvBool => false
-            ViewValKind.VvLin => self.lin_val.mentions_overlapping(target)
-            ViewValKind.VvSym => env_key_overlaps(self.text_val, target)
+            ViewValKind.VvUnknown | ViewValKind.VvConst => false
+            ViewValKind.VvLin => self.lin.mentions_overlapping(t)
+            ViewValKind.VvSym => env_key_overlaps(self.text, t)
         }
     }
-
-    pub pure fn join(self, other ViewVal) ViewVal {
-        if self.exact_eq(other) { self } else { ViewVal.unknown() }
+    pub pure fn cmp_in(self, b ViewVal, env L0Env) ViewCmpStatus {
+        if self.is_unk() || b.is_unk() { return ViewCmpStatus.VcUnknown }
+        if self.exact_eq(b) { return ViewCmpStatus.VcEqual }
+        if self.kind == ViewValKind.VvLin && b.kind == ViewValKind.VvLin { return self.lin.proved_rel(b.lin, env) }
+        if self.kind == ViewValKind.VvConst && b.kind == ViewValKind.VvConst {
+            return if self.text == b.text { ViewCmpStatus.VcEqual } else { ViewCmpStatus.VcNotEq }
+        }
+        let va = self.as_var() ?? return ViewCmpStatus.VcUnknown; let vb = b.as_var() ?? return ViewCmpStatus.VcUnknown
+        if va == vb { ViewCmpStatus.VcEqual } else if env.ext.views.has_ne(va, vb) { ViewCmpStatus.VcNotEq } else { ViewCmpStatus.VcUnknown }
     }
 }
 
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum SeqOpKind {
-    SeqOpPush    = 0
-    SeqOpPop     = 1
-    SeqOpSet     = 2
-    SeqOpUnknown = 3
-}
-
-pub record SeqViewOp {
-    pub kind SeqOpKind
-    pub idx  ViewVal
-    pub val  ViewVal
-}
-
-impl SeqViewOp {
-    pub pure fn push_op(val ViewVal) SeqViewOp {
-        SeqViewOp { kind = SeqOpKind.SeqOpPush, idx = ViewVal.unknown(), val = val }
+impl ContainerViewEntry {
+    pub pure fn mk(key Text, is_map Bool, fresh Bool, cur_len_lin LinExpr, ops List[ViewOp]) ContainerViewEntry {
+        ContainerViewEntry { key, origin = key, is_map, fresh, cur_len_lin, ops }
     }
-
-    pub pure fn pop_op() SeqViewOp {
-        SeqViewOp { kind = SeqOpKind.SeqOpPop, idx = ViewVal.unknown(), val = ViewVal.unknown() }
+    pub pure fn with_ops(self, cur_len_lin LinExpr, ops List[ViewOp]) ContainerViewEntry {
+        ContainerViewEntry { key = self.key, origin = self.origin, is_map = self.is_map, fresh = self.fresh, cur_len_lin, ops }
     }
-
-    pub pure fn set_op(idx ViewVal, val ViewVal) SeqViewOp {
-        SeqViewOp { kind = SeqOpKind.SeqOpSet, idx = idx, val = val }
-    }
-
-    pub pure fn unknown_op() SeqViewOp {
-        SeqViewOp { kind = SeqOpKind.SeqOpUnknown, idx = ViewVal.unknown(), val = ViewVal.unknown() }
+    pub pure fn rebind(self, key Text) ContainerViewEntry {
+        ContainerViewEntry { key, origin = self.origin, is_map = self.is_map, fresh = self.fresh, cur_len_lin = self.cur_len_lin, ops = self.ops }
     }
 }
 
-pub record SeqViewEntry {
-    pub arr_key        Text
-    pub origin_key     Text
-    pub is_fresh_empty Bool
-    pub cur_len_lin    LinExpr
-    pub ops            List[SeqViewOp]
+pure fn key_hit(k Text, tgt Text, dp Text, bp Text, own Bool, nested Bool) Bool {
+    (own && k == tgt) || (nested && (k.starts_with(dp) || k.starts_with(bp)))
 }
 
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum MapOpKind {
-    MapOpSet     = 0
-    MapOpRemove  = 1
-    MapOpUnknown = 2
-}
-
-pub record MapWriteOp {
-    pub kind MapOpKind
-    pub key  ViewVal
-    pub val  ViewVal
-}
-
-impl MapWriteOp {
-    pub pure fn set_op(key ViewVal, val ViewVal) MapWriteOp {
-        MapWriteOp { kind = MapOpKind.MapOpSet, key = key, val = val }
+pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims List[Bool]) {
+    var i = 0
+    while i < len(es) {
+        if !list_has_text(ks, es[i].key) {
+            ks.push(es[i].key)
+            ims.push(es[i].is_map)
+        }
+        i = v_inc(i)
     }
-
-    pub pure fn remove_op(key ViewVal) MapWriteOp {
-        MapWriteOp { kind = MapOpKind.MapOpRemove, key = key, val = ViewVal.unknown() }
-    }
-
-    pub pure fn unknown_op() MapWriteOp {
-        MapWriteOp { kind = MapOpKind.MapOpUnknown, key = ViewVal.unknown(), val = ViewVal.unknown() }
-    }
-}
-
-pub record MapViewEntry {
-    pub map_key        Text
-    pub origin_key     Text
-    pub is_fresh_empty Bool
-    pub writes         List[MapWriteOp]
-}
-
-pub record VarNePair {
-    pub lhs Text
-    pub rhs Text
-}
-
-/// Unified container abstract-view state embedded inside `L0EnvExt`.
-pub record ContainerViewState {
-    pub seq_views              List[SeqViewEntry]
-    pub map_views              List[MapViewEntry]
-    pub ne_vars                List[VarNePair]
-    pub invalidated_containers List[Text]
-}
-
-pub const MAX_CONTAINER_VIEW_OPS Int = 16
-
-pub pure fn old_len_sym(arr_key Text) Text {
-    "old(len(" ++ arr_key ++ "))"
 }
 
 impl ContainerViewState {
-    pub pure fn new() ContainerViewState {
-        ContainerViewState {
-            seq_views = []
-            map_views = []
-            ne_vars = []
-            invalidated_containers = []
-        }
-    }
-
-    pub pure fn has_any(self) Bool {
-        len(self.seq_views) > 0 || len(self.map_views) > 0
-            || len(self.ne_vars) > 0 || len(self.invalidated_containers) > 0
-    }
-
-    pub pure fn is_invalidated(self, key Text) Bool {
+    pub pure fn new() ContainerViewState { ContainerViewState { entries = [], ne = [], invalidated = [] } }
+    pub pure fn has_any(self) Bool { len(self.entries) > 0 || len(self.ne) > 0 || len(self.invalidated) > 0 }
+    pub pure fn is_inv(self, key Text) Bool {
         var i = 0
-        while i < len(self.invalidated_containers) {
-            if env_key_overlaps(self.invalidated_containers[i], key) {
-                return true
-            }
+        while i < len(self.invalidated) {
+            if env_key_overlaps(self.invalidated[i], key) { return true }
             i = v_inc(i)
         }
         false
     }
-
-    pub pure fn mark_invalidated(inout self, key Text) {
-        if !key.is_empty() && !list_has_text(self.invalidated_containers, key) {
-            self.invalidated_containers.push(key)
-        }
+    pub pure fn mark_inv(inout self, key Text) {
+        if !key.is_empty() && !list_has_text(self.invalidated, key) { self.invalidated.push(key) }
     }
-
     pub pure fn unmark_invalidated(inout self, key Text) {
-        var kept List[Text] = []
-        var i = 0
-        while i < len(self.invalidated_containers) {
-            if self.invalidated_containers[i] != key {
-                kept.push(self.invalidated_containers[i])
-            }
-            i = v_inc(i)
+        var kept List[Text] = []; var k = 0
+        while k < len(self.invalidated) {
+            if self.invalidated[k] != key { kept.push(self.invalidated[k]) }
+            k = v_inc(k)
         }
-        self.invalidated_containers = kept
+        self.invalidated = kept
     }
-
-    pub pure fn get_seq(self, arr_key Text) Option[SeqViewEntry] {
+    pub pure fn get_e(self, key Text, is_map Bool) Option[ContainerViewEntry] {
         var i = 0
-        while i < len(self.seq_views) {
-            if self.seq_views[i].arr_key == arr_key {
-                return Some(self.seq_views[i])
-            }
+        while i < len(self.entries) {
+            if self.entries[i].key == key && self.entries[i].is_map == is_map { return Some(self.entries[i]) }
             i = v_inc(i)
         }
         None
     }
-
-    pub pure fn set_seq(inout self, entry SeqViewEntry) {
-        self.unmark_invalidated(entry.arr_key)
+    pub pure fn set_e(inout self, entry ContainerViewEntry) {
+        self.unmark_invalidated(entry.key)
         var i = 0
-        while i < len(self.seq_views) {
-            if self.seq_views[i].arr_key == entry.arr_key {
-                self.seq_views[i] = entry
+        while i < len(self.entries) {
+            if self.entries[i].key == entry.key {
+                self.entries[i] = entry
                 return
             }
             i = v_inc(i)
         }
-        self.seq_views.push(entry)
+        self.entries.push(entry)
     }
-
-    pub pure fn remove_seq(inout self, arr_key Text) {
-        var kept List[SeqViewEntry] = []
-        var i = 0
-        while i < len(self.seq_views) {
-            if !env_key_overlaps(self.seq_views[i].arr_key, arr_key) {
-                kept.push(self.seq_views[i])
-            }
+    pub pure fn invalidate(inout self, key Text) {
+        var kept List[ContainerViewEntry] = []; var i = 0
+        while i < len(self.entries) {
+            if !env_key_overlaps(self.entries[i].key, key) { kept.push(self.entries[i]) }
             i = v_inc(i)
         }
-        self.seq_views = kept
+        self.entries = kept; self.mark_inv(key)
     }
-
-    pub pure fn get_map(self, map_key Text) Option[MapViewEntry] {
-        var i = 0
-        while i < len(self.map_views) {
-            if self.map_views[i].map_key == map_key {
-                return Some(self.map_views[i])
-            }
-            i = v_inc(i)
-        }
-        None
+    pub pure fn add_ne(inout self, a Text, b Text) {
+        if a.is_empty() || b.is_empty() || a == b || len(self.ne) >= 32 || self.has_ne(a, b) { return }
+        self.ne.push(if a < b { ViewNePair { a, b } } else { ViewNePair { a = b, b = a } })
     }
-
-    pub pure fn set_map(inout self, entry MapViewEntry) {
-        self.unmark_invalidated(entry.map_key)
-        var i = 0
-        while i < len(self.map_views) {
-            if self.map_views[i].map_key == entry.map_key {
-                self.map_views[i] = entry
-                return
-            }
-            i = v_inc(i)
-        }
-        self.map_views.push(entry)
-    }
-
-    pub pure fn remove_map(inout self, map_key Text) {
-        var kept List[MapViewEntry] = []
-        var i = 0
-        while i < len(self.map_views) {
-            if !env_key_overlaps(self.map_views[i].map_key, map_key) {
-                kept.push(self.map_views[i])
-            }
-            i = v_inc(i)
-        }
-        self.map_views = kept
-    }
-
-    pub pure fn add_ne_var(inout self, a Text, b Text) {
-        if a.is_empty() || b.is_empty() || a == b || len(self.ne_vars) >= 32 {
-            return
-        }
-        let lo = if a < b { a } else { b }
-        let hi = if a < b { b } else { a }
-        var i = 0
-        while i < len(self.ne_vars) {
-            if self.ne_vars[i].lhs == lo && self.ne_vars[i].rhs == hi {
-                return
-            }
-            i = v_inc(i)
-        }
-        self.ne_vars.push(VarNePair { lhs = lo, rhs = hi })
-    }
-
-    pub pure fn has_ne_var(self, a Text, b Text) Bool {
-        if a.is_empty() || b.is_empty() || a == b {
-            return false
-        }
-        let lo = if a < b { a } else { b }
-        let hi = if a < b { b } else { a }
-        var i = 0
-        while i < len(self.ne_vars) {
-            if self.ne_vars[i].lhs == lo && self.ne_vars[i].rhs == hi {
-                return true
-            }
+    pub pure fn has_ne(self, a Text, b Text) Bool {
+        if a.is_empty() || b.is_empty() || a == b { return false }
+        let lo = if a < b { a } else { b }; let hi = if a < b { b } else { a }; var i = 0
+        while i < len(self.ne) {
+            if self.ne[i].a == lo && self.ne[i].b == hi { return true }
             i = v_inc(i)
         }
         false
     }
-
-    /// Atomically scrubs container view facts overlapping `target` (invoked by `L0EnvExt.clear_for_key`).
-    /// When `!reset_own_binding`, preserves live container views while scrubbing stale `ne_vars` and
-    /// strictly-nested entries; on full binding invalidation, drops container views and marks `target`
-    /// invalidated fail-closed.
-    pub pure fn clear_for_key(
-        inout self,
-        target Text,
-        reset_own_binding Bool,
-        reset_own_len Bool,
-        reset_nested Bool
-    ) {
-        if !self.has_any() && !reset_own_binding {
-            return
-        }
-        let dot_pfx = target ++ "."
-        let brk_pfx = target ++ "["
-        if reset_own_binding {
-            self.mark_invalidated(target)
-        }
-        if len(self.ne_vars) > 0 && (reset_own_binding || reset_nested) {
-            var kept_ne List[VarNePair] = []
-            var i = 0
-            while i < len(self.ne_vars) {
-                let p = self.ne_vars[i]
-                let hit = (reset_own_binding && (p.lhs == target || p.rhs == target))
-                    || (reset_nested && (p.lhs.starts_with(dot_pfx) || p.lhs.starts_with(brk_pfx)
-                        || p.rhs.starts_with(dot_pfx) || p.rhs.starts_with(brk_pfx)))
-                if !hit { kept_ne.push(p) }
+    pub pure fn clear_for_key(inout self, tgt Text, own Bool, own_len Bool, nested Bool) {
+        discard own_len
+        if own { self.mark_inv(tgt) }
+        let dp = tgt ++ "."; let bp = tgt ++ "["
+        if own || nested {
+            var kn List[ViewNePair] = []; var i = 0
+            while i < len(self.ne) {
+                let p = self.ne[i]
+                if !key_hit(p.a, tgt, dp, bp, own, nested) && !key_hit(p.b, tgt, dp, bp, own, nested) { kn.push(p) }
                 i = v_inc(i)
             }
-            self.ne_vars = kept_ne
+            self.ne = kn
         }
-        if len(self.seq_views) > 0 {
-            var kept_sv List[SeqViewEntry] = []
-            var i = 0
-            while i < len(self.seq_views) {
-                let sv = self.seq_views[i]
-                let hit_key = (reset_own_binding && sv.arr_key == target)
-                    || (reset_nested && (sv.arr_key.starts_with(dot_pfx) || sv.arr_key.starts_with(brk_pfx)))
-                let hit_len = sv.cur_len_lin.mentions_overlapping(target)
-                if hit_key || (reset_own_binding && hit_len) {
-                    if reset_own_binding {
-                        self.mark_invalidated(sv.arr_key)
-                    }
-                } else if reset_own_binding {
-                    var ops2 List[SeqViewOp] = []
-                    var oi = 0
-                    while oi < len(sv.ops) {
-                        let op = sv.ops[oi]
-                        if op.idx.mentions_overlapping(target) {
-                            ops2.push(SeqViewOp.unknown_op())
-                        } else if op.val.mentions_overlapping(target) {
-                            ops2.push(SeqViewOp { kind = op.kind, idx = op.idx, val = ViewVal.unknown() })
-                        } else {
-                            ops2.push(op)
-                        }
-                        oi = v_inc(oi)
-                    }
-                    kept_sv.push(SeqViewEntry {
-                            arr_key = sv.arr_key
-                            origin_key = sv.origin_key
-                            is_fresh_empty = sv.is_fresh_empty
-                            cur_len_lin = sv.cur_len_lin
-                            ops = ops2
-                    })
-                } else {
-                    kept_sv.push(sv)
-                }
-                i = v_inc(i)
-            }
-            self.seq_views = kept_sv
+        var ke List[ContainerViewEntry] = []; var i = 0
+        while i < len(self.entries) {
+            let e = self.entries[i]
+            if key_hit(e.key, tgt, dp, bp, own, nested)
+                || (!e.is_map && own && e.cur_len_lin.mentions_overlapping(tgt)) {
+                if own { self.mark_inv(e.key) }
+            } else { ke.push(if own { scrub_entry(e, [tgt]) } else { e }) }
+            i = v_inc(i)
         }
-        if len(self.map_views) > 0 {
-            var kept_mv List[MapViewEntry] = []
-            var i = 0
-            while i < len(self.map_views) {
-                let mv = self.map_views[i]
-                let hit_key = (reset_own_binding && mv.map_key == target)
-                    || (reset_nested && (mv.map_key.starts_with(dot_pfx) || mv.map_key.starts_with(brk_pfx)))
-                if hit_key {
-                    if reset_own_binding {
-                        self.mark_invalidated(mv.map_key)
-                    }
-                } else if reset_own_binding {
-                    var ws2 List[MapWriteOp] = []
-                    var wi = 0
-                    while wi < len(mv.writes) {
-                        let w = mv.writes[wi]
-                        if w.key.mentions_overlapping(target) {
-                            ws2.push(MapWriteOp.unknown_op())
-                        } else if w.val.mentions_overlapping(target) {
-                            ws2.push(MapWriteOp { kind = w.kind, key = w.key, val = ViewVal.unknown() })
-                        } else {
-                            ws2.push(w)
-                        }
-                        wi = v_inc(wi)
-                    }
-                    kept_mv.push(MapViewEntry {
-                            map_key = mv.map_key
-                            origin_key = mv.origin_key
-                            is_fresh_empty = mv.is_fresh_empty
-                            writes = ws2
-                    })
-                } else {
-                    kept_mv.push(mv)
-                }
-                i = v_inc(i)
-            }
-            self.map_views = kept_mv
-        }
-        discard reset_own_len
+        self.entries = ke
     }
-
-    /// Sound branch-merge join (`if`/`else` phi) for `ContainerViewState`:
-    ///   - Preserves `len(xs) == old(len(xs)) + 1` and prefix axioms across `if c { xs.push(a) } else { xs.push(b) }`
-    ///     by joining matching `SeqOpPush` ops with `a.join(b)` (`VvUnknown` when `a != b`),
-    ///   - Fails closed whenever either branch invalidated a container or produced conflicting lengths.
     pub pure fn join(self, other ContainerViewState, mutated List[Text]) ContainerViewState {
-        let inv = merge_text_list_fast(self.invalidated_containers, other.invalidated_containers)
-        var ne_out List[VarNePair] = []
-        var ni = 0
-        while ni < len(self.ne_vars) {
-            let p = self.ne_vars[ni]
-            if !text_list_hits_key(mutated, p.lhs) && !text_list_hits_key(mutated, p.rhs)
-                && other.has_ne_var(p.lhs, p.rhs) {
-                ne_out.push(p)
-            }
-            ni = v_inc(ni)
-        }
-
-        var seq_keys List[Text] = []
-        var i = 0
-        while i < len(self.seq_views) {
-            if !list_has_text(seq_keys, self.seq_views[i].arr_key) {
-                seq_keys.push(self.seq_views[i].arr_key)
+        var inv = merge_text_list_fast(self.invalidated, other.invalidated)
+        var ne List[ViewNePair] = []; var i = 0
+        while i < len(self.ne) {
+            let p = self.ne[i]
+            if !text_list_hits_key(mutated, p.a) && !text_list_hits_key(mutated, p.b) && other.has_ne(p.a, p.b) {
+                ne.push(p)
             }
             i = v_inc(i)
         }
-        i = 0
-        while i < len(other.seq_views) {
-            if !list_has_text(seq_keys, other.seq_views[i].arr_key) {
-                seq_keys.push(other.seq_views[i].arr_key)
+        var ks List[Text] = []; var ims List[Bool] = []
+        collect_keys(self.entries, ks, ims); collect_keys(other.entries, ks, ims)
+        var out List[ContainerViewEntry] = []; i = 0
+        while i < len(ks) && i < len(ims) {
+            let k = ks[i]; let im = ims[i]
+            if !text_list_hits_key(inv, k) {
+                let dl = if im { LinExpr.constant(0) } else { LinExpr.var_term(old_len_sym(k)) }
+                let d = ContainerViewEntry.mk(k, im, false, dl, [])
+                match join_entry(self.get_e(k, im) ?? d, other.get_e(k, im) ?? d) {
+                    Some(j) => out.push(j)
+                    None => if !list_has_text(inv, k) { inv.push(k) }
+                }
             }
             i = v_inc(i)
         }
-
-        var sv_out List[SeqViewEntry] = []
-        var inv_out = inv
-        var ki = 0
-        while ki < len(seq_keys) {
-            let k = seq_keys[ki]
-            if !text_list_hits_key(inv_out, k) {
-                let oa = self.get_seq(k)
-                let ob = other.get_seq(k)
-                let def_sv = SeqViewEntry {
-                    arr_key = k
-                    origin_key = k
-                    is_fresh_empty = false
-                    cur_len_lin = LinExpr.var_term(old_len_sym(k))
-                    ops = []
-                }
-                let joined_opt = match oa {
-                    Some(a) => match ob {
-                        Some(b) => join_seq_view_pair(a, b)
-                        None => join_seq_view_pair(a, def_sv)
-                    }
-                    None => match ob {
-                        Some(b) => join_seq_view_pair(def_sv, b)
-                        None => None
-                    }
-                }
-                match joined_opt {
-                    Some(j) => { sv_out.push(j) }
-                    None => {
-                        if !list_has_text(inv_out, k) {
-                            inv_out.push(k)
-                        }
-                    }
-                }
-            }
-            ki = v_inc(ki)
-        }
-
-        var map_keys List[Text] = []
-        i = 0
-        while i < len(self.map_views) {
-            if !list_has_text(map_keys, self.map_views[i].map_key) {
-                map_keys.push(self.map_views[i].map_key)
-            }
-            i = v_inc(i)
-        }
-        i = 0
-        while i < len(other.map_views) {
-            if !list_has_text(map_keys, other.map_views[i].map_key) {
-                map_keys.push(other.map_views[i].map_key)
-            }
-            i = v_inc(i)
-        }
-
-        var mv_out List[MapViewEntry] = []
-        var mki = 0
-        while mki < len(map_keys) {
-            let k = map_keys[mki]
-            if !text_list_hits_key(inv_out, k) {
-                let oa = self.get_map(k)
-                let ob = other.get_map(k)
-                let def_mv = MapViewEntry {
-                    map_key = k
-                    origin_key = k
-                    is_fresh_empty = false
-                    writes = []
-                }
-                let j_opt = match oa {
-                    Some(a) => match ob {
-                        Some(b) => join_map_view_pair(a, b)
-                        None => join_map_view_pair(a, def_mv)
-                    }
-                    None => match ob {
-                        Some(b) => join_map_view_pair(def_mv, b)
-                        None => None
-                    }
-                }
-                match j_opt {
-                    Some(j) => { mv_out.push(j) }
-                    None => {
-                        if !list_has_text(inv_out, k) {
-                            inv_out.push(k)
-                        }
-                    }
-                }
-            }
-            mki = v_inc(mki)
-        }
-
-        ContainerViewState {
-            seq_views = sv_out
-            map_views = mv_out
-            ne_vars = ne_out
-            invalidated_containers = inv_out
-        }
+        ContainerViewState { entries = out, ne, invalidated = inv }
     }
-
-    /// Commits post-block container views for non-shadowed outer containers, scrubbing any
-    /// references to block-local declarations (`local_decls`) fail-closed.
-    pub pure fn commit_from_block(
-        inout self,
-        child ContainerViewState,
-        local_decls List[Text],
-        all_outer_muts List[Text]
-    ) {
-        var ci = 0
-        while ci < len(child.invalidated_containers) {
-            let ik = child.invalidated_containers[ci]
-            if !list_has_text(local_decls, key_root_ident(ik)) {
-                self.remove_seq(ik)
-                self.remove_map(ik)
-                self.mark_invalidated(ik)
-            }
-            ci = v_inc(ci)
+    pub pure fn commit_from_block(inout self, child ContainerViewState, locals List[Text], outer_muts List[Text]) {
+        var i = 0
+        while i < len(child.invalidated) {
+            if !list_has_text(locals, key_root_ident(child.invalidated[i])) { self.invalidate(child.invalidated[i]) }
+            i = v_inc(i)
         }
-        var si = 0
-        while si < len(child.seq_views) {
-            let sv = child.seq_views[si]
-            if !list_has_text(local_decls, key_root_ident(sv.arr_key))
-                && !child.is_invalidated(sv.arr_key)
-                && !sv.cur_len_lin.mentions_any_root(local_decls) {
-                var ops2 List[SeqViewOp] = []
-                var oi = 0
-                while oi < len(sv.ops) {
-                    let op = sv.ops[oi]
-                    var bad_idx = false
-                    var bad_val = false
-                    var li = 0
-                    while li < len(local_decls) {
-                        if op.idx.mentions_overlapping(local_decls[li]) { bad_idx = true }
-                        if op.val.mentions_overlapping(local_decls[li]) { bad_val = true }
-                        li = v_inc(li)
-                    }
-                    if bad_idx {
-                        ops2.push(SeqViewOp.unknown_op())
-                    } else if bad_val {
-                        ops2.push(SeqViewOp { kind = op.kind, idx = op.idx, val = ViewVal.unknown() })
-                    } else {
-                        ops2.push(op)
-                    }
-                    oi = v_inc(oi)
-                }
-                self.set_seq(SeqViewEntry {
-                        arr_key = sv.arr_key
-                        origin_key = sv.origin_key
-                        is_fresh_empty = sv.is_fresh_empty
-                        cur_len_lin = sv.cur_len_lin
-                        ops = ops2
-                })
-            }
-            si = v_inc(si)
+        i = 0
+        while i < len(child.entries) {
+            let e = child.entries[i]
+            if !list_has_text(locals, key_root_ident(e.key)) && !child.is_inv(e.key)
+                && (e.is_map || !e.cur_len_lin.mentions_any_root(locals)) { self.set_e(scrub_entry(e, locals)) }
+            i = v_inc(i)
         }
-        var mi = 0
-        while mi < len(child.map_views) {
-            let mv = child.map_views[mi]
-            if !list_has_text(local_decls, key_root_ident(mv.map_key))
-                && !child.is_invalidated(mv.map_key) {
-                var ws2 List[MapWriteOp] = []
-                var wi = 0
-                while wi < len(mv.writes) {
-                    let w = mv.writes[wi]
-                    var bad_k = false
-                    var bad_v = false
-                    var li = 0
-                    while li < len(local_decls) {
-                        if w.key.mentions_overlapping(local_decls[li]) { bad_k = true }
-                        if w.val.mentions_overlapping(local_decls[li]) { bad_v = true }
-                        li = v_inc(li)
-                    }
-                    if bad_k {
-                        ws2.push(MapWriteOp.unknown_op())
-                    } else if bad_v {
-                        ws2.push(MapWriteOp { kind = w.kind, key = w.key, val = ViewVal.unknown() })
-                    } else {
-                        ws2.push(w)
-                    }
-                    wi = v_inc(wi)
-                }
-                self.set_map(MapViewEntry {
-                        map_key = mv.map_key
-                        origin_key = mv.origin_key
-                        is_fresh_empty = mv.is_fresh_empty
-                        writes = ws2
-                })
-            }
-            mi = v_inc(mi)
-        }
-        var ni = 0
-        while ni < len(child.ne_vars) {
-            let p = child.ne_vars[ni]
-            if !list_has_text(local_decls, key_root_ident(p.lhs))
-                && !list_has_text(local_decls, key_root_ident(p.rhs))
-                && !text_list_hits_key(all_outer_muts, p.lhs)
-                && !text_list_hits_key(all_outer_muts, p.rhs) {
-                self.add_ne_var(p.lhs, p.rhs)
-            }
-            ni = v_inc(ni)
+        i = 0
+        while i < len(child.ne) {
+            let p = child.ne[i]
+            if !list_has_text(locals, key_root_ident(p.a)) && !list_has_text(locals, key_root_ident(p.b))
+                && !text_list_hits_key(outer_muts, p.a) && !text_list_hits_key(outer_muts, p.b) { self.add_ne(p.a, p.b) }
+            i = v_inc(i)
         }
     }
 }
 
-pure fn join_seq_view_pair(a SeqViewEntry, b SeqViewEntry) Option[SeqViewEntry] {
-    if a.origin_key != b.origin_key || a.is_fresh_empty != b.is_fresh_empty {
-        return None
-    }
-    if !lin_eq_exact(a.cur_len_lin, b.cur_len_lin) {
-        return None
-    }
-    if len(a.ops) == len(b.ops) {
-        var ops List[SeqViewOp] = []
-        var aligned = true
-        var i = 0
-        while i < len(a.ops) {
-            let oa = a.ops[i]
-            let ob = b.ops[i]
-            if oa.kind.tag() != ob.kind.tag() {
-                aligned = false
-                break
-            }
-            match oa.kind {
-                SeqOpKind.SeqOpPush => {
-                    ops.push(SeqViewOp.push_op(oa.val.join(ob.val)))
-                }
-                SeqOpKind.SeqOpPop => {
-                    ops.push(SeqViewOp.pop_op())
-                }
-                SeqOpKind.SeqOpSet => {
-                    if oa.idx.exact_eq(ob.idx) {
-                        ops.push(SeqViewOp.set_op(oa.idx, oa.val.join(ob.val)))
-                    } else {
-                        ops.push(SeqViewOp.set_op(oa.idx, ViewVal.unknown()))
-                        ops.push(SeqViewOp.set_op(ob.idx, ViewVal.unknown()))
-                    }
-                }
-                SeqOpKind.SeqOpUnknown => {
-                    ops.push(SeqViewOp.unknown_op())
-                }
-            }
-            i = v_inc(i)
-        }
-        if aligned && len(ops) <= MAX_CONTAINER_VIEW_OPS {
-            return Some(SeqViewEntry {
-                    arr_key = a.arr_key
-                    origin_key = a.origin_key
-                    is_fresh_empty = a.is_fresh_empty
-                    cur_len_lin = a.cur_len_lin
-                    ops = ops
-            })
-        }
-    }
-    // Same post-branch length, differing internal mutation shapes: preserve exact length, hide elements.
-    Some(SeqViewEntry {
-            arr_key = a.arr_key
-            origin_key = a.origin_key
-            is_fresh_empty = a.is_fresh_empty
-            cur_len_lin = a.cur_len_lin
-            ops = [SeqViewOp.unknown_op()]
-    })
-}
-
-pure fn join_map_view_pair(a MapViewEntry, b MapViewEntry) Option[MapViewEntry] {
-    if a.origin_key != b.origin_key || a.is_fresh_empty != b.is_fresh_empty {
-        return None
-    }
-    if len(a.writes) == len(b.writes) {
-        var exact = true
-        var i = 0
-        while i < len(a.writes) {
-            let wa = a.writes[i]
-            let wb = b.writes[i]
-            if wa.kind.tag() != wb.kind.tag() || !wa.key.exact_eq(wb.key) {
-                exact = false
-                break
-            }
-            i = v_inc(i)
-        }
-        if exact {
-            var ws List[MapWriteOp] = []
-            i = 0
-            while i < len(a.writes) {
-                let wa = a.writes[i]
-                let wb = b.writes[i]
-                if wa.kind.tag() == MapOpKind.MapOpSet.tag() {
-                    ws.push(MapWriteOp.set_op(wa.key, wa.val.join(wb.val)))
-                } else {
-                    ws.push(wa)
-                }
-                i = v_inc(i)
-            }
-            return Some(MapViewEntry {
-                    map_key = a.map_key
-                    origin_key = a.origin_key
-                    is_fresh_empty = a.is_fresh_empty
-                    writes = ws
-            })
-        }
-    }
-    // Different write sets across branches: conservatively mark all touched keys opaque while
-    // preserving frame equations `k_other != k_touched => m.get(k_other) == old(m.get(k_other))`!
-    var merged List[MapWriteOp] = []
+pure fn vv_hits_any(v ViewVal, targets List[Text]) Bool {
     var i = 0
-    while i < len(a.writes) {
-        let wa = a.writes[i]
-        if wa.kind.tag() == MapOpKind.MapOpUnknown.tag() || wa.key.is_unknown() {
-            return None
-        }
-        merged.push(MapWriteOp.set_op(wa.key, ViewVal.unknown()))
+    while i < len(targets) {
+        if v.hits(targets[i]) { return true }
         i = v_inc(i)
     }
-    var j = 0
-    while j < len(b.writes) {
-        let wb = b.writes[j]
-        if wb.kind.tag() == MapOpKind.MapOpUnknown.tag() || wb.key.is_unknown() {
-            return None
-        }
-        merged.push(MapWriteOp.set_op(wb.key, ViewVal.unknown()))
-        j = v_inc(j)
-    }
-    if len(merged) > MAX_CONTAINER_VIEW_OPS {
-        return None
-    }
-    Some(MapViewEntry {
-            map_key = a.map_key
-            origin_key = a.origin_key
-            is_fresh_empty = a.is_fresh_empty
-            writes = merged
-    })
+    false
 }
-
-// ============================================================================
-// 2. View Comparison & Overflow-Immune Linear Helpers
-// ============================================================================
-
-@ffi.repr(UInt8)
-@derive(Eq)
-pub enum ViewCmpStatus {
-    VcUnknown = 0
-    VcEqual   = 1
-    VcNotEq   = 2
+pure fn scrub_entry(e ContainerViewEntry, targets List[Text]) ContainerViewEntry {
+    var ops List[ViewOp] = []; var i = 0
+    while i < len(e.ops) {
+        let op = e.ops[i]
+        let n = if vv_hits_any(op.key, targets) { ViewOp { kind = ViewOpKind.VoUnknown, key = ViewVal.unk(), val = ViewVal.unk() } }
+        else if vv_hits_any(op.val, targets) { ViewOp { kind = op.kind, key = op.key, val = ViewVal.unk() } } else { op }
+        ops.push(n); i = v_inc(i)
+    }
+    e.with_ops(e.cur_len_lin, ops)
+}
+pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerViewEntry] {
+    if a.is_map != b.is_map || a.origin != b.origin || a.fresh != b.fresh { return None }
+    if !a.is_map && !lin_eq_exact(a.cur_len_lin, b.cur_len_lin) { return None }
+    if len(a.ops) == len(b.ops) {
+        var ops List[ViewOp] = []; var ok = true; var i = 0
+        while i < len(a.ops) {
+            let oa = a.ops[i]; let ob = b.ops[i]
+            if oa.kind.tag() != ob.kind.tag() {
+                ok = false
+                break
+            }
+            let jv = if oa.val.exact_eq(ob.val) { oa.val } else { ViewVal.unk() }
+            match oa.kind {
+                ViewOpKind.VoPush => ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = jv })
+                ViewOpKind.VoPop | ViewOpKind.VoUnknown => ops.push(oa)
+                ViewOpKind.VoRemove => if oa.key.exact_eq(ob.key) { ops.push(oa) } else { ok = false; break }
+                ViewOpKind.VoSet => if oa.key.exact_eq(ob.key) { ops.push(ViewOp { kind = ViewOpKind.VoSet, key = oa.key, val = jv }) }
+                else if !a.is_map {
+                    ops.push(ViewOp { kind = ViewOpKind.VoSet, key = oa.key, val = ViewVal.unk() })
+                    ops.push(ViewOp { kind = ViewOpKind.VoSet, key = ob.key, val = ViewVal.unk() })
+                } else {
+                    ok = false
+                    break
+                }
+            }
+            i = v_inc(i)
+        }
+        if ok && len(ops) <= MAX_CONTAINER_VIEW_OPS { return Some(a.with_ops(a.cur_len_lin, ops)) }
+    }
+    if !a.is_map {
+        return Some(a.with_ops(a.cur_len_lin, [ViewOp { kind = ViewOpKind.VoUnknown, key = ViewVal.unk(), val = ViewVal.unk() }]))
+    }
+    None
 }
 
 impl L0Env {
     pub pure fn with_old_len_nonneg(self, lin LinExpr) L0Env {
-        var out = self.clone_env()
-        var i = 0
+        var out = self.clone_env(); var i = 0
         while i < len(lin.terms) {
             let nm = lin.terms[i].name
-            if nm.starts_with("old(len(") && out.get(nm).is_top() {
-                out.set(nm, Interval.non_neg())
-            }
+            if nm.starts_with("old(len(") && out.get(nm).is_top() { out.set(nm, Interval.non_neg()) }
             i = v_inc(i)
         }
         out
     }
+    pub pure fn old_state_env(self) L0Env {
+        var out = self.empty_preserving_raw_flags(); out.ext.non_int_vars = self.ext.non_int_vars; out
+    }
+}
+
+/// Returns `2` (`== 0`), `-1` (`< 0`), `1` (`> 0`), or `0` (unknown) for `diff` under `env`.
+pure fn lin_diff_sign(diff LinExpr, env L0Env) Int {
+    if diff.is_const() { return if diff.const_val == 0 { 2 } else if diff.const_val < 0 { -1 } else { 1 } }
+    match diff.as_diff_pair() {
+        Some(dp) => {
+            match (env.best_diff_le(dp.lhs, dp.rhs), v_checked_sub(0, dp.offset)) {
+                (Some(act), Some(tgt)) => {
+                    if act < tgt { return -1 }
+                    if act == tgt {
+                        match env.best_diff_le(dp.rhs, dp.lhs) { Some(rev) => if rev <= dp.offset { return 2 }, None => {} }
+                    }
+                }
+                _ => {}
+            }
+            match env.best_diff_le(dp.rhs, dp.lhs) { Some(r) => if r < dp.offset { return 1 }, None => {} }
+        }
+        None => {}
+    }
+    let e = env.with_old_len_nonneg(diff); let div = diff.eval_interval(e)
+    if !div.empty {
+        if div.lo == 0 && div.hi == 0 { return 2 }
+        if div.hi < 0 { return -1 }
+        if div.lo > 0 { return 1 }
+    }
+    diff.eval_math_sign_cmp(e)
 }
 
 impl LinExpr {
-    /// Overflow-immune mathematical lower-bound check: returns `true` iff `self >= min_const`
-    /// in mathematical integers `Z` (handles `old(len(xs)) + 1 >= 1` even when `old(len(xs))` has `hi = I64_MAX`).
-    pub pure fn math_ge(self, min_const Int, env L0Env) Bool {
-        let e_nn = env.with_old_len_nonneg(self)
-        let iv = self.eval_interval(e_nn)
-        if !iv.empty && iv.lo >= min_const {
-            return true
-        }
-        if self.const_val < min_const {
-            return false
-        }
+    pub pure fn math_ge(self, min_c Int, env L0Env) Bool {
+        let e = env.with_old_len_nonneg(self); let iv = self.eval_interval(e)
+        if !iv.empty && iv.lo >= min_c { return true }
+        if self.const_val < min_c { return false }
         var i = 0
         while i < len(self.terms) {
-            let t = self.terms[i]
-            let tiv = e_nn.get(t.name)
-            if tiv.empty {
-                return false
-            }
-            if t.coeff > 0 && tiv.lo < 0 {
-                return false
-            }
-            if t.coeff < 0 && tiv.hi > 0 {
-                return false
-            }
+            let t = self.terms[i]; let tiv = e.get(t.name)
+            if tiv.empty || (t.coeff > 0 && tiv.lo < 0) || (t.coeff < 0 && tiv.hi > 0) { return false }
             i = v_inc(i)
         }
         true
     }
-
-    pub pure fn proved_nonneg(self, env L0Env) Bool {
-        self.math_ge(0, env)
-    }
-
     pub pure fn proved_rel(self, b LinExpr, env L0Env) ViewCmpStatus {
-        match self.sub(b) {
-            Some(diff) => {
-                if diff.is_const() {
-                    if diff.const_val == 0 { return ViewCmpStatus.VcEqual }
-                    return ViewCmpStatus.VcNotEq
+        let diff = self.sub(b) ?? return ViewCmpStatus.VcUnknown
+        let sgn = lin_diff_sign(diff, env)
+        if sgn == 2 { return ViewCmpStatus.VcEqual }
+        if sgn == -1 || sgn == 1 { return ViewCmpStatus.VcNotEq }
+        match diff.as_diff_pair() { Some(dp) => if dp.offset == 0 && env.ext.views.has_ne(dp.lhs, dp.rhs) { return ViewCmpStatus.VcNotEq }, None => {} }
+        let st = diff.single_term() ?? return ViewCmpStatus.VcUnknown
+        if st.coeff == 1
+            && env.excludes_const(st.name, v_checked_sub(0, diff.const_val) ?? return ViewCmpStatus.VcUnknown) {
+            return ViewCmpStatus.VcNotEq
+        }
+        if st.coeff == -1 && env.excludes_const(st.name, diff.const_val) { return ViewCmpStatus.VcNotEq }
+        ViewCmpStatus.VcUnknown
+    }
+    pub pure fn proved_lt(self, b LinExpr, env L0Env) Bool {
+        let diff = self.sub(b) ?? return false
+        if lin_diff_sign(diff, env) < 0 { return true }
+        match (self.single_term(), b.single_term()) {
+            (Some(at), Some(bt)) => {
+                let bl = bt.name.len()
+                if at.coeff == 1 && bt.coeff == 1 && self.const_val <= b.const_val && bt.name.starts_with("old(len(")
+                    && bt.name.ends_with("))") && bl > 10 {
+                    let arr = bt.name.slice(8, bl - 2)
+                    if !arr.is_empty() && env.proves_lt_len(at.name, arr) && !env.is_mutated(arr) { return true }
                 }
-                match diff.as_diff_pair() {
-                    Some(dp) => {
-                        if dp.offset == 0 && env.ext.views.has_ne_var(dp.lhs, dp.rhs) {
-                            return ViewCmpStatus.VcNotEq
-                        }
-                        match env.best_diff_le(dp.lhs, dp.rhs) {
-                            Some(act) => match v_checked_sub(0, dp.offset) {
-                                Some(target) => {
-                                    if act < target {
-                                        return ViewCmpStatus.VcNotEq
-                                    }
-                                    if act == target {
-                                        match env.best_diff_le(dp.rhs, dp.lhs) {
-                                            Some(rev) => {
-                                                if rev <= dp.offset {
-                                                    return ViewCmpStatus.VcEqual
-                                                }
-                                            }
-                                            None => {}
-                                        }
-                                    }
-                                }
-                                None => {}
-                            }
-                            None => {}
-                        }
-                        match env.best_diff_le(dp.rhs, dp.lhs) {
-                            Some(rev) => {
-                                if rev < dp.offset {
-                                    return ViewCmpStatus.VcNotEq
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                    None => {}
-                }
-                let e_nn = env.with_old_len_nonneg(diff)
-                let div = diff.eval_interval(e_nn)
-                if !div.empty {
-                    if div.lo == 0 && div.hi == 0 { return ViewCmpStatus.VcEqual }
-                    if div.hi < 0 || div.lo > 0 { return ViewCmpStatus.VcNotEq }
-                }
-                let sgn = diff.eval_math_sign_cmp(e_nn)
-                if sgn != 0 {
-                    return ViewCmpStatus.VcNotEq
-                }
-                match diff.single_term() {
-                    Some(st) => {
-                        if st.coeff == 1 {
-                            match v_checked_sub(0, diff.const_val) {
-                                Some(c) => {
-                                    if env.excludes_const(st.name, c) { return ViewCmpStatus.VcNotEq }
-                                }
-                                None => {}
-                            }
-                        } else if st.coeff == -1 && env.excludes_const(st.name, diff.const_val) {
-                            return ViewCmpStatus.VcNotEq
-                        }
-                    }
-                    None => {}
-                }
-                ViewCmpStatus.VcUnknown
             }
-            None => ViewCmpStatus.VcUnknown
+            _ => {}
+        }
+        false
+    }
+}
+
+pub pure fn snap_vv(a syntax.AstArena, eid syntax.ExprId, env L0Env) ViewVal {
+    if !eid.is_some() { return ViewVal.unk() }
+    match eval_const_int_in_env(a, eid, env, 0) { Some(c) => { return ViewVal.of_lin(LinExpr.constant(c)) }, None => {} }
+    let en = arena_get_expr(a, eid) ?? return ViewVal.unk(); let k = en.kind.tag()
+    if k == syntax.ExprKind.ExStr.tag() { return ViewVal.of_tag(ViewValKind.VvConst, "\"" ++ en.text) }
+    if k == syntax.ExprKind.ExBool.tag() { return ViewVal.of_tag(ViewValKind.VvConst, "#" ++ en.text) }
+    if k == syntax.ExprKind.ExInt.tag() {
+        return match parse_int_lit(en.text) { Some(v) => ViewVal.of_lin(LinExpr.constant(v)), None => ViewVal.unk() }
+    }
+    if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExBinary |
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExOld | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall |
+        syntax.ExprKind.ExWrapping) {
+        match expr_to_lin(a, eid, env, None, false, 0) { Some(l) => { return ViewVal.of_lin(l) }, None => {} }
+        if k == syntax.ExprKind.ExIdent.tag() && !env.is_mutated(en.text) {
+            return ViewVal.of_tag(ViewValKind.VvSym, en.text)
         }
     }
+    ViewVal.unk()
+}
 
-    pub pure fn proved_lt(self, b LinExpr, env L0Env) Bool {
-        match self.sub(b) {
-            Some(diff) => {
-                if diff.is_const() {
-                    return diff.const_val < 0
-                }
-                match diff.as_diff_pair() {
-                    Some(dp) => {
-                        match v_checked_sub(-1, dp.offset) {
-                            Some(req) => match env.best_diff_le(dp.lhs, dp.rhs) {
-                                Some(act) => {
-                                    if act <= req {
-                                        return true
-                                    }
-                                }
-                                None => {}
-                            }
-                            None => {}
-                        }
-                    }
-                    None => {}
-                }
-                match self.single_term() {
-                    Some(at) => match b.single_term() {
-                        Some(bt) => {
-                            if at.coeff == 1 && bt.coeff == 1 && self.const_val <= b.const_val {
-                                let blen = bt.name.len()
-                                let target_arr = if bt.name.starts_with("old(len(") && bt.name.ends_with("))")
-                                    && blen > 10 {
-                                    let end_p = blen - 2
-                                    bt.name.slice(8, end_p)
-                                } else {
-                                    ""
-                                }
-                                if !target_arr.is_empty() && env.proves_lt_len(at.name, target_arr)
-                                    && !env.is_mutated(target_arr) {
-                                    return true
-                                }
-                            }
-                        }
-                        None => {}
-                    }
-                    None => {}
-                }
-                let e_nn = env.with_old_len_nonneg(diff)
-                let div = diff.eval_interval(e_nn)
-                if !div.empty && div.hi < 0 {
-                    return true
-                }
-                diff.eval_math_sign_cmp(e_nn) < 0
-            }
-            None => false
+pure fn step_view(
+    b ContainerViewEntry,
+    op Text,
+    args List[syntax.ExprId],
+    plo Int,
+    a syntax.AstArena,
+    e L0Env
+) Option[ContainerViewEntry] {
+    if len(b.ops) >= MAX_CONTAINER_VIEW_OPS { return None }
+    var ops = b.ops
+    if op == "set" && len(args) == 2 || (b.is_map && op == "insert" && len(args) == 2) {
+        ops.push(ViewOp { kind = ViewOpKind.VoSet, key = snap_vv(a, args[0], e), val = snap_vv(a, args[1], e) }); return Some(b.with_ops(b.cur_len_lin, ops))
+    }
+    if b.is_map {
+        if op.match("remove" | "delete") && len(args) == 1 {
+            ops.push(ViewOp { kind = ViewOpKind.VoRemove, key = snap_vv(a, args[0], e), val = ViewVal.unk() })
+            return Some(b.with_ops(b.cur_len_lin, ops))
+        }
+        return None
+    }
+    if op == "push" && len(args) == 1 {
+        let nl = b.cur_len_lin.add(LinExpr.constant(1)) ?? return None
+        ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, args[0], e) }); return Some(b.with_ops(nl, ops))
+    }
+    if op == "pop" && len(args) == 0 && (plo >= 1 || b.cur_len_lin.math_ge(1, e)) {
+        let nl = b.cur_len_lin.sub(LinExpr.constant(1)) ?? return None
+        ops.push(ViewOp { kind = ViewOpKind.VoPop, key = ViewVal.unk(), val = ViewVal.unk() }); return Some(b.with_ops(nl, ops))
+    }
+    None
+}
+
+pure fn is_ctor_new(a syntax.AstArena, en syntax.ExprNode, cls Text) Bool {
+    en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && len(en.args) == 0
+        && expr_is_ident_named(a, en.lhs, cls)
+}
+
+pub pure fn resolve_view_expr(
+    a syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    im Bool,
+    d Int
+) Option[ContainerViewEntry] {
+    if d > 12 || !eid.is_some() { return None }
+    let en = arena_get_expr(a, eid) ?? return None; let k = en.kind.tag()
+    if k == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return resolve_view_expr(a, en.args[0], env.old_state_env(), im, v_inc(d))
+    }
+    if !im && k == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 && expr_is_ident_named(a, en.lhs, "list_view") {
+        return resolve_view_expr(a, en.args[0], env, false, v_inc(d))
+    }
+    if k == syntax.ExprKind.ExMethodCall.tag() {
+        if is_ctor_new(a, en, if im { "Map" } else { "Bytes" }) {
+            return Some(ContainerViewEntry.mk("#e", im, true, LinExpr.constant(0), []))
+        }
+        let base = resolve_view_expr(a, en.lhs, env, im, v_inc(d)) ?? return None
+        return step_view(base, en.text, en.args, env.get_len(base.key).lo, a, env)
+    }
+    if !im && k == syntax.ExprKind.ExList.tag() {
+        if len(en.args) > MAX_CONTAINER_VIEW_OPS { return None }
+        var ops List[ViewOp] = []; var i = 0
+        while i < len(en.args) {
+            ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, en.args[i], env) })
+            i = v_inc(i)
+        }
+        return Some(ContainerViewEntry.mk("#lit", false, true, LinExpr.constant(len(en.args)), ops))
+    }
+    let key = expr_arr_key_in_env(a, eid, env) ?? return None
+    if env.ext.views.is_inv(key) { return None }
+    match env.ext.views.get_e(key, im) {
+        Some(e) => Some(e)
+        None => {
+            if env.is_mutated(key) { return None }
+            if im { return Some(ContainerViewEntry.mk(key, true, false, LinExpr.constant(0), [])) }
+            let lv = env.get_len(key); let is_r = key == "result" || key.starts_with("result.")
+                || key.starts_with("result[")
+            let il = env.get_sym_len_lin(key) ?? (if lv.is_point() && (is_r || !env.has_binding(key_root_ident(key))) { LinExpr.constant(lv.lo) } else if is_r { return None } else { LinExpr.var_term(old_len_sym(key)) })
+            Some(ContainerViewEntry.mk(key, false, false, il, []))
         }
     }
 }
 
-impl ViewVal {
-    pub pure fn cmp_in_env(self, b ViewVal, env L0Env) ViewCmpStatus {
-        if self.is_unknown() || b.is_unknown() {
-            return ViewCmpStatus.VcUnknown
+pub pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d Int, bare Bool) Option[LinExpr] {
+    if d > 16 || !eid.is_some() { return None }
+    let en = arena_get_expr(a, eid) ?? return None
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return container_len_to_lin(a, en.args[0], env.old_state_env(), v_inc(d), true)
+    }
+    let tgt = if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+        && expr_is_ident_named(a, en.lhs, "len") { en.args[0] }
+    else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len"
+        && len(en.args) == 0 { en.lhs } else { return None }
+    if !bare {
+        let tn = arena_get_expr(a, tgt) ?? return None
+        let tk = expr_arr_key_in_env(a, tgt, env) ?? return None
+        if tn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex)
+            && env.ext.views.get_e(tk, false).is_none() {
+            return None
         }
-        if self.exact_eq(b) {
-            return ViewCmpStatus.VcEqual
-        }
-        match self.as_lin() {
-            Some(la) => match b.as_lin() {
-                Some(lb) => { return la.proved_rel(lb, env) }
-                None => {}
-            }
-            None => {}
-        }
-        if self.kind.tag() == ViewValKind.VvText.tag() && b.kind.tag() == ViewValKind.VvText.tag() {
-            return if self.text_val == b.text_val { ViewCmpStatus.VcEqual } else { ViewCmpStatus.VcNotEq }
-        }
-        if self.kind.tag() == ViewValKind.VvBool.tag() && b.kind.tag() == ViewValKind.VvBool.tag() {
-            return if self.bool_val == b.bool_val { ViewCmpStatus.VcEqual } else { ViewCmpStatus.VcNotEq }
-        }
-        match self.as_single_var_name() {
-            Some(va) => match b.as_single_var_name() {
-                Some(vb) => {
-                    if va == vb { return ViewCmpStatus.VcEqual }
-                    if env.ext.views.has_ne_var(va, vb) { return ViewCmpStatus.VcNotEq }
+    }
+    match resolve_view_expr(a, tgt, env, false, 0) {
+        Some(sv) => Some(sv.cur_len_lin)
+        None => match expr_arr_key_in_env(a, tgt, env) { Some(k) => env.get_sym_len_lin(k), None => None }
+    }
+}
+
+pub pure fn refine_container_view_cond(a syntax.AstArena, l syntax.ExprId, r syntax.ExprId, op UInt8, inout env L0Env) {
+    if op == syntax.BinOpKind.BinNe.tag() || op == syntax.BinOpKind.BinEq.tag() {
+        let lk = expr_arr_key_in_env(a, l, env) ?? return; let rk = expr_arr_key_in_env(a, r, env) ?? return
+        if op == syntax.BinOpKind.BinNe.tag() { env.ext.views.add_ne(lk, rk) } else if env.ext.views.has_ne(lk, rk) { env.unreachable = true }
+        return
+    }
+    let is_lt = op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
+    if !is_lt && op != syntax.BinOpKind.BinGt.tag() && op != syntax.BinOpKind.BinGe.tag() { return }
+    let iname = extract_ident_or_raw_in_env(a, if is_lt { l } else { r }, env) ?? return
+    let rlin = container_len_to_lin(a, if is_lt { r } else { l }, env, 0, true) ?? return
+    let rt = rlin.single_term() ?? return
+    if rt.coeff != 1 { return }
+    let md = v_checked_add(rlin.const_val, if op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinGt.tag() { -1 } else { 0 }) ?? return
+    env.add_rel_le(iname, rt.name, md); env.add_local_rel_le(iname, rt.name, md)
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+enum LookupKind { LkUnk = 0, LkVal = 1, LkNone = 2, LkOld = 3 }
+record LookupRes { kind LookupKind, val ViewVal, origin Text, key ViewVal }
+pure fn lk(kind LookupKind, val ViewVal) LookupRes { LookupRes { kind, val, origin = "", key = ViewVal.unk() } }
+
+pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes {
+    let u = lk(LookupKind.LkUnk, ViewVal.unk())
+    if e.is_map { if q.is_unk() { return u } } else if q.kind != ViewValKind.VvLin
+        || !q.lin.math_ge(0, env) { return u }
+    var cl = e.cur_len_lin; var i = len(e.ops)
+    while i > 0 {
+        let idx = v_dec(i); let op = e.ops[idx]
+        match op.kind {
+            ViewOpKind.VoSet | ViewOpKind.VoRemove => {
+                if op.kind == ViewOpKind.VoRemove && !e.is_map { return u }
+                let c = q.cmp_in(op.key, env)
+                if c == ViewCmpStatus.VcEqual {
+                    if op.kind == ViewOpKind.VoRemove { return lk(LookupKind.LkNone, ViewVal.unk()) }
+                    return if !e.is_map && op.val.is_unk() { u } else { lk(LookupKind.LkVal, op.val) }
                 }
-                None => {}
+                if c != ViewCmpStatus.VcNotEq { return u }
+            }
+            ViewOpKind.VoPush => {
+                if e.is_map { return u }
+                let prev = cl.sub(LinExpr.constant(1)) ?? return u
+                if q.lin.proved_rel(prev, env) == ViewCmpStatus.VcEqual {
+                    return if op.val.is_unk() { u } else { lk(LookupKind.LkVal, op.val) }
+                }
+                if q.lin.proved_lt(prev, env) { cl = prev } else { return u }
+            }
+            ViewOpKind.VoPop => {
+                if e.is_map || !q.lin.proved_lt(cl, env) { return u }
+                cl = cl.add(LinExpr.constant(1)) ?? return u
+            }
+            ViewOpKind.VoUnknown => { return u }
+        }
+        i = idx
+    }
+    if e.fresh { if e.is_map { lk(LookupKind.LkNone, ViewVal.unk()) } else { u } }
+    else { LookupRes { kind = LookupKind.LkOld, val = ViewVal.unk(), origin = e.origin, key = q } }
+}
+
+pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0Env, im Bool) LookupRes {
+    let u = lk(LookupKind.LkUnk, ViewVal.unk()); let en = arena_get_expr(a, eid) ?? return u
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+        return eval_lookup_expr(a, en.args[0], se.old_state_env(), pe, im)
+    }
+    if im {
+        if (en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None")
+            || (en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == "None" && expr_is_ident_named(a, en.lhs, "Option")) { return lk(LookupKind.LkNone, ViewVal.unk()) }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+            && expr_is_ident_named(a, en.lhs, "Some") {
+            return lk(LookupKind.LkVal, snap_vv(a, en.args[0], se))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1 {
+            let mv = resolve_view_expr(a, en.lhs, se, true, 0) ?? return u
+            return eval_entry_lookup(mv, snap_vv(a, en.args[0], se), pe)
+        }
+        return u
+    }
+    let ie syntax.ExprId = if en.kind.tag() == syntax.ExprKind.ExIndex.tag() { en.rhs }
+    else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get"
+        && len(en.args) == 1 { en.args[0] } else { syntax.ExprId.none() }
+    if ie.is_some() {
+        match resolve_view_expr(a, en.lhs, se, false, 0) {
+            Some(sv) => { return eval_entry_lookup(sv, ViewVal.of_lin(expr_to_lin(a, ie, se, None, false, 0) ?? container_len_to_lin(a, ie, se, 0, true) ?? return u), pe) }
+            None => {}
+        }
+    }
+    let v = snap_vv(a, eid, se); if v.is_unk() { u } else { lk(LookupKind.LkVal, v) }
+}
+
+pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId) Bool {
+    let en = arena_get_expr(a, eid) ?? return false
+    en.kind.tag() == syntax.ExprKind.ExIndex.tag()
+        || (en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 && expr_has_seq_elem(a, en.args[0]))
+        || (en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1)
+}
+
+pure fn cmp_lookup(a LookupRes, b LookupRes, env L0Env, eq Bool, lbl Text) Option[AtomicCheckRes] {
+    if a.kind == LookupKind.LkUnk || b.kind == LookupKind.LkUnk { return None }
+    let cmp = match a.kind {
+        LookupKind.LkUnk => ViewCmpStatus.VcUnknown
+        LookupKind.LkNone => if b.kind == LookupKind.LkNone { ViewCmpStatus.VcEqual } else if b.kind == LookupKind.LkVal { ViewCmpStatus.VcNotEq } else { ViewCmpStatus.VcUnknown }
+        LookupKind.LkVal => if b.kind == LookupKind.LkNone { ViewCmpStatus.VcNotEq } else if b.kind == LookupKind.LkVal { a.val.cmp_in(b.val, env) } else { ViewCmpStatus.VcUnknown }
+        LookupKind.LkOld => if b.kind == LookupKind.LkOld && a.origin == b.origin
+            && a.key.cmp_in(b.key, env) == ViewCmpStatus.VcEqual { ViewCmpStatus.VcEqual } else { ViewCmpStatus.VcUnknown }
+    }
+    match cmp {
+        ViewCmpStatus.VcEqual => Some(if eq { AtomicCheckRes.proved(ProofTier.TierL0Interval, lbl ++ " ==", false) } else { AtomicCheckRes.refuted(lbl ++ " !=") })
+        ViewCmpStatus.VcNotEq => Some(if eq { AtomicCheckRes.refuted(lbl ++ " ==") } else { AtomicCheckRes.proved(ProofTier.TierL0Interval, lbl ++ " !=", false) })
+        ViewCmpStatus.VcUnknown => None
+    }
+}
+
+pure fn base_view_entry(pre ContainerViewState, env L0Env, key Text, im Bool) ContainerViewEntry {
+    pre.get_e(key, im) ?? ContainerViewEntry.mk(key, im, false, if im { LinExpr.constant(0) } else { env.get_sym_len_lin(key) ?? LinExpr.var_term(old_len_sym(key)) }, [])
+}
+
+impl L0Verifier {
+    pub pure fn seed_container_view_binding(self, a syntax.AstArena, nm Text, eid syntax.ExprId, inout env L0Env) {
+        let en = arena_get_expr(a, eid) ?? return
+        if en.kind.tag() == syntax.ExprKind.ExList.tag() && len(en.args) > MAX_CONTAINER_VIEW_OPS {
+            env.ext.views.invalidate(nm)
+            return
+        }
+        let n_m = is_ctor_new(a, en, "Map"); let n_s = en.kind.tag() == syntax.ExprKind.ExList.tag()
+            || is_ctor_new(a, en, "Bytes")
+        let sk = expr_arr_key_in_env(a, eid, env) ?? ""
+        if !n_m && !n_s && (sk.is_empty() || sk == nm) { return }
+        let sty = if sk.is_empty() { "" } else { self.lookup_active_var_ty(sk) }
+        let im = n_m || (!n_s && (sty == "Map" || env.ext.views.get_e(sk, true).is_some()))
+        if !im && !n_s && !sty.match("List" | "Bytes") && env.ext.views.get_e(sk, false).is_none() { return }
+        match resolve_view_expr(a, eid, env, im, 0) {
+            Some(v) => {
+                env.ext.views.set_e(if n_m || n_s { ContainerViewEntry.mk(nm, im, true, v.cur_len_lin, v.ops) } else { v.rebind(nm) })
+                if !im { env.set_sym_len_lin(nm, v.cur_len_lin) }
             }
             None => {}
         }
-        ViewCmpStatus.VcUnknown
+    }
+    pub pure fn apply_container_view_method(
+        self,
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        own Text,
+        plo Int,
+        pre ContainerViewState,
+        inout env L0Env
+    ) {
+        let en = arena_get_expr(a, eid) ?? return
+        if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() { return }
+        let key = expr_arr_key_in_env(a, en.lhs, env) ?? return; let im = own == "Map" || pre.get_e(key, true).is_some()
+        if en.text == "clear" && len(en.args) == 0 {
+            env.ext.views.set_e(ContainerViewEntry.mk(key, im, true, LinExpr.constant(0), [])); if !im { env.set_sym_len_lin(key, LinExpr.constant(0)) }; return
+        }
+        if pre.is_inv(key) {
+            if im { env.ext.views.invalidate(key) }
+            return
+        }
+        if (if im { en.text.match("set" | "insert" | "remove" | "delete") } else { en.text.match("push" | "pop" | "set") }) {
+            match step_view(base_view_entry(pre, env, key, im), en.text, en.args, plo, a, env) {
+                Some(n) => {
+                    env.ext.views.set_e(n)
+                    if !im && en.text.match("push" | "pop") { env.set_sym_len_lin(key, n.cur_len_lin) }
+                }
+                None => env.ext.views.invalidate(key)
+            }
+        } else if en.text.match("push_u32_le" | "push_u32_be" | "push_text" | "extend" | "append_range" | "append" |
+            "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain" | "retain" | "split_off") {
+            env.ext.views.invalidate(key)
+        }
+    }
+    pub pure fn apply_container_view_index_assign(
+        self,
+        a syntax.AstArena,
+        arr syntax.ExprId,
+        idx syntax.ExprId,
+        val syntax.ExprId,
+        op syntax.AssignOpKind,
+        inout env L0Env
+    ) {
+        let key = expr_arr_key_in_env(a, arr, env) ?? return
+        if env.ext.views.is_inv(key) { return }
+        let im = self.lookup_active_var_ty(key) == "Map" || env.ext.views.get_e(key, true).is_some()
+        let v_eid = if op.tag() == syntax.AssignOpKind.AssignEq.tag() { val } else { syntax.ExprId.none() }
+        match step_view(base_view_entry(env.ext.views, env, key, im), "set", [idx, v_eid], 0, a, env) {
+            Some(n) => env.ext.views.set_e(n)
+            None => env.ext.views.invalidate(key)
+        }
+    }
+    pub pure fn snapshot_ret_container_view(self, a syntax.AstArena, ret syntax.ExprId, src L0Env, inout dst L0Env) {
+        if !ret.is_some() { return }
+        match resolve_view_expr(a, ret, src, false, 0) { Some(sv) => { dst.ext.views.set_e(sv.rebind("result")); dst.set_sym_len_lin("result", sv.cur_len_lin) }, None => {} }
+        match resolve_view_expr(a, ret, src, true, 0) { Some(mv) => dst.ext.views.set_e(mv.rebind("result")), None => {} }
+    }
+    pub pure fn index_proved_via_container_view(self, a syntax.AstArena, idx syntax.ExprId, arr Text, env L0Env) Bool {
+        let sv = env.ext.views.get_e(arr, false) ?? return false; let il = expr_to_lin(a, idx, env, None, false, 0) ?? return false
+        il.math_ge(0, env) && il.proved_lt(sv.cur_len_lin, env)
+    }
+    pub pure fn verify_container_view_pred(
+        self,
+        a syntax.AstArena,
+        l syntax.ExprId,
+        r syntax.ExprId,
+        op UInt8,
+        env L0Env
+    ) Option[AtomicCheckRes] {
+        if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return None }
+        let eq = op == syntax.BinOpKind.BinEq.tag()
+        match cmp_lookup(eval_lookup_expr(a, l, env, env, true), eval_lookup_expr(a, r, env, env, true), env, eq, "Map view") { Some(res) => { return Some(res) }, None => {} }
+        if expr_has_seq_elem(a, l) || expr_has_seq_elem(a, r) {
+            let la = eval_lookup_expr(a, l, env, env, false); let lb = eval_lookup_expr(a, r, env, env, false)
+            return cmp_lookup(la, lb, env, eq, "Seq view")
+        }
+        None
     }
 }

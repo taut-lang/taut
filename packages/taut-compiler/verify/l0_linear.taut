@@ -925,7 +925,7 @@ pub pure fn expr_to_lin(
         }
         ExOld => {
             if len(en.args) == 1 {
-                let oenv = old_state_env(env)
+                let oenv = env.old_state_env()
                 match container_len_to_lin(arena, en.args[0], oenv, v_inc(depth), true) {
                     Some(cl) => Some(cl)
                     None => expr_to_lin(arena, en.args[0], oenv, None, false, v_inc(depth))

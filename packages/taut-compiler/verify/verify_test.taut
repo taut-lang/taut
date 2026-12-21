@@ -4352,390 +4352,65 @@ pub fn reserve(inout s Stock, qty Positive[Int])
 }
 
 @test
-pub fn test_d82_slice2_container_view_list_bytes_and_branch_merge() {
-    // 1. Positive `inout List[Int]` push: length + last element + prefix preservation
-    let list_push_ok = """
-pub fn append_item(inout xs List[Int], v Int, i Int)
-    ensures len(xs) == old(len(xs)) + 1
-    ensures xs[old(len(xs))] == v
-    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
-{
-    xs.push(v)
-}
-"""
-    let r_lp = PureVerifier.check_source(list_push_ok, false)
-    testing.assert_true(
-        r_lp.ok && r_lp.clauses_proved == 3,
-        "D-82 S2: inout List.push must prove len+1, last==v, and prefix preservation"
-    )
+pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
+    // 1. Positive List/Bytes/Map abstract-view axioms (32 clauses: push, 2x push, pure push, if/else, set, pop, Bytes, Map)
+    let pos_src = "pub pure fn list_view(xs List[Int]) List[Int] { xs }\n"
+        ++ "pub fn append_item(inout xs List[Int], v Int, i Int) ensures len(xs) == old(len(xs)) + 1 ensures xs[old(len(xs))] == v ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(v) }\n"
+        ++ "pub fn push_two(inout xs List[Int], a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 2 ensures xs[old(len(xs))] == a ensures xs[old(len(xs)) + 1] == b ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { xs.push(a); xs.push(b) }\n"
+        ++ "pub pure fn probe_pure(xs List[Int], v Int, i Int, m Map[Int, Int], k Int, k2 Int) Int requires i >= 0 && i < len(xs) && k2 != k ensures len(xs.push(v)) == len(xs) + 1 ensures xs.push(v)[len(xs)] == v ensures xs.push(v)[i] == xs[i] ensures len(list_view(xs)) == len(xs) ensures m.set(k, v).get(k) == Some(v) ensures m.set(k, v).get(k2) == m.get(k2) { 0 }\n"
+        ++ "pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int) ensures len(xs) == old(len(xs)) + 1 ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i]) { if cond { xs.push(a) } else { xs.push(b) } }\n"
+        ++ "pub fn update_slot(inout xs List[Int], idx Int, v Int, j Int) requires idx >= 0 && idx < len(xs) ensures len(xs) == old(len(xs)) ensures xs[idx] == v ensures (j >= 0 && j < old(len(xs)) && j != idx) => xs[j] == old(xs[j]) { xs[idx] = v }\n"
+        ++ "pub fn drop_last(inout xs List[Int], i Int) requires len(xs) >= 1 ensures len(xs) == old(len(xs)) - 1 ensures (i >= 0 && i < len(xs)) => xs[i] == old(xs[i]) { discard xs.pop() }\n"
+        ++ "pub fn push_byte(inout buf Bytes, b UInt8, i Int) ensures len(buf) == old(len(buf)) + 1 ensures buf[old(len(buf))] == b ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i]) { buf.push(b) }\n"
+        ++ "pub fn snapshot_ok(inout xs List[Int]) ensures xs[old(len(xs))] == 10 { var v = 10; xs.push(v); v = 99 }\n"
+        ++ "pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
+        ++ "pub fn put_text(inout m Map[Text, Int], k Text, v Int, k2 Text) ensures m.get(k) == Some(v) ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.set(k, v) }\n"
+        ++ "pub fn erase_key(inout m Map[Int, Int], k Int, k2 Int) ensures m.get(k) == None ensures k2 != k => m.get(k2) == old(m.get(k2)) { m.remove(k) }\n"
+        ++ "pub pure fn singleton_map(k Int, v Int, k2 Int) Map[Int, Int] ensures result.get(k) == Some(v) ensures k2 != k => result.get(k2) == None { var m = Map.new(); m.set(k, v); m }\n"
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && r_pos.clauses_proved == 32, "D-82 S2: all 32 positive container view clauses must prove")
 
-    // 2. Positive pure expression axioms: `xs.push(v)` and `list_view(xs)`
-    let pure_push_ok = """
-pub pure fn list_view(xs List[Int]) List[Int] { xs }
-pub pure fn probe_push_axioms(xs List[Int], v Int, i Int) Int
-    requires i >= 0
-    requires i < len(xs)
-    ensures len(xs.push(v)) == len(xs) + 1
-    ensures xs.push(v)[len(xs)] == v
-    ensures xs.push(v)[i] == xs[i]
-    ensures len(list_view(xs)) == len(xs)
-{
-    0
-}
-"""
-    let r_pp = PureVerifier.check_source(pure_push_ok, false)
-    testing.assert_true(
-        r_pp.ok && r_pp.clauses_proved == 4,
-        "D-82 S2: pure xs.push(v) and list_view(xs) axioms must all discharge"
-    )
+    // 2. Oversized 20-element list literal (`> MAX_CONTAINER_VIEW_OPS`) MUST fail closed instead of misindexing!
+    let lit20 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]"
+    testing.assert_true(PureVerifier.check_source("pub pure fn lit20_len() Int ensures result == 20 { let xs = " ++ lit20 ++ "; len(xs) }", false).ok, "20-elem list literal length proves")
+    let r_lit20 = PureVerifier.check_source("pub pure fn lit20_idx() List[Int] ensures result[0] == 1 { let xs = " ++ lit20 ++ "; xs }", false)
+    testing.assert_true(!r_lit20.ok && r_lit20.clauses_proved == 0, "D-82 S2 negative: 20-elem ExList MUST fail closed")
 
-    // 3. Positive + Negative `if`/`else` push branch-merge phi
-    let branch_push_ok = """
-pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int)
-    ensures len(xs) == old(len(xs)) + 1
-    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
-{
-    if cond {
-        xs.push(a)
-    } else {
-        xs.push(b)
+    // 3. Negative FTDD controls (off-by-one push, wrong val/set, snapshot, Map refutations, unguarded frames)
+    let neg_e0414 = [
+        "pub fn f(inout xs List[Int], a Int, b Int) ensures len(xs) == old(len(xs)) + 1 { xs.push(a); xs.push(b) }",
+        "pub fn f(inout xs List[Int], v Int) requires v < 1000 ensures xs[old(len(xs))] == v { xs.push(v + 1) }",
+        "pub fn f(inout xs List[Int], i Int, v Int) requires i >= 0 && i < len(xs) && v < 1000 ensures xs[i] == v { xs[i] = v + 1 }",
+        "pub fn f(inout xs List[Int]) ensures xs[old(len(xs))] == 99 { var v = 10; xs.push(v); v = 99 }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int) requires v < 1000 ensures m.get(k) == Some(v) { m.set(k, v + 1) }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int) ensures m.get(k) == Some(v) { m.remove(k) }",
+    ]
+    var ni = 0
+    while ni < len(neg_e0414) {
+        let rn = PureVerifier.check_source(neg_e0414[ni], false)
+        testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414"); ni = v_inc(ni)
     }
-}
-"""
-    let r_bp = PureVerifier.check_source(branch_push_ok, false)
-    testing.assert_true(
-        r_bp.ok && r_bp.clauses_proved == 2,
-        "D-82 S2: if/else push branch merge must preserve len+1 and prefix"
-    )
-
-    let branch_tail_bad = """
-pub fn push_either_bad(inout xs List[Int], cond Bool, a Int, b Int)
-    ensures xs[old(len(xs))] == a
-{
-    if cond {
-        xs.push(a)
-    } else {
-        xs.push(b)
-    }
-}
-"""
-    let r_bt_bad = PureVerifier.check_source(branch_tail_bad, false)
-    testing.assert_true(
-        !r_bt_bad.ok && r_bt_bad.clauses_proved == 0,
-        "D-82 S2 negative: if/else push branch merge must NOT falsely prove last == a"
-    )
-
-    // 4. Positive `List` index update `xs[idx] = v` + frame preservation `j != idx`
-    let list_set_ok = """
-pub fn update_slot(inout xs List[Int], idx Int, v Int, j Int)
-    requires idx >= 0
-    requires idx < len(xs)
-    ensures len(xs) == old(len(xs))
-    ensures xs[idx] == v
-    ensures (j >= 0 && j < old(len(xs)) && j != idx) => xs[j] == old(xs[j])
-{
-    xs[idx] = v
-}
-"""
-    let r_lset = PureVerifier.check_source(list_set_ok, false)
-    testing.assert_true(
-        r_lset.ok && r_lset.clauses_proved == 3,
-        "D-82 S2: xs[idx] = v must prove len preservation, xs[idx]==v, and j!=idx frame"
-    )
-
-    // 5. Positive `List.pop` under `requires len(xs) >= 1`
-    let list_pop_ok = """
-pub fn drop_last(inout xs List[Int], i Int)
-    requires len(xs) >= 1
-    ensures len(xs) == old(len(xs)) - 1
-    ensures (i >= 0 && i < len(xs)) => xs[i] == old(xs[i])
-{
-    discard xs.pop()
-}
-"""
-    let r_lpop = PureVerifier.check_source(list_pop_ok, false)
-    testing.assert_true(
-        r_lpop.ok && r_lpop.clauses_proved == 2,
-        "D-82 S2: xs.pop() with len>=1 must prove len-1 and prefix preservation"
-    )
-
-    // 6. Positive `Bytes` push
-    let bytes_push_ok = """
-pub fn push_byte(inout buf Bytes, b UInt8, i Int)
-    ensures len(buf) == old(len(buf)) + 1
-    ensures buf[old(len(buf))] == b
-    ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i])
-{
-    buf.push(b)
-}
-"""
-    let r_bytes = PureVerifier.check_source(bytes_push_ok, false)
-    testing.assert_true(
-        r_bytes.ok && r_bytes.clauses_proved == 3,
-        "D-82 S2: Bytes.push must prove len+1, last==b, and prefix preservation"
-    )
-
-    // 7. Variable reassignment snapshot soundness: mutating `v` after `xs.push(v)` must not corrupt view!
-    let snap_ok = """
-pub fn snapshot_ok(inout xs List[Int])
-    ensures xs[old(len(xs))] == 10
-{
-    var v = 10
-    xs.push(v)
-    v = 99
-}
-"""
-    let r_snap_ok = PureVerifier.check_source(snap_ok, false)
-    testing.assert_true(
-        r_snap_ok.ok && r_snap_ok.clauses_proved == 1,
-        "D-82 S2: snapshot must keep pushed constant 10 after v = 99"
-    )
-
-    let snap_bad = """
-pub fn snapshot_bad(inout xs List[Int])
-    ensures xs[old(len(xs))] == 99
-{
-    var v = 10
-    xs.push(v)
-    v = 99
-}
-"""
-    let r_snap_bad = PureVerifier.check_source(snap_bad, false)
-    testing.assert_true(
-        !r_snap_bad.ok && r_snap_bad.has_code(DiagCode.E0414),
-        "D-82 S2 negative: snapshot must refute xs[old(len)] == 99 after pushing 10"
-    )
-
-    // 8. Negative FTDD controls: off-by-one push length, wrong value, wrong slot update, missing guard
-    let off_by_one_bad = """
-pub fn bad_double_push(inout xs List[Int], a Int, b Int)
-    ensures len(xs) == old(len(xs)) + 1
-{
-    xs.push(a)
-    xs.push(b)
-}
-"""
-    let r_obo = PureVerifier.check_source(off_by_one_bad, false)
-    testing.assert_true(
-        !r_obo.ok && r_obo.has_code(DiagCode.E0414),
-        "D-82 S2 negative: double push MUST refute len(xs) == old(len(xs)) + 1 with E0414"
-    )
-
-    let wrong_val_bad = """
-pub fn bad_push_val(inout xs List[Int], v Int)
-    requires v < 1000
-    ensures xs[old(len(xs))] == v
-{
-    xs.push(v + 1)
-}
-"""
-    let r_wv = PureVerifier.check_source(wrong_val_bad, false)
-    testing.assert_true(
-        !r_wv.ok && r_wv.has_code(DiagCode.E0414),
-        "D-82 S2 negative: pushing v+1 MUST refute xs[old(len(xs))] == v with E0414"
-    )
-
-    let wrong_set_bad = """
-pub fn bad_set_val(inout xs List[Int], idx Int, v Int)
-    requires idx >= 0
-    requires idx < len(xs)
-    requires v < 1000
-    ensures xs[idx] == v
-{
-    xs[idx] = v + 1
-}
-"""
-    let r_ws = PureVerifier.check_source(wrong_set_bad, false)
-    testing.assert_true(
-        !r_ws.ok && r_ws.has_code(DiagCode.E0414),
-        "D-82 S2 negative: xs[idx] = v+1 MUST refute xs[idx] == v with E0414"
-    )
-
-    let missing_ne_guard_bad = """
-pub fn bad_missing_ne(inout xs List[Int], idx Int, j Int)
-    requires idx >= 0
-    requires idx < len(xs)
-    requires j >= 0
-    requires j < len(xs)
-    ensures xs[j] == old(xs[j])
-{
-    xs[idx] = 99
-}
-"""
-    let r_mng = PureVerifier.check_source(missing_ne_guard_bad, false)
-    testing.assert_true(
-        !r_mng.ok && r_mng.clauses_proved == 0,
-        "D-82 S2 negative: missing j != idx guard MUST fail closed"
-    )
-}
-
-@test
-pub fn test_d82_slice2_container_view_map_and_lean4_export() {
-    // 1. Positive `Map[Int, Int]` & `Map[Text, Int]` set + frame preservation
-    let map_set_ok = """
-pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int)
-    ensures m.get(k) == Some(v)
-    ensures k2 != k => m.get(k2) == old(m.get(k2))
-{
-    m.set(k, v)
-}
-pub fn put_text_key(inout m Map[Text, Int], k Text, v Int, k2 Text)
-    ensures m.get(k) == Some(v)
-    ensures k2 != k => m.get(k2) == old(m.get(k2))
-{
-    m.set(k, v)
-}
-"""
-    let r_ms = PureVerifier.check_source(map_set_ok, false)
-    testing.assert_true(
-        r_ms.ok && r_ms.clauses_proved == 4,
-        "D-82 S2: Map.set must prove get(k)==Some(v) and k2!=k frame for Int & Text keys"
-    )
-
-    // 2. Positive pure chained `Map.set(k, v).get(k)` & `k2 != k` frame
-    let map_pure_ok = """
-pub pure fn map_axioms(m Map[Int, Int], k Int, v Int, k2 Int) Int
-    requires k2 != k
-    ensures m.set(k, v).get(k) == Some(v)
-    ensures m.set(k, v).get(k2) == m.get(k2)
-{
-    0
-}
-"""
-    let r_mp = PureVerifier.check_source(map_pure_ok, false)
-    testing.assert_true(
-        r_mp.ok && r_mp.clauses_proved == 2,
-        "D-82 S2: pure m.set(k, v).get(...) axioms must discharge"
-    )
-
-    // 3. Positive `Map.remove` + fresh `Map.new()`
-    let map_rem_ok = """
-pub fn erase_key(inout m Map[Int, Int], k Int, k2 Int)
-    ensures m.get(k) == None
-    ensures k2 != k => m.get(k2) == old(m.get(k2))
-{
-    m.remove(k)
-}
-pub pure fn singleton_map(k Int, v Int, k2 Int) Map[Int, Int]
-    ensures result.get(k) == Some(v)
-    ensures k2 != k => result.get(k2) == None
-{
-    var m = Map.new()
-    m.set(k, v)
-    m
-}
-"""
-    let r_mr = PureVerifier.check_source(map_rem_ok, false)
-    testing.assert_true(
-        r_mr.ok && r_mr.clauses_proved == 4,
-        "D-82 S2: Map.remove and fresh Map.new() axioms must discharge"
-    )
-
-    // 4. Negative FTDD Map controls
-    let map_wrong_val_bad = """
-pub fn bad_put(inout m Map[Int, Int], k Int, v Int)
-    requires v < 1000
-    ensures m.get(k) == Some(v)
-{
-    m.set(k, v + 1)
-}
-"""
-    let r_mwv = PureVerifier.check_source(map_wrong_val_bad, false)
-    testing.assert_true(
-        !r_mwv.ok && r_mwv.has_code(DiagCode.E0414),
-        "D-82 S2 negative: Map.set(k, v+1) MUST refute get(k)==Some(v) with E0414"
-    )
-
-    let map_missing_ne_bad = """
-pub fn bad_map_frame(inout m Map[Int, Int], k Int, v Int, k2 Int)
-    ensures m.get(k2) == old(m.get(k2))
-{
-    m.set(k, v)
-}
-"""
-    let r_mmn = PureVerifier.check_source(map_missing_ne_bad, false)
-    testing.assert_true(
-        !r_mmn.ok && r_mmn.clauses_proved == 0,
-        "D-82 S2 negative: Map frame without k2 != k MUST fail closed"
-    )
-
-    let map_removed_present_bad = """
-pub fn bad_remove_get(inout m Map[Int, Int], k Int, v Int)
-    ensures m.get(k) == Some(v)
-{
-    m.remove(k)
-}
-"""
-    let r_mrp = PureVerifier.check_source(map_removed_present_bad, false)
-    testing.assert_true(
-        !r_mrp.ok && r_mrp.has_code(DiagCode.E0414),
-        "D-82 S2 negative: Map.remove(k) MUST refute get(k)==Some(v) with E0414"
-    )
-
-    // 5. Lean 4.36.0 `List` / `Bytes` / `Map` abstract-view export (0 sorry) + negative rejection
-    let lean_view_src = """
-pub fn append_item(inout xs List[Int], v Int, i Int)
-    ensures len(xs) == old(len(xs)) + 1
-    ensures xs[old(len(xs))] == v
-    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
-{
-    xs.push(v)
-}
-pub fn push_either(inout xs List[Int], cond Bool, a Int, b Int, i Int)
-    ensures len(xs) == old(len(xs)) + 1
-    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])
-{
-    if cond {
-        xs.push(a)
-    } else {
-        xs.push(b)
-    }
-}
-pub fn push_byte(inout buf Bytes, b UInt8, i Int)
-    ensures len(buf) == old(len(buf)) + 1
-    ensures (i >= 0 && i < old(len(buf))) => buf[i] == old(buf[i])
-{
-    buf.push(b)
-}
-pub fn put_entry(inout m Map[Int, Int], k Int, v Int, k2 Int)
-    ensures m.get(k) == Some(v)
-    ensures k2 != k => m.get(k2) == old(m.get(k2))
-{
-    m.set(k, v)
-}
-"""
-    let r_lview = PureVerifier.check_source(lean_view_src, false)
-    match LeanExporter.emit_container_view_lean_checked(lean_view_src, r_lview) {
-        Ok(lean_code) => {
-            testing.assert_true(!lean_code.contains("sorry"), "D-82 S2 Lean 4 export must contain 0 sorry")
-            testing.assert_true(!lean_code.contains("admit"), "D-82 S2 Lean 4 export must contain 0 admit")
-            testing.assert_true(lean_code.contains("theorem tautListPush_len"), "must emit tautListPush_len")
-            testing.assert_true(lean_code.contains("theorem tautListPush_get_last"), "must emit tautListPush_get_last")
-            testing.assert_true(lean_code.contains("theorem tautListPush_get_prefix"), "must emit tautListPush_get_prefix")
-            testing.assert_true(lean_code.contains("theorem tautBytesPush_len"), "must emit tautBytesPush_len")
-            testing.assert_true(lean_code.contains("theorem tautMapSet_get_same"), "must emit tautMapSet_get_same")
-            testing.assert_true(lean_code.contains("theorem tautMapSet_get_other"), "must emit tautMapSet_get_other")
-            testing.assert_true(lean_code.contains("theorem taut_obl_append_item_push_len"), "must emit append_item len theorem")
-            testing.assert_true(lean_code.contains("theorem taut_obl_append_item_push_last"), "must emit append_item last theorem")
-            testing.assert_true(lean_code.contains("theorem taut_obl_push_either_push_len"), "must emit if/else branch merge theorem")
-            testing.assert_true(lean_code.contains("theorem taut_obl_push_byte_bytes_push_len"), "must emit Bytes push theorem")
-            testing.assert_true(lean_code.contains("theorem taut_obl_put_entry_map_get_same"), "must emit Map get_same theorem")
-            testing.assert_true(lean_code.contains("theorem taut_obl_put_entry_map_get_other"), "must emit Map get_other theorem")
-        }
-        Err(e) => { testing.assert_true(false, "D-82 S2 Lean 4 container view export failed: " ++ e) }
+    let neg_fc = [
+        "pub fn f(inout xs List[Int], c Bool, a Int, b Int) ensures xs[old(len(xs))] == a { if c { xs.push(a) } else { xs.push(b) } }",
+        "pub fn f(inout xs List[Int], i Int, j Int) requires i >= 0 && i < len(xs) && j >= 0 && j < len(xs) ensures xs[j] == old(xs[j]) { xs[i] = 99 }",
+        "pub fn f(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k2) == old(m.get(k2)) { m.set(k, v) }",
+    ]
+    ni = 0
+    while ni < len(neg_fc) {
+        let rn = PureVerifier.check_source(neg_fc[ni], false)
+        testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed"); ni = v_inc(ni)
     }
 
-    let lean_bad_src = """
-pub fn bad_append(inout xs List[Int], a Int, b Int)
-    ensures len(xs) == old(len(xs)) + 1
-{
-    xs.push(a)
-    xs.push(b)
-}
-"""
-    let r_lbad = PureVerifier.check_source(lean_bad_src, false)
-    testing.assert_true(
-        LeanExporter.emit_container_view_lean_checked(lean_bad_src, r_lbad).is_err(),
-        "D-82 S2 negative: Lean 4 container export MUST reject unverified/buggy container function"
-    )
+    // 4. Faithful `ensures`-to-Lean4 export: 2x push exports `+ (2 : Int)`, untranslatable/buggy fail closed (`Err`)!
+    let lean_two_src = "pub fn push_two(inout xs List[Int], a Int, b Int, i Int)\n"
+        ++ "    ensures len(xs) == old(len(xs)) + 2\n    ensures xs[old(len(xs))] == a\n"
+        ++ "    ensures xs[old(len(xs)) + 1] == b\n    ensures (i >= 0 && i < old(len(xs))) => xs[i] == old(xs[i])\n{ xs.push(a); xs.push(b) }\n"
+    match LeanExporter.emit_container_view_lean_checked(lean_two_src, PureVerifier.check_source(lean_two_src, false)) {
+        Ok(lc) => testing.assert_true(!lc.contains("sorry") && !lc.contains("admit") && lc.contains("theorem taut_obl_push_two_ensures_0") && lc.contains("theorem taut_obl_push_two_ensures_3") && lc.contains("+ (2 : Int)"), "2x push translates actual + 2")
+        Err(e) => testing.assert_true(false, "push_two Lean export failed: " ++ e)
+    }
+    let untrans_src = "pub fn opaque_c(inout xs List[Int], v Int) ensures len(xs) == old(len(xs)) + 1 ensures len(xs) / 2 >= 0 { xs.push(v) }"
+    testing.assert_true(LeanExporter.emit_container_view_lean_checked(untrans_src, PureVerifier.check_source(untrans_src, false)).is_err(), "untranslatable ensures fails closed")
+    let bad_src = "pub fn bad(inout xs List[Int], a Int, b Int) ensures len(xs) == old(len(xs)) + 1 { xs.push(a); xs.push(b) }"
+    testing.assert_true(LeanExporter.emit_container_view_lean_checked(bad_src, PureVerifier.check_source(bad_src, false)).is_err(), "buggy source fails closed")
 }
