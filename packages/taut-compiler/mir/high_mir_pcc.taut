@@ -5,6 +5,34 @@ import std.text
 import taut_compiler.syntax
 
 impl HighMirPccExporter {
+    pure fn count_ifs(s Text) Int {
+        var c = 0
+        var i = 0
+        while i + 3 <= s.len() {
+            if s[i..i + 3] == "if " {
+                c = mir_inc(c)
+            }
+            i = mir_inc(i)
+        }
+        c
+    }
+
+    pure fn emit_if_split_omega(body_b text.TextBuilder, n_ifs Int) {
+        if n_ifs <= 0 {
+            body_b.push_line("  omega")
+        } else if n_ifs == 1 {
+            body_b.push_line("  split <;> omega")
+        } else {
+            let max_s = if n_ifs > 6 { 6 } else { n_ifs }
+            var si = 0
+            while si < max_s {
+                body_b.push_line("  all_goals try split")
+                si = mir_inc(si)
+            }
+            body_b.push_line("  all_goals omega")
+        }
+    }
+
     pure fn emit_tdiv_proof_hints(
         b text.TextBuilder,
         tdivs List[PccTdivSite],
@@ -912,17 +940,19 @@ impl HighMirPccExporter {
             body_b.push_line(" := by")
             let need_tdiv_hints = len(tdivs) > 0 && !ens_props[ei].contains("= (Int.tdiv")
                 && !ens_props[ei].contains("= Int.tdiv")
+            let n_body_ifs = HighMirPccExporter.count_ifs(body_expr)
             if need_tdiv_hints {
                 body_b.push("  dsimp only [")
                 body_b.push(unfold_list)
                 body_b.push_line("]")
                 HighMirPccExporter.emit_tdiv_proof_hints(body_b, tdivs, false)
-                if body_expr.contains("if ") {
-                    body_b.push_line("  split <;> omega")
-                } else {
-                    body_b.push_line("  omega")
-                }
-            } else if body_expr.contains("if ") {
+                HighMirPccExporter.emit_if_split_omega(body_b, n_body_ifs)
+            } else if n_body_ifs >= 2 {
+                body_b.push("  dsimp only [")
+                body_b.push(unfold_list)
+                body_b.push_line("]")
+                HighMirPccExporter.emit_if_split_omega(body_b, n_body_ifs)
+            } else if n_body_ifs == 1 {
                 body_b.push("  dsimp only [")
                 body_b.push(unfold_list)
                 body_b.push_line("] <;> split <;> omega")

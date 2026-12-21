@@ -107,7 +107,17 @@ impl PccKernelGate {
         Ok((res.is_ok(), res.stdout, res.stderr ++ res.stdout))
     }
 
-    /// Runs `taut-lean --strict` on `bundle.lean_source` (fast independent kernel check).
+    /// Checks whether the host has an executable `taut-lean` binary.
+    pub fn taut_lean_available() Bool {
+        let bin = find_taut_lean_bin()
+        if bin != "taut-lean" {
+            return fs.is_file(bin)
+        }
+        process.Process.spawn_capture("which", ["taut-lean"]).is_ok()
+    }
+
+    /// Runs `taut-lean verify-file --strict --json` on `bundle.lean_source` (fast independent kernel check)
+    /// and validates JSON verdict, 0 open goals, strict-zero-axiom mode, clean axioms, and exact root count.
     pub fn verify_bundle_taut_lean(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
         if len(bundle.theorems) == 0 {
             return PccVerifyVerdict.failed("error[PCC]: vacuous bundle (0 theorems exported)", "vacuous")
@@ -120,8 +130,8 @@ impl PccKernelGate {
             Some(bad) => { return PccVerifyVerdict.failed("error[PCC]: forbidden proof construct rejected: " ++ bad, bad) }
             None => {}
         }
-        let (tl_ok, _, raw_out) = match PccKernelGate.run_lean_temp(
-            "tautc_pcc_tl", "pcc_core.lean", bundle.lean_source, find_taut_lean_bin(), ["verify-file", "--strict"]
+        let (tl_ok, tl_stdout, raw_out) = match PccKernelGate.run_lean_temp(
+            "tautc_pcc_tl", "pcc_core.lean", bundle.lean_source, find_taut_lean_bin(), ["verify-file", "--strict", "--json"]
         ) {
             Ok(r) => r
             Err(e) => { return PccVerifyVerdict.failed("error[PCC]: " ++ e, e) }
@@ -135,6 +145,15 @@ impl PccKernelGate {
             v.failed_theorem = fthm
             return v
         }
+        let exp_roots = d_add(len(bundle.theorems), if bundle.has_tdiv { 3 } else { 0 })
+        match check_taut_lean_json_output("pcc_core.lean", tl_stdout, exp_roots) {
+            Ok(_) => {}
+            Err(je) => {
+                var v = PccVerifyVerdict.failed("error[PCC]: " ++ je, raw_out)
+                v.theorems_checked = len(bundle.theorems)
+                return v
+            }
+        }
         let fk_ok = PccKernelGate.check_taut_kernel_farkas_sanity()
         PccVerifyVerdict {
             ok = fk_ok, taut_lean_ok = true, official_lean_ok = false, axioms_clean = true,
@@ -143,11 +162,19 @@ impl PccKernelGate {
         }
     }
 
-    /// Runs BOTH independent kernels (`taut-lean --strict` AND official Lean 4.36.0 + `#print axioms`)
-    /// plus `taut-kernel` Farkas check on a Pre-RC High-MIR PCC bundle!
-    pub fn verify_bundle_dual(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
-        let tl = PccKernelGate.verify_bundle_taut_lean(bundle, verbose)
-        if !tl.ok { return tl }
+    /// Runs official Lean 4 (`#print axioms`) + `LeanStaticAuditor` + `taut-kernel` Farkas on `bundle`.
+    pub fn verify_bundle_lean4(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
+        if len(bundle.theorems) == 0 {
+            return PccVerifyVerdict.failed("error[PCC]: vacuous bundle (0 theorems exported)", "vacuous")
+        }
+        let toks = match LeanStaticAuditor.tokenize(bundle.lean_source) {
+            Ok(ts) => ts
+            Err(e) => { return PccVerifyVerdict.failed("error[PCC]: static Lean audit failed: " ++ e, e) }
+        }
+        match LeanStaticAuditor.scan_forbidden_tokens(toks) {
+            Some(bad) => { return PccVerifyVerdict.failed("error[PCC]: forbidden proof construct rejected: " ++ bad, bad) }
+            None => {}
+        }
         let wb = text.TextBuilder.new()
         wb.push(bundle.lean_source)
         wb.push("\n")
@@ -171,19 +198,55 @@ impl PccKernelGate {
             var v = PccVerifyVerdict.failed(
                 PccKernelGate.format_rejection_from_bundle(bundle, fthm, [], verbose, l4_out), l4_out
             )
-            v.taut_lean_ok = true
-            v.kernel_farkas_ok = tl.kernel_farkas_ok
             v.theorems_checked = len(bundle.theorems)
             v.failed_theorem = fthm
             return v
         }
         let ax_ok = lean4_axioms_output_matches_all(l4_stdout, thm_names)
+        let fk_ok = PccKernelGate.check_taut_kernel_farkas_sanity()
         PccVerifyVerdict {
-            ok = ax_ok && tl.kernel_farkas_ok, taut_lean_ok = true, official_lean_ok = true,
-            axioms_clean = ax_ok, kernel_farkas_ok = tl.kernel_farkas_ok,
+            ok = ax_ok && fk_ok, taut_lean_ok = false, official_lean_ok = true,
+            axioms_clean = ax_ok, kernel_farkas_ok = fk_ok,
             theorems_checked = len(bundle.theorems), failed_theorem = "",
             source_diagnostic = if ax_ok { "" } else { "error[PCC]: non-standard axiom detected in Lean 4 output" },
             raw_kernel_output = l4_out
+        }
+    }
+
+    /// Runs BOTH independent kernels (`taut-lean --strict --json` AND official Lean 4.36.0 + `#print axioms`)
+    /// plus `taut-kernel` Farkas check on a Pre-RC High-MIR PCC bundle!
+    pub fn verify_bundle_dual(bundle mir.HighMirPccBundle, verbose Bool) PccVerifyVerdict {
+        let tl = PccKernelGate.verify_bundle_taut_lean(bundle, verbose)
+        if !tl.ok { return tl }
+        var l4 = PccKernelGate.verify_bundle_lean4(bundle, verbose)
+        l4.taut_lean_ok = true
+        l4.kernel_farkas_ok = tl.kernel_farkas_ok && l4.kernel_farkas_ok
+        l4.ok = l4.ok && tl.ok && l4.kernel_farkas_ok
+        l4
+    }
+
+    /// Dispatches PCC verification by requested solver (`taut-lean` default with fail-closed fallback
+    /// to official `lean4` if `taut-lean` is absent and `--pcc-solver` was not explicitly forced).
+    pub fn verify_bundle_with_solver(
+        bundle mir.HighMirPccBundle,
+        solver PccSolver,
+        explicit_solver Bool,
+        verbose Bool
+    ) (PccVerifyVerdict, Text) {
+        match solver {
+            PccSolver.PccTautLean => {
+                if explicit_solver || PccKernelGate.taut_lean_available() {
+                    (PccKernelGate.verify_bundle_taut_lean(bundle, verbose), "taut-lean")
+                } else {
+                    (PccKernelGate.verify_bundle_lean4(bundle, verbose), "lean4-fallback")
+                }
+            }
+            PccSolver.PccLean4 => (PccKernelGate.verify_bundle_lean4(bundle, verbose), "lean4")
+            PccSolver.PccBoth => (PccKernelGate.verify_bundle_dual(bundle, verbose), "both")
+            PccSolver.PccUnknown => (
+                PccVerifyVerdict.failed("error[PCC]: unknown PCC solver (expected `taut-lean`, `lean4`, or `both`)", "unknown"),
+                "unknown"
+            )
         }
     }
 

@@ -109,6 +109,7 @@ impl PccMutationAuditor {
             ("cmp_ge_to_gt", "shift `>=` to `>`", " >= ", " > "),
             ("arith_add_to_sub", "flip `+` to `-`", " + ", " - "),
             ("arith_sub_to_add", "flip `-` to `+`", " - ", " + "),
+            ("arith_div_to_rem", "flip `/` to `%`", " / ", " % "),
         ]
         var oi = 0
         while oi < len(ops) {
@@ -119,15 +120,17 @@ impl PccMutationAuditor {
             }
             oi = d_inc(oi)
         }
-        // 4. Branch drop: if body has `if ... { A } else { B }`, drop to `A` or `B`
+        // 4. Branch drop: if body has `if ... { A } ... else { B }`, drop cleanly to first then-arm or final else-arm
         match body.find("} else {") {
             Some(ep) => {
                 let before_else = body[0..ep]
                 let after_else = body[ep + 8..body.len()]
                 match before_else.find("{") {
                     Some(tp) => {
-                        let then_arm = before_else[d_inc(tp)..before_else.len()].trim()
-                        if !then_arm.is_empty() {
+                        let first_arm_slice = before_else[d_inc(tp)..before_else.len()]
+                        let end_pos = first_arm_slice.find("}") ?? first_arm_slice.len()
+                        let then_arm = first_arm_slice[0..end_pos].trim()
+                        if !then_arm.is_empty() && !then_arm.contains("{") && !then_arm.contains("}") {
                             out.push(("drop_to_then", "drop `if` to then-branch", hdr ++ "\n    " ++ then_arm ++ "\n" ++ trl))
                         }
                     }
@@ -136,7 +139,7 @@ impl PccMutationAuditor {
                 match after_else.find("}") {
                     Some(cp) => {
                         let else_arm = after_else[0..cp].trim()
-                        if !else_arm.is_empty() {
+                        if !else_arm.is_empty() && !else_arm.contains("{") && !else_arm.contains("}") {
                             out.push(("drop_to_else", "drop `if` to else-branch", hdr ++ "\n    " ++ else_arm ++ "\n" ++ trl))
                         }
                     }
@@ -208,11 +211,29 @@ impl PccMutationAuditor {
         let args_b = text.TextBuilder.new()
         var pi = 0
         while pi < len(fmeta.param_names) {
+            let pname = fmeta.param_names[pi]
             b.push(" (")
-            b.push(fmeta.param_names[pi])
+            b.push(pname)
             b.push(" : Int)")
+            if pi < len(fmeta.param_tys) && fmeta.param_tys[pi].kind.is_narrow_int() {
+                let lo = fmeta.param_tys[pi].kind.int_min_i64()
+                let hi = fmeta.param_tys[pi].kind.int_max_i64()
+                b.push(" (_h_")
+                b.push(pname)
+                b.push("_lo : (")
+                b.push(pname)
+                b.push(" >= (")
+                b.push_int(lo)
+                b.push(" : Int))) (_h_")
+                b.push(pname)
+                b.push("_hi : (")
+                b.push(pname)
+                b.push(" <= (")
+                b.push_int(hi)
+                b.push(" : Int)))")
+            }
             if pi > 0 { args_b.push(" ") }
-            args_b.push(fmeta.param_names[pi])
+            args_b.push(pname)
             pi = d_inc(pi)
         }
         var ri = 0
@@ -240,7 +261,14 @@ impl PccMutationAuditor {
         b.push(", mut_")
         b.push(lfn)
         if n_ifs >= 2 {
-            b.push_line("] <;> split <;> split <;> omega")
+            b.push_line("]")
+            let max_s = if n_ifs > 6 { 6 } else { n_ifs }
+            var si = 0
+            while si < max_s {
+                b.push_line("  all_goals try split")
+                si = d_inc(si)
+            }
+            b.push_line("  all_goals omega")
         } else if n_ifs == 1 {
             b.push_line("] <;> split <;> omega")
         } else {
@@ -255,15 +283,11 @@ impl PccMutationAuditor {
         }
     }
 
-    pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text] {
-        let orig_bundle = match mir.HighMirPccExporter.export_source(fn_name, src) {
-            Ok(b) => b
-            Err(e) => { return Err(e.format_human()) }
-        }
-        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
-        if !base_v.ok {
-            return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
-        }
+    pub fn audit_bundle_fn(
+        orig_bundle mir.HighMirPccBundle,
+        src Text,
+        fn_name Text
+    ) Result[MutationAuditReport, Text] {
         let muts = PccMutationAuditor.generate_mutants(src, fn_name)
         var entries List[MutantEntry] = []
         var killed = 0
@@ -304,6 +328,58 @@ impl PccMutationAuditor {
                 effective_kill_pct = pct
                 entries = entries
         })
+    }
+
+    pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text] {
+        let orig_bundle = match mir.HighMirPccExporter.export_source(fn_name, src) {
+            Ok(b) => b
+            Err(e) => { return Err(e.format_human()) }
+        }
+        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+        if !base_v.ok {
+            return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
+        }
+        PccMutationAuditor.audit_bundle_fn(orig_bundle, src, fn_name)
+    }
+
+    /// Audits all contracted functions (or a specific `filter_fn`) in `src` fail-closed.
+    pub fn audit_all_contracted(
+        src Text,
+        filter_fn Text
+    ) Result[List[MutationAuditReport], Text] {
+        let orig_bundle = match mir.HighMirPccExporter.export_source("spec_mutate", src) {
+            Ok(b) => b
+            Err(e) => { return Err(e.format_human()) }
+        }
+        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+        if !base_v.ok {
+            return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
+        }
+        var target_fns List[Text] = []
+        var fi = 0
+        while fi < len(orig_bundle.functions) {
+            let fmeta = orig_bundle.functions[fi]
+            if len(fmeta.ens_props) > 0 {
+                if filter_fn.is_empty() || fmeta.fn_name == filter_fn {
+                    target_fns.push(fmeta.fn_name)
+                }
+            }
+            fi = d_inc(fi)
+        }
+        if len(target_fns) == 0 {
+            if !filter_fn.is_empty() {
+                return Err("error[PCC-MUTATE]: contracted function `" ++ filter_fn ++ "` not found")
+            }
+            return Err("error[PCC-MUTATE]: no contracted functions with `ensures` found to audit")
+        }
+        var reports List[MutationAuditReport] = []
+        var ti = 0
+        while ti < len(target_fns) {
+            let rep = PccMutationAuditor.audit_bundle_fn(orig_bundle, src, target_fns[ti])?
+            reports.push(rep)
+            ti = d_inc(ti)
+        }
+        Ok(reports)
     }
 }
 
@@ -505,6 +581,77 @@ impl PccCexTestSynth {
         b.push_line(")")
         b.push("    assert ")
         b.push_line(ensures_expr)
+        b.push_line("}")
+        (pairs, b.finish())
+    }
+
+    pure fn literal_for_mir_type(val Int, ty mir.MirType) Text {
+        let base = text.from_int(val)
+        match ty.kind {
+            mir.MirTypeKind.MtInt8 => base ++ "i8"
+            mir.MirTypeKind.MtUInt8 => base ++ "u8"
+            mir.MirTypeKind.MtInt16 => base ++ "i16"
+            mir.MirTypeKind.MtUInt16 => base ++ "u16"
+            mir.MirTypeKind.MtInt32 => base ++ "i32"
+            mir.MirTypeKind.MtUInt32 => base ++ "u32"
+            mir.MirTypeKind.MtUInt64 => base ++ "u64"
+            mir.MirTypeKind.MtBool => if val != 0 { "true" } else { "false" }
+            mir.MirTypeKind.MtInt | mir.MirTypeKind.MtUnit | mir.MirTypeKind.MtFloat
+                | mir.MirTypeKind.MtPtr | mir.MirTypeKind.MtRecord | mir.MirTypeKind.MtEnum
+                | mir.MirTypeKind.MtList | mir.MirTypeKind.MtText | mir.MirTypeKind.MtTuple
+                | mir.MirTypeKind.MtBytes => base
+        }
+    }
+
+    /// Type-aware `@test` synthesizer using `MirVar -> SrcVar` source variable projection,
+    /// suffixed narrow integer literals (`200u8`), and original source variable names in the call.
+    pub pure fn synthesize_cex_test_typed(
+        prov mir.MirHighProvenance,
+        fn_name Text,
+        param_tys List[mir.MirType],
+        mir_bindings List[(mir.MirValId, Int)],
+        ensures_expr Text
+    ) (List[(Text, Text)], Text) {
+        var pairs List[(Text, Text)] = []
+        let args_b = text.TextBuilder.new()
+        var i = 0
+        while i < len(mir_bindings) {
+            let (vid, val) = mir_bindings[i]
+            let src_name = match prov.resolve_src_var(vid) {
+                Some(m) => m.display_name()
+                None => "arg_" ++ text.from_int(i)
+            }
+            let lit = if i < len(param_tys) {
+                PccCexTestSynth.literal_for_mir_type(val, param_tys[i])
+            } else {
+                text.from_int(val)
+            }
+            pairs.push((src_name, lit))
+            if i > 0 { args_b.push(", ") }
+            args_b.push(src_name)
+            i = d_inc(i)
+        }
+        let b = text.TextBuilder.new()
+        b.push_line("@test")
+        b.push("fn test_cex_")
+        b.push(fn_name)
+        b.push_line("() {")
+        var pi = 0
+        while pi < len(pairs) {
+            let (nm, vl) = pairs[pi]
+            b.push("    let ")
+            b.push(nm)
+            b.push(" = ")
+            b.push_line(vl)
+            pi = d_inc(pi)
+        }
+        b.push("    let result = ")
+        b.push(fn_name)
+        b.push("(")
+        b.push(args_b.finish())
+        b.push_line(")")
+        b.push("    assert ")
+        b.push_line(if ensures_expr.is_empty() { "result == result" } else { ensures_expr })
         b.push_line("}")
         (pairs, b.finish())
     }

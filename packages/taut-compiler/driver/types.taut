@@ -2,6 +2,7 @@
 // Nominal @distinct IDs, checked arithmetic helpers, and canonical OOP DTOs
 // for the unified Pure-Taut compiler driver (`tautc-pure`).
 
+import std.ffi
 import std.text
 import taut_compiler_driver.spec
 
@@ -81,6 +82,43 @@ impl StageId {
 }
 
 // ============================================================================
+// Pre-RC High-MIR PCC Solver Selection (`--verify-pcc --pcc-solver`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum PccSolver {
+    PccTautLean = 0
+    PccLean4 = 1
+    PccBoth = 2
+    PccUnknown = 3
+}
+
+impl PccSolver {
+    pub pure fn parse(s Text) PccSolver {
+        if s.match("taut-lean" | "taut_lean") {
+            PccSolver.PccTautLean
+        } else if s.match("lean4" | "lean") {
+            PccSolver.PccLean4
+        } else if s.match("both" | "dual") {
+            PccSolver.PccBoth
+        } else {
+            PccSolver.PccUnknown
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            PccSolver.PccTautLean => "taut-lean"
+            PccSolver.PccLean4 => "lean4"
+            PccSolver.PccBoth => "both"
+            PccSolver.PccUnknown => "unknown"
+        }
+    }
+}
+
+// ============================================================================
 // Core Driver Configuration & Result Records
 // ============================================================================
 
@@ -98,6 +136,16 @@ pub record CompileOptions {
     pub rt_dir                Text
     pub opt_level             spec.OptLevel
     pub proof_solver          spec.ProofSolver
+    pub pcc_solver            PccSolver
+    pub pcc_solver_explicit   Bool
+    pub verify_pcc            Bool
+    pub verbose_pcc           Bool
+    pub spec_mutate           Bool
+    pub spec_mutate_fn        Text
+    pub diff_oracle           Bool
+    pub diff_oracle_fn        Text
+    pub emit_cex_test         Bool
+    pub emit_cex_test_path    Text
     pub strict_overflow       Bool
     pub strict_coverage       Bool
     pub proof_coverage        Bool
@@ -128,6 +176,16 @@ impl CompileOptions {
             rt_dir = ""
             opt_level = spec.OptLevel.OptO2
             proof_solver = spec.ProofSolver.SolverKernel
+            pcc_solver = PccSolver.PccTautLean
+            pcc_solver_explicit = false
+            verify_pcc = false
+            verbose_pcc = false
+            spec_mutate = false
+            spec_mutate_fn = ""
+            diff_oracle = false
+            diff_oracle_fn = ""
+            emit_cex_test = false
+            emit_cex_test_path = ""
             strict_overflow = false
             strict_coverage = false
             proof_coverage = false

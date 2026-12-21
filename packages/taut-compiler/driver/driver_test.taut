@@ -1415,3 +1415,66 @@ fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
 
     discard fs.remove_file(tmp_path)
 }
+
+@test
+fn test_prd_pcc_cli_standalone_and_argv_dispatch() {
+    let usage = TautcDriver.usage()
+    assert usage.contains("--verify-pcc")
+    assert usage.contains("--pcc-solver")
+    assert usage.contains("--verbose-pcc")
+    assert usage.contains("--spec-mutate")
+    assert usage.contains("--diff-oracle")
+    assert usage.contains("--emit-cex-test")
+
+    let ddir = find_driver_dir_for_tests()
+    let cli_path = loader.PathUtil.join(ddir, "cli.taut")
+    let tmp_dir = match make_unique_temp_dir("tautc_prd_bin") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let bin_path = loader.PathUtil.join(tmp_dir, "tautc-pure-prd")
+    let taut_bin = ZeroCRuntimeLinker.find_taut_bin()
+    let bres = process.Process.spawn_capture(
+        taut_bin, ["build", "--backend", "kova", "--opt", "O0", cli_path, "-o", bin_path]
+    )
+    if !bres.is_ok() {
+        io.println("failed to build standalone tautc-pure: " ++ bres.stderr ++ bres.stdout)
+        remove_temp_dir_best_effort(tmp_dir)
+        assert false
+        return
+    }
+    let ok_file = loader.PathUtil.join(tmp_dir, "ok_abs.taut")
+    assert fs.write(
+        ok_file,
+        "pub pure fn abs_i64(x Int) Int\n    requires x >= -1000 && x <= 1000\n    ensures result >= 0\n    ensures x < 0 => result == -x\n    ensures x >= 0 => result == x\n{\n    if x < 0 { -x } else { x }\n}\n"
+    ).is_ok()
+    let bug_file = loader.PathUtil.join(tmp_dir, "bug_abs.taut")
+    assert fs.write(
+        bug_file,
+        "pub pure fn bug_abs(val Int) Int\n    ensures result >= 0\n{\n    val - 1\n}\n"
+    ).is_ok()
+
+    // 1. Standalone `tautc-pure check --verify-pcc --json` PASS
+    let r_ok = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", "--json", ok_file])
+    assert r_ok.is_ok() && r_ok.stdout.contains("\"format\":\"taut-pcc-verify-v1\"")
+        && r_ok.stdout.contains("\"ok\":true")
+
+    // 2. Standalone `tautc-pure check --spec-mutate --json` PASS (100% effective kill, equivalent mutant filtered)
+    let r_mut = process.Process.spawn_capture(bin_path, ["check", "--spec-mutate", "--json", ok_file])
+    assert r_mut.is_ok() && r_mut.stdout.contains("\"format\":\"taut-pcc-mutate-v1\"")
+        && r_mut.stdout.contains("\"effective_kill_pct\":100")
+
+    // 3. Standalone `tautc-pure check --verify-pcc` FAIL with human-first source diagnostic + user var `val`
+    let r_bug = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", bug_file])
+    assert !r_bug.is_ok() && r_bug.stderr.contains("bug_abs") && r_bug.stderr.contains("counterexample: val = ")
+        && !r_bug.stderr.contains("_mir_t") && !r_bug.stderr.contains("[kernel detail]")
+
+    // 4. Standalone `tautc-pure check --verify-pcc --pcc-solver bogus` -> exit 2 fail-closed
+    let r_inv = process.Process.spawn_capture(bin_path, ["check", "--verify-pcc", "--pcc-solver", "bogus", ok_file])
+    assert r_inv.exit_code == 2
+
+    remove_temp_dir_best_effort(tmp_dir)
+}
