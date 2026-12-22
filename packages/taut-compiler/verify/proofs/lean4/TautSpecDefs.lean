@@ -2798,4 +2798,39 @@ def span_snapshot_index_safe (owner_len : Int) (base_off : Int) (sub_len : Int) 
 def view_iface_gate_ok (iface_present : Bool) (hash_verified : Bool) (sig_origin_tag : Int) : Bool :=
   iface_present && hash_verified && ((sig_origin_tag == 0) || (sig_origin_tag == 1))
 
+-- Milestone F1: IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]` Decision Kernels (`l0_float_domain.taut`)
+def FLT32_OVF_EXP : Int := 38
+def FLT32_OVF_SIG : Int := 34028235677973366
+def FLT64_OVF_EXP : Int := 308
+def FLT64_OVF_SIG : Int := 17976931348623158
+
+def ieee_class_is_finite (tag : Int) : Bool :=
+  tag == 3
+
+def ieee_class_is_non_nan (tag : Int) : Bool :=
+  tag != 0
+
+def ieee_neg_class (tag : Int) : Int :=
+  if tag == 1 then 2
+  else if tag == 2 then 1
+  else tag
+
+def float_fmt_finite_exp_ok (fmt_tag : Int) (is_zero : Bool) (exp10 : Int) (sig17 : Int) (has_tail : Bool) : Bool :=
+  if is_zero then true
+  else if fmt_tag == 1 then
+    if exp10 < FLT32_OVF_EXP then true
+    else if exp10 > FLT32_OVF_EXP then false
+    else (sig17 < FLT32_OVF_SIG) || ((sig17 == FLT32_OVF_SIG) && (!has_tail))
+  else if fmt_tag == 2 then
+    if exp10 < FLT64_OVF_EXP then true
+    else if exp10 > FLT64_OVF_EXP then false
+    else (sig17 < FLT64_OVF_SIG) || ((sig17 == FLT64_OVF_SIG) && (!has_tail))
+  else false
+
+def float_fact_join_finite (a_fin : Bool) (b_fin : Bool) : Bool :=
+  a_fin && b_fin
+
+def float_fact_join_non_nan (a_fin : Bool) (a_nn : Bool) (b_fin : Bool) (b_nn : Bool) : Bool :=
+  (a_fin || a_nn) && (b_fin || b_nn)
+
 end main

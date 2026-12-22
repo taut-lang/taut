@@ -1,0 +1,1041 @@
+// packages/taut-compiler/verify/l0_float_eval.taut
+// Milestone F1: IEEE-754 `FloatAgOblig`, `FloatValFact`, branch/requires float narrowing,
+// and sound abstract float expression/binop evaluation (`L0Verifier.eval_float_expr`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 5. Float Type Obligations (`FloatAgOblig`) & Abstract Evaluation (`FloatValFact`)
+// ============================================================================
+
+pub record FloatAgOblig {
+    pub active       Bool
+    pub fmt          FloatFmt
+    pub need_finite  Bool
+    pub need_bounds  Bool
+    pub bounds       FloatInterval
+    pub literal_only Bool
+    pub is_distinct  Bool
+    pub display_name Text
+    pub where_expr   syntax.ExprId
+}
+
+impl FloatAgOblig {
+    pub pure fn none() FloatAgOblig {
+        FloatAgOblig {
+            active = false, fmt = FloatFmt.FmtNone, need_finite = false, need_bounds = false,
+            bounds = FloatInterval.top(), literal_only = false, is_distinct = false,
+            display_name = "", where_expr = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn finite(fmt FloatFmt) FloatAgOblig {
+        let f = if fmt.is_some() { fmt } else { FloatFmt.FmtF64 }
+        FloatAgOblig {
+            active = true, fmt = f, need_finite = true, need_bounds = false,
+            bounds = FloatInterval.fmt_bounds(f), literal_only = false, is_distinct = false,
+            display_name = "Finite[" ++ f.name() ++ "]", where_expr = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn unit(fmt FloatFmt) FloatAgOblig {
+        let f = if fmt.is_some() { fmt } else { FloatFmt.FmtF64 }
+        FloatAgOblig {
+            active = true, fmt = f, need_finite = true, need_bounds = true,
+            bounds = FloatInterval.unit(), literal_only = false, is_distinct = false,
+            display_name = "UnitInterval[" ++ f.name() ++ "]", where_expr = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn plain(fmt FloatFmt) FloatAgOblig {
+        FloatAgOblig {
+            active = true, fmt = fmt, need_finite = false, need_bounds = false,
+            bounds = FloatInterval.top(), literal_only = true, is_distinct = false,
+            display_name = fmt.name(), where_expr = syntax.ExprId.none()
+        }
+    }
+}
+
+pub record FloatValFact {
+    pub is_finite_f32   Bool
+    pub is_finite_f64   Bool
+    pub is_non_nan      Bool
+    pub fmt             FloatFmt
+    pub iv              FloatInterval
+    pub is_lit_overflow Bool
+    pub detail          Text
+}
+
+impl FloatValFact {
+    pub pure fn unknown(fmt FloatFmt) FloatValFact {
+        FloatValFact {
+            is_finite_f32 = false, is_finite_f64 = false, is_non_nan = false,
+            fmt = fmt, iv = FloatInterval.top(), is_lit_overflow = false, detail = ""
+        }
+    }
+
+    pub pure fn is_finite_in(self, fmt FloatFmt) Bool {
+        match fmt {
+            FloatFmt.FmtF32 => self.is_finite_f32
+            FloatFmt.FmtNone | FloatFmt.FmtF64 => self.is_finite_f64
+        }
+    }
+
+    pub pure fn from_oblig(oblig FloatAgOblig) FloatValFact {
+        if !oblig.active || oblig.literal_only {
+            return FloatValFact.unknown(oblig.fmt)
+        }
+        let iv = if oblig.need_bounds {
+            oblig.bounds.intersect(FloatInterval.fmt_bounds(oblig.fmt))
+        } else if oblig.need_finite {
+            FloatInterval.fmt_bounds(oblig.fmt)
+        } else {
+            FloatInterval.top()
+        }
+        let f32 = oblig.need_finite && (oblig.fmt.is_f32() || iv.fits_in_fmt(FloatFmt.FmtF32))
+        let f64 = oblig.need_finite
+        FloatValFact {
+            is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+            fmt = oblig.fmt, iv = iv, is_lit_overflow = false, detail = ""
+        }
+    }
+
+    pub pure fn join(self, other FloatValFact) FloatValFact {
+        let f32 = float_fact_join_finite(self.is_finite_f32, other.is_finite_f32)
+        let f64 = float_fact_join_finite(self.is_finite_f64, other.is_finite_f64)
+        let nn = float_fact_join_non_nan(self.is_finite_f64, self.is_non_nan, other.is_finite_f64, other.is_non_nan)
+        let fmt = if self.fmt.code() == other.fmt.code() { self.fmt } else { FloatFmt.FmtF64 }
+        FloatValFact {
+            is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = nn,
+            fmt = fmt, iv = self.iv.join(other.iv),
+            is_lit_overflow = self.is_lit_overflow || other.is_lit_overflow,
+            detail = if !self.detail.is_empty() { self.detail } else { other.detail }
+        }
+    }
+}
+
+pure fn strip_type_mod_prefix(name Text) Text {
+    let n = name.len()
+    var last_dot = -1
+    var i = 0
+    while i < n {
+        if name.byte_at(i) == b'.' { last_dot = i }
+        i = v_inc(i)
+    }
+    let st = v_inc(last_dot)
+    if last_dot >= 0 && st < n { name.slice(st, n) } else { name }
+}
+
+pure fn extract_float_const_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[DecFloat] {
+    if depth > 6 || !eid.is_some() { return None }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+        return DecFloat.parse_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        match parse_int_lit(en.text) {
+            Some(v) => { return Some(DecFloat.from_int(v)) }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match extract_float_const_expr(arena, en.lhs, v_inc(depth)) {
+            Some(d) => { return Some(d.neg_val()) }
+            None => { return None }
+        }
+    }
+    None
+}
+
+pure fn is_abs_call_on_var(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[Text] {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "abs" && len(en.args) == 0 {
+        return expr_arr_key_in_env(arena, en.lhs, env)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "abs" {
+                return expr_arr_key_in_env(arena, en.args[0], env)
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Extracts `need_finite` and `FloatInterval` from a `Float where ...` clause (`self` target).
+pub pure fn extract_self_float_where_oblig(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    inout out FloatAgOblig,
+    depth Int
+) {
+    if depth > 8 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        extract_self_float_where_oblig(arena, en.lhs, out, v_inc(depth))
+        extract_self_float_where_oblig(arena, en.rhs, out, v_inc(depth))
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+        && expr_is_ident_named(arena, en.lhs, "is_finite") && expr_is_ident_named(arena, en.args[0], "self") {
+        out.need_finite = true
+        out.literal_only = false
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "is_finite" && len(en.args) == 0
+        && expr_is_ident_named(arena, en.lhs, "self") {
+        out.need_finite = true
+        out.literal_only = false
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let op = en.bin_op.tag()
+        let lhs_self = expr_is_ident_named(arena, en.lhs, "self")
+        let rhs_self = expr_is_ident_named(arena, en.rhs, "self")
+        if lhs_self {
+            match extract_float_const_expr(arena, en.rhs, 0) {
+                Some(c) => {
+                    var req = FloatInterval.top()
+                    if op == syntax.BinOpKind.BinGe.tag() {
+                        req.has_lo = true
+                        req.lo = c.round_down()
+                        req.lo_inc = true
+                    }
+                    else if op == syntax.BinOpKind.BinGt.tag() {
+                        req.has_lo = true
+                        req.lo = c.round_down()
+                        req.lo_inc = false
+                    }
+                    else if op == syntax.BinOpKind.BinLe.tag() {
+                        req.has_hi = true
+                        req.hi = c.round_up()
+                        req.hi_inc = true
+                    }
+                    else if op == syntax.BinOpKind.BinLt.tag() {
+                        req.has_hi = true
+                        req.hi = c.round_up()
+                        req.hi_inc = false
+                    }
+                    else if op == syntax.BinOpKind.BinEq.tag() { req = FloatInterval.point_dec(c) }
+                    if !req.is_top() {
+                        out.bounds = if out.need_bounds { out.bounds.intersect(req) } else { req }
+                        out.need_bounds = true
+                        out.literal_only = false
+                        if out.bounds.has_lo && out.bounds.has_hi { out.need_finite = true }
+                    }
+                }
+                None => {}
+            }
+        } else if rhs_self {
+            match extract_float_const_expr(arena, en.lhs, 0) {
+                Some(c) => {
+                    var req = FloatInterval.top()
+                    if op == syntax.BinOpKind.BinLe.tag() {
+                        req.has_lo = true
+                        req.lo = c.round_down()
+                        req.lo_inc = true
+                    }
+                    else if op == syntax.BinOpKind.BinLt.tag() {
+                        req.has_lo = true
+                        req.lo = c.round_down()
+                        req.lo_inc = false
+                    }
+                    else if op == syntax.BinOpKind.BinGe.tag() {
+                        req.has_hi = true
+                        req.hi = c.round_up()
+                        req.hi_inc = true
+                    }
+                    else if op == syntax.BinOpKind.BinGt.tag() {
+                        req.has_hi = true
+                        req.hi = c.round_up()
+                        req.hi_inc = false
+                    }
+                    else if op == syntax.BinOpKind.BinEq.tag() { req = FloatInterval.point_dec(c) }
+                    if !req.is_top() {
+                        out.bounds = if out.need_bounds { out.bounds.intersect(req) } else { req }
+                        out.need_bounds = true
+                        out.literal_only = false
+                        if out.bounds.has_lo && out.bounds.has_hi { out.need_finite = true }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+pub pure fn float_ag_oblig_for_ast_type(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    types TypeTable,
+    depth Int
+) FloatAgOblig {
+    if depth > 8 || !tid.is_some() { return FloatAgOblig.none() }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return FloatAgOblig.none() }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() { return FloatAgOblig.none() }
+    let head = strip_type_mod_prefix(tn.name)
+    if head == "Finite" {
+        let inner = if len(tn.args) >= 1 {
+            float_ag_oblig_for_ast_type(arena, tn.args[0], types, v_inc(depth)).fmt
+        } else { FloatFmt.FmtF64 }
+        return FloatAgOblig.finite(inner)
+    }
+    if head == "UnitInterval" {
+        let inner = if len(tn.args) >= 1 {
+            float_ag_oblig_for_ast_type(arena, tn.args[0], types, v_inc(depth)).fmt
+        } else { FloatFmt.FmtF64 }
+        return FloatAgOblig.unit(inner)
+    }
+    float_ag_oblig_for_name_elem(arena, head, "", types, depth)
+}
+
+pub pure fn float_ag_oblig_for_name_elem(
+    arena syntax.AstArena,
+    raw_head Text,
+    elem Text,
+    types TypeTable,
+    depth Int
+) FloatAgOblig {
+    if depth > 8 || raw_head.is_empty() { return FloatAgOblig.none() }
+    let head = strip_type_mod_prefix(raw_head)
+    if head == "Finite" {
+        let f = if !elem.is_empty() { FloatFmt.from_type_head(strip_type_mod_prefix(elem)) } else { FloatFmt.FmtF64 }
+        return FloatAgOblig.finite(f)
+    }
+    if head == "UnitInterval" {
+        let f = if !elem.is_empty() { FloatFmt.from_type_head(strip_type_mod_prefix(elem)) } else { FloatFmt.FmtF64 }
+        return FloatAgOblig.unit(f)
+    }
+    let pf = FloatFmt.from_type_head(head)
+    if pf.is_some() {
+        return FloatAgOblig.plain(pf)
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let alias_ret = ag_find_type_alias_ret_ty(arena, head)
+            var out = if alias_ret.is_some() {
+                float_ag_oblig_for_ast_type(arena, alias_ret, types, v_inc(depth))
+            } else {
+                float_ag_oblig_for_name_elem(arena, types.get(di.base_ty).name, "", types, v_inc(depth))
+            }
+            if !out.active { return FloatAgOblig.none() }
+            out.display_name = head
+            out.is_distinct = di.is_distinct
+            if di.where_expr.is_some() {
+                out.where_expr = di.where_expr
+                extract_self_float_where_oblig(arena, di.where_expr, out, 0)
+            }
+            return out
+        }
+        None => {}
+    }
+    // Standard library float aliases when checked standalone without inlining `std/core/types.taut`
+    if head == "FiniteFloat" {
+        var o = FloatAgOblig.finite(FloatFmt.FmtF64)
+        o.display_name = "FiniteFloat"
+        return o
+    }
+    if head == "UnitFloat" {
+        var o = FloatAgOblig.unit(FloatFmt.FmtF64)
+        o.display_name = "UnitFloat"
+        return o
+    }
+    if head == "NonNegFloat" {
+        return FloatAgOblig {
+            active = true, fmt = FloatFmt.FmtF64, need_finite = true, need_bounds = true,
+            bounds = FloatInterval.non_neg(), literal_only = false, is_distinct = false,
+            display_name = "NonNegFloat", where_expr = syntax.ExprId.none()
+        }
+    }
+    if head == "PositiveFloat" {
+        return FloatAgOblig {
+            active = true, fmt = FloatFmt.FmtF64, need_finite = true, need_bounds = true,
+            bounds = FloatInterval.pos_strict(), literal_only = false, is_distinct = false,
+            display_name = "PositiveFloat", where_expr = syntax.ExprId.none()
+        }
+    }
+    FloatAgOblig.none()
+}
+
+// ============================================================================
+// 6. Branch & `requires` Float Condition Refinement (`Finite` vs `NonNaN`!)
+// ============================================================================
+
+/// Refines `env` from IEEE-754 float predicates (`is_finite`, `!is_nan`, float comparisons, `abs` bounds).
+/// Strictly enforces: `is_finite(x)` => `Finite` + `NonNaN`; `!x.is_nan()` => `NonNaN` ONLY (NEVER `Finite`!);
+/// `else` branch of `if is_finite(x)` NEVER gains `Finite`; negative polarity ordered comparisons require `NonNaN`.
+pub pure fn refine_env_float_cond(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    polarity Bool,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    inout env L0Env
+) {
+    if !eid.is_some() { return }
+    let eff_eid = resolve_subst_expr(arena, eid, snames, sexprs)
+    let cn = match arena_get_expr(arena, eff_eid) { Some(n) => n, None => { return } }
+    let eff_sn = if eff_eid.raw() != eid.raw() { [] } else { snames }
+    let eff_se = if eff_eid.raw() != eid.raw() { [] } else { sexprs }
+
+    // 1. `is_finite(x)` / `is_nan(x)` / `float_is_nan(x)`
+    if cn.kind.tag() == syntax.ExprKind.ExCall.tag() && len(cn.args) == 1 {
+        let cname = match arena_get_expr(arena, cn.lhs) {
+            Some(f) => if f.kind.tag() == syntax.ExprKind.ExIdent.tag() { f.text } else { "" }
+            None => ""
+        }
+        if cname == "is_finite" {
+            if polarity {
+                match resolve_subst_arr_key(arena, cn.args[0], eff_sn, eff_se, env, 0) {
+                    Some(vn) => {
+                        env.add_finite(vn)
+                        let f = env.ext.floats.get_fmt(vn)
+                        let bf = if f.is_some() { f } else { FloatFmt.FmtF64 }
+                        discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(bf))
+                    }
+                    None => {}
+                }
+            }
+            return
+        }
+        if cname == "is_nan" || cname == "float_is_nan" {
+            if !polarity {
+                match resolve_subst_arr_key(arena, cn.args[0], eff_sn, eff_se, env, 0) {
+                    Some(vn) => { env.add_non_nan(vn) }
+                    None => {}
+                }
+            }
+            return
+        }
+    }
+
+    // 2. `x.is_finite()` / `x.is_nan()`
+    if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && len(cn.args) == 0 {
+        if cn.text == "is_finite" {
+            if polarity {
+                match resolve_subst_arr_key(arena, cn.lhs, eff_sn, eff_se, env, 0) {
+                    Some(vn) => {
+                        env.add_finite(vn)
+                        let f = env.ext.floats.get_fmt(vn)
+                        let bf = if f.is_some() { f } else { FloatFmt.FmtF64 }
+                        discard env.ext.floats.refine_bound(vn, FloatInterval.fmt_bounds(bf))
+                    }
+                    None => {}
+                }
+            }
+            return
+        }
+        if cn.text == "is_nan" {
+            if !polarity {
+                match resolve_subst_arr_key(arena, cn.lhs, eff_sn, eff_se, env, 0) {
+                    Some(vn) => { env.add_non_nan(vn) }
+                    None => {}
+                }
+            }
+            return
+        }
+    }
+
+    // 3. Leaf float comparisons (`x >= c`, `x <= c`, `x.abs() <= c`, `x.abs() >= c`, `c <= x`, etc.)
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+    let raw_op = cn.bin_op.tag()
+    if !cn.bin_op.match(
+        syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt
+        | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+    ) {
+        return
+    }
+    let lhs_e = resolve_subst_expr(arena, cn.lhs, eff_sn, eff_se)
+    let rhs_e = resolve_subst_expr(arena, cn.rhs, eff_sn, eff_se)
+    let lhs_c = extract_float_const_expr(arena, lhs_e, 0)
+    let rhs_c = extract_float_const_expr(arena, rhs_e, 0)
+    // Only refine float facts when at least one side is a float literal or tracked float variable
+    let has_flt_lit = match arena_get_expr(arena, lhs_e) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
+            || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+            && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+        None => false
+    } || match arena_get_expr(arena, rhs_e) {
+        Some(n) => n.kind.tag() == syntax.ExprKind.ExFloat.tag()
+            || (n.kind.tag() == syntax.ExprKind.ExUnary.tag() && n.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+            && match arena_get_expr(arena, n.lhs) { Some(i) => i.kind.tag() == syntax.ExprKind.ExFloat.tag(), None => false })
+        None => false
+    }
+    if !has_flt_lit {
+        let lhs_abs = is_abs_call_on_var(arena, lhs_e, env)
+        let rhs_abs = is_abs_call_on_var(arena, rhs_e, env)
+        let l_non_int = match extract_ident_or_raw_in_env(arena, lhs_e, env) {
+            Some(k) => list_has_text(env.ext.non_int_vars, k) || env.ext.floats.get_fmt(k).is_some()
+            None => lhs_abs.is_some()
+        }
+        let r_non_int = match extract_ident_or_raw_in_env(arena, rhs_e, env) {
+            Some(k) => list_has_text(env.ext.non_int_vars, k) || env.ext.floats.get_fmt(k).is_some()
+            None => rhs_abs.is_some()
+        }
+        if !l_non_int && !r_non_int { return }
+    }
+
+    var target_var = ""
+    var target_is_abs = false
+    var c_val = DecFloat.zero()
+    var has_pair = false
+    var eff_op = raw_op
+    match rhs_c {
+        Some(rc) => match is_abs_call_on_var(arena, lhs_e, env) {
+            Some(ak) => {
+                target_var = ak
+                target_is_abs = true
+                c_val = rc
+                has_pair = true
+                eff_op = raw_op
+            }
+            None => match resolve_subst_arr_key(arena, lhs_e, [], [], env, 0) {
+                Some(lk) => {
+                    target_var = lk
+                    c_val = rc
+                    has_pair = true
+                    eff_op = raw_op
+                }
+                None => {}
+            }
+        }
+        None => match lhs_c {
+            Some(lc) => {
+                let swapped = if raw_op == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGt.tag() }
+                else if raw_op == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGe.tag() }
+                else if raw_op == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLt.tag() }
+                else if raw_op == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
+                else { raw_op }
+                match is_abs_call_on_var(arena, rhs_e, env) {
+                    Some(ak) => {
+                        target_var = ak
+                        target_is_abs = true
+                        c_val = lc
+                        has_pair = true
+                        eff_op = swapped
+                    }
+                    None => match resolve_subst_arr_key(arena, rhs_e, [], [], env, 0) {
+                        Some(rk) => {
+                            target_var = rk
+                            c_val = lc
+                            has_pair = true
+                            eff_op = swapped
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    if !has_pair || target_var.is_empty() || !c_val.is_finite_in_fmt(FloatFmt.FmtF64) { return }
+    if !polarity {
+        // IEEE-754 NaN non-trichotomy: `!(x < c)` ONLY implies `x >= c` when `x` is already known `NonNaN`!
+        if !env.is_non_nan_var(target_var) { return }
+        eff_op = flip_cmp_op(eff_op)
+        if eff_op == syntax.BinOpKind.BinNone.tag() { return }
+    }
+    if eff_op == syntax.BinOpKind.BinNe.tag() { return }
+    // Any true ordered comparison (`<`, `<=`, `>`, `>=`, `==`) with a finite float proves `NonNaN`!
+    env.add_non_nan(target_var)
+    var iv = FloatInterval.top()
+    if target_is_abs {
+        if eff_op == syntax.BinOpKind.BinLe.tag() {
+            if c_val.is_strictly_neg() {
+                env.unreachable = true
+                return
+            }
+            let bound = c_val.abs_val().round_up()
+            iv = FloatInterval.range_inc(bound.neg_val(), bound)
+        } else if eff_op == syntax.BinOpKind.BinLt.tag() {
+            if c_val.is_zero || c_val.is_strictly_neg() {
+                env.unreachable = true
+                return
+            }
+            let bound = c_val.abs_val().round_up()
+            iv = FloatInterval {
+                has_lo = true, lo = bound.neg_val(), lo_inc = false,
+                has_hi = true, hi = bound, hi_inc = false,
+                has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+                empty = false
+            }
+        } else if eff_op == syntax.BinOpKind.BinGe.tag() {
+            if c_val.is_strictly_pos() {
+                iv.has_min_abs = true
+                iv.min_abs = c_val.abs_val().round_down()
+                iv.min_abs_inc = true
+            }
+        } else if eff_op == syntax.BinOpKind.BinGt.tag() {
+            if c_val.is_strictly_pos() {
+                iv.has_min_abs = true
+                iv.min_abs = c_val.abs_val().round_down()
+                iv.min_abs_inc = false
+            }
+        } else if eff_op == syntax.BinOpKind.BinEq.tag() {
+            if c_val.is_strictly_neg() {
+                env.unreachable = true
+                return
+            }
+            let bound = c_val.abs_val().round_up()
+            iv = FloatInterval.range_inc(bound.neg_val(), bound)
+            if c_val.is_strictly_pos() {
+                iv.has_min_abs = true
+                iv.min_abs = c_val.abs_val().round_down()
+                iv.min_abs_inc = true
+            }
+        }
+    } else {
+        if eff_op == syntax.BinOpKind.BinGe.tag() {
+            iv.has_lo = true; iv.lo = c_val.round_down(); iv.lo_inc = true
+        } else if eff_op == syntax.BinOpKind.BinGt.tag() {
+            iv.has_lo = true; iv.lo = c_val.round_down(); iv.lo_inc = false
+        } else if eff_op == syntax.BinOpKind.BinLe.tag() {
+            iv.has_hi = true; iv.hi = c_val.round_up(); iv.hi_inc = true
+        } else if eff_op == syntax.BinOpKind.BinLt.tag() {
+            iv.has_hi = true; iv.hi = c_val.round_up(); iv.hi_inc = false
+        } else if eff_op == syntax.BinOpKind.BinEq.tag() {
+            iv = FloatInterval.point_dec(c_val)
+        }
+        iv.sync_min_abs()
+    }
+    if !iv.is_top() {
+        let next = env.ext.floats.refine_bound(target_var, iv)
+        if next.empty {
+            env.unreachable = true
+            return
+        }
+        // Two-sided finite bound `[lo, hi]` proves finiteness in target format!
+        let vfmt = env.ext.floats.get_fmt(target_var)
+        let eff_fmt = if vfmt.is_some() { vfmt } else { FloatFmt.FmtF64 }
+        if next.fits_in_fmt(eff_fmt) {
+            env.add_finite(target_var)
+        }
+    }
+}
+
+// ============================================================================
+// 7. `L0Verifier` IEEE-754 Abstract Evaluator, Boundary Checks & Contract Verifier
+// ============================================================================
+
+impl L0Verifier {
+    /// Evaluates exact IEEE-754 finiteness, NonNaN, format, and conservative `FloatInterval` of `eid`.
+    pub pure fn eval_float_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        target_fmt FloatFmt,
+        depth Int
+    ) FloatValFact {
+        if depth > 14 || !eid.is_some() { return FloatValFact.unknown(target_fmt) }
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return FloatValFact.unknown(target_fmt) } }
+        match en.kind {
+            syntax.ExprKind.ExFloat => {
+                let explicit_f32 = en.text.ends_with("f32")
+                let explicit_f64 = en.text.ends_with("f64")
+                let lit_fmt = if explicit_f32 {
+                    FloatFmt.FmtF32
+                } else if explicit_f64 {
+                    FloatFmt.FmtF64
+                } else if target_fmt.is_some() {
+                    target_fmt
+                } else {
+                    FloatFmt.FmtF64
+                }
+                match DecFloat.parse_lit(en.text) {
+                    Some(d) => {
+                        let fits_f32 = d.is_finite_in_fmt(FloatFmt.FmtF32)
+                        let fits_f64 = d.is_finite_in_fmt(FloatFmt.FmtF64)
+                        if explicit_f32 && !fits_f32 {
+                            return FloatValFact {
+                                is_finite_f32 = false, is_finite_f64 = false, is_non_nan = true,
+                                fmt = FloatFmt.FmtF32, iv = FloatInterval.top(), is_lit_overflow = true,
+                                detail = "float literal `" ++ en.text ++ "` overflows IEEE-754 binary32 (Float32) to ±Inf"
+                            }
+                        }
+                        if !fits_f64 {
+                            return FloatValFact {
+                                is_finite_f32 = false, is_finite_f64 = false, is_non_nan = true,
+                                fmt = FloatFmt.FmtF64, iv = FloatInterval.top(), is_lit_overflow = true,
+                                detail = "float literal `" ++ en.text ++ "` overflows IEEE-754 binary64 (Float64) to ±Inf"
+                            }
+                        }
+                        if !explicit_f64 && lit_fmt.is_f32() && !fits_f32 {
+                            return FloatValFact {
+                                is_finite_f32 = false, is_finite_f64 = true, is_non_nan = true,
+                                fmt = FloatFmt.FmtF32, iv = FloatInterval.point_dec(d), is_lit_overflow = true,
+                                detail = "float literal `" ++ en.text ++ "` overflows IEEE-754 binary32 (Float32) to ±Inf"
+                            }
+                        }
+                        FloatValFact {
+                            is_finite_f32 = fits_f32, is_finite_f64 = fits_f64, is_non_nan = true,
+                            fmt = lit_fmt, iv = FloatInterval.point_dec(d), is_lit_overflow = false, detail = ""
+                        }
+                    }
+                    None => FloatValFact.unknown(lit_fmt)
+                }
+            }
+            syntax.ExprKind.ExIdent => {
+                let nm = en.text
+                var vfmt = env.ext.floats.get_fmt(nm)
+                if !vfmt.is_some() {
+                    let vty = self.lookup_active_var_ty(nm)
+                    let vel = self.lookup_active_var_elem(nm)
+                    let vo = float_ag_oblig_for_name_elem(arena, vty, vel, types, 0)
+                    if vo.active { vfmt = vo.fmt }
+                }
+                if !vfmt.is_some() && env.has_const_name(nm) {
+                    var ci = 0
+                    while ci < len(arena.decls) {
+                        let cd = arena.decls[ci]
+                        if cd.kind.tag() == syntax.DeclKind.DkConst.tag() && cd.name == nm && cd.expr.is_some() {
+                            return self.eval_float_expr(arena, cd.expr, env, types, target_fmt, v_inc(depth))
+                        }
+                        ci = v_inc(ci)
+                    }
+                }
+                var iv = env.ext.floats.get_bound(nm)
+                let fin = env.is_finite_var(nm)
+                let nn = env.is_non_nan_var(nm)
+                let eff_fmt = if vfmt.is_some() { vfmt } else { FloatFmt.FmtF64 }
+                if fin {
+                    iv = iv.intersect(FloatInterval.fmt_bounds(eff_fmt))
+                }
+                let f32 = (fin && eff_fmt.is_f32()) || iv.fits_in_fmt(FloatFmt.FmtF32)
+                let f64 = fin || f32 || iv.fits_in_fmt(FloatFmt.FmtF64)
+                FloatValFact {
+                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = nn || f64,
+                    fmt = vfmt, iv = iv, is_lit_overflow = false, detail = ""
+                }
+            }
+            syntax.ExprKind.ExUnary => {
+                if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                    let inner = self.eval_float_expr(arena, en.lhs, env, types, target_fmt, v_inc(depth))
+                    return FloatValFact {
+                        is_finite_f32 = inner.is_finite_f32, is_finite_f64 = inner.is_finite_f64,
+                        is_non_nan = inner.is_non_nan, fmt = inner.fmt, iv = inner.iv.neg(),
+                        is_lit_overflow = inner.is_lit_overflow, detail = inner.detail
+                    }
+                }
+                FloatValFact.unknown(target_fmt)
+            }
+            syntax.ExprKind.ExBinary => {
+                let fa = self.eval_float_expr(arena, en.lhs, env, types, target_fmt, v_inc(depth))
+                let fb = self.eval_float_expr(arena, en.rhs, env, types, target_fmt, v_inc(depth))
+                let op_fmt = if fa.fmt.is_f32() && fb.fmt.code() != 2 {
+                    FloatFmt.FmtF32
+                } else if fb.fmt.is_f32() && fa.fmt.code() != 2 {
+                    FloatFmt.FmtF32
+                } else if target_fmt.is_some() {
+                    target_fmt
+                } else {
+                    FloatFmt.FmtF64
+                }
+                return L0Verifier.eval_float_binop_facts(en.bin_op, fa, fb, op_fmt)
+            }
+            syntax.ExprKind.ExCast => {
+                let dst_oblig = float_ag_oblig_for_ast_type(arena, en.ty, types, 0)
+                let dst_fmt = if dst_oblig.active { dst_oblig.fmt } else { target_fmt }
+                if !dst_fmt.is_some() { return FloatValFact.unknown(FloatFmt.FmtNone) }
+                // Any 64-bit integer fits strictly inside IEEE-754 binary32 & binary64 (`9.22e18 << 3.4e38`)!
+                if expr_is_proven_int_in_env(arena, en.lhs, env, 0) {
+                    let iiv = self.eval_expr_silent(arena, en.lhs, env, types)
+                    let fiv = if !iiv.empty {
+                        FloatInterval.range_inc(DecFloat.from_int(iiv.lo), DecFloat.from_int(iiv.hi))
+                    } else {
+                        FloatInterval.fmt_bounds(FloatFmt.FmtF32)
+                    }
+                    return FloatValFact {
+                        is_finite_f32 = true, is_finite_f64 = true, is_non_nan = true,
+                        fmt = dst_fmt, iv = fiv, is_lit_overflow = false, detail = ""
+                    }
+                }
+                let src = self.eval_float_expr(arena, en.lhs, env, types, FloatFmt.FmtNone, v_inc(depth))
+                if dst_fmt.is_f32() {
+                    // Narrowing to Float32: finite ONLY if source already proved within [-FLT32_MAX, +FLT32_MAX]!
+                    let fin32 = src.is_finite_f32 || (src.is_finite_f64 && src.iv.fits_in_fmt(FloatFmt.FmtF32))
+                    return FloatValFact {
+                        is_finite_f32 = fin32, is_finite_f64 = fin32, is_non_nan = src.is_non_nan,
+                        fmt = FloatFmt.FmtF32, iv = if fin32 { src.iv } else { FloatInterval.top() },
+                        is_lit_overflow = src.is_lit_overflow, detail = src.detail
+                    }
+                }
+                // Widening Float32 -> Float64 (or Float64 -> Float64): exact preservation!
+                FloatValFact {
+                    is_finite_f32 = src.is_finite_f32, is_finite_f64 = src.is_finite_f64,
+                    is_non_nan = src.is_non_nan, fmt = FloatFmt.FmtF64, iv = src.iv,
+                    is_lit_overflow = src.is_lit_overflow, detail = src.detail
+                }
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if en.text == "abs" && len(en.args) == 0 {
+                    let inner = self.eval_float_expr(arena, en.lhs, env, types, target_fmt, v_inc(depth))
+                    return FloatValFact {
+                        is_finite_f32 = inner.is_finite_f32, is_finite_f64 = inner.is_finite_f64,
+                        is_non_nan = inner.is_non_nan, fmt = inner.fmt, iv = inner.iv.abs(),
+                        is_lit_overflow = inner.is_lit_overflow, detail = inner.detail
+                    }
+                }
+                let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if !owner_tn.is_empty() {
+                    match types.find_method(owner_tn, en.text) {
+                        Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                            Some(md) => {
+                                let ro = float_ag_oblig_for_ast_type(arena, md.ret_ty, types, 0)
+                                if ro.active && !ro.literal_only {
+                                    return FloatValFact.from_oblig(ro)
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                match types.find_fn(en.text) {
+                    Some(fs) => {
+                        if !list_has_text(self.failed_ensures_fns, en.text)
+                            && !self.fn_can_reach_target(arena, en.text, self.active_fn_name) {
+                            match arena_get_decl(arena, fs.decl_id) {
+                                Some(fd) => {
+                                    let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
+                                    if ro.active && !ro.literal_only {
+                                        return FloatValFact.from_oblig(ro)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                FloatValFact.unknown(target_fmt)
+            }
+            syntax.ExprKind.ExCall => {
+                let cname = match arena_get_expr(arena, en.lhs) {
+                    Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
+                    None => ""
+                }
+                if cname == "abs" && len(en.args) == 1 {
+                    let inner = self.eval_float_expr(arena, en.args[0], env, types, target_fmt, v_inc(depth))
+                    return FloatValFact {
+                        is_finite_f32 = inner.is_finite_f32, is_finite_f64 = inner.is_finite_f64,
+                        is_non_nan = inner.is_non_nan, fmt = inner.fmt, iv = inner.iv.abs(),
+                        is_lit_overflow = inner.is_lit_overflow, detail = inner.detail
+                    }
+                }
+                if !cname.is_empty() && !self.is_shadowed_callee(cname, env) {
+                    match types.find_fn(cname) {
+                        Some(fs) => {
+                            if !list_has_text(self.failed_ensures_fns, cname)
+                                && !self.fn_can_reach_target(arena, cname, self.active_fn_name) {
+                                match arena_get_decl(arena, fs.decl_id) {
+                                    Some(fd) => {
+                                        let ro = float_ag_oblig_for_ast_type(arena, fd.ret_ty, types, 0)
+                                        if ro.active && !ro.literal_only {
+                                            return FloatValFact.from_oblig(ro)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                FloatValFact.unknown(target_fmt)
+            }
+            syntax.ExprKind.ExField => {
+                var fact = FloatValFact.unknown(target_fmt)
+                let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                if !owner_tn.is_empty() {
+                    let ftid = record_direct_field_type_id(arena, owner_tn, en.text)
+                    let fo = float_ag_oblig_for_ast_type(arena, ftid, types, 0)
+                    if fo.active {
+                        fact = FloatValFact.from_oblig(fo)
+                        fact.fmt = fo.fmt
+                    }
+                }
+                match expr_arr_key(arena, eid) {
+                    Some(fkey) => {
+                        let fiv = env.ext.floats.get_bound(fkey)
+                        if !fiv.is_top() { fact.iv = fact.iv.intersect(fiv) }
+                        if env.is_finite_var(fkey) {
+                            let ef = if fact.fmt.is_some() { fact.fmt } else { env.ext.floats.get_fmt(fkey) }
+                            fact.is_finite_f64 = true
+                            fact.is_non_nan = true
+                            if ef.is_f32() || fact.iv.fits_in_fmt(FloatFmt.FmtF32) { fact.is_finite_f32 = true }
+                        } else if env.is_non_nan_var(fkey) {
+                            fact.is_non_nan = true
+                        }
+                    }
+                    None => {}
+                }
+                fact
+            }
+            syntax.ExprKind.ExIndex => {
+                let eo = self.list_elem_float_oblig(arena, en.lhs, env, types)
+                if eo.active && !eo.literal_only {
+                    return FloatValFact.from_oblig(eo)
+                }
+                if eo.active && eo.fmt.is_some() {
+                    return FloatValFact.unknown(eo.fmt)
+                }
+                FloatValFact.unknown(target_fmt)
+            }
+            syntax.ExprKind.ExIf => {
+                if !en.rhs.is_some() { return FloatValFact.unknown(target_fmt) }
+                var then_env = env.clone_env()
+                refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
+                var else_env = env.clone_env()
+                refine_env_from_cond_subst(arena, en.cond, false, [], [], self.active_var_names, [], else_env, 0)
+                let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
+                let else_div = expr_diverges_all_paths(arena, en.rhs, 0) || else_env.is_unreachable()
+                let slen = len(en.stmts)
+                let last_si = v_dec(slen)
+                let t_tail = if slen > 0 && last_si >= 0 && last_si < len(en.stmts) {
+                    match arena_get_stmt(arena, en.stmts[last_si]) {
+                        Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
+                        None => syntax.ExprId.none()
+                    }
+                } else { syntax.ExprId.none() }
+                if then_div && !else_div {
+                    return self.eval_float_expr(arena, en.rhs, else_env, types, target_fmt, v_inc(depth))
+                }
+                if else_div && !then_div {
+                    return self.eval_float_expr(arena, t_tail, then_env, types, target_fmt, v_inc(depth))
+                }
+                let tf = self.eval_float_expr(arena, t_tail, then_env, types, target_fmt, v_inc(depth))
+                let ef = self.eval_float_expr(arena, en.rhs, else_env, types, target_fmt, v_inc(depth))
+                tf.join(ef)
+            }
+            syntax.ExprKind.ExBlock => {
+                if len(en.stmts) == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return self.eval_float_expr(arena, st.expr, env, types, target_fmt, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                FloatValFact.unknown(target_fmt)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                FloatValFact.unknown(target_fmt)
+            }
+        }
+    }
+
+    /// Sound IEEE-754 binary operator abstract transfer on `FloatValFact`.
+    pub pure fn eval_float_binop_facts(
+        op syntax.BinOpKind,
+        fa FloatValFact,
+        fb FloatValFact,
+        op_fmt FloatFmt
+    ) FloatValFact {
+        if op.tag() == syntax.BinOpKind.BinAdd.tag() || op.tag() == syntax.BinOpKind.BinSub.tag() {
+            let rhs_iv = if op.tag() == syntax.BinOpKind.BinSub.tag() { fb.iv.neg() } else { fb.iv }
+            if fa.is_finite_in(op_fmt) && fb.iv.is_exact_zero() { return fa }
+            if op.tag() == syntax.BinOpKind.BinAdd.tag() && fb.is_finite_in(op_fmt) && fa.iv.is_exact_zero() {
+                return fb
+            }
+            if fa.is_finite_in(op_fmt) && fb.is_finite_in(op_fmt) {
+                let sum_iv = fa.iv.add(rhs_iv)
+                let f32 = fa.is_finite_f32 && fb.is_finite_f32 && sum_iv.fits_in_fmt(FloatFmt.FmtF32)
+                let f64 = if op_fmt.is_f32() { f32 } else { sum_iv.fits_in_fmt(FloatFmt.FmtF64) }
+                return FloatValFact {
+                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+                    fmt = op_fmt, iv = if f64 { sum_iv } else { FloatInterval.top() },
+                    is_lit_overflow = false, detail = ""
+                }
+            }
+            return FloatValFact.unknown(op_fmt)
+        }
+        if op.tag() == syntax.BinOpKind.BinMul.tag() {
+            if fa.is_finite_in(op_fmt) && fb.is_finite_in(op_fmt) {
+                let prod_iv = fa.iv.mul(fb.iv)
+                let a_le_one = match fa.iv.max_abs() { Some(m) => m.cmp_abs(DecFloat.one()) <= 0, None => false }
+                let b_le_one = match fb.iv.max_abs() { Some(m) => m.cmp_abs(DecFloat.one()) <= 0, None => false }
+                let f32 = fa.is_finite_f32 && fb.is_finite_f32
+                    && (prod_iv.fits_in_fmt(FloatFmt.FmtF32) || a_le_one || b_le_one)
+                let f64 = if op_fmt.is_f32() {
+                    f32
+                } else {
+                    prod_iv.fits_in_fmt(FloatFmt.FmtF64) || a_le_one || b_le_one
+                }
+                return FloatValFact {
+                    is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+                    fmt = op_fmt, iv = if f64 { prod_iv } else { FloatInterval.top() },
+                    is_lit_overflow = false, detail = ""
+                }
+            }
+            return FloatValFact.unknown(op_fmt)
+        }
+        if op.tag() == syntax.BinOpKind.BinDiv.tag() {
+            // Sound IEEE-754 division requires finite numerator AND strictly positive denominator lower bound!
+            if fa.is_finite_in(op_fmt) && fb.is_non_nan {
+                match fb.iv.pos_min_abs() {
+                    Some(b_min) => {
+                        let b_ge_one = b_min.cmp_abs(DecFloat.one()) >= 0
+                        let q_max_opt = match fa.iv.max_abs() {
+                            Some(a_max) => Some(DecFloat.div_pos_ceil(a_max, b_min))
+                            None => None
+                        }
+                        let f32 = fa.is_finite_f32 && (b_ge_one || match q_max_opt {
+                                Some(qm) => qm.is_finite_in_fmt(FloatFmt.FmtF32)
+                                None => false
+                        })
+                        let f64 = if op_fmt.is_f32() {
+                            f32
+                        } else {
+                            b_ge_one || match q_max_opt {
+                                Some(qm) => qm.is_finite_in_fmt(FloatFmt.FmtF64)
+                                None => false
+                            }
+                        }
+                        var div_iv = FloatInterval.top()
+                        if f64 {
+                            match q_max_opt {
+                                Some(qm) => {
+                                    if fa.iv.has_lo && fa.iv.lo.cmp(DecFloat.zero()) >= 0
+                                        && fb.iv.has_lo && fb.iv.lo.is_strictly_pos() {
+                                        div_iv = FloatInterval.range_inc(DecFloat.zero(), qm)
+                                    } else {
+                                        div_iv = FloatInterval.range_inc(qm.neg_val(), qm)
+                                    }
+                                }
+                                None => {
+                                    if fa.iv.has_lo && fa.iv.lo.cmp(DecFloat.zero()) >= 0
+                                        && fb.iv.has_lo && fb.iv.lo.is_strictly_pos() {
+                                        div_iv = FloatInterval.non_neg()
+                                    }
+                                }
+                            }
+                        }
+                        return FloatValFact {
+                            is_finite_f32 = f32, is_finite_f64 = f64, is_non_nan = f64,
+                            fmt = op_fmt, iv = div_iv, is_lit_overflow = false, detail = ""
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return FloatValFact.unknown(op_fmt)
+        }
+        FloatValFact.unknown(op_fmt)
+    }
+
+}

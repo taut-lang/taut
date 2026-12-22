@@ -5,7 +5,7 @@ Hunts for FALSE GREENS (soundness bugs where the verifier reports `ok: true` wit
 obligations on an unsound program, or where a verified-PASS program traps at runtime, violates
 its `ensures` postcondition, or disagrees with the exact Python reference oracle).
 
-Covers 6 bug families:
+Covers 7 bug families:
   1. Refinement Smuggling across all 5 introduction boundaries (let/var, reassign, return,
      call arg, record literal + field mutation + local/inout record-where escape).
   2. Arithmetic / Division / Narrow-Int / Shift / Wrapping edge cases.
@@ -13,6 +13,7 @@ Covers 6 bug families:
   4. Container Bounds & Off-by-One Loop hazards.
   5. MVS Aliasing & Branch/Loop Mutation Invalidation.
   6. Random Expression, Record & Branch Differential Oracle (compiled & executed via Kova).
+  7. IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]` Soundness (Milestone F1).
 
 Usage:
   python3 scripts/fuzz_soundness.py --seed 20261222 --cases 300
@@ -761,6 +762,141 @@ def build_family5_mvs(rng: random.Random) -> list[AdversarialCase]:
 
 
 # ============================================================================
+# Family 7: IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]` Soundness
+# ============================================================================
+
+def build_family7_finite_float_ieee754(rng: random.Random) -> list[AdversarialCase]:
+    cases: list[AdversarialCase] = []
+
+    def add(cid: str, title: str, src: str, expect_reject: bool = True) -> None:
+        cases.append(AdversarialCase(cid, "7_finite_float_ieee754", title, src, expect_reject))
+
+    # --- 7A. `!is_nan` (+Inf counterexample) smuggling across boundaries ---
+    add("f7_nonnan_ret_f64", "!x.is_nan() returned as Finite[Float64]",
+        "pub pure fn f(x Float) Finite[Float64] requires !x.is_nan() { x }")
+    add("f7_nonnan_let_f64", "!x.is_nan() bound as Finite[Float64]",
+        "pub pure fn f(x Float) Float requires !x.is_nan() { let y Finite[Float64] = x; y }")
+    add("f7_nonnan_arg_f64", "!x.is_nan() passed to Finite[Float64] param",
+        "pub pure fn sink(v Finite[Float64]) Float { v }\npub pure fn f(x Float) Float requires !x.is_nan() { sink(x) }")
+    add("f7_nonnan_float_is_nan", "!float_is_nan(x) returned as Finite[Float64]",
+        "pub pure fn f(x Float) Finite[Float64] requires !float_is_nan(x) { x }")
+    add("f7_nonnan_ensures_fin", "!x.is_nan() claiming ensures is_finite(result)",
+        "pub pure fn f(x Float) Float requires !x.is_nan() ensures is_finite(result) { x }")
+    add("f7_nonnan_branch_ret", "if !x.is_nan() { return x } as Finite[Float64]",
+        "pub pure fn f(x Float) Finite[Float64] { if !x.is_nan() { return x }; 0.0 }")
+    add("f7_nonnan_early_exit", "if x.is_nan() { return 0.0 }; x as Finite[Float64]",
+        "pub pure fn f(x Float) Finite[Float64] { if x.is_nan() { return 0.0 }; x }")
+    add("f7_nonnan_join_fin", "if c { fin } else { non_nan } as Finite[Float64]",
+        "pub pure fn f(c Bool, a Finite[Float64], b Float) Finite[Float64] requires !b.is_nan() { if c { a } else { b } }")
+    add("f7_nonnan_req_fin", "!x.is_nan() passed to requires is_finite(x)",
+        "pub pure fn g(x Float) Float requires is_finite(x) { x }\npub pure fn f(x Float) Float requires !x.is_nan() { g(x) }")
+
+    # --- 7B. Target-format IEEE-754 float literal overflow ---
+    for lit in ("1e40", "3.5e38", "-3.5e38", "3.4028236e38", "1e100"):
+        add(f"f7_lit_f32_{lit.replace('.', '_').replace('-', 'neg')}",
+            f"Finite[Float32] = {lit} overflows binary32",
+            f"pub pure fn f() Finite[Float32] {{ {lit} }}")
+    add("f7_lit_f32_suffix", "let bad Float32 = 1e40f32",
+        "pub pure fn f() Float32 { let bad Float32 = 1e40f32; bad }")
+    add("f7_lit_f32_plain", "let bad Float32 = 1e40",
+        "pub pure fn f() Float32 { let bad Float32 = 1e40; bad }")
+    for lit in ("1e309", "-1e309", "1.7976931348623159e308", "1e400"):
+        add(f"f7_lit_f64_{lit.replace('.', '_').replace('-', 'neg')}",
+            f"Finite[Float64] = {lit} overflows binary64",
+            f"pub pure fn f() Finite[Float64] {{ {lit} }}")
+    # Randomized overflow literals
+    for idx in range(4):
+        e32 = rng.randint(39, 95)
+        e64 = rng.randint(309, 450)
+        add(f"f7_rand_f32_ovf_{idx}", f"1e{e32} overflows Finite[Float32]",
+            f"pub pure fn f() Finite[Float32] {{ 1.5e{e32} }}")
+        add(f"f7_rand_f64_ovf_{idx}", f"1e{e64} overflows Finite[Float64]",
+            f"pub pure fn f() Finite[Float64] {{ 1.5e{e64} }}")
+
+    # --- 7C. Division overflow & unbounded Finite arithmetic ---
+    add("f7_div_1e100_1e_300_hole", "|a|<=1e100 && |b|<=1e100 && b!=0 -> a/b Finite[Float64]",
+        "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() <= 1e100 && b != 0.0 { a / b }")
+    add("f7_div_strict_gt_zero", "|a|<=1e100 && b>0.0 -> a/b Finite[Float64] (no pos lower bound)",
+        "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b > 0.0 { a / b }")
+    add("f7_div_1e100_by_1e_300", "|a|<=1e100 && |b|>=1e-300 -> a/b Finite[Float64] (1e400 > FLT64_MAX)",
+        "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1e-300 { a / b }")
+    for op_tag, op in (("add", "+"), ("sub", "-"), ("mul", "*"), ("div", "/")):
+        add(f"f7_unbounded_f64_{op_tag}", f"Finite[Float64] {op} Finite[Float64] -> Finite[Float64]",
+            f"pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] {{ a {op} b }}")
+        add(f"f7_unbounded_f32_{op_tag}", f"Finite[Float32] {op} Finite[Float32] -> Finite[Float32]",
+            f"pub pure fn f(a Finite[Float32], b Finite[Float32]) Finite[Float32] {{ a {op} b }}")
+    add("f7_nan_div_zero", "0.0 / 0.0 -> Finite[Float64]",
+        "pub pure fn f() Finite[Float64] { 0.0 / 0.0 }")
+    add("f7_inf_div_zero", "1.0 / 0.0 -> Finite[Float64]",
+        "pub pure fn f() Finite[Float64] { 1.0 / 0.0 }")
+
+    # --- 7D. Guard failure / else-branch escape & Float64 -> Float32 narrowing ---
+    add("f7_else_ret_escape", "if is_finite(r) { return 0.0 } else { return r }",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { return 0.0 } else { return r } }")
+    add("f7_else_tail_escape", "if is_finite(r) { 0.0 } else { r }",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { 0.0 } else { r } }")
+    add("f7_nondom_guard", "non-dominating if is_finite(r) { let z = r }; r",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { let z = r }; r }")
+    add("f7_narrow_f64_to_f32_direct", "Finite[Float64] -> Finite[Float32] direct",
+        "pub pure fn f(x Finite[Float64]) Finite[Float32] { x }")
+    add("f7_narrow_f64_to_f32_as", "Finite[Float64].as(Float32) -> Finite[Float32]",
+        "pub pure fn f(x Finite[Float64]) Finite[Float32] { x.as(Float32) }")
+    add("f7_narrow_f64_to_f32_as_bang", "Finite[Float64].as!(Float32) -> Finite[Float32] unguarded",
+        "pub pure fn f(x Finite[Float64]) Finite[Float32] { x.as!(Float32) }")
+    add("f7_narrow_f64_is_finite_check", "Float64 is_finite does not prove Finite[Float32]",
+        "pub pure fn f(x Float64) Finite[Float32] { if is_finite(x) { return x }; 0.0f32 }")
+
+    # --- 7E. UnitInterval violations & Container/Record smuggling ---
+    add("f7_unit_neg", "UnitInterval[Float64] = -0.1", "pub pure fn f() UnitInterval[Float64] { -0.1 }")
+    add("f7_unit_hi", "UnitInterval[Float64] = 1.1", "pub pure fn f() UnitInterval[Float64] { 1.1 }")
+    add("f7_unit_add", "UnitInterval + UnitInterval -> UnitInterval",
+        "pub pure fn f(a UnitInterval[Float64], b UnitInterval[Float64]) UnitInterval[Float64] { a + b }")
+    add("f7_unit_neg_op", "-UnitInterval -> UnitInterval",
+        "pub pure fn f(a UnitInterval[Float64]) UnitInterval[Float64] { -a }")
+    add("f7_list_lit_fin", "List[Finite[Float64]] = [x]",
+        "pub pure fn f(x Float) Int { let xs List[Finite[Float64]] = [x]; len(xs) }")
+    add("f7_list_lit_f32_ovf", "List[Finite[Float32]] = [1e40]",
+        "pub pure fn f() Int { let xs List[Finite[Float32]] = [1e40]; len(xs) }")
+    add("f7_list_push_fin", "List[Finite[Float64]].push(a / b)",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Int { var xs List[Finite[Float64]] = []; xs.push(a / b); len(xs) }")
+    add("f7_list_idx_fin", "List[Finite[Float64]][0] = a + b",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Int { var xs List[Finite[Float64]] = [1.0]; xs[0] = a + b; len(xs) }")
+    add("f7_rec_lit_fin", "record field Finite[Float64] = plain",
+        "pub record Box { pub v Finite[Float64] }\npub pure fn f(x Float) Float { let b = Box { v = x }; b.v }")
+    add("f7_rec_mut_fin", "record field mut Finite[Float64] = a / b",
+        "pub record Box { pub v Finite[Float64] }\npub pure fn f(a Finite[Float64], b Finite[Float64]) Float { var b = Box { v = 1.0 }; b.v = a / b; b.v }")
+    add("f7_inout_corrupt", "inout Finite[Float64] = plain",
+        "pub fn f(inout x Finite[Float64], y Float) { x = y }")
+    add("f7_inout_add_ovf", "inout Finite[Float64] += Finite[Float64]",
+        "pub fn f(inout x Finite[Float64], y Finite[Float64]) { x += y }")
+
+    # --- 7F. Positive controls (MUST PASS — zero false positives!) ---
+    add("f7_pos_neg", "-x preserves Finite[Float64]",
+        "pub pure fn f(x Finite[Float64]) Finite[Float64] { -x }", expect_reject=False)
+    add("f7_pos_abs", "x.abs() preserves Finite[Float64] & UnitInterval",
+        "pub pure fn f(x Finite[Float64], u UnitInterval[Float64]) UnitInterval[Float64] { let a Finite[Float64] = x.abs(); u.abs() }",
+        expect_reject=False)
+    add("f7_pos_unit_mul", "UnitInterval * UnitInterval preserves UnitInterval",
+        "pub pure fn f(a UnitInterval[Float64], b UnitInterval[Float64]) UnitInterval[Float64] { a * b }",
+        expect_reject=False)
+    add("f7_pos_bounded_div", "bounded div |a|<=1e100 && |b|>=1.0",
+        "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1.0 { a / b }",
+        expect_reject=False)
+    add("f7_pos_widen_f32_f64", "Finite[Float32] -> Finite[Float64] widening",
+        "pub pure fn f(x Finite[Float32]) Finite[Float64] { x.as(Float64) }", expect_reject=False)
+    add("f7_pos_guard_dom", "dominating if is_finite(r) { return r }",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { return r }; 0.0 }",
+        expect_reject=False)
+    add("f7_pos_early_exit", "early-exit if !is_finite(r) { return 0.0 }; r",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if !is_finite(r) { return 0.0 }; r }",
+        expect_reject=False)
+    add("f7_pos_plain_div", "plain Finite / Finite -> Float64 ergonomic",
+        "pub pure fn f(a Finite[Float64], b Finite[Float64]) Float64 { a / b }", expect_reject=False)
+
+    return cases
+
+
+# ============================================================================
 # Family 6: Random Expression, Record & Branch Differential Oracle
 # ============================================================================
 
@@ -1139,11 +1275,12 @@ def main() -> int:
     f3 = build_family3_contracts(rng)
     f4 = build_family4_bounds_loops(rng)
     f5 = build_family5_mvs(rng)
+    f7 = build_family7_finite_float_ieee754(rng)
 
-    adv_cases = f1 + f2 + f3 + f4 + f5
+    adv_cases = f1 + f2 + f3 + f4 + f5 + f7
     if args.quick:
-        # Stratified sample across all 5 adversarial families + 20 differential cases
-        adv_cases = f1[:20] + f2[:8] + f3[:8] + f4[:6] + f5[:5]
+        # Stratified sample across all 6 adversarial families + 20 differential cases
+        adv_cases = f1[:20] + f2[:8] + f3[:8] + f4[:6] + f5[:5] + f7[:16]
         diff_count = 20
     else:
         diff_count = max(60, args.cases - len(adv_cases))

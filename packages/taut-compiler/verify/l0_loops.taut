@@ -1380,13 +1380,25 @@ impl L0Verifier {
         }
         if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
             && !en.flag && en.text != ".as?" {
-            let tidx = en.ty.raw() - 1
-            if tidx >= 0 && tidx < len(arena.types) {
-                return arena.types[tidx].name.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16")
-            }
+            return float_ag_oblig_for_ast_type(arena, en.ty, types, 0).active
         }
         if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
             return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text == "abs" && len(en.args) == 0 {
+            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let el = self.lookup_active_var_elem(ln.text)
+                    if !el.is_empty() && float_ag_oblig_for_name_elem(arena, el, "", types, 0).active {
+                        return true
+                    }
+                }
+                None => {}
+            }
         }
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.match(
@@ -1394,16 +1406,17 @@ impl L0Verifier {
             | syntax.BinOpKind.BinSub
             | syntax.BinOpKind.BinMul
             | syntax.BinOpKind.BinDiv
+            | syntax.BinOpKind.BinRem
         ) {
             return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
                 || self.is_float_expr(arena, en.rhs, types, v_inc(depth))
         }
         let tn = self.infer_l0_ty_name(arena, eid, types, 0)
-        if tn.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
+        if !tn.is_empty() && float_ag_oblig_for_name_elem(arena, tn, "", types, 0).active {
             return true
         }
         let tid = self.infer_l0_ty_id(arena, eid, types, 0)
-        types.get(tid).kind.tag() == TyKind.TyFloat.tag()
+        types.get(tid).kind.is_float_scalar()
     }
 }
 

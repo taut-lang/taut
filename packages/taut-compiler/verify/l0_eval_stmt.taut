@@ -62,15 +62,9 @@ impl L0Verifier {
                                         None => {}
                                     }
                                 }
-                                let rhs_finite = self.expr_is_known_finite(arena, st.expr, env, 0)
                                 if !self_rebind {
                                     env.clear_var_len_bounds(st.name)
                                     env.reset_len_under(st.name)
-                                }
-                                if rhs_finite {
-                                    env.add_finite(st.name)
-                                } else {
-                                    env.remove_finite(st.name)
                                 }
                                 self.mark_shadowed_if_inout(env, st.name)
                                 env.set(st.name, iv)
@@ -170,6 +164,7 @@ impl L0Verifier {
                                 let b_is_int_arr = bound_ty_name == "Bytes"
                                     || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
                                 let b_is_non_int = bound_ty_name.match("Float" | "Float32" | "Float64")
+                                    || float_ag_oblig_for_name_elem(arena, bound_ty_name, b_el, types, 0).active
                                 env.record_var_type_tags(st.name, b_is_int, b_is_i64, b_is_int_arr, b_is_non_int)
                                 if b_is_int && st.expr.is_some() {
                                     match extract_field_path_key(arena, st.expr) {
@@ -399,8 +394,6 @@ impl L0Verifier {
                                         }
                                     } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                         let pre_assign_env = env.clone_env()
-                                        let assign_rhs_finite = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
-                                            && self.expr_is_known_finite(arena, st.expr, env, 0)
                                         var next_sym_lin Option[LinExpr] = None
                                         if !self.in_wrapping {
                                             if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
@@ -426,11 +419,6 @@ impl L0Verifier {
                                         env.mark_mutated(ln.text)
                                         env.invalidate_dotted_under(ln.text)
                                         env.clear_parity(ln.text)
-                                        if assign_rhs_finite {
-                                            env.add_finite(ln.text)
-                                        } else {
-                                            env.remove_finite(ln.text)
-                                        }
                                         if !self.is_active_param(ln.text) {
                                             match next_sym_lin {
                                                 Some(nl) => { env.set_sym_lin(ln.text, nl) }
@@ -762,6 +750,9 @@ impl L0Verifier {
                                                     Some(nl) => { env.set_sym_lin(fkey, nl) }
                                                     None => {}
                                                 }
+                                                self.update_field_assign_float_facts(
+                                                    arena, fkey, st.assign_op, st.expr, env, types
+                                                )
                                                 self.check_field_assign_ag(
                                                     arena,
                                                     ln.lhs,
@@ -850,7 +841,7 @@ impl L0Verifier {
                                 self.apply_env_defers(arena, ret_env, types, true)
                                 self.check_active_inout_record_wheres(arena, ret_env, false, types, st.span)
                                 L0Verifier.snapshot_ret_lengths(arena, st.expr, env, ret_env)
-                                self.snapshot_ret_finite(arena, st.expr, env, ret_env)
+                                self.snapshot_ret_finite(arena, st.expr, env, ret_env, types)
                                 let ens_ret_env = if ret_is_branching { pre_ret_env } else { ret_env }
                                 let eff_ret_eid = if !ret_is_branching
                                     && ret_stale { syntax.ExprId.none() } else { st.expr }
@@ -875,6 +866,7 @@ impl L0Verifier {
                                         types,
                                         st.span
                                     )
+                                    self.check_return_float_ag(arena, act_fn, eff_ret_eid, ens_ret_env, types, st.span)
                                 }
                                 var ei = 0
                                 while ei < len(act_ens) {

@@ -367,6 +367,206 @@ theorem thm_view_iface_gate_fail_closed (p h : Bool) (tag : Int) :
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hok
   exact ⟨hok.1.1, hok.1.2, hok.2⟩
 
+-- ============================================================================
+-- 4. Milestone F1: IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]`
+-- ============================================================================
+
+/-- Exact rational representation (`num / den`, `den > 0`), covering all exact finite
+    IEEE-754 binary32 & binary64 dyadic values with zero Mathlib dependencies. -/
+structure ExactRat where
+  num : Int
+  den : Nat
+  den_pos : 0 < den
+
+def ExactRat.zero : ExactRat := ⟨0, 1, by omega⟩
+def ExactRat.one : ExactRat := ⟨1, 1, by omega⟩
+def ExactRat.neg (a : ExactRat) : ExactRat := ⟨-a.num, a.den, a.den_pos⟩
+def ExactRat.mul (a b : ExactRat) : ExactRat :=
+  ⟨a.num * b.num, a.den * b.den, Nat.mul_pos a.den_pos b.den_pos⟩
+def ExactRat.le (a b : ExactRat) : Prop :=
+  a.num * (b.den : Int) ≤ b.num * (a.den : Int)
+
+/-- Extended IEEE-754 value model separating `NaN`, `+Inf`, `-Inf`, and exact finite values. -/
+inductive IeeeVal where
+  | nan
+  | posInf
+  | negInf
+  | finite (v : ExactRat)
+
+def IeeeVal.isFinite : IeeeVal → Bool
+  | .finite _ => true
+  | _ => false
+
+def IeeeVal.isNonNaN : IeeeVal → Bool
+  | .nan => false
+  | _ => true
+
+def IeeeVal.neg : IeeeVal → IeeeVal
+  | .nan => .nan
+  | .posInf => .negInf
+  | .negInf => .posInf
+  | .finite v => .finite v.neg
+
+/-- `Finite ⇒ NonNaN` soundness on both the IEEE-754 semantic model and the exported verifier kernel. -/
+theorem thm_finite_implies_non_nan (x : IeeeVal) (tag : Int) :
+    (x.isFinite = true → x.isNonNaN = true) ∧
+      (ieee_class_is_finite tag = true → ieee_class_is_non_nan tag = true) := by
+  constructor
+  · cases x <;> simp [IeeeVal.isFinite, IeeeVal.isNonNaN]
+  · unfold ieee_class_is_finite ieee_class_is_non_nan
+    intro h
+    simp only [beq_iff_eq] at h
+    subst h
+    decide
+
+/-- Explicit `+Inf` counterexample proving `¬(NonNaN ⇒ Finite)`:
+    `+Inf` satisfies `!is_nan(+Inf)` yet violates `is_finite(+Inf)`. -/
+theorem thm_non_nan_not_implies_finite_pos_inf :
+    (IeeeVal.posInf.isNonNaN = true ∧ IeeeVal.posInf.isFinite = false) ∧
+      ¬ (∀ x : IeeeVal, x.isNonNaN = true → x.isFinite = true) ∧
+      (ieee_class_is_non_nan 1 = true ∧ ieee_class_is_finite 1 = false) := by
+  refine ⟨⟨rfl, rfl⟩, ?_, ⟨by decide, by decide⟩⟩
+  intro hall
+  have h := hall IeeeVal.posInf rfl
+  cases h
+
+/-- IEEE-754 sign-bit negation preserves finiteness and NonNaN (`isFinite x → isFinite (-x)`). -/
+theorem thm_neg_preserves_finite (x : IeeeVal) (tag : Int) :
+    (x.isFinite = true → x.neg.isFinite = true) ∧
+      (x.isNonNaN = true → x.neg.isNonNaN = true) ∧
+      (ieee_class_is_finite tag = true → ieee_class_is_finite (ieee_neg_class tag) = true) ∧
+      (ieee_class_is_non_nan tag = true → ieee_class_is_non_nan (ieee_neg_class tag) = true) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · cases x <;> simp [IeeeVal.isFinite, IeeeVal.neg]
+  · cases x <;> simp [IeeeVal.isNonNaN, IeeeVal.neg]
+  · unfold ieee_class_is_finite ieee_neg_class
+    intro h
+    simp only [beq_iff_eq] at h
+    subst h
+    decide
+  · unfold ieee_class_is_non_nan ieee_neg_class
+    intro h
+    by_cases h1 : tag == 1
+    · simp [h1]
+    · by_cases h2 : tag == 2
+      · simp [h1, h2]
+      · simp [h1, h2, h]
+
+/-- `UnitInterval` multiplication closure (`0 ≤ a ≤ 1 ∧ 0 ≤ b ≤ 1 → 0 ≤ a * b ≤ 1`)
+    over exact finite IEEE-754 dyadic rationals. -/
+theorem thm_unit_interval_mul_closed (a b : ExactRat)
+    (ha0 : ExactRat.le ExactRat.zero a) (ha1 : ExactRat.le a ExactRat.one)
+    (hb0 : ExactRat.le ExactRat.zero b) (hb1 : ExactRat.le b ExactRat.one) :
+    ExactRat.le ExactRat.zero (ExactRat.mul a b) ∧ ExactRat.le (ExactRat.mul a b) ExactRat.one := by
+  unfold ExactRat.le ExactRat.zero ExactRat.one ExactRat.mul at *
+  dsimp only at *
+  have ha_ge : 0 ≤ a.num := by omega
+  have ha_le : a.num ≤ (a.den : Int) := by omega
+  have hb_ge : 0 ≤ b.num := by omega
+  have hb_le : b.num ≤ (b.den : Int) := by omega
+  have hbd_ge : 0 ≤ (b.den : Int) := by omega
+  constructor
+  · have hmul : 0 ≤ a.num * b.num := Int.mul_nonneg ha_ge hb_ge
+    omega
+  · have hstep1 : a.num * b.num ≤ a.num * (b.den : Int) := int_mul_le_of_nonneg_left ha_ge hb_le
+    have hstep2 : (b.den : Int) * a.num ≤ (b.den : Int) * (a.den : Int) :=
+      int_mul_le_of_nonneg_left hbd_ge ha_le
+    rw [Int.mul_comm (b.den : Int) a.num, Int.mul_comm (b.den : Int) (a.den : Int)] at hstep2
+    have hcast : ((a.den * b.den : Nat) : Int) = (a.den : Int) * (b.den : Int) := Int.natCast_mul a.den b.den
+    omega
+
+/-- IEEE-754 monotone rounding preservation for `UnitInterval * UnitInterval`
+    (covers binary32 & binary64 round-to-nearest-even since `RN(0) = 0`, `RN(1) = 1`, `RN` monotone). -/
+theorem thm_unit_interval_mul_rne_closed
+    (rn : ExactRat → ExactRat)
+    (hmono : ∀ x y : ExactRat, ExactRat.le x y → ExactRat.le (rn x) (rn y))
+    (hrn0 : rn ExactRat.zero = ExactRat.zero)
+    (hrn1 : rn ExactRat.one = ExactRat.one)
+    (a b : ExactRat)
+    (ha0 : ExactRat.le ExactRat.zero a) (ha1 : ExactRat.le a ExactRat.one)
+    (hb0 : ExactRat.le ExactRat.zero b) (hb1 : ExactRat.le b ExactRat.one) :
+    ExactRat.le ExactRat.zero (rn (ExactRat.mul a b)) ∧ ExactRat.le (rn (ExactRat.mul a b)) ExactRat.one := by
+  have ⟨h0, h1⟩ := thm_unit_interval_mul_closed a b ha0 ha1 hb0 hb1
+  have r0 := hmono ExactRat.zero (ExactRat.mul a b) h0
+  have r1 := hmono (ExactRat.mul a b) ExactRat.one h1
+  rw [hrn0] at r0
+  rw [hrn1] at r1
+  exact ⟨r0, r1⟩
+
+/-- Concrete IEEE-754 binary64 division overflow witness:
+    `a = 1e100`, `b = 1e-300` satisfy `|a| ≤ 1e100 ∧ |b| ≤ 1e100 ∧ b ≠ 0`,
+    yet `a / b = 1e400 > FLT64_MAX = (2^53 - 1) * 2^971` (rounds to `+Inf`). -/
+private theorem pow2_overflow_helper (a b k q r s bt et pt : Nat)
+    (hab : a < 2 ^ b) (hsum : b + k = q) (hle1 : q ≤ r * s)
+    (hle2 : 2 ^ r ≤ bt ^ et) (hprod : et * s = pt) :
+    a * 2 ^ k < bt ^ pt := by
+  have h1 : a * 2 ^ k < 2 ^ b * 2 ^ k := Nat.mul_lt_mul_of_pos_right hab (Nat.two_pow_pos k)
+  have h2 : 2 ^ b * 2 ^ k = 2 ^ q := by rw [← Nat.pow_add, hsum]
+  have h3 : 2 ^ q ≤ 2 ^ (r * s) := Nat.pow_le_pow_right (by decide) hle1
+  have h4 : 2 ^ (r * s) = (2 ^ r) ^ s := Nat.pow_mul 2 r s
+  have h5 : (2 ^ r) ^ s ≤ (bt ^ et) ^ s := Nat.pow_le_pow_left hle2 s
+  have h6 : (bt ^ et) ^ s = bt ^ pt := by rw [← Nat.pow_mul, hprod]
+  exact Nat.lt_of_lt_of_le (h2 ▸ h1) (Nat.le_trans h3 (h4 ▸ (h6 ▸ h5)))
+
+theorem thm_f64_div_overflow_witness :
+    ((2^53 - 1) * 2^971 : Nat) < 10^400 :=
+  pow2_overflow_helper (2^53 - 1) 53 971 1024 13 100 10 4 400
+    (by decide) rfl (by decide) (by decide) rfl
+
+/-- Positive bounded-division soundness:
+    when `|a| ≤ A`, `|b| ≥ B > 0`, and `A ≤ B * M`, we have `|a| / |b| ≤ M` (`|a| ≤ |b| * M`). -/
+theorem thm_bounded_div_finite_sound (a_abs b_abs a_max b_min m_max : Nat)
+    (ha : a_abs ≤ a_max) (hb : b_min ≤ b_abs) (hbound : a_max ≤ b_min * m_max) :
+    a_abs ≤ b_abs * m_max := by
+  have hmul : b_min * m_max ≤ b_abs * m_max := Nat.mul_le_mul_right m_max hb
+  omega
+
+/-- Target-format IEEE-754 binary32 & binary64 literal overflow witnesses:
+    `1e40` and `3.5e38` strictly exceed binary32 RNE overflow threshold `(2^25 - 1) * 2^103 > FLT32_MAX`,
+    and the exported Pure-Taut kernel `float_fmt_finite_exp_ok` rejects `1e40`, `3.5e38` in Float32
+    and `1e309` in Float64 while accepting `FLT32_MAX` and `FLT64_MAX`. -/
+theorem thm_f32_literal_overflow_witness :
+    ((2^24 - 1) * 2^104 : Nat) < ((2^25 - 1) * 2^103 : Nat) ∧
+      ((2^25 - 1) * 2^103 : Nat) < 10^40 ∧
+      ((2^25 - 1) * 2^103 : Nat) < 35 * 10^37 ∧
+      float_fmt_finite_exp_ok 1 false 40 10000000000000000 false = false ∧
+      float_fmt_finite_exp_ok 1 false 38 35000000000000000 false = false ∧
+      float_fmt_finite_exp_ok 2 false 309 10000000000000000 false = false ∧
+      float_fmt_finite_exp_ok 1 false 38 34028234663852886 false = true ∧
+      float_fmt_finite_exp_ok 2 false 308 17976931348623157 false = true := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+
+/-- Widening `Finite[Float32] → Finite[Float64]` soundness on the exported verifier kernel. -/
+theorem thm_f32_widening_to_f64_sound (is_zero : Bool) (exp10 sig17 : Int) (has_tail : Bool)
+    (hf32 : float_fmt_finite_exp_ok 1 is_zero exp10 sig17 has_tail = true) :
+    float_fmt_finite_exp_ok 2 is_zero exp10 sig17 has_tail = true := by
+  unfold float_fmt_finite_exp_ok FLT32_OVF_EXP FLT32_OVF_SIG FLT64_OVF_EXP FLT64_OVF_SIG at *
+  cases is_zero
+  · simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
+      show ((2 : Int) == 1) = false by decide] at hf32 ⊢
+    split at hf32
+    · next hlt =>
+      have h308 : exp10 < 308 := by omega
+      simp [h308]
+    · next hge =>
+      split at hf32
+      · cases hf32
+      · next hle =>
+        have h308 : exp10 < 308 := by omega
+        simp [h308]
+  · simp
+
+/-- Join soundness for `Finite` vs `NonNaN` abstract facts:
+    joining a `Finite` branch with a merely `NonNaN` branch NEVER promotes to `Finite`,
+    yet soundly preserves `NonNaN`! -/
+theorem thm_float_join_sound (a_fin a_nn b_fin b_nn : Bool) :
+    float_fact_join_finite true false = false ∧
+      float_fact_join_non_nan true false false true = true ∧
+      (float_fact_join_finite a_fin b_fin = true →
+        float_fact_join_non_nan a_fin a_nn b_fin b_nn = true) := by
+  unfold float_fact_join_finite float_fact_join_non_nan
+  cases a_fin <;> cases a_nn <;> cases b_fin <;> cases b_nn <;> decide
+
 -- Verify zero custom axioms / zero sorry on core metatheorems
 #print axioms thm_iv_mul_corners_sound
 #print axioms thm_iv_add_sound
@@ -381,3 +581,13 @@ theorem thm_view_iface_gate_fail_closed (p h : Bool) (tag : Int) :
 #print axioms thm_span_snapshot_index_safe_sound
 #print axioms thm_span_nested_subspan_safe
 #print axioms thm_view_iface_gate_fail_closed
+#print axioms thm_finite_implies_non_nan
+#print axioms thm_non_nan_not_implies_finite_pos_inf
+#print axioms thm_neg_preserves_finite
+#print axioms thm_unit_interval_mul_closed
+#print axioms thm_unit_interval_mul_rne_closed
+#print axioms thm_f64_div_overflow_witness
+#print axioms thm_bounded_div_finite_sound
+#print axioms thm_f32_literal_overflow_witness
+#print axioms thm_f32_widening_to_f64_sound
+#print axioms thm_float_join_sound

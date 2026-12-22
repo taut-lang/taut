@@ -1,0 +1,1246 @@
+// packages/taut-compiler/verify/l0_float_finite.taut
+// Milestone F1: End-to-End IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]` Soundness Engine.
+//   - Strict `Finite` vs `NonNaN` separation (`Finite => NonNaN`, NEVER `NonNaN => Finite`)
+//   - Pure-integer 17-digit decimal scientific float domain (`DecFloat`, `FloatInterval`) with
+//     exact IEEE-754 binary32 & binary64 RNE overflow thresholds (zero runtime Float dependency)
+//   - Sound interval arithmetic (`-x`, `abs`, `+`, `-`, `*`, bounded `/`, widening/narrowing casts)
+//   - Enforcement across all 6 boundaries (let/var, assign/inout, return/tail, call arg/.from,
+//     record lit/field mut, container elem writes & checked `.as(T)`) + `ensures`/`requires`/`assert`
+//   - Zero closed-enum `_ =>` wildcards (`H22`), pure OOP style (`S001-S048`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const DEC_SIG_MIN Int = 10000000000000000
+pub const DEC_SIG_OVER Int = 100000000000000000
+pub const DEC_HALF_SCALE Int = 100000000
+pub const DEC_HALF_OVER Int = 1000000000
+pub const DEC_EXP_LIMIT Int = 1000000
+
+// IEEE-754 binary32 exact RNE overflow threshold: (2 - 2^-24) * 2^127 = 3.402823567797336616375...e+38
+pub const FLT32_OVF_EXP Int = 38
+pub const FLT32_OVF_SIG Int = 34028235677973366
+// Conservative max finite binary32 magnitude (< 3.402823466385288598...e+38)
+pub const FLT32_MAX_SIG Int = 34028234663852885
+
+// IEEE-754 binary64 exact RNE overflow threshold: (2 - 2^-53) * 2^1023 = 1.797693134862315807937...e+308
+pub const FLT64_OVF_EXP Int = 308
+pub const FLT64_OVF_SIG Int = 17976931348623158
+// Conservative max finite binary64 magnitude (< 1.797693134862315708...e+308)
+pub const FLT64_MAX_SIG Int = 17976931348623157
+
+// ============================================================================
+// 1. Exported Lean 4 Decision Kernels (`VerifyMetatheory.lean`)
+// ============================================================================
+
+/// IEEE-754 classification tag: `0 = NaN`, `1 = +Inf`, `2 = -Inf`, `3 = Finite`.
+pub pure fn ieee_class_is_finite(tag Int) Bool {
+    tag == 3
+}
+
+/// IEEE-754 NonNaN predicate (`Finite => NonNaN`, while `+Inf`/`-Inf` are NonNaN yet NOT Finite).
+pub pure fn ieee_class_is_non_nan(tag Int) Bool {
+    tag != 0
+}
+
+/// IEEE-754 sign-bit negation on classification tag (preserves `Finite` and `NonNaN`).
+pub pure fn ieee_neg_class(tag Int) Int {
+    if tag == 1 { 2 } else if tag == 2 { 1 } else { tag }
+}
+
+/// Exact fail-closed target-format decimal finiteness predicate (`fmt_tag`: `1 = Float32`, `2 = Float64`).
+pub pure fn float_fmt_finite_exp_ok(fmt_tag Int, is_zero Bool, exp10 Int, sig17 Int, has_tail Bool) Bool {
+    if is_zero {
+        return true
+    }
+    if fmt_tag == 1 {
+        if exp10 < FLT32_OVF_EXP { return true }
+        if exp10 > FLT32_OVF_EXP { return false }
+        return sig17 < FLT32_OVF_SIG || (sig17 == FLT32_OVF_SIG && !has_tail)
+    }
+    if fmt_tag == 2 {
+        if exp10 < FLT64_OVF_EXP { return true }
+        if exp10 > FLT64_OVF_EXP { return false }
+        return sig17 < FLT64_OVF_SIG || (sig17 == FLT64_OVF_SIG && !has_tail)
+    }
+    false
+}
+
+/// Sound control-flow join on `Finite` (strictly intersection) and `NonNaN` (`Finite => NonNaN`).
+pub pure fn float_fact_join_finite(a_fin Bool, b_fin Bool) Bool {
+    a_fin && b_fin
+}
+
+pub pure fn float_fact_join_non_nan(a_fin Bool, a_nn Bool, b_fin Bool, b_nn Bool) Bool {
+    (a_fin || a_nn) && (b_fin || b_nn)
+}
+
+// ============================================================================
+// 2. Float Format & Exact Pure-Integer 17-Digit Scientific Decimal (`DecFloat`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum FloatFmt {
+    FmtNone = 0
+    FmtF32  = 1
+    FmtF64  = 2
+}
+
+impl FloatFmt {
+    pub pure fn is_some(self) Bool {
+        match self {
+            FloatFmt.FmtNone => false
+            FloatFmt.FmtF32 | FloatFmt.FmtF64 => true
+        }
+    }
+
+    pub pure fn is_f32(self) Bool {
+        match self {
+            FloatFmt.FmtF32 => true
+            FloatFmt.FmtNone | FloatFmt.FmtF64 => false
+        }
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            FloatFmt.FmtNone => "Float"
+            FloatFmt.FmtF32 => "Float32"
+            FloatFmt.FmtF64 => "Float64"
+        }
+    }
+
+    pub pure fn from_type_head(head Text) FloatFmt {
+        if head == "Float32" { return FloatFmt.FmtF32 }
+        if head == "Float" || head == "Float64" { return FloatFmt.FmtF64 }
+        FloatFmt.FmtNone
+    }
+
+    pub pure fn code(self) Int {
+        match self {
+            FloatFmt.FmtNone => 0
+            FloatFmt.FmtF32 => 1
+            FloatFmt.FmtF64 => 2
+        }
+    }
+}
+
+pure fn dec_pow10(k Int) Int {
+    var p = 1
+    var i = 0
+    while i < k && i < 16 {
+        p = wrapping { p * 10 }
+        i = v_inc(i)
+    }
+    p
+}
+
+pub record DecFloat {
+    pub neg      Bool
+    pub is_zero  Bool
+    pub sig      Int
+    pub exp10    Int
+    pub has_tail Bool
+}
+
+impl DecFloat {
+    pub pure fn zero() DecFloat {
+        DecFloat { neg = false, is_zero = true, sig = 0, exp10 = 0, has_tail = false }
+    }
+
+    pub pure fn one() DecFloat {
+        DecFloat { neg = false, is_zero = false, sig = DEC_SIG_MIN, exp10 = 0, has_tail = false }
+    }
+
+    pub pure fn max_for_fmt(fmt FloatFmt) DecFloat {
+        match fmt {
+            FloatFmt.FmtF32 => DecFloat {
+                neg = false, is_zero = false, sig = FLT32_MAX_SIG, exp10 = FLT32_OVF_EXP, has_tail = false
+            }
+            FloatFmt.FmtNone | FloatFmt.FmtF64 => DecFloat {
+                neg = false, is_zero = false, sig = FLT64_MAX_SIG, exp10 = FLT64_OVF_EXP, has_tail = false
+            }
+        }
+    }
+
+    pub pure fn neg_val(self) DecFloat {
+        if self.is_zero { return DecFloat.zero() }
+        DecFloat { neg = !self.neg, is_zero = false, sig = self.sig, exp10 = self.exp10, has_tail = self.has_tail }
+    }
+
+    pub pure fn abs_val(self) DecFloat {
+        if self.is_zero { return DecFloat.zero() }
+        DecFloat { neg = false, is_zero = false, sig = self.sig, exp10 = self.exp10, has_tail = self.has_tail }
+    }
+
+    pub pure fn is_strictly_pos(self) Bool {
+        !self.is_zero && !self.neg
+    }
+
+    pub pure fn is_strictly_neg(self) Bool {
+        !self.is_zero && self.neg
+    }
+
+    pub pure fn is_finite_in_fmt(self, fmt FloatFmt) Bool {
+        float_fmt_finite_exp_ok(fmt.code(), self.is_zero, self.exp10, self.sig, self.has_tail)
+    }
+
+    pub pure fn bump_up_mag(self) DecFloat {
+        if self.is_zero { return DecFloat.zero() }
+        let next_s = wrapping { self.sig + 1 }
+        if next_s >= DEC_SIG_OVER {
+            let ne = if self.exp10 < DEC_EXP_LIMIT { wrapping { self.exp10 + 1 } } else { DEC_EXP_LIMIT }
+            return DecFloat { neg = self.neg, is_zero = false, sig = DEC_SIG_MIN, exp10 = ne, has_tail = false }
+        }
+        DecFloat { neg = self.neg, is_zero = false, sig = next_s, exp10 = self.exp10, has_tail = false }
+    }
+
+    /// Outward-rounds a parsed decimal toward `-Inf` (removing `has_tail` soundly for lower bounds).
+    pub pure fn round_down(self) DecFloat {
+        if self.is_zero || !self.has_tail {
+            return DecFloat { neg = self.neg, is_zero = self.is_zero, sig = self.sig, exp10 = self.exp10, has_tail = false }
+        }
+        if self.neg { return self.bump_up_mag() }
+        DecFloat { neg = false, is_zero = false, sig = self.sig, exp10 = self.exp10, has_tail = false }
+    }
+
+    /// Outward-rounds a parsed decimal toward `+Inf` (removing `has_tail` soundly for upper bounds).
+    pub pure fn round_up(self) DecFloat {
+        if self.is_zero || !self.has_tail {
+            return DecFloat { neg = self.neg, is_zero = self.is_zero, sig = self.sig, exp10 = self.exp10, has_tail = false }
+        }
+        if !self.neg { return self.bump_up_mag() }
+        DecFloat { neg = true, is_zero = false, sig = self.sig, exp10 = self.exp10, has_tail = false }
+    }
+
+    /// Total order on normalized `DecFloat` magnitudes (ignoring sign): returns `-1`, `0`, or `1`.
+    pub pure fn cmp_abs(self, other DecFloat) Int {
+        if self.is_zero && other.is_zero { return 0 }
+        if self.is_zero { return -1 }
+        if other.is_zero { return 1 }
+        if self.exp10 < other.exp10 { return -1 }
+        if self.exp10 > other.exp10 { return 1 }
+        if self.sig < other.sig { return -1 }
+        if self.sig > other.sig { return 1 }
+        if !self.has_tail && other.has_tail { return -1 }
+        if self.has_tail && !other.has_tail { return 1 }
+        0
+    }
+
+    /// Total order on normalized `DecFloat` values: returns `-1` (`<`), `0` (`==`), or `1` (`>`).
+    pub pure fn cmp(self, other DecFloat) Int {
+        if self.is_zero && other.is_zero { return 0 }
+        if self.is_zero { return if other.neg { 1 } else { -1 } }
+        if other.is_zero { return if self.neg { -1 } else { 1 } }
+        if self.neg && !other.neg { return -1 }
+        if !self.neg && other.neg { return 1 }
+        let c = self.cmp_abs(other)
+        if self.neg { 0 - c } else { c }
+    }
+
+    pub pure fn min_val(a DecFloat, b DecFloat) DecFloat {
+        if a.cmp(b) <= 0 { a } else { b }
+    }
+
+    pub pure fn max_val(a DecFloat, b DecFloat) DecFloat {
+        if a.cmp(b) >= 0 { a } else { b }
+    }
+
+    pub pure fn from_int(v Int) DecFloat {
+        if v == 0 { return DecFloat.zero() }
+        let is_neg = v < 0
+        var mag = if v == VERIFY_I64_MIN { 9223372036854775807 } else if v < 0 { wrapping { 0 - v } } else { v }
+        let extra_min = v == VERIFY_I64_MIN
+        var digits List[Int] = []
+        while mag > 0 && len(digits) < 24 {
+            digits.push(safe_i64_rem(mag, 10))
+            mag = safe_i64_div(mag, 10)
+        }
+        let nd = len(digits)
+        if nd == 0 { return DecFloat.zero() }
+        var sig = 0
+        var tail = extra_min
+        var k = 0
+        while k < nd {
+            let idx = v_dec(nd) - k
+            let d = if idx >= 0 && idx < len(digits) { digits[idx] } else { 0 }
+            if k < 17 {
+                sig = wrapping { sig * 10 + d }
+            } else if d != 0 {
+                tail = true
+            }
+            k = v_inc(k)
+        }
+        var pad = nd
+        while pad < 17 {
+            sig = wrapping { sig * 10 }
+            pad = v_inc(pad)
+        }
+        DecFloat { neg = is_neg, is_zero = false, sig = sig, exp10 = v_dec(nd), has_tail = tail }
+    }
+
+    /// Normalizes a positive unscaled significand `raw > 0` representing `raw * 10^scale_exp` into `DecFloat`.
+    pure fn from_pos_scaled(raw Int, scale_exp Int, round_up Bool) DecFloat {
+        if raw <= 0 { return DecFloat.zero() }
+        var s = raw
+        var e = scale_exp
+        var tail = false
+        while s >= DEC_SIG_OVER {
+            if safe_i64_rem(s, 10) != 0 { tail = true }
+            s = safe_i64_div(s, 10)
+            e = wrapping { e + 1 }
+        }
+        while s < DEC_SIG_MIN && s > 0 {
+            s = wrapping { s * 10 }
+            e = wrapping { e - 1 }
+        }
+        let d = DecFloat { neg = false, is_zero = false, sig = s, exp10 = wrapping { e + 16 }, has_tail = tail }
+        if round_up { d.round_up() } else { d.round_down() }
+    }
+
+    /// Sound upper/lower bound for `a + b` where `a >= 0, b >= 0`.
+    pub pure fn add_pos(a DecFloat, b DecFloat, round_up Bool) DecFloat {
+        if a.is_zero { return if round_up { b.round_up() } else { b.round_down() } }
+        if b.is_zero { return if round_up { a.round_up() } else { a.round_down() } }
+        let hi = if a.cmp_abs(b) >= 0 { a } else { b }
+        let lo = if a.cmp_abs(b) >= 0 { b } else { a }
+        let diff = wrapping { hi.exp10 - lo.exp10 }
+        if diff >= 17 {
+            return if round_up { hi.bump_up_mag() } else { hi.round_down() }
+        }
+        let p = dec_pow10(diff)
+        let lo_q = safe_i64_div(lo.sig, p)
+        let lo_r = safe_i64_rem(lo.sig, p)
+        let adj_lo = if round_up && (lo_r != 0 || lo.has_tail) { wrapping { lo_q + 1 } } else { lo_q }
+        let sum = wrapping { hi.sig + adj_lo }
+        if sum >= DEC_SIG_OVER {
+            let rem = safe_i64_rem(sum, 10)
+            let ns = safe_i64_div(sum, 10)
+            let carry = if round_up && (rem != 0 || hi.has_tail) { 1 } else { 0 }
+            let fin_s = wrapping { ns + carry }
+            let ne = if hi.exp10 < DEC_EXP_LIMIT { wrapping { hi.exp10 + 1 } } else { DEC_EXP_LIMIT }
+            if fin_s >= DEC_SIG_OVER {
+                let ne2 = if ne < DEC_EXP_LIMIT { wrapping { ne + 1 } } else { DEC_EXP_LIMIT }
+                return DecFloat { neg = false, is_zero = false, sig = DEC_SIG_MIN, exp10 = ne2, has_tail = false }
+            }
+            return DecFloat { neg = false, is_zero = false, sig = fin_s, exp10 = ne, has_tail = false }
+        }
+        DecFloat { neg = false, is_zero = false, sig = sum, exp10 = hi.exp10, has_tail = false }
+    }
+
+    /// Sound upper/lower bound for `a - b` where `a >= b >= 0`.
+    pub pure fn sub_pos(a DecFloat, b DecFloat, round_up Bool) DecFloat {
+        if b.is_zero { return if round_up { a.round_up() } else { a.round_down() } }
+        if a.cmp_abs(b) <= 0 { return DecFloat.zero() }
+        let diff = wrapping { a.exp10 - b.exp10 }
+        if diff >= 17 {
+            if round_up { return a.round_up() }
+            if a.sig > DEC_SIG_MIN {
+                return DecFloat { neg = false, is_zero = false, sig = wrapping { a.sig - 1 }, exp10 = a.exp10, has_tail = false }
+            }
+            let ne = if a.exp10 > 0 - DEC_EXP_LIMIT { wrapping { a.exp10 - 1 } } else { 0 - DEC_EXP_LIMIT }
+            return DecFloat { neg = false, is_zero = false, sig = 99999999999999990, exp10 = ne, has_tail = false }
+        }
+        let p = dec_pow10(diff)
+        let bq = safe_i64_div(b.sig, p)
+        let br = safe_i64_rem(b.sig, p)
+        let sub_b = if !round_up && (br != 0 || b.has_tail) { wrapping { bq + 1 } } else { bq }
+        if sub_b >= a.sig { return DecFloat.zero() }
+        DecFloat.from_pos_scaled(wrapping { a.sig - sub_b }, wrapping { a.exp10 - 16 }, round_up)
+    }
+
+    /// Sound signed addition (`round_up == true` rounds toward `+Inf`, `false` toward `-Inf`).
+    pub pure fn add_signed(a DecFloat, b DecFloat, round_up Bool) DecFloat {
+        if a.is_zero { return if round_up { b.round_up() } else { b.round_down() } }
+        if b.is_zero { return if round_up { a.round_up() } else { a.round_down() } }
+        if a.neg == b.neg {
+            let mag = DecFloat.add_pos(a.abs_val(), b.abs_val(), if a.neg { !round_up } else { round_up })
+            return if a.neg { mag.neg_val() } else { mag }
+        }
+        let c = a.cmp_abs(b)
+        if c == 0 { return DecFloat.zero() }
+        if c > 0 {
+            let mag = DecFloat.sub_pos(a.abs_val(), b.abs_val(), if a.neg { !round_up } else { round_up })
+            return if a.neg { mag.neg_val() } else { mag }
+        }
+        let mag = DecFloat.sub_pos(b.abs_val(), a.abs_val(), if b.neg { !round_up } else { round_up })
+        if b.neg { mag.neg_val() } else { mag }
+    }
+
+    /// Sound outward-rounded multiplication (`a * b`) using 9-digit high halves (zero 64-bit overflow).
+    pub pure fn mul_signed(a DecFloat, b DecFloat, round_up Bool) DecFloat {
+        if a.is_zero || b.is_zero { return DecFloat.zero() }
+        let res_neg = a.neg != b.neg
+        let want_up_mag = if res_neg { !round_up } else { round_up }
+        let a_hi = safe_i64_div(a.sig, DEC_HALF_SCALE)
+        let a_rem = safe_i64_rem(a.sig, DEC_HALF_SCALE)
+        let b_hi = safe_i64_div(b.sig, DEC_HALF_SCALE)
+        let b_rem = safe_i64_rem(b.sig, DEC_HALF_SCALE)
+        let ua = if want_up_mag && (a_rem != 0 || a.has_tail) { wrapping { a_hi + 1 } } else { a_hi }
+        let ub = if want_up_mag && (b_rem != 0 || b.has_tail) { wrapping { b_hi + 1 } } else { b_hi }
+        let prod = wrapping { ua * ub }
+        var raw_exp = wrapping { a.exp10 + b.exp10 - 16 }
+        if raw_exp > DEC_EXP_LIMIT { raw_exp = DEC_EXP_LIMIT }
+        if raw_exp < 0 - DEC_EXP_LIMIT { raw_exp = 0 - DEC_EXP_LIMIT }
+        let mag = DecFloat.from_pos_scaled(prod, raw_exp, want_up_mag)
+        if res_neg { mag.neg_val() } else { mag }
+    }
+
+    /// Sound conservative upper bound on `a / b` for `a >= 0, b > 0` (zero 64-bit overflow).
+    pub pure fn div_pos_ceil(a DecFloat, b DecFloat) DecFloat {
+        if a.is_zero { return DecFloat.zero() }
+        if b.is_zero {
+            return DecFloat { neg = false, is_zero = false, sig = DEC_SIG_MIN, exp10 = DEC_EXP_LIMIT, has_tail = false }
+        }
+        // Exact identity: if `b >= 1.0`, then `a / b <= a` with zero rounding slack!
+        if b.cmp_abs(DecFloat.one()) >= 0 {
+            if b.cmp_abs(DecFloat.one()) == 0 { return a.round_up() }
+        }
+        let a_hi = safe_i64_div(a.sig, DEC_HALF_SCALE)
+        let a_rem = safe_i64_rem(a.sig, DEC_HALF_SCALE)
+        let num_hi = if a_rem != 0 || a.has_tail { wrapping { a_hi + 1 } } else { a_hi }
+        let den_lo = safe_i64_div(b.sig, DEC_HALF_SCALE)
+        if den_lo <= 0 {
+            return DecFloat { neg = false, is_zero = false, sig = DEC_SIG_MIN, exp10 = DEC_EXP_LIMIT, has_tail = false }
+        }
+        let scaled_num = wrapping { num_hi * DEC_HALF_OVER + (den_lo - 1) }
+        let q = safe_i64_div(scaled_num, den_lo)
+        var raw_exp = wrapping { a.exp10 - b.exp10 - 9 }
+        if raw_exp > DEC_EXP_LIMIT { raw_exp = DEC_EXP_LIMIT }
+        if raw_exp < 0 - DEC_EXP_LIMIT { raw_exp = 0 - DEC_EXP_LIMIT }
+        let res = DecFloat.from_pos_scaled(q, raw_exp, true)
+        if b.cmp_abs(DecFloat.one()) >= 0 && res.cmp_abs(a.round_up()) > 0 {
+            return a.round_up()
+        }
+        res
+    }
+
+    /// Parses a Taut float literal string (with optional `f32`/`f64` suffix, `_` separators, scientific exponent).
+    pub pure fn parse_lit(raw Text) Option[DecFloat] {
+        let n = raw.len()
+        if n == 0 { return None }
+        var end = n
+        if n >= 3 && raw.ends_with("f32") {
+            end = n - 3
+        } else if n >= 3 && raw.ends_with("f64") {
+            end = n - 3
+        }
+        var i = 0
+        var is_neg = false
+        if i < end && raw.byte_at(i) == b'-' {
+            is_neg = true
+            i = v_inc(i)
+        } else if i < end && raw.byte_at(i) == b'+' {
+            i = v_inc(i)
+        }
+        var sig = 0
+        var sig_digits = 0
+        var exp_shift = 0
+        var seen_dot = false
+        var seen_nonzero = false
+        var seen_any_digit = false
+        var tail = false
+        while i < end {
+            let c = raw.byte_at(i)
+            if c == b'_' {
+                i = v_inc(i)
+                continue
+            }
+            if c == b'.' && !seen_dot {
+                seen_dot = true
+                i = v_inc(i)
+                continue
+            }
+            if c == b'e' || c == b'E' {
+                i = v_inc(i)
+                break
+            }
+            if c >= b'0' && c <= b'9' {
+                seen_any_digit = true
+                let d = wrapping { c - b'0' }
+                if !seen_nonzero {
+                    if d != 0 {
+                        seen_nonzero = true
+                        sig = d
+                        sig_digits = 1
+                        if seen_dot { exp_shift = wrapping { exp_shift - 1 } }
+                    } else if seen_dot {
+                        exp_shift = wrapping { exp_shift - 1 }
+                    }
+                } else {
+                    if !seen_dot { exp_shift = wrapping { exp_shift + 1 } }
+                    if sig_digits < 17 {
+                        sig = wrapping { sig * 10 + d }
+                        sig_digits = v_inc(sig_digits)
+                    } else if d != 0 {
+                        tail = true
+                    }
+                }
+                i = v_inc(i)
+                continue
+            }
+            return None
+        }
+        if !seen_any_digit { return None }
+        var exp_part = 0
+        var exp_neg = false
+        if i < end {
+            if raw.byte_at(i) == b'-' {
+                exp_neg = true
+                i = v_inc(i)
+            } else if raw.byte_at(i) == b'+' {
+                i = v_inc(i)
+            }
+            var has_exp_d = false
+            while i < end {
+                let c = raw.byte_at(i)
+                if c == b'_' {
+                    i = v_inc(i)
+                    continue
+                }
+                if c >= b'0' && c <= b'9' {
+                    has_exp_d = true
+                    let d = wrapping { c - b'0' }
+                    if exp_part < DEC_EXP_LIMIT {
+                        exp_part = wrapping { exp_part * 10 + d }
+                    }
+                    i = v_inc(i)
+                    continue
+                }
+                return None
+            }
+            if !has_exp_d { return None }
+        }
+        if !seen_nonzero {
+            return Some(DecFloat.zero())
+        }
+        while sig_digits < 17 {
+            sig = wrapping { sig * 10 }
+            sig_digits = v_inc(sig_digits)
+        }
+        let signed_exp = if exp_neg { wrapping { 0 - exp_part } } else { exp_part }
+        var total_exp = wrapping { signed_exp + exp_shift }
+        if total_exp > DEC_EXP_LIMIT { total_exp = DEC_EXP_LIMIT }
+        if total_exp < 0 - DEC_EXP_LIMIT { total_exp = 0 - DEC_EXP_LIMIT }
+        Some(DecFloat { neg = is_neg, is_zero = false, sig = sig, exp10 = total_exp, has_tail = tail })
+    }
+}
+
+// ============================================================================
+// 3. Conservative IEEE-754 Float Interval Domain (`FloatInterval`)
+// ============================================================================
+
+pub record FloatInterval {
+    pub has_lo      Bool
+    pub lo          DecFloat
+    pub lo_inc      Bool
+    pub has_hi      Bool
+    pub hi          DecFloat
+    pub hi_inc      Bool
+    pub has_min_abs Bool
+    pub min_abs     DecFloat
+    pub min_abs_inc Bool
+    pub empty       Bool
+}
+
+impl FloatInterval {
+    pub pure fn top() FloatInterval {
+        FloatInterval {
+            has_lo = false, lo = DecFloat.zero(), lo_inc = true,
+            has_hi = false, hi = DecFloat.zero(), hi_inc = true,
+            has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+            empty = false
+        }
+    }
+
+    pub pure fn unit() FloatInterval {
+        FloatInterval {
+            has_lo = true, lo = DecFloat.zero(), lo_inc = true,
+            has_hi = true, hi = DecFloat.one(), hi_inc = true,
+            has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+            empty = false
+        }
+    }
+
+    pub pure fn non_neg() FloatInterval {
+        FloatInterval {
+            has_lo = true, lo = DecFloat.zero(), lo_inc = true,
+            has_hi = false, hi = DecFloat.zero(), hi_inc = true,
+            has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+            empty = false
+        }
+    }
+
+    pub pure fn pos_strict() FloatInterval {
+        FloatInterval {
+            has_lo = true, lo = DecFloat.zero(), lo_inc = false,
+            has_hi = false, hi = DecFloat.zero(), hi_inc = true,
+            has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+            empty = false
+        }
+    }
+
+    pub pure fn point_dec(d DecFloat) FloatInterval {
+        let lo = d.round_down()
+        let hi = d.round_up()
+        let abs_lo = if !d.is_zero {
+            let a = d.abs_val().round_down()
+            (a.is_strictly_pos(), a)
+        } else {
+            (false, DecFloat.zero())
+        }
+        FloatInterval {
+            has_lo = true, lo = lo, lo_inc = true,
+            has_hi = true, hi = hi, hi_inc = true,
+            has_min_abs = abs_lo.0, min_abs = abs_lo.1, min_abs_inc = true,
+            empty = false
+        }
+    }
+
+    pub pure fn range_inc(lo DecFloat, hi DecFloat) FloatInterval {
+        let l = lo.round_down()
+        let h = hi.round_up()
+        if l.cmp(h) > 0 {
+            var e = FloatInterval.top()
+            e.empty = true
+            return e
+        }
+        var iv = FloatInterval {
+            has_lo = true, lo = l, lo_inc = true,
+            has_hi = true, hi = h, hi_inc = true,
+            has_min_abs = false, min_abs = DecFloat.zero(), min_abs_inc = true,
+            empty = false
+        }
+        iv.sync_min_abs()
+        iv
+    }
+
+    pub pure fn fmt_bounds(fmt FloatFmt) FloatInterval {
+        let m = DecFloat.max_for_fmt(fmt)
+        FloatInterval.range_inc(m.neg_val(), m)
+    }
+
+    pub pure fn is_top(self) Bool {
+        !self.empty && !self.has_lo && !self.has_hi && !self.has_min_abs
+    }
+
+    pub pure fn is_exact_zero(self) Bool {
+        !self.empty && self.has_lo && self.has_hi && self.lo.is_zero && self.hi.is_zero
+    }
+
+    pub pure fn sync_min_abs(inout self) {
+        if self.empty { return }
+        if self.has_lo && self.lo.is_strictly_pos() {
+            if !self.has_min_abs || self.lo.cmp_abs(self.min_abs) > 0 {
+                self.has_min_abs = true
+                self.min_abs = self.lo.abs_val()
+                self.min_abs_inc = self.lo_inc
+            }
+        } else if self.has_hi && self.hi.is_strictly_neg() {
+            let ah = self.hi.abs_val()
+            if !self.has_min_abs || ah.cmp_abs(self.min_abs) > 0 {
+                self.has_min_abs = true
+                self.min_abs = ah
+                self.min_abs_inc = self.hi_inc
+            }
+        }
+    }
+
+    pub pure fn pos_min_abs(self) Option[DecFloat] {
+        if self.empty { return None }
+        if self.has_lo && self.lo.is_strictly_pos() { return Some(self.lo.abs_val()) }
+        if self.has_hi && self.hi.is_strictly_neg() { return Some(self.hi.abs_val()) }
+        if self.has_min_abs && self.min_abs.is_strictly_pos() { return Some(self.min_abs.abs_val()) }
+        None
+    }
+
+    pub pure fn max_abs(self) Option[DecFloat] {
+        if self.empty || !self.has_lo || !self.has_hi { return None }
+        let la = self.lo.abs_val()
+        let ha = self.hi.abs_val()
+        Some(if la.cmp_abs(ha) >= 0 { la } else { ha })
+    }
+
+    pub pure fn fits_in_fmt(self, fmt FloatFmt) Bool {
+        if self.empty { return true }
+        match self.max_abs() {
+            Some(m) => m.is_finite_in_fmt(fmt)
+            None => false
+        }
+    }
+
+    pub pure fn is_unit(self) Bool {
+        !self.empty && self.has_lo && self.has_hi
+            && self.lo.cmp(DecFloat.zero()) >= 0
+            && self.hi.cmp(DecFloat.one()) <= 0
+    }
+
+    pub pure fn satisfies(self, req FloatInterval) Bool {
+        if self.empty { return true }
+        if req.empty { return false }
+        if req.has_lo {
+            if !self.has_lo { return false }
+            let c = self.lo.cmp(req.lo)
+            if c < 0 { return false }
+            if c == 0 && !req.lo_inc && self.lo_inc { return false }
+        }
+        if req.has_hi {
+            if !self.has_hi { return false }
+            let c = self.hi.cmp(req.hi)
+            if c > 0 { return false }
+            if c == 0 && !req.hi_inc && self.hi_inc { return false }
+        }
+        if req.has_min_abs {
+            if !self.has_min_abs { return false }
+            let c = self.min_abs.cmp_abs(req.min_abs)
+            if c < 0 { return false }
+            if c == 0 && !req.min_abs_inc && self.min_abs_inc { return false }
+        }
+        true
+    }
+
+    pub pure fn is_disjoint_from(self, req FloatInterval) Bool {
+        if self.empty || req.empty { return true }
+        if self.has_hi && req.has_lo {
+            let c = self.hi.cmp(req.lo)
+            if c < 0 || (c == 0 && (!self.hi_inc || !req.lo_inc)) { return true }
+        }
+        if self.has_lo && req.has_hi {
+            let c = self.lo.cmp(req.hi)
+            if c > 0 || (c == 0 && (!self.lo_inc || !req.hi_inc)) { return true }
+        }
+        false
+    }
+
+    pub pure fn intersect(self, other FloatInterval) FloatInterval {
+        if self.empty || other.empty {
+            var e = FloatInterval.top()
+            e.empty = true
+            return e
+        }
+        var out = self
+        if other.has_lo {
+            if !out.has_lo {
+                out.has_lo = true
+                out.lo = other.lo
+                out.lo_inc = other.lo_inc
+            } else {
+                let c = other.lo.cmp(out.lo)
+                if c > 0 {
+                    out.lo = other.lo
+                    out.lo_inc = other.lo_inc
+                } else if c == 0 {
+                    out.lo_inc = out.lo_inc && other.lo_inc
+                }
+            }
+        }
+        if other.has_hi {
+            if !out.has_hi {
+                out.has_hi = true
+                out.hi = other.hi
+                out.hi_inc = other.hi_inc
+            } else {
+                let c = other.hi.cmp(out.hi)
+                if c < 0 {
+                    out.hi = other.hi
+                    out.hi_inc = other.hi_inc
+                } else if c == 0 {
+                    out.hi_inc = out.hi_inc && other.hi_inc
+                }
+            }
+        }
+        if other.has_min_abs {
+            if !out.has_min_abs || other.min_abs.cmp_abs(out.min_abs) > 0 {
+                out.has_min_abs = true
+                out.min_abs = other.min_abs
+                out.min_abs_inc = other.min_abs_inc
+            } else if other.min_abs.cmp_abs(out.min_abs) == 0 {
+                out.min_abs_inc = out.min_abs_inc && other.min_abs_inc
+            }
+        }
+        if out.has_lo && out.has_hi {
+            let c = out.lo.cmp(out.hi)
+            if c > 0 || (c == 0 && (!out.lo_inc || !out.hi_inc)) {
+                out.empty = true
+                return out
+            }
+        }
+        out.sync_min_abs()
+        out
+    }
+
+    pub pure fn join(self, other FloatInterval) FloatInterval {
+        if self.empty { return other }
+        if other.empty { return self }
+        var out = FloatInterval.top()
+        if self.has_lo && other.has_lo {
+            out.has_lo = true
+            let c = self.lo.cmp(other.lo)
+            if c < 0 {
+                out.lo = self.lo
+                out.lo_inc = self.lo_inc
+            }
+            else if c > 0 {
+                out.lo = other.lo
+                out.lo_inc = other.lo_inc
+            }
+            else {
+                out.lo = self.lo
+                out.lo_inc = self.lo_inc || other.lo_inc
+            }
+        }
+        if self.has_hi && other.has_hi {
+            out.has_hi = true
+            let c = self.hi.cmp(other.hi)
+            if c > 0 {
+                out.hi = self.hi
+                out.hi_inc = self.hi_inc
+            }
+            else if c < 0 {
+                out.hi = other.hi
+                out.hi_inc = other.hi_inc
+            }
+            else {
+                out.hi = self.hi
+                out.hi_inc = self.hi_inc || other.hi_inc
+            }
+        }
+        if self.has_min_abs && other.has_min_abs {
+            out.has_min_abs = true
+            let c = self.min_abs.cmp_abs(other.min_abs)
+            if c < 0 {
+                out.min_abs = self.min_abs
+                out.min_abs_inc = self.min_abs_inc
+            }
+            else if c > 0 {
+                out.min_abs = other.min_abs
+                out.min_abs_inc = other.min_abs_inc
+            }
+            else {
+                out.min_abs = self.min_abs
+                out.min_abs_inc = self.min_abs_inc || other.min_abs_inc
+            }
+        }
+        out
+    }
+
+    /// Sound Cousot-Cousot widening for loop fixpoint convergence.
+    pub pure fn widen(self, next FloatInterval) FloatInterval {
+        if self.empty { return next }
+        if next.empty { return self }
+        var out = FloatInterval.top()
+        if self.has_lo && next.has_lo {
+            let c = next.lo.cmp(self.lo)
+            if c > 0 || (c == 0 && (self.lo_inc || !next.lo_inc)) {
+                out.has_lo = true
+                out.lo = self.lo
+                out.lo_inc = self.lo_inc
+            }
+        }
+        if self.has_hi && next.has_hi {
+            let c = next.hi.cmp(self.hi)
+            if c < 0 || (c == 0 && (self.hi_inc || !next.hi_inc)) {
+                out.has_hi = true
+                out.hi = self.hi
+                out.hi_inc = self.hi_inc
+            }
+        }
+        if self.has_min_abs && next.has_min_abs {
+            let c = next.min_abs.cmp_abs(self.min_abs)
+            if c > 0 || (c == 0 && (self.min_abs_inc || !next.min_abs_inc)) {
+                out.has_min_abs = true
+                out.min_abs = self.min_abs
+                out.min_abs_inc = self.min_abs_inc
+            }
+        }
+        out
+    }
+
+    pub pure fn neg(self) FloatInterval {
+        if self.empty { return self }
+        var out = FloatInterval {
+            has_lo = self.has_hi, lo = self.hi.neg_val(), lo_inc = self.hi_inc,
+            has_hi = self.has_lo, hi = self.lo.neg_val(), hi_inc = self.lo_inc,
+            has_min_abs = self.has_min_abs, min_abs = self.min_abs, min_abs_inc = self.min_abs_inc,
+            empty = false
+        }
+        out.sync_min_abs()
+        out
+    }
+
+    pub pure fn abs(self) FloatInterval {
+        if self.empty { return self }
+        if self.has_lo && self.lo.cmp(DecFloat.zero()) >= 0 {
+            return self
+        }
+        if self.has_hi && self.hi.cmp(DecFloat.zero()) <= 0 {
+            return self.neg()
+        }
+        var out = FloatInterval.non_neg()
+        match self.max_abs() {
+            Some(m) => {
+                out.has_hi = true
+                out.hi = m
+                out.hi_inc = true
+            }
+            None => {}
+        }
+        if self.has_min_abs {
+            out.has_lo = true
+            out.lo = self.min_abs
+            out.lo_inc = self.min_abs_inc
+            out.has_min_abs = true
+            out.min_abs = self.min_abs
+            out.min_abs_inc = self.min_abs_inc
+        }
+        out
+    }
+
+    pub pure fn add(self, other FloatInterval) FloatInterval {
+        if self.empty || other.empty {
+            var e = FloatInterval.top()
+            e.empty = true
+            return e
+        }
+        var out = FloatInterval.top()
+        if self.has_lo && other.has_lo {
+            out.has_lo = true
+            out.lo = DecFloat.add_signed(self.lo, other.lo, false)
+            out.lo_inc = self.lo_inc && other.lo_inc
+        }
+        if self.has_hi && other.has_hi {
+            out.has_hi = true
+            out.hi = DecFloat.add_signed(self.hi, other.hi, true)
+            out.hi_inc = self.hi_inc && other.hi_inc
+        }
+        out.sync_min_abs()
+        out
+    }
+
+    pub pure fn mul(self, other FloatInterval) FloatInterval {
+        if self.empty || other.empty {
+            var e = FloatInterval.top()
+            e.empty = true
+            return e
+        }
+        if self.is_exact_zero() || other.is_exact_zero() {
+            return FloatInterval.point_dec(DecFloat.zero())
+        }
+        if self.is_unit() && other.is_unit() {
+            return FloatInterval.unit()
+        }
+        if !self.has_lo || !self.has_hi || !other.has_lo || !other.has_hi {
+            if self.has_lo && self.lo.cmp(DecFloat.zero()) >= 0
+                && other.has_lo && other.lo.cmp(DecFloat.zero()) >= 0 {
+                return FloatInterval.non_neg()
+            }
+            return FloatInterval.top()
+        }
+        let p1_lo = DecFloat.mul_signed(self.lo, other.lo, false)
+        let p2_lo = DecFloat.mul_signed(self.lo, other.hi, false)
+        let p3_lo = DecFloat.mul_signed(self.hi, other.lo, false)
+        let p4_lo = DecFloat.mul_signed(self.hi, other.hi, false)
+        let p1_hi = DecFloat.mul_signed(self.lo, other.lo, true)
+        let p2_hi = DecFloat.mul_signed(self.lo, other.hi, true)
+        let p3_hi = DecFloat.mul_signed(self.hi, other.lo, true)
+        let p4_hi = DecFloat.mul_signed(self.hi, other.hi, true)
+        let lo = DecFloat.min_val(DecFloat.min_val(p1_lo, p2_lo), DecFloat.min_val(p3_lo, p4_lo))
+        let hi = DecFloat.max_val(DecFloat.max_val(p1_hi, p2_hi), DecFloat.max_val(p3_hi, p4_hi))
+        FloatInterval.range_inc(lo, hi)
+    }
+}
+
+// ============================================================================
+// 4. `FloatFactState` Embedded Inside `L0EnvExt` (Atomically Cleared & Joined)
+// ============================================================================
+
+pub record FloatBoundEntry {
+    pub name Text
+    pub iv   FloatInterval
+}
+
+pub record FloatFmtEntry {
+    pub name Text
+    pub fmt  FloatFmt
+}
+
+pub record FloatFactState {
+    pub non_nan_vars List[Text]
+    pub bounds       List[FloatBoundEntry]
+    pub fmts         List[FloatFmtEntry]
+}
+
+impl FloatFactState {
+    pub pure fn new() FloatFactState {
+        FloatFactState { non_nan_vars = [], bounds = [], fmts = [] }
+    }
+
+    pub pure fn has_any(self) Bool {
+        len(self.non_nan_vars) > 0 || len(self.bounds) > 0 || len(self.fmts) > 0
+    }
+
+    pub pure fn add_non_nan(inout self, name Text) {
+        if !name.is_empty() && !list_has_text(self.non_nan_vars, name) {
+            self.non_nan_vars.push(name)
+        }
+    }
+
+    pub pure fn has_non_nan(self, name Text) Bool {
+        list_has_text(self.non_nan_vars, name)
+    }
+
+    pub pure fn remove_non_nan(inout self, name Text) {
+        if len(self.non_nan_vars) == 0 { return }
+        var kept List[Text] = []
+        var i = 0
+        while i < len(self.non_nan_vars) {
+            if !env_key_is_or_under(self.non_nan_vars[i], name) {
+                kept.push(self.non_nan_vars[i])
+            }
+            i = v_inc(i)
+        }
+        self.non_nan_vars = kept
+    }
+
+    pub pure fn get_bound(self, name Text) FloatInterval {
+        var i = 0
+        while i < len(self.bounds) {
+            if self.bounds[i].name == name { return self.bounds[i].iv }
+            i = v_inc(i)
+        }
+        FloatInterval.top()
+    }
+
+    pub pure fn set_bound(inout self, name Text, iv FloatInterval) {
+        if name.is_empty() { return }
+        var i = 0
+        while i < len(self.bounds) {
+            if self.bounds[i].name == name {
+                self.bounds[i] = FloatBoundEntry { name = name, iv = iv }
+                return
+            }
+            i = v_inc(i)
+        }
+        if !iv.is_top() || iv.empty {
+            self.bounds.push(FloatBoundEntry { name = name, iv = iv })
+        }
+    }
+
+    pub pure fn refine_bound(inout self, name Text, iv FloatInterval) FloatInterval {
+        let cur = self.get_bound(name)
+        let next = cur.intersect(iv)
+        self.set_bound(name, next)
+        next
+    }
+
+    pub pure fn get_fmt(self, name Text) FloatFmt {
+        var i = 0
+        while i < len(self.fmts) {
+            if self.fmts[i].name == name { return self.fmts[i].fmt }
+            i = v_inc(i)
+        }
+        FloatFmt.FmtNone
+    }
+
+    pub pure fn set_fmt(inout self, name Text, fmt FloatFmt) {
+        if name.is_empty() || !fmt.is_some() { return }
+        var i = 0
+        while i < len(self.fmts) {
+            if self.fmts[i].name == name {
+                self.fmts[i] = FloatFmtEntry { name = name, fmt = fmt }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.fmts.push(FloatFmtEntry { name = name, fmt = fmt })
+    }
+
+    pub pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
+        if !self.has_any() { return }
+        let dot_pfx = target ++ "."
+        let brk_pfx = target ++ "["
+        if len(self.non_nan_vars) > 0 {
+            var k_nn List[Text] = []
+            var i = 0
+            while i < len(self.non_nan_vars) {
+                let nm = self.non_nan_vars[i]
+                let hit = (reset_own && nm == target)
+                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                if !hit { k_nn.push(nm) }
+                i = v_inc(i)
+            }
+            self.non_nan_vars = k_nn
+        }
+        if len(self.bounds) > 0 {
+            var k_bs List[FloatBoundEntry] = []
+            var i = 0
+            while i < len(self.bounds) {
+                let nm = self.bounds[i].name
+                let hit = (reset_own && nm == target)
+                    || (reset_nested && (nm.starts_with(dot_pfx) || nm.starts_with(brk_pfx)))
+                if !hit { k_bs.push(self.bounds[i]) }
+                i = v_inc(i)
+            }
+            self.bounds = k_bs
+        }
+    }
+
+    pub pure fn join(self, other FloatFactState, mutated List[Text]) FloatFactState {
+        let j_nn = join_text_list_fast(self.non_nan_vars, other.non_nan_vars)
+        var j_bs List[FloatBoundEntry] = []
+        var i = 0
+        while i < len(self.bounds) {
+            let b = self.bounds[i]
+            var j = 0
+            while j < len(other.bounds) {
+                if other.bounds[j].name == b.name {
+                    let jiv = b.iv.join(other.bounds[j].iv)
+                    if !jiv.is_top() {
+                        j_bs.push(FloatBoundEntry { name = b.name, iv = jiv })
+                    }
+                    break
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        var j_fmts List[FloatFmtEntry] = []
+        var fi = 0
+        while fi < len(self.fmts) {
+            let fe = self.fmts[fi]
+            if !list_has_text(mutated, key_root_ident(fe.name)) {
+                j_fmts.push(fe)
+            } else {
+                let of = other.get_fmt(fe.name)
+                if of.code() == fe.fmt.code() {
+                    j_fmts.push(fe)
+                }
+            }
+            fi = v_inc(fi)
+        }
+        FloatFactState { non_nan_vars = j_nn, bounds = j_bs, fmts = j_fmts }
+    }
+
+    pub pure fn widen(self, next FloatFactState, mutated List[Text]) FloatFactState {
+        let j_nn = join_text_list_fast(self.non_nan_vars, next.non_nan_vars)
+        var w_bs List[FloatBoundEntry] = []
+        var i = 0
+        while i < len(self.bounds) {
+            let b = self.bounds[i]
+            var j = 0
+            while j < len(next.bounds) {
+                if next.bounds[j].name == b.name {
+                    let wiv = b.iv.widen(next.bounds[j].iv)
+                    if !wiv.is_top() {
+                        w_bs.push(FloatBoundEntry { name = b.name, iv = wiv })
+                    }
+                    break
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        var j_fmts List[FloatFmtEntry] = []
+        var fi = 0
+        while fi < len(self.fmts) {
+            let fe = self.fmts[fi]
+            if !list_has_text(mutated, key_root_ident(fe.name)) || next.get_fmt(fe.name).code() == fe.fmt.code() {
+                j_fmts.push(fe)
+            }
+            fi = v_inc(fi)
+        }
+        FloatFactState { non_nan_vars = j_nn, bounds = w_bs, fmts = j_fmts }
+    }
+}
+
+pure fn strip_list_elem_suffix(r Text) Text {
+    if r.starts_with("$elem:") && r.len() > 6 {
+        return text_tail_from(r, 6)
+    }
+    r
+}
+
+impl L0Env {
+    pub pure fn add_non_nan(inout self, name Text) {
+        self.ext.floats.add_non_nan(name)
+    }
+
+    /// Sound NonNaN query: `Finite => NonNaN`, NEVER `NonNaN => Finite`.
+    pub pure fn is_non_nan_var(self, name Text) Bool {
+        self.is_finite_var(name) || self.ext.floats.has_non_nan(name)
+    }
+
+    pub pure fn clear_float_var(inout self, name Text) {
+        self.remove_finite(name)
+        self.ext.floats.clear_for_key(name, true, true)
+    }
+
+    pub pure fn restore_float_from(inout self, name Text, src L0Env) {
+        self.clear_float_var(name)
+        if src.is_finite_var(name) {
+            self.add_finite(name)
+        } else if src.ext.floats.has_non_nan(name) {
+            self.add_non_nan(name)
+        }
+        let sb = src.ext.floats.get_bound(name)
+        if !sb.is_top() { self.ext.floats.set_bound(name, sb) }
+        let sf = src.ext.floats.get_fmt(name)
+        if sf.is_some() { self.ext.floats.set_fmt(name, sf) }
+    }
+
+    pub pure fn commit_float_scope(
+        inout self,
+        child L0Env,
+        local_decls List[Text],
+        all_outer_muts List[Text]
+    ) {
+        var wi = 0
+        while wi < len(all_outer_muts) {
+            let ow = all_outer_muts[wi]
+            if list_has_text(local_decls, ow) {
+                self.remove_finite(ow)
+                self.ext.floats.clear_for_key(ow, true, true)
+            } else {
+                if !child.is_finite_var(ow) { self.remove_finite(ow) }
+                if !child.is_non_nan_var(ow) { self.ext.floats.remove_non_nan(ow) }
+                let cb = child.ext.floats.get_bound(ow)
+                if !cb.is_top() {
+                    self.ext.floats.set_bound(ow, cb)
+                } else {
+                    self.ext.floats.clear_for_key(ow, true, false)
+                    if child.is_non_nan_var(ow) { self.add_non_nan(ow) }
+                }
+            }
+            wi = v_inc(wi)
+        }
+        var fi = 0
+        while fi < len(child.finite_vars) {
+            let fv = child.finite_vars[fi]
+            if !list_has_text(local_decls, strip_list_elem_suffix(key_root_ident(fv))) {
+                self.add_finite(fv)
+            }
+            fi = v_inc(fi)
+        }
+        var ni = 0
+        while ni < len(child.ext.floats.non_nan_vars) {
+            let nn = child.ext.floats.non_nan_vars[ni]
+            if !list_has_text(local_decls, strip_list_elem_suffix(key_root_ident(nn))) {
+                self.add_non_nan(nn)
+            }
+            ni = v_inc(ni)
+        }
+        var bi = 0
+        while bi < len(child.ext.floats.bounds) {
+            let be = child.ext.floats.bounds[bi]
+            let root = key_root_ident(be.name)
+            if !list_has_text(local_decls, strip_list_elem_suffix(root)) {
+                if list_has_text(all_outer_muts, be.name) || list_has_text(all_outer_muts, root) {
+                    self.ext.floats.set_bound(be.name, be.iv)
+                } else {
+                    discard self.ext.floats.refine_bound(be.name, be.iv)
+                }
+            }
+            bi = v_inc(bi)
+        }
+    }
+}

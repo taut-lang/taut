@@ -1331,7 +1331,6 @@ pub pure fn ag_oblig_for_ast_type(
     if idx < 0 || idx >= len(arena.types) { return AgTypeOblig.none() }
     let tn = arena.types[idx]
     if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() { return AgTypeOblig.none() }
-    // `Finite[Float]` / `UnitInterval[Float]` explicitly deferred (Under Research).
     if tn.name == "Finite" || tn.name == "UnitInterval" { return AgTypeOblig.none() }
     if tn.name.match("NonNegative" | "Positive" | "NonZero") {
         let base = if len(tn.args) >= 1 { ag_oblig_for_ast_type(arena, tn.args[0], types, ptr_bits, v_inc(depth)) } else { AgTypeOblig.none() }
@@ -1364,6 +1363,7 @@ pub pure fn ag_oblig_for_name_elem(
     }
     match types.find_distinct(head) {
         Some(di) => {
+            if types.get(di.base_ty).kind.is_float_scalar() { return AgTypeOblig.none() }
             let alias_ret = ag_find_type_alias_ret_ty(arena, head)
             var out = if alias_ret.is_some() {
                 ag_oblig_for_ast_type(arena, alias_ret, types, ptr_bits, v_inc(depth))

@@ -1,0 +1,232 @@
+// packages/taut-compiler/verify/float_finite_test.taut
+// Milestone F1: End-to-End IEEE-754 `Finite[Float32/64]` & `UnitInterval[Float32/64]`
+// FTDD Positive + Negative Soundness Regression Suite.
+// Locks:
+//   1. `Finite => NonNaN`, NEVER `NonNaN => Finite` (`+Inf` counterexample rejected everywhere)
+//   2. Target-format IEEE-754 literal rounding & overflow (`1e40` / `3.5e38` in F32, `1e309` in F64)
+//   3. Exact arithmetic closure (`-x`, `abs`, `UnitInterval * UnitInterval`, bounded div `|b| >= lo > 0`)
+//      and fail-closed rejection of `1e100 / 1e-300`, unbounded `Finite op Finite`, `else` escape,
+//      unbounded `Float64 -> Float32` narrowing, and container/record smuggling across all 6 boundaries.
+
+import std.testing
+
+pub record FloatCase {
+    pub name   Text
+    pub source Text
+}
+
+impl FloatCase {
+    pub pure fn of(name Text, source Text) FloatCase {
+        FloatCase { name = name, source = source }
+    }
+
+    pub fn assert_rejected(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected reject for: " ++ self.name)
+    }
+
+    pub fn assert_rejected_contract(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected reject for: " ++ self.name)
+        testing.assert_true(
+            res.has_code(DiagCode.E0411) || res.has_code(DiagCode.E0413) || res.has_code(DiagCode.E0414),
+            "expected E0411/E0413/E0414 for: " ++ self.name
+        )
+    }
+
+    pub fn assert_accepted(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        let dmsg = if len(res.diagnostics) > 0 { " -> " ++ res.diagnostics[0].message } else { "" }
+        testing.assert_true(res.ok, "unexpected false positive reject for: " ++ self.name ++ dmsg)
+    }
+}
+
+@test
+pub fn test_f1_dec_float_and_ieee_kernels() {
+    // Lean-4-pinned decision kernels
+    testing.assert_true(ieee_class_is_finite(3), "Finite tag is finite")
+    testing.assert_true(!ieee_class_is_finite(1), "+Inf tag is NOT finite")
+    testing.assert_true(ieee_class_is_non_nan(1), "+Inf tag IS NonNaN")
+    testing.assert_true(!ieee_class_is_non_nan(0), "NaN tag is NOT NonNaN")
+    testing.assert_true(ieee_neg_class(1) == 2 && ieee_neg_class(3) == 3, "neg preserves class")
+    testing.assert_true(!float_fact_join_finite(true, false), "Finite join NonNaN != Finite")
+    testing.assert_true(float_fact_join_non_nan(true, false, false, true), "Finite join NonNaN == NonNaN")
+
+    // Exact IEEE-754 binary32 & binary64 literal parsing & RNE thresholds
+    let ok_cases = [
+        ("0.0", true, true),
+        ("-0.0", true, true),
+        ("1e-45f32", true, true),
+        ("1e-320", true, true),
+        ("3.4028234663852886e38", true, true),
+        ("3.4028235e38", true, true),
+        ("3.4028236e38", false, true),
+        ("3.5e38", false, true),
+        ("1e40", false, true),
+        ("1.7976931348623157e308", false, true),
+        ("1.7976931348623159e308", false, false),
+        ("1e309", false, false),
+    ]
+    var i = 0
+    while i < len(ok_cases) {
+        let (lit, exp32, exp64) = ok_cases[i]
+        match DecFloat.parse_lit(lit) {
+            Some(d) => {
+                testing.assert_true(d.is_finite_in_fmt(FloatFmt.FmtF32) == exp32, "f32 threshold mismatch for " ++ lit)
+                testing.assert_true(d.is_finite_in_fmt(FloatFmt.FmtF64) == exp64, "f64 threshold mismatch for " ++ lit)
+            }
+            None => testing.assert_true(false, "failed to parse valid float literal: " ++ lit)
+        }
+        i = v_inc(i)
+    }
+}
+
+@test
+pub fn test_f1_non_nan_vs_finite_separation() {
+    // Positive: Finite => NonNaN and !is_nan => reflexivity (x == x), plus !is_nan => ensures !x.is_nan()
+    let positives = [
+        FloatCase.of("Finite proves x == x", "pub pure fn f(x Finite[Float64]) Bool ensures x == x { x == x }"),
+        FloatCase.of("!is_nan proves x == x", "pub pure fn f(x Float) Bool requires !x.is_nan() ensures x == x { x == x }"),
+        FloatCase.of("Finite proves !x.is_nan()", "pub pure fn f(x Finite[Float64]) Bool ensures !x.is_nan() { true }"),
+        FloatCase.of("Finite passed to !is_nan requires", "pub pure fn g(x Float) Float requires !x.is_nan() { x }\npub pure fn f(x Finite[Float64]) Float { g(x) }"),
+        FloatCase.of("Finite join NonNaN keeps x == x", "pub pure fn f(c Bool, a Finite[Float64], b Float) Bool requires !b.is_nan() ensures result == result { let v = if c { a } else { b }; v == v }"),
+    ]
+    for c in positives {
+        c.assert_accepted()
+    }
+
+    // Negative: !is_nan (+Inf counterexample) MUST NEVER satisfy Finite[T] or is_finite!
+    let negatives = [
+        FloatCase.of("!x.is_nan return Finite[Float64]", "pub pure fn f(x Float) Finite[Float64] requires !x.is_nan() { x }"),
+        FloatCase.of("!x.is_nan let Finite[Float64]", "pub pure fn f(x Float) Float requires !x.is_nan() { let y Finite[Float64] = x; y }"),
+        FloatCase.of("!x.is_nan call arg Finite[Float64]", "pub pure fn sink(v Finite[Float64]) Float { v }\npub pure fn f(x Float) Float requires !x.is_nan() { sink(x) }"),
+        FloatCase.of("!float_is_nan return Finite[Float64]", "pub pure fn f(x Float) Finite[Float64] requires !float_is_nan(x) { x }"),
+        FloatCase.of("!is_nan ensures is_finite", "pub pure fn f(x Float) Float requires !x.is_nan() ensures is_finite(result) { x }"),
+        FloatCase.of("if !x.is_nan branch return Finite", "pub pure fn f(x Float) Finite[Float64] { if !x.is_nan() { return x }; 0.0 }"),
+        FloatCase.of("if x.is_nan early exit return Finite", "pub pure fn f(x Float) Finite[Float64] { if x.is_nan() { return 0.0 }; x }"),
+        FloatCase.of("Finite join NonNaN return Finite", "pub pure fn f(c Bool, a Finite[Float64], b Float) Finite[Float64] requires !b.is_nan() { if c { a } else { b } }"),
+        FloatCase.of("!x.is_nan passed to requires is_finite", "pub pure fn g(x Float) Float requires is_finite(x) { x }\npub pure fn f(x Float) Float requires !x.is_nan() { g(x) }"),
+        FloatCase.of("!x.is_nan record field Finite", "pub record B { pub v Finite[Float64] }\npub pure fn f(x Float) Float requires !x.is_nan() { let b = B { v = x }; b.v }"),
+    ]
+    for c in negatives {
+        c.assert_rejected()
+    }
+}
+
+@test
+pub fn test_f1_target_format_literals_and_narrowing() {
+    let positives = [
+        FloatCase.of("valid f32 literals", "pub pure fn f() Finite[Float32] { let a Finite[Float32] = 0.0f32; let b Finite[Float32] = -0.0; let c Finite[Float32] = 1e-45f32; let d Finite[Float32] = 3.4028234663852886e38; d }"),
+        FloatCase.of("valid f64 max literal", "pub pure fn f() Finite[Float64] { 1.7976931348623157e308 }"),
+        FloatCase.of("1e40 valid in Finite[Float64]", "pub pure fn f() Finite[Float64] { 1e40 }"),
+        FloatCase.of("widen Finite[Float32] -> Finite[Float64]", "pub pure fn f(x Finite[Float32]) Finite[Float64] { x.as(Float64) }"),
+        FloatCase.of("widen implicit Finite[Float32] -> Finite[Float64]", "pub pure fn f(x Finite[Float32]) Finite[Float64] { x }"),
+        FloatCase.of("bounded narrow Finite[Float64] -> Finite[Float32]", "pub pure fn f(x Finite[Float64]) Finite[Float32] requires x >= -1e30 && x <= 1e30 { x.as(Float32) }"),
+        FloatCase.of("guarded narrow Float64 -> Float32 via is_finite(y)", "pub pure fn f(x Finite[Float64]) Finite[Float32] { let y Float32 = x.as!(Float32); if is_finite(y) { return y }; 0.0f32 }"),
+        FloatCase.of("UnitInterval[Float64] narrows safely to Finite[Float32]", "pub pure fn f(u UnitInterval[Float64]) Finite[Float32] { u.as(Float32) }"),
+    ]
+    for c in positives {
+        c.assert_accepted()
+    }
+
+    let negatives = [
+        FloatCase.of("let bad Float32 = 1e40f32", "pub pure fn f() Float32 { let bad Float32 = 1e40f32; bad }"),
+        FloatCase.of("let bad Float32 = 1e40", "pub pure fn f() Float32 { let bad Float32 = 1e40; bad }"),
+        FloatCase.of("let bad Finite[Float32] = 1e40", "pub pure fn f() Finite[Float32] { let bad Finite[Float32] = 1e40; bad }"),
+        FloatCase.of("return 3.5e38 as Finite[Float32]", "pub pure fn f() Finite[Float32] { 3.5e38 }"),
+        FloatCase.of("return -3.5e38 as Finite[Float32]", "pub pure fn f() Finite[Float32] { -3.5e38 }"),
+        FloatCase.of("return 3.4028236e38 as Finite[Float32]", "pub pure fn f() Finite[Float32] { 3.4028236e38 }"),
+        FloatCase.of("return 1e309 as Finite[Float64]", "pub pure fn f() Finite[Float64] { 1e309 }"),
+        FloatCase.of("return -1e309 as Finite[Float64]", "pub pure fn f() Finite[Float64] { -1e309 }"),
+        FloatCase.of("let bad Float64 = 1e309", "pub pure fn f() Float64 { let bad Float64 = 1e309; bad }"),
+        FloatCase.of("unbounded Finite[Float64] -> Finite[Float32] direct", "pub pure fn f(x Finite[Float64]) Finite[Float32] { x }"),
+        FloatCase.of("unbounded Finite[Float64].as(Float32)", "pub pure fn f(x Finite[Float64]) Finite[Float32] { x.as(Float32) }"),
+        FloatCase.of("unbounded Finite[Float64].as!(Float32) without check", "pub pure fn f(x Finite[Float64]) Finite[Float32] { x.as!(Float32) }"),
+        FloatCase.of("Float64 is_finite does not prove Finite[Float32]", "pub pure fn f(x Float64) Finite[Float32] { if is_finite(x) { return x }; 0.0f32 }"),
+        FloatCase.of("unproved plain .as(Float32) from Finite[Float64]", "pub pure fn f(x Finite[Float64]) Float32 { x.as(Float32) }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+}
+
+@test
+pub fn test_f1_exact_arithmetic_guards_and_division_soundness() {
+    let positives = [
+        FloatCase.of("plain Finite arith -> Float64 ergonomic", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Float64 { (a + b) * (a - b) / b }"),
+        FloatCase.of("plain Finite32 arith -> Float32 ergonomic", "pub pure fn f(a Finite[Float32], b Finite[Float32]) Float32 { a * b + a / b }"),
+        FloatCase.of("neg preserves Finite[Float64]", "pub pure fn f(x Finite[Float64]) Finite[Float64] ensures is_finite(result) { -x }"),
+        FloatCase.of("neg preserves Finite[Float32]", "pub pure fn f(x Finite[Float32]) Finite[Float32] { -x }"),
+        FloatCase.of("abs preserves Finite[Float64]", "pub pure fn f(x Finite[Float64]) Finite[Float64] { x.abs() }"),
+        FloatCase.of("abs preserves UnitInterval[Float64]", "pub pure fn f(u UnitInterval[Float64]) UnitInterval[Float64] { u.abs() }"),
+        FloatCase.of("UnitInterval * UnitInterval f64", "pub pure fn f(a UnitInterval[Float64], b UnitInterval[Float64]) UnitInterval[Float64] ensures is_finite(result) && result >= 0.0 && result <= 1.0 { a * b }"),
+        FloatCase.of("UnitInterval * UnitInterval f32", "pub pure fn f(a UnitInterval[Float32], b UnitInterval[Float32]) UnitInterval[Float32] { a * b }"),
+        FloatCase.of("bounded [0,1] * [0,1] via requires", "pub pure fn f(a Float, b Float) UnitInterval[Float64] requires a >= 0.0 && a <= 1.0 && b >= 0.0 && b <= 1.0 { a * b }"),
+        FloatCase.of("1.0 - UnitInterval stays UnitInterval", "pub pure fn f(u UnitInterval[Float64]) UnitInterval[Float64] { 1.0 - u }"),
+        FloatCase.of("bounded div |a|<=1e100 && |b|>=1.0", "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1.0 { a / b }"),
+        FloatCase.of("bounded div |a|<=1e100 && |b|>=1e-100", "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1e-100 { a / b }"),
+        FloatCase.of("Finite / (count >= 1.0) stays Finite (safe_flex_ratio)", "pub pure fn f(w NonNegFloat, count FiniteFloat) FiniteFloat requires count >= 1.0 { w / count }"),
+        FloatCase.of("dominating if is_finite(r) return", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { return r }; 0.0 }"),
+        FloatCase.of("early-exit if !is_finite(r) return", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if !is_finite(r) { return 0.0 }; r }"),
+        FloatCase.of("branching tail if r.is_finite()", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if r.is_finite() { r } else { 0.0 } }"),
+        FloatCase.of("early-exit UnitInterval guard", "pub pure fn f(x Float) UnitInterval[Float64] { if !is_finite(x) || x < 0.0 || x > 1.0 { return 0.0 }; x }"),
+        FloatCase.of("clamp_non_neg stdlib pattern", "pub pure fn clamp_non_neg(x Float) NonNegFloat ensures is_finite(result) && result >= 0.0 { if is_finite(x) && x >= 0.0 { return x }; 0.0 }"),
+    ]
+    for c in positives {
+        c.assert_accepted()
+    }
+
+    let negatives = [
+        FloatCase.of("div overflow 1e100 / 1e-300 (|b|<=1e100 && b!=0)", "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() <= 1e100 && b != 0.0 { a / b }"),
+        FloatCase.of("div overflow |a|<=1e100 && b>0.0 (no pos lower bound)", "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b > 0.0 { a / b }"),
+        FloatCase.of("div overflow |a|<=1e100 && |b|>=1e-300 (1e400 > FLT64_MAX)", "pub pure fn f(a Float, b Float) Finite[Float64] requires a.abs() <= 1e100 && b.abs() >= 1e-300 { a / b }"),
+        FloatCase.of("unbounded Finite + Finite -> Finite", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { a + b }"),
+        FloatCase.of("unbounded Finite - Finite -> Finite", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { a - b }"),
+        FloatCase.of("unbounded Finite * Finite -> Finite", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { a * b }"),
+        FloatCase.of("unbounded Finite / Finite -> Finite", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { a / b }"),
+        FloatCase.of("unbounded Finite32 + Finite32 -> Finite32", "pub pure fn f(a Finite[Float32], b Finite[Float32]) Finite[Float32] { a + b }"),
+        FloatCase.of("unbounded Finite32 * Finite32 -> Finite32", "pub pure fn f(a Finite[Float32], b Finite[Float32]) Finite[Float32] { a * b }"),
+        FloatCase.of("0.0 / 0.0 -> Finite[Float64]", "pub pure fn f() Finite[Float64] { 0.0 / 0.0 }"),
+        FloatCase.of("1.0 / 0.0 -> Finite[Float64]", "pub pure fn f() Finite[Float64] { 1.0 / 0.0 }"),
+        FloatCase.of("else-branch return escape", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { return 0.0 } else { return r } }"),
+        FloatCase.of("else-branch tail escape", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { 0.0 } else { r } }"),
+        FloatCase.of("non-dominating is_finite check", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Finite[Float64] { let r = a / b; if is_finite(r) { let z = r }; r }"),
+        FloatCase.of("UnitInterval out of range -0.1", "pub pure fn f() UnitInterval[Float64] { -0.1 }"),
+        FloatCase.of("UnitInterval out of range 1.1", "pub pure fn f() UnitInterval[Float64] { 1.1 }"),
+        FloatCase.of("UnitInterval + UnitInterval not UnitInterval", "pub pure fn f(a UnitInterval[Float64], b UnitInterval[Float64]) UnitInterval[Float64] { a + b }"),
+        FloatCase.of("negated UnitInterval not UnitInterval", "pub pure fn f(a UnitInterval[Float64]) UnitInterval[Float64] { -a }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+}
+
+@test
+pub fn test_f1_all_six_boundaries_containers_and_records() {
+    let negatives = [
+        FloatCase.of("B1 let Finite = plain", "pub pure fn f(x Float) Float { let y Finite[Float64] = x; y }"),
+        FloatCase.of("B2 reassign Finite = plain", "pub pure fn f(x Float) Float { var y Finite[Float64] = 1.0; y = x; y }"),
+        FloatCase.of("B2 inout Finite = plain", "pub fn f(inout x Finite[Float64], y Float) { x = y }"),
+        FloatCase.of("B2 inout Finite += Finite", "pub fn f(inout x Finite[Float64], y Finite[Float64]) { x += y }"),
+        FloatCase.of("B2 compound UnitInterval += 0.5", "pub pure fn f(u UnitInterval[Float64]) Float { var v UnitInterval[Float64] = u; v += 0.5; v }"),
+        FloatCase.of("B4 call arg Finite = a/b", "pub pure fn sink(v Finite[Float64]) Float { v }\npub pure fn f(a Finite[Float64], b Finite[Float64]) Float { sink(a / b) }"),
+        FloatCase.of("B5 record lit Finite = plain", "pub record Box { pub v Finite[Float64] }\npub pure fn f(x Float) Float { let b = Box { v = x }; b.v }"),
+        FloatCase.of("B5 record field mut Finite = a/b", "pub record Box { pub v Finite[Float64] }\npub pure fn f(a Finite[Float64], b Finite[Float64]) Float { var bx = Box { v = 1.0 }; bx.v = a / b; bx.v }"),
+        FloatCase.of("B5 record field mut UnitInterval = 1.5", "pub record U { pub p UnitInterval[Float64] }\npub pure fn f() Float { var u = U { p = 0.5 }; u.p = 1.5; u.p }"),
+        FloatCase.of("B6 List[Finite[Float64]] lit plain", "pub pure fn f(x Float) Int { let xs List[Finite[Float64]] = [x]; len(xs) }"),
+        FloatCase.of("B6 List[Finite[Float32]] lit 1e40", "pub pure fn f() Int { let xs List[Finite[Float32]] = [1e40]; len(xs) }"),
+        FloatCase.of("B6 List[Finite[Float64]] push a/b", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Int { var xs List[Finite[Float64]] = []; xs.push(a / b); len(xs) }"),
+        FloatCase.of("B6 List[Finite[Float64]] index assign a+b", "pub pure fn f(a Finite[Float64], b Finite[Float64]) Int { var xs List[Finite[Float64]] = [1.0]; xs[0] = a + b; len(xs) }"),
+        FloatCase.of("B6 List[Finite[Float64]] repeat plain", "pub pure fn f(x Float) Int { let xs List[Finite[Float64]] = [x; 2]; len(xs) }"),
+        FloatCase.of("B6 List[UnitInterval[Float64]] push -0.2", "pub pure fn f() Int { var xs List[UnitInterval[Float64]] = []; xs.push(-0.2); len(xs) }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok = FloatCase.of(
+        "valid 6-boundary Finite & UnitInterval pipeline",
+        "pub record Sample { pub weight UnitInterval[Float64], pub score Finite[Float64] }\npub pure fn accept_fin(v Finite[Float64]) Finite[Float64] { -v }\npub pure fn ok(a UnitInterval[Float64], b UnitInterval[Float64]) Finite[Float64] {\n    var w UnitInterval[Float64] = a * b\n    w = w.abs()\n    var s = Sample { weight = w, score = 1.5 }\n    s.score = accept_fin(s.score)\n    var xs List[Finite[Float64]] = [0.0, s.score]\n    xs.push(w)\n    xs[0] = -w\n    xs[0]\n}",
+    )
+    ok.assert_accepted()
+}

@@ -853,7 +853,7 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
-        if self.in_wrapping { return }
+        if self.in_wrapping || self.is_float_expr(arena, lhs, types, 0) { return }
         if !ovf_ok {
             if !self.in_ghost { self.active_may_trap = true }
             if self.strict_overflow && !self.defer_helper_ovf {
@@ -908,6 +908,7 @@ impl L0Verifier {
         }
         env.clear_parity(vname)
         env.record_parity(vname, next_p)
+        self.update_ident_assign_float_facts(arena, vname, assign_op, rhs_eid, pre_env, env, types, sp)
         let oblig = ag_oblig_for_name_elem(
             arena,
             self.lookup_active_var_ty(vname),
@@ -989,14 +990,26 @@ impl L0Verifier {
             if p_idx < 0 || p_idx >= len(param_tys) { break }
             let pname = if p_idx < len(param_names) { param_names[p_idx] } else { "arg" }
             let aeid = if pi < len(ord_args) { ord_args[pi] } else { syntax.ExprId.none() }
-            let oblig = match decl_opt {
-                Some(fd) => if p_idx < len(fd.params) && fd.params[p_idx].ty.is_some() {
-                    ag_oblig_for_ast_type(arena, fd.params[p_idx].ty, types, self.ptr_width_bits, 0)
-                } else {
-                    ag_oblig_for_name_elem(arena, types.get(param_tys[p_idx]).name, "", types, self.ptr_width_bits, 0)
-                }
-                None => ag_oblig_for_name_elem(arena, types.get(param_tys[p_idx]).name, "", types, self.ptr_width_bits, 0)
+            let p_tid = match decl_opt {
+                Some(fd) => if p_idx < len(fd.params) { fd.params[p_idx].ty } else { syntax.TypeId.none() }
+                None => syntax.TypeId.none()
             }
+            let oblig = if p_tid.is_some() {
+                ag_oblig_for_ast_type(arena, p_tid, types, self.ptr_width_bits, 0)
+            } else {
+                ag_oblig_for_name_elem(arena, types.get(param_tys[p_idx]).name, "", types, self.ptr_width_bits, 0)
+            }
+            self.check_call_param_float_ag(
+                arena,
+                callee_name,
+                pname,
+                p_tid,
+                types.get(param_tys[p_idx]),
+                aeid,
+                env,
+                types,
+                sp
+            )
             if oblig.has_any() {
                 let lbl = "argument `" ++ pname ++ "` of `" ++ callee_name ++ "` (`" ++ oblig.display_name ++ "`)"
                 discard self.check_ag_value_against_oblig(arena, pname, aeid, ord_ivs[pi], oblig, env, types, lbl, sp)
@@ -1016,33 +1029,12 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
+        self.check_nominal_from_float_ag(arena, from_tname, arg_eid, env, types, sp)
         var oblig = ag_oblig_for_name_elem(arena, from_tname, "", types, self.ptr_width_bits, 0)
         oblig.is_distinct = false
         if oblig.has_any() {
             let lbl = "`" ++ from_tname ++ ".from(...)` refinement"
             discard self.check_ag_value_against_oblig(arena, "arg", arg_eid, arg_iv, oblig, env, types, lbl, sp)
-        }
-    }
-
-    pub pure fn check_proved_as_cast(
-        inout self,
-        arena syntax.AstArena,
-        en syntax.ExprNode,
-        inner Interval,
-        env L0Env,
-        types TypeTable
-    ) {
-        if self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() || inner.empty { return }
-        let oblig = ag_oblig_for_ast_type(arena, en.ty, types, self.ptr_width_bits, 0)
-        if !oblig.has_bounds || oblig.bounds.empty { return }
-        if oblig.display_name.match("UInt64" | "USize") && expr_is_nonneg_u64_lit(arena, en.lhs) { return }
-        if !iv_subset(inner.lo, inner.hi, oblig.bounds.lo, oblig.bounds.hi) {
-            self.add_diag(
-                DiagCode.E0413,
-                "unproved narrowing/sign-changing `.as(" ++ oblig.display_name ++ ")`: inferred " ++ inner.format() ++ " not within " ++ oblig.bounds.format(),
-                "bound operand within target range, use `.as!(" ++ oblig.display_name ++ ")` / `.as?(" ++ oblig.display_name ++ ")`, or use `.wrapping_as(" ++ oblig.display_name ++ ")`",
-                en.span
-            )
         }
     }
 
@@ -1057,6 +1049,7 @@ impl L0Verifier {
         label Text,
         sp syntax.Span
     ) {
+        self.check_list_elem_float_ag(arena, list_eid, val_eid, env, types, label, sp)
         let lty = types.get(self.infer_l0_ty_id(arena, list_eid, types, 0))
         var elem_nm = if lty.kind.tag() == TyKind.TyList.tag()
             && lty.elem.raw() > 0 { types.get(lty.elem).name } else { "" }
@@ -1083,6 +1076,7 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
+        self.check_list_init_float_ag(arena, list_tid, init_eid, env, types, sp)
         let tidx = list_tid.raw() - 1
         if tidx < 0 || tidx >= len(arena.types) || len(arena.types[tidx].args) < 1 { return }
         let oblig = ag_oblig_for_ast_type(arena, arena.types[tidx].args[0], types, self.ptr_width_bits, 0)
