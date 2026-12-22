@@ -638,7 +638,12 @@ impl PccCliRunner {
         if v.ok {
             let msg = "PCC VERIFY PASS (solver=" ++ used_solver ++ ", functions=" ++ text.from_int(len(bundle.functions))
                 ++ ", theorems=" ++ text.from_int(v.theorems_checked) ++ ", axioms=clean, farkas=ok)"
-            return PccCliResult.pass(msg, PccCliRunner.build_verify_json(path, used_solver, v, len(bundle.functions), [], "", opts.verbose_pcc))
+            let j_out = if opts.ai_json {
+                AiDiagEmitter.render_pass()
+            } else {
+                PccCliRunner.build_verify_json(path, used_solver, v, len(bundle.functions), [], "", opts.verbose_pcc)
+            }
+            return PccCliResult.pass(msg, j_out)
         }
         var cex_pairs List[(Text, Text)] = []; var cex_path = ""; var cex_out = ""
         match PccCexFinder.find_counterexample(bundle, parsed.arena, parsed.program, expanded, v.failed_theorem) {
@@ -656,7 +661,20 @@ impl PccCliRunner {
                             Ok(_) => { cex_path = opts.emit_cex_test_path }
                             Err(e) => {
                                 let err_m = v.source_diagnostic ++ "\nerror[PCC]: failed to write `--emit-cex-test` `" ++ opts.emit_cex_test_path ++ "`: " ++ e.message()
-                                return PccCliResult.fail(err_m, PccCliRunner.build_verify_json(path, used_solver, v, len(bundle.functions), cex_pairs, "", opts.verbose_pcc))
+                                let ej = if opts.ai_json {
+                                    AiDiagEmitter.from_pcc_verdict(path, bundle, v, cex_pairs)
+                                } else {
+                                    PccCliRunner.build_verify_json(
+                                        path,
+                                        used_solver,
+                                        v,
+                                        len(bundle.functions),
+                                        cex_pairs,
+                                        "",
+                                        opts.verbose_pcc
+                                    )
+                                }
+                                return PccCliResult.fail(err_m, ej)
                             }
                         }
                     }
@@ -664,64 +682,97 @@ impl PccCliRunner {
             }
             None => {}
         }
-        let jb = PccCliRunner.build_verify_json(
-            path,
-            used_solver,
-            v,
-            len(bundle.functions),
-            cex_pairs,
-            cex_path,
-            opts.verbose_pcc
-        )
+        let jb = if opts.ai_json {
+            AiDiagEmitter.from_pcc_verdict(path, bundle, v, cex_pairs)
+        } else {
+            PccCliRunner.build_verify_json(
+                path,
+                used_solver,
+                v,
+                len(bundle.functions),
+                cex_pairs,
+                cex_path,
+                opts.verbose_pcc
+            )
+        }
         let err_out = if !cex_path.is_empty() && cex_path != "stdout" {
             v.source_diagnostic ++ "\n  cex regression test written: " ++ cex_path
         } else { v.source_diagnostic }
         PccCliResult { exit_code = 1, ok = false, stdout = cex_out, stderr = err_out, json_body = jb }
     }
 
-    /// Runs `--spec-mutate [--spec-mutate-fn <name>]` across contracted functions in `path`.
+    /// Runs `--spec-mutate [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>]` across contracted functions in `path`.
     pub fn run_spec_mutate(path Text, opts CompileOptions) PccCliResult {
         let bundled = match CompilerPipeline.bundle_source_with_local_imports(path) {
-            Ok(s) => s, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+            Ok(s) => s, Err(e) => {
+                let ej = if opts.ai_json { AiDiagEmitter.render_single_error(path, 1, 1, "E0101", "", "load", e, [], "check target path") }
+                else { PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e) }
+                return PccCliResult.fail(e, ej)
+            }
         }
         let (expanded, _) = match CompilerPipeline.expand_source_to_parsed(path, bundled) {
-            Ok(v) => v, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+            Ok(v) => v, Err(e) => {
+                let ej = if opts.ai_json { AiDiagEmitter.render_single_error(path, 1, 1, "E0100", "", "parse", e, [], "fix syntax error") }
+                else { PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e) }
+                return PccCliResult.fail(e, ej)
+            }
         }
-        let reports = match PccMutationAuditor.audit_all_contracted(expanded, opts.spec_mutate_fn) {
-            Ok(rs) => rs, Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e)) }
+        var cache = if opts.spec_mutate_cache_dir.is_empty() {
+            MutationAuditCache.new()
+        } else {
+            MutationAuditCache.with_dir(opts.spec_mutate_cache_dir)
+        }
+        let reports = match PccMutationAuditor.audit_all_contracted_cached(expanded, opts.spec_mutate_fn, cache) {
+            Ok(rs) => rs, Err(e) => {
+                let ej = if opts.ai_json { AiDiagEmitter.render_single_error(path, 1, 1, "E0796", opts.spec_mutate_fn, "spec_mutate", e, [], "add ensures contract") }
+                else { PccCliRunner.err_json("taut-pcc-mutate-v1", path, "error", e) }
+                return PccCliResult.fail(e, ej)
+            }
         }
         var tot_all = 0; var tot_killed = 0; var tot_equiv = 0; var tot_weak = 0
+        var tot_ms = 0; var tot_lean = 0
         let tb = text.TextBuilder.new()
         tb.push_line("### PCC Spec Mutation Audit — `" ++ path ++ "`")
-        tb.push_line("| Function | Total | Killed | Equivalent | Survived (Weak Spec) | Effective Kill % |")
-        tb.push_line("|---|---:|---:|---:|---:|---:|")
+        tb.push_line("| Function | Strength | Total | Killed | Equivalent | Survived (Weak Spec) | Effective Kill % | Time (ms) |")
+        tb.push_line("|---|---|---:|---:|---:|---:|---:|---:|")
         var fn_json List[json.JsonValue] = []; var weak_notes List[Text] = []
         var i = 0
         while i < len(reports) {
             let r = reports[i]
             tot_all = d_add(tot_all, r.total); tot_killed = d_add(tot_killed, r.killed)
             tot_equiv = d_add(tot_equiv, r.equivalent); tot_weak = d_add(tot_weak, r.survived_weak_spec)
-            tb.push("| `" ++ r.fn_name ++ "` | "); tb.push_int(r.total); tb.push(" | "); tb.push_int(r.killed)
+            tot_ms = d_add(tot_ms, r.elapsed_ms); tot_lean = d_add(tot_lean, r.lean_invocations)
+            tb.push("| `" ++ r.fn_name ++ "` | " ++ r.strength().label() ++ " | "); tb.push_int(r.total); tb.push(" | "); tb.push_int(r.killed)
             tb.push(" | "); tb.push_int(r.equivalent); tb.push(" | "); tb.push_int(r.survived_weak_spec)
-            tb.push(" | "); tb.push_int(r.effective_kill_pct); tb.push_line("% |")
+            tb.push(" | "); tb.push_int(r.effective_kill_pct); tb.push("% | "); tb.push_int(r.elapsed_ms); tb.push_line(" |")
             var entry_json List[json.JsonValue] = []
             var ei = 0
             while ei < len(r.entries) {
                 let e = r.entries[ei]
                 if e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag() {
-                    weak_notes.push("  weak-spec survivor: `" ++ r.fn_name ++ "` :: " ++ e.id ++ " (" ++ e.description ++ ")")
+                    let w_suf = if !e.witness.is_empty() { " [" ++ e.witness ++ "]" } else { "" }
+                    weak_notes.push("  weak-spec survivor: `" ++ r.fn_name ++ "` :: " ++ e.id ++ " (" ++ e.description ++ ")" ++ w_suf)
                 }
                 entry_json.push(
                     json.JsonValue.object().set("id", json.JStr(e.id)).set("description", json.JStr(e.description))
                     .set("verdict", json.JStr(e.verdict.name())).set("detail", json.JStr(e.detail))
+                    .set("witness", json.JStr(e.witness))
                 )
                 ei = d_inc(ei)
             }
             fn_json.push(
-                json.JsonValue.object().set("fn_name", json.JStr(r.fn_name)).set("total", json.JInt(r.total))
+                json.JsonValue.object().set("fn_name", json.JStr(r.fn_name))
+                .set("strength", json.JStr(r.strength().label()))
+                .set("total", json.JInt(r.total))
                 .set("killed", json.JInt(r.killed)).set("equivalent", json.JInt(r.equivalent))
                 .set("survived_weak_spec", json.JInt(r.survived_weak_spec))
-                .set("effective_kill_pct", json.JInt(r.effective_kill_pct)).set("entries", json.JArr(entry_json))
+                .set("effective_kill_pct", json.JInt(r.effective_kill_pct))
+                .set("elapsed_ms", json.JInt(r.elapsed_ms))
+                .set("lean_invocations", json.JInt(r.lean_invocations))
+                .set("concrete_kills", json.JInt(r.concrete_kills))
+                .set("concrete_witnesses", json.JInt(r.concrete_witnesses))
+                .set("cache_hit", json.JBool(r.cache_hit))
+                .set("entries", json.JArr(entry_json))
             )
             i = d_inc(i)
         }
@@ -730,18 +781,24 @@ impl PccCliRunner {
         let ok = tot_weak == 0 && len(reports) > 0
         tb.push("TOTAL: "); tb.push_int(tot_all); tb.push(" mutants | killed="); tb.push_int(tot_killed)
         tb.push(" | equivalent="); tb.push_int(tot_equiv); tb.push(" | survived_weak_spec="); tb.push_int(tot_weak)
-        tb.push(" | effective_kill_pct="); tb.push_int(eff_pct); tb.push_line("%")
+        tb.push(" | effective_kill_pct="); tb.push_int(eff_pct); tb.push("% | elapsed_ms="); tb.push_int(tot_ms)
+        tb.push(" | lean_calls="); tb.push_int(tot_lean); tb.push_line("")
         var wi = 0; while wi < len(weak_notes) {
             tb.push_line(weak_notes[wi])
             wi = d_inc(wi)
         }
         tb.push(if ok { "PCC SPEC-MUTATE PASS (0 weak-spec survivors)" } else { "PCC SPEC-MUTATE FAIL: " ++ text.from_int(tot_weak) ++ " weak-spec mutant(s) survived" })
-        let jb = json.JsonValue.object()
-        .set("format", json.JStr("taut-pcc-mutate-v1")).set("ok", json.JBool(ok)).set("target", json.JStr(path))
-        .set("functions_audited", json.JInt(len(reports))).set("total", json.JInt(tot_all))
-        .set("killed", json.JInt(tot_killed)).set("equivalent", json.JInt(tot_equiv))
-        .set("survived_weak_spec", json.JInt(tot_weak)).set("effective_kill_pct", json.JInt(eff_pct))
-        .set("functions", json.JArr(fn_json)).stringify()
+        let jb = if opts.ai_json {
+            AiDiagEmitter.from_mutation_reports(path, reports)
+        } else {
+            json.JsonValue.object()
+            .set("format", json.JStr("taut-pcc-mutate-v1")).set("ok", json.JBool(ok)).set("target", json.JStr(path))
+            .set("functions_audited", json.JInt(len(reports))).set("total", json.JInt(tot_all))
+            .set("killed", json.JInt(tot_killed)).set("equivalent", json.JInt(tot_equiv))
+            .set("survived_weak_spec", json.JInt(tot_weak)).set("effective_kill_pct", json.JInt(eff_pct))
+            .set("elapsed_ms", json.JInt(tot_ms)).set("lean_invocations", json.JInt(tot_lean))
+            .set("functions", json.JArr(fn_json)).stringify()
+        }
         if ok { PccCliResult.pass(tb.finish(), jb) } else { PccCliResult.fail(tb.finish(), jb) }
     }
 
@@ -893,19 +950,20 @@ impl PccCliRunner {
 
     /// Composes `--verify-pcc`, `--spec-mutate`, and `--diff-oracle` for `tautc-pure check`.
     pub fn run_check_pcc_modes(path Text, opts CompileOptions) Int {
+        let use_json = opts.json_output || opts.ai_json
         if opts.verify_pcc || opts.emit_cex_test {
             let vr = PccCliRunner.run_verify_pcc(path, opts)
-            PccCliRunner.print_cli_result(vr, opts.json_output)
+            PccCliRunner.print_cli_result(vr, use_json)
             if !vr.ok { return vr.exit_code }
         }
         if opts.spec_mutate {
             let mr = PccCliRunner.run_spec_mutate(path, opts)
-            PccCliRunner.print_cli_result(mr, opts.json_output)
+            PccCliRunner.print_cli_result(mr, use_json)
             if !mr.ok { return mr.exit_code }
         }
         if opts.diff_oracle {
             let dr = PccCliRunner.run_diff_oracle(path, opts)
-            PccCliRunner.print_cli_result(dr, opts.json_output)
+            PccCliRunner.print_cli_result(dr, use_json)
             if !dr.ok { return dr.exit_code }
         }
         0

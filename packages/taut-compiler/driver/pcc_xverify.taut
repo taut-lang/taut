@@ -1,6 +1,8 @@
 // packages/taut-compiler/driver/pcc_xverify.taut
 // Production Proof <-> Test Cross-Verification Engine:
-//   1. `PccMutationAuditor` — single-point body mutant injection + Lean `omega` equivalent-mutant filter
+//   1. `PccMutationAuditor` — Fast 4-Stage single-point body mutant injection (incl. `cond_negate`,
+//      `stmt_delete`, `elem_overwrite`) + microsecond concrete falsification/boundary pre-filter +
+//      batched Lean `omega` equivalent-mutant filter + function-level content-addressed cache
 //   2. `PccDiffOracle`      — 5-way Spec-to-Runtime oracle (Lean `#eval` vs Kova/LLVM `-O0`/`-O2`)
 //   3. `PccCexTestSynth`    — Counterexample-to-Test synthesis via `MirVar -> SrcVar` projection
 
@@ -8,11 +10,14 @@ import std.ffi
 import std.os.fs
 import std.os.process
 import std.text
+import std.time
 import taut_compiler.loader
 import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
 
 // ============================================================================
-// 2. Mutation-to-Proof Auditor with Automatic Lean `omega` Equivalent-Mutant Filter
+// 2. Fast 4-Stage Mutation-to-Proof Auditor + Container/Statement Operators
 // ============================================================================
 
 @ffi.repr(UInt8)
@@ -28,16 +33,34 @@ pub record MutantEntry {
     pub description Text
     pub verdict     MutVerdict
     pub detail      Text
+    pub witness     Text
 }
 
 pub record MutationAuditReport {
-    pub fn_name               Text
-    pub total                 Int
-    pub killed                Int
-    pub equivalent            Int
-    pub survived_weak_spec    Int
-    pub effective_kill_pct    Int
-    pub entries               List[MutantEntry]
+    pub fn_name            Text
+    pub total              Int
+    pub killed             Int
+    pub equivalent         Int
+    pub survived_weak_spec Int
+    pub effective_kill_pct Int
+    pub elapsed_ms         Int
+    pub lean_invocations   Int
+    pub concrete_kills     Int
+    pub concrete_witnesses Int
+    pub cache_hit          Bool
+    pub entries            List[MutantEntry]
+}
+
+impl MutationAuditReport {
+    pub pure fn strength(self) SpecStrength {
+        if self.survived_weak_spec > 0 {
+            SpecStrength.SpecWeak
+        } else if self.total > 0 {
+            SpecStrength.SpecStrong
+        } else {
+            SpecStrength.SpecPartial
+        }
+    }
 }
 
 pub record PccMutationAuditor {}
@@ -46,10 +69,7 @@ impl PccMutationAuditor {
     /// Splits `src` into `(header_before_body_brace, body_inside_braces, trailer_after_brace)` for `fn_name`.
     pure fn split_fn_body(src Text, fn_name Text) Option[(Text, Text, Text)] {
         let marker = "fn " ++ fn_name ++ "("
-        let pos = match src.find(marker) {
-            Some(p) => p
-            None => { return None }
-        }
+        let pos = src.find(marker) ?? return None
         var brace_open = -1
         var i = pos
         while i < src.len() {
@@ -84,24 +104,323 @@ impl PccMutationAuditor {
         Some((src[0..d_inc(brace_open)], src[d_inc(brace_open)..brace_close], src[brace_close..src.len()]))
     }
 
-    pure fn replace_first(hay Text, needle Text, repl Text) Option[Text] {
-        match hay.find(needle) {
-            Some(p) => Some(hay[0..p] ++ repl ++ hay[p + needle.len()..hay.len()])
-            None => None
+    pure fn fn_header_returns_value(hdr Text, fn_name Text) Bool {
+        let marker = "fn " ++ fn_name ++ "("
+        let pos = hdr.find(marker) ?? return true
+        var i = pos + marker.len()
+        var pdepth = 1
+        while i < hdr.len() && pdepth > 0 {
+            let c = hdr.byte_at(i)
+            if c == b'(' { pdepth = d_inc(pdepth) } else if c == b')' { pdepth = d_dec(pdepth) }
+            i = d_inc(i)
+        }
+        if i >= hdr.len() { return false }
+        let after_p = hdr[i..hdr.len()]
+        let line_end = after_p.find("\n") ?? after_p.len()
+        var tail = after_p[0..line_end].trim()
+        match tail.strip_suffix("{") {
+            Some(t) => { tail = t.trim() }
+            None => {}
+        }
+        if tail.is_empty() || tail == "Unit" || tail.starts_with("requires ") || tail.starts_with("ensures ")
+            || tail.starts_with("decreases ") || tail.starts_with("where ") {
+            return false
+        }
+        true
+    }
+
+    pure fn is_protected_spec_line(trimmed Text) Bool {
+        trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*")
+            || trimmed.starts_with("requires ") || trimmed.starts_with("ensures ")
+            || trimmed.starts_with("invariant ") || trimmed.starts_with("decreases ")
+            || trimmed.starts_with("assert ") || trimmed.starts_with("assert{")
+            || trimmed.starts_with("ghost ") || trimmed.starts_with("ghost{")
+            || trimmed.starts_with("proof ") || trimmed.starts_with("proof{")
+            || trimmed.starts_with("@")
+    }
+
+    pure fn replace_first_non_spec(body Text, needle Text, repl Text) Option[Text] {
+        let lines = body.lines()
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") || tr.starts_with("proof ") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !PccMutationAuditor.is_protected_spec_line(tr) {
+                match ln.find(needle) {
+                    Some(p) => {
+                        let new_ln = ln[0..p] ++ repl ++ ln[p + needle.len()..ln.len()]
+                        return Some(PccMutationAuditor.rebuild_lines_with(lines, i, new_ln, false))
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn rebuild_lines_with(lines List[Text], target_idx Int, repl_line Text, delete_line Bool) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < len(lines) {
+            if i == target_idx {
+                if !delete_line {
+                    b.push(repl_line)
+                }
+            } else {
+                b.push(lines[i])
+            }
+            if d_inc(i) < len(lines) {
+                b.push("\n")
+            }
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Finds single top-level ` = ` assignment position in a statement line (excluding `==`, `!=`, `<=`, `>=`, `=>`).
+    pure fn find_assign_eq(ln Text) Option[Int] {
+        let n = ln.len()
+        var i = 0
+        var pdepth = 0
+        var bdepth = 0
+        while i < n {
+            let c = ln.byte_at(i)
+            if c == b'"' {
+                i = d_inc(i)
+                while i < n && ln.byte_at(i) != b'"' {
+                    if ln.byte_at(i) == b'\\' { i = d_inc(i) }
+                    i = d_inc(i)
+                }
+                i = d_inc(i)
+                continue
+            }
+            if c == b'(' { pdepth = d_inc(pdepth) } else if c == b')' { pdepth = d_dec(pdepth) }
+            else if c == b'[' { bdepth = d_inc(bdepth) } else if c == b']' { bdepth = d_dec(bdepth) }
+            else if c == b'=' && pdepth == 0 && bdepth == 0 {
+                let prev = if i > 0 { ln.byte_at(d_dec(i)) } else { b' ' }
+                let nxt = if d_inc(i) < n { ln.byte_at(d_inc(i)) } else { b' ' }
+                if !prev.match(b'=' | b'!' | b'<' | b'>') && !nxt.match(b'=' | b'>') {
+                    return Some(i)
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Generates `cond_negate` mutants (`if c {` -> `if !(c) {`), never touching specs/comments.
+    pure fn generate_cond_negate_mutants(
+        hdr Text,
+        body Text,
+        trl Text,
+        inout out List[(Text, Text, Text)]
+    ) {
+        let lines = body.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 3 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !PccMutationAuditor.is_protected_spec_line(tr) {
+                match ln.find("if ") {
+                    Some(ip) => {
+                        let left_ok = ip == 0 || ln.byte_at(d_dec(ip)).match(b' ' | b'\t' | b'{')
+                        if left_ok {
+                            let after_if = ln[ip + 3..ln.len()]
+                            match after_if.find("{") {
+                                Some(bp) => {
+                                    let cond = after_if[0..bp].trim()
+                                    if !cond.is_empty() && !cond.starts_with("let ") {
+                                        let new_ln = ln[0..ip + 3] ++ "!(" ++ cond ++ ") " ++ after_if[bp..after_if.len()]
+                                        let mb = PccMutationAuditor.rebuild_lines_with(lines, i, new_ln, false)
+                                        let mid = if count == 0 { "cond_negate" } else { "cond_negate_" ++ text.from_int(count) }
+                                        out.push((mid, "negate branch condition `if " ++ cond ++ "`", hdr ++ mb ++ trl))
+                                        count = d_inc(count)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Generates `stmt_delete` mutants deleting a single live assignment / swap / `list.set` / `arr[i] = ...`
+    /// statement inside the body (NEVER touching `requires`/`ensures`/`invariant`/`decreases`/`assert`/`ghost`).
+    pure fn generate_stmt_delete_mutants(
+        hdr Text,
+        body Text,
+        trl Text,
+        inout out List[(Text, Text, Text)]
+    ) {
+        let lines = body.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 4 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !PccMutationAuditor.is_protected_spec_line(tr)
+                && !tr.starts_with("let ") && !tr.starts_with("var ")
+                && !tr.starts_with("if ") && !tr.starts_with("else")
+                && !tr.starts_with("while ") && !tr.starts_with("for ")
+                && !tr.starts_with("return") && !tr.starts_with("break")
+                && !tr.starts_with("continue") && !tr.starts_with("match ")
+                && !tr.contains("{") && !tr.contains("}") {
+                let is_mut_call = tr.contains(".set(") || tr.contains(".swap(") || tr.starts_with("swap(")
+                    || tr.starts_with("mem.swap(") || tr.contains(".push(")
+                let is_assign = PccMutationAuditor.find_assign_eq(tr).is_some()
+                if is_mut_call || is_assign {
+                    let mb = PccMutationAuditor.rebuild_lines_with(lines, i, "", true)
+                    let mid = if count == 0 { "stmt_delete" } else { "stmt_delete_" ++ text.from_int(count) }
+                    out.push((mid, "delete live statement `" ++ tr ++ "`", hdr ++ mb ++ trl))
+                    count = d_inc(count)
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Generates `elem_overwrite` mutants replacing the RHS of an element assignment
+    /// (`a[j] = expr`, `a.set(j, expr)`, or `a.field = expr`) with constant `0`
+    /// to catch sorting/container specs missing element conservation / permutation!
+    pure fn generate_elem_overwrite_mutants(
+        hdr Text,
+        body Text,
+        trl Text,
+        inout out List[(Text, Text, Text)]
+    ) {
+        let lines = body.lines()
+        var count = 0
+        var ghost_depth = 0
+        var i = 0
+        while i < len(lines) && count < 4 {
+            let ln = lines[i]
+            let tr = ln.trim()
+            if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if ghost_depth > 0 {
+                if tr.contains("{") { ghost_depth = d_inc(ghost_depth) }
+                if tr.contains("}") { ghost_depth = d_dec(ghost_depth) }
+                i = d_inc(i)
+                continue
+            }
+            if !PccMutationAuditor.is_protected_spec_line(tr)
+                && !tr.starts_with("let ") && !tr.starts_with("var ")
+                && !tr.contains("{") && !tr.contains("}") {
+                // Pattern 1: `a.set(j, expr)` -> `a.set(j, 0)`
+                match ln.find(".set(") {
+                    Some(sp) => {
+                        let arg_start = sp + 5
+                        if arg_start < ln.len() {
+                            let rest = ln[arg_start..ln.len()]
+                            match rest.find(",") {
+                                Some(cp) => {
+                                    let after_c = rest[d_inc(cp)..rest.len()]
+                                    match after_c.rfind(")") {
+                                        Some(rp) => {
+                                            let rhs_s = after_c[0..rp].trim()
+                                            if !rhs_s.is_empty() && rhs_s != "0" {
+                                                let new_ln = ln[0..arg_start + d_inc(cp)] ++ " 0" ++ after_c[rp..after_c.len()]
+                                                let mb = PccMutationAuditor.rebuild_lines_with(lines, i, new_ln, false)
+                                                let mid = if count == 0 { "elem_overwrite" } else { "elem_overwrite_" ++ text.from_int(count) }
+                                                out.push((mid, "overwrite element write `" ++ tr ++ "` RHS with `0`", hdr ++ mb ++ trl))
+                                                count = d_inc(count)
+                                                i = d_inc(i)
+                                                continue
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                // Pattern 2: `a[j] = expr` OR `a.field = expr` -> `... = 0`
+                match PccMutationAuditor.find_assign_eq(ln) {
+                    Some(eqp) => {
+                        let lhs_s = ln[0..eqp].trim()
+                        let rhs_s = ln[d_inc(eqp)..ln.len()].trim()
+                        let is_elem_lhs = (lhs_s.contains("[") && lhs_s.ends_with("]")) || lhs_s.contains(".")
+                        if is_elem_lhs && !rhs_s.is_empty() && rhs_s != "0" {
+                            let new_ln = ln[0..d_inc(eqp)] ++ " 0"
+                            let mb = PccMutationAuditor.rebuild_lines_with(lines, i, new_ln, false)
+                            let mid = if count == 0 { "elem_overwrite" } else { "elem_overwrite_" ++ text.from_int(count) }
+                            out.push((mid, "overwrite element `" ++ lhs_s ++ "` with `0`", hdr ++ mb ++ trl))
+                            count = d_inc(count)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
         }
     }
 
     /// Generates single-point mutants strictly inside `fn_name`'s body (never touching contracts!).
-    pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)] {
+    /// Covers degenerate returns/no-op, boundary flips, arithmetic flips, `cond_negate`,
+    /// `stmt_delete`, `elem_overwrite`, and branch drops.
+    pub pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)] {
         var out List[(Text, Text, Text)] = []
         let (hdr, body, trl) = match PccMutationAuditor.split_fn_body(src, fn_name) {
             Some(parts) => parts
             None => { return out }
         }
-        // 1. Degenerate constant returns `0` and `1`
-        out.push(("const_0", "replace body with `0`", hdr ++ "\n    0\n" ++ trl))
-        out.push(("const_1", "replace body with `1`", hdr ++ "\n    1\n" ++ trl))
-        // 2. Comparison boundary shifts & arithmetic flips
+        let has_ret = PccMutationAuditor.fn_header_returns_value(hdr, fn_name)
+        // 1. Degenerate constant returns `0` and `1` (or empty no-op body for Unit/inout fns)
+        if has_ret {
+            out.push(("const_0", "replace body with `0`", hdr ++ "\n    0\n" ++ trl))
+            out.push(("const_1", "replace body with `1`", hdr ++ "\n    1\n" ++ trl))
+        } else {
+            out.push(("noop_body", "replace body with empty no-op", hdr ++ "\n" ++ trl))
+        }
+        // 2. Comparison boundary shifts & arithmetic flips (non-spec lines only)
         let ops = [
             ("cmp_lt_to_le", "shift `<` to `<=`", " < ", " <= "),
             ("cmp_le_to_lt", "shift `<=` to `<`", " <= ", " < "),
@@ -114,44 +433,51 @@ impl PccMutationAuditor {
         var oi = 0
         while oi < len(ops) {
             let (id, desc, from_s, to_s) = ops[oi]
-            match PccMutationAuditor.replace_first(body, from_s, to_s) {
+            match PccMutationAuditor.replace_first_non_spec(body, from_s, to_s) {
                 Some(mb) => { out.push((id, desc, hdr ++ mb ++ trl)) }
                 None => {}
             }
             oi = d_inc(oi)
         }
-        // 4. Branch drop: if body has `if ... { A } ... else { B }`, drop cleanly to first then-arm or final else-arm
-        match body.find("} else {") {
-            Some(ep) => {
-                let before_else = body[0..ep]
-                let after_else = body[ep + 8..body.len()]
-                match before_else.find("{") {
-                    Some(tp) => {
-                        let first_arm_slice = before_else[d_inc(tp)..before_else.len()]
-                        let end_pos = first_arm_slice.find("}") ?? first_arm_slice.len()
-                        let then_arm = first_arm_slice[0..end_pos].trim()
-                        if !then_arm.is_empty() && !then_arm.contains("{") && !then_arm.contains("}") {
-                            out.push(("drop_to_then", "drop `if` to then-branch", hdr ++ "\n    " ++ then_arm ++ "\n" ++ trl))
+        // 3. Branch condition negation (`if c {` -> `if !(c) {`)
+        PccMutationAuditor.generate_cond_negate_mutants(hdr, body, trl, out)
+        // 4. Live statement deletion (`stmt_delete`) & element overwrite (`elem_overwrite`)
+        PccMutationAuditor.generate_stmt_delete_mutants(hdr, body, trl, out)
+        PccMutationAuditor.generate_elem_overwrite_mutants(hdr, body, trl, out)
+        // 5. Branch drop: if body has `if ... { A } ... else { B }`, drop cleanly to then-arm or else-arm
+        if has_ret {
+            match body.find("} else {") {
+                Some(ep) => {
+                    let before_else = body[0..ep]
+                    let after_else = body[ep + 8..body.len()]
+                    match before_else.find("{") {
+                        Some(tp) => {
+                            let first_arm_slice = before_else[d_inc(tp)..before_else.len()]
+                            let end_pos = first_arm_slice.find("}") ?? first_arm_slice.len()
+                            let then_arm = first_arm_slice[0..end_pos].trim()
+                            if !then_arm.is_empty() && !then_arm.contains("{") && !then_arm.contains("}") {
+                                out.push(("drop_to_then", "drop `if` to then-branch", hdr ++ "\n    " ++ then_arm ++ "\n" ++ trl))
+                            }
                         }
+                        None => {}
                     }
-                    None => {}
-                }
-                match after_else.find("}") {
-                    Some(cp) => {
-                        let else_arm = after_else[0..cp].trim()
-                        if !else_arm.is_empty() && !else_arm.contains("{") && !else_arm.contains("}") {
-                            out.push(("drop_to_else", "drop `if` to else-branch", hdr ++ "\n    " ++ else_arm ++ "\n" ++ trl))
+                    match after_else.find("}") {
+                        Some(cp) => {
+                            let else_arm = after_else[0..cp].trim()
+                            if !else_arm.is_empty() && !else_arm.contains("{") && !else_arm.contains("}") {
+                                out.push(("drop_to_else", "drop `if` to else-branch", hdr ++ "\n    " ++ else_arm ++ "\n" ++ trl))
+                            }
                         }
+                        None => {}
                     }
-                    None => {}
                 }
+                None => {}
             }
-            None => {}
         }
         out
     }
 
-    pure fn count_ifs(s Text) Int {
+    pub pure fn count_ifs(s Text) Int {
         var c = 0
         var i = 0
         while i + 3 <= s.len() {
@@ -163,124 +489,210 @@ impl PccMutationAuditor {
         c
     }
 
-    /// Automatic Lean `omega` equivalent-mutant check:
-    /// Proves `∀ params, requires -> orig_fn(params) = mut_fn(params)` via `taut-lean --strict`!
-    fn check_mutant_equivalent_omega(
+    /// Fast 4-Stage mutation audit for a single function `fn_name` using `cache`:
+    ///   Stage 4: Content-addressed cache lookup (~0 ms on hit)
+    ///   Stage 1: Scoped single-function slice + concrete contract falsification (0 `taut-lean` on kill!)
+    ///   Stage 3a: Single batched `taut-lean --strict` verification of remaining un-falsified mutants
+    ///   Stage 2: Microsecond concrete boundary witness probe (`orig(x) != mut(x)`) -> skips `taut-lean`!
+    ///   Stage 3b: Single batched `taut-lean --strict` `omega` equivalence check for ambiguous survivors
+    pub fn audit_bundle_fn_cached(
         orig_bundle mir.HighMirPccBundle,
-        mut_bundle mir.HighMirPccBundle,
-        fn_name Text
-    ) Bool {
-        let fmeta = match orig_bundle.find_fn_export(fn_name) {
+        src Text,
+        fn_name Text,
+        inout cache MutationAuditCache
+    ) Result[MutationAuditReport, Text] {
+        let t0 = time.Instant.now()
+        // Stage 1: Isolate `fn_name` + its helper callees/types so untouched siblings are never re-checked!
+        let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
+        let ckey = MutationAuditCache.cache_key(fn_name, scoped_src)
+        // Stage 4: Content-addressed cache lookup
+        match cache.lookup(ckey) {
+            Some(hit) => { return Ok(hit) }
+            None => {}
+        }
+
+        let scoped_bundle = match mir.HighMirPccExporter.export_source(fn_name, scoped_src) {
+            Ok(b) => b
+            Err(_) => orig_bundle
+        }
+        let orig_parsed = match syntax.Parser.parse_source(scoped_src) {
+            Ok(p) => p
+            Err(pe) => { return Err("parse error in scoped source: " ++ pe.message) }
+        }
+
+        let muts = PccMutationAuditor.generate_mutants(scoped_src, fn_name)
+        let n_muts = len(muts)
+        var verdicts List[MutVerdict] = []
+        var details List[Text] = []
+        var witnesses List[Text] = []
+        var i = 0
+        while i < n_muts {
+            verdicts.push(MutVerdict.MutKilled)
+            details.push("")
+            witnesses.push("")
+            i = d_inc(i)
+        }
+
+        var concrete_kills = 0
+        var concrete_wits = 0
+        var lean_calls = 0
+
+        let fmeta = match scoped_bundle.find_fn_export(fn_name) {
             Some(fm) => fm
-            None => { return false }
-        }
-        if fmeta.has_loop || fmeta.is_inout {
-            return false
-        }
-        let lfn = fmeta.lean_fn_name
-        let orig_def = orig_bundle.eval_lean_source.replace_all("def " ++ lfn ++ " ", "def orig_" ++ lfn ++ " ")
-        let mut_def = mut_bundle.eval_lean_source.replace_all("def " ++ lfn ++ " ", "def mut_" ++ lfn ++ " ")
-        // Keep only the `def mut_...` lines from `mut_def` (avoid duplicating preamble!)
-        let mut_lines = mut_def.lines()
-        let md_b = text.TextBuilder.new()
-        var capturing = false
-        var li = 0
-        while li < len(mut_lines) {
-            let ln = mut_lines[li]
-            if ln.starts_with("def mut_" ++ lfn ++ " ") {
-                capturing = true
-            } else if capturing
-                && (ln.starts_with("def ") || ln.starts_with("theorem ") || ln.starts_with("structure ")) {
-                capturing = false
-            }
-            if capturing {
-                md_b.push_line(ln)
-            }
-            li = d_inc(li)
-        }
-        let mut_def_only = md_b.finish()
-        if mut_def_only.is_empty() {
-            return false
+            None => { return Err("error[PCC-MUTATE]: exported metadata missing for `" ++ fn_name ++ "`") }
         }
 
-        let b = text.TextBuilder.new()
-        b.push(orig_def)
-        b.push("\n")
-        b.push(mut_def_only)
-        b.push("\ntheorem pcc_mut_equiv")
-        let args_b = text.TextBuilder.new()
-        var pi = 0
-        while pi < len(fmeta.param_names) {
-            let pname = fmeta.param_names[pi]
-            b.push(" (")
-            b.push(pname)
-            b.push(" : Int)")
-            if pi < len(fmeta.param_tys) && fmeta.param_tys[pi].kind.is_narrow_int() {
-                let lo = fmeta.param_tys[pi].kind.int_min_i64()
-                let hi = fmeta.param_tys[pi].kind.int_max_i64()
-                b.push(" (_h_")
-                b.push(pname)
-                b.push("_lo : (")
-                b.push(pname)
-                b.push(" >= (")
-                b.push_int(lo)
-                b.push(" : Int))) (_h_")
-                b.push(pname)
-                b.push("_hi : (")
-                b.push(pname)
-                b.push(" <= (")
-                b.push_int(hi)
-                b.push(" : Int)))")
+        // Stage 1b + Stage 2: Parse/lower each mutant, run microsecond concrete contract falsification
+        // (proving `MutKilled` without Lean) AND microsecond concrete witness probe (`orig != mut`,
+        // skipping `taut-lean` equivalence check on weak-spec survivors)!
+        var batch_items List[BatchMutItem] = []
+        var i = 0
+        while i < n_muts {
+            let (mid, _, msrc) = muts[i]
+            match syntax.Parser.parse_source(msrc) {
+                Err(pe) => {
+                    verdicts[i] = MutVerdict.MutKilled
+                    details[i] = "rejected at parse: " ++ pe.message
+                }
+                Ok(mparsed) => {
+                    match mir.AstLowerer.lower_program_with_config(
+                        fn_name ++ "_" ++ mid, mparsed.arena, mparsed.program, mir.MirLowerConfig.default()
+                    ) {
+                        Err(le) => {
+                            verdicts[i] = MutVerdict.MutKilled
+                            details[i] = "rejected at MIR lowering: " ++ le
+                        }
+                        Ok(mmir) => {
+                            match PccMutateFast.falsify_mutant_contract(
+                                mmir,
+                                fn_name,
+                                mparsed.arena,
+                                mparsed.program,
+                                msrc
+                            ) {
+                                Some(cex_reason) => {
+                                    verdicts[i] = MutVerdict.MutKilled
+                                    details[i] = "killed by fast concrete probe (" ++ cex_reason ++ ")"
+                                    concrete_kills = d_inc(concrete_kills)
+                                }
+                                None => {
+                                    match mir.HighMirPccExporter.export_pre_rc_module(
+                                        mmir,
+                                        mparsed.arena,
+                                        mparsed.program,
+                                        msrc
+                                    ) {
+                                        Err(pe) => {
+                                            verdicts[i] = MutVerdict.MutKilled
+                                            details[i] = "rejected at PCC export: " ++ pe.message
+                                        }
+                                        Ok(mbundle) => {
+                                            // Pre-check Stage-2 concrete witness BEFORE calling `taut-lean` so
+                                            // Stage 3 combines verification + equivalence into ONE subprocess!
+                                            var needs_equiv = true
+                                            match PccMutateFast.find_distinguishing_witness(
+                                                scoped_bundle.mir_module, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+                                            ) {
+                                                Some(wit) => {
+                                                    witnesses[i] = wit.format_compact()
+                                                    needs_equiv = false
+                                                }
+                                                None => {}
+                                            }
+                                            batch_items.push(BatchMutItem {
+                                                    fn_idx = 0
+                                                    mut_idx = i
+                                                    fn_name = fn_name
+                                                    lean_fn = fmeta.lean_fn_name
+                                                    is_inout = fmeta.is_inout
+                                                    inout_rec = fmeta.inout_record
+                                                    returns_unit = fmeta.returns_unit
+                                                    has_loop = fmeta.has_loop
+                                                    param_names = fmeta.param_names
+                                                    param_tys = fmeta.param_tys
+                                                    req_props = fmeta.req_props
+                                                    mut_bundle = mbundle
+                                                    check_equiv = needs_equiv
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            if pi > 0 { args_b.push(" ") }
-            args_b.push(pname)
-            pi = d_inc(pi)
-        }
-        var ri = 0
-        while ri < len(fmeta.req_props) {
-            b.push(" (_h_req_")
-            b.push_int(ri)
-            b.push(" : ")
-            b.push(fmeta.req_props[ri])
-            b.push(")")
-            ri = d_inc(ri)
-        }
-        let args_s = args_b.finish()
-        b.push(" :\n    orig_")
-        b.push(lfn)
-        b.push(" ")
-        b.push(args_s)
-        b.push(" = mut_")
-        b.push(lfn)
-        b.push(" ")
-        b.push(args_s)
-        b.push_line(" := by")
-        let n_ifs = PccMutationAuditor.count_ifs(orig_def) + PccMutationAuditor.count_ifs(mut_def_only)
-        b.push("  dsimp only [orig_")
-        b.push(lfn)
-        b.push(", mut_")
-        b.push(lfn)
-        if n_ifs >= 2 {
-            b.push_line("]")
-            let max_s = if n_ifs > 6 { 6 } else { n_ifs }
-            var si = 0
-            while si < max_s {
-                b.push_line("  all_goals try split")
-                si = d_inc(si)
-            }
-            b.push_line("  all_goals omega")
-        } else if n_ifs == 1 {
-            b.push_line("] <;> split <;> omega")
-        } else {
-            b.push_line("] <;> omega")
+            i = d_inc(i)
         }
 
-        match PccKernelGate.run_lean_temp(
-            "tautc_pcc_eq", "mut_equiv.lean", b.finish(), find_taut_lean_bin(), ["verify-file", "--strict"]
-        ) {
-            Ok((ok, _, _)) => ok
-            Err(_) => false
+        // Stage 3: ONE combined `taut-lean --strict` invocation verifies ALL surviving mutants AND
+        // proves equivalence for ALL Stage-2-indistinguishable survivors simultaneously!
+        let (outcomes, b_calls) = PccMutateBatch.run_combined_batch(scoped_bundle, batch_items)
+        lean_calls = d_add(lean_calls, b_calls)
+        var bi = 0
+        while bi < len(batch_items) && bi < len(outcomes) {
+            let orig_i = batch_items[bi].mut_idx
+            let oc = outcomes[bi]
+            if !oc.survived {
+                verdicts[orig_i] = MutVerdict.MutKilled
+                details[orig_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
+                witnesses[orig_i] = ""
+            } else if oc.is_equiv {
+                verdicts[orig_i] = MutVerdict.MutEquivalent
+                details[orig_i] = "proved equivalent by batched Lean `omega`"
+                witnesses[orig_i] = ""
+            } else {
+                verdicts[orig_i] = MutVerdict.MutSurvivedWeakSpec
+                if !witnesses[orig_i].is_empty() {
+                    concrete_wits = d_inc(concrete_wits)
+                    details[orig_i] = "SURVIVED & non-equivalent (" ++ witnesses[orig_i] ++ "): weak spec!"
+                } else {
+                    details[orig_i] = "SURVIVED & non-equivalent: weak `ensures` spec!"
+                }
+            }
+            bi = d_inc(bi)
         }
+
+        var entries List[MutantEntry] = []
+        var killed = 0
+        var equiv = 0
+        var weak = 0
+        i = 0
+        while i < n_muts {
+            let (mid, mdesc, _) = muts[i]
+            let vd = verdicts[i]
+            match vd {
+                MutVerdict.MutKilled => { killed = d_inc(killed) }
+                MutVerdict.MutEquivalent => { equiv = d_inc(equiv) }
+                MutVerdict.MutSurvivedWeakSpec => { weak = d_inc(weak) }
+            }
+            entries.push(MutantEntry {
+                    id = mid
+                    description = mdesc
+                    verdict = vd
+                    detail = details[i]
+                    witness = witnesses[i]
+            })
+            i = d_inc(i)
+        }
+        let non_equiv = n_muts - equiv
+        let pct = if non_equiv <= 0 { 100 } else { (killed * 100) / non_equiv }
+        let rep = MutationAuditReport {
+            fn_name = fn_name
+            total = n_muts
+            killed = killed
+            equivalent = equiv
+            survived_weak_spec = weak
+            effective_kill_pct = pct
+            elapsed_ms = t0.elapsed_ms()
+            lean_invocations = lean_calls
+            concrete_kills = concrete_kills
+            concrete_witnesses = concrete_wits
+            cache_hit = false
+            entries = entries
+        }
+        cache.store(ckey, rep)
+        Ok(rep)
     }
 
     pub fn audit_bundle_fn(
@@ -288,72 +700,155 @@ impl PccMutationAuditor {
         src Text,
         fn_name Text
     ) Result[MutationAuditReport, Text] {
-        let muts = PccMutationAuditor.generate_mutants(src, fn_name)
+        var cache = MutationAuditCache.new()
+        PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, src, fn_name, cache)
+    }
+
+    /// L0 (`PureVerifier`) + Concrete `List[Int]` MIR fallback for container functions using
+    /// `OpListSet` (`a[j] = expr` / `a.set(j, expr)`) outside current High-MIR PCC export scope.
+    pub fn audit_fn_l0_container(
+        src Text,
+        fn_name Text,
+        inout cache MutationAuditCache
+    ) Result[MutationAuditReport, Text] {
+        let t0 = time.Instant.now()
+        let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
+        let ckey = MutationAuditCache.cache_key(fn_name ++ ":l0", scoped_src)
+        match cache.lookup(ckey) {
+            Some(hit) => { return Ok(hit) }
+            None => {}
+        }
+        let orig_parsed = match syntax.Parser.parse_source(scoped_src) {
+            Ok(p) => p
+            Err(pe) => { return Err("parse error: " ++ pe.message) }
+        }
+        let base_rep = tv.PureVerifier.check_parsed(orig_parsed, scoped_src, false)
+        if !base_rep.ok || !base_rep.all_clauses_proved() {
+            return Err("baseline `" ++ fn_name ++ "` failed L0 verification before mutation audit")
+        }
+        let orig_mir = match mir.AstLowerer.lower_program_with_config(
+            fn_name, orig_parsed.arena, orig_parsed.program, mir.MirLowerConfig.default()
+        ) {
+            Ok(m) => m
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        let muts = PccMutationAuditor.generate_mutants(scoped_src, fn_name)
         var entries List[MutantEntry] = []
         var killed = 0
-        var equiv = 0
         var weak = 0
+        var concrete_wits = 0
         var i = 0
         while i < len(muts) {
             let (mid, mdesc, msrc) = muts[i]
-            match mir.HighMirPccExporter.export_source(fn_name ++ "_" ++ mid, msrc) {
+            match syntax.Parser.parse_source(msrc) {
                 Err(pe) => {
                     killed = d_inc(killed)
-                    entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "rejected at PCC export: " ++ pe.message })
+                    entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "parse rejected: " ++ pe.message, witness = "" })
                 }
-                Ok(mbundle) => {
-                    let mv = PccKernelGate.verify_bundle_taut_lean(mbundle, false)
-                    if !mv.ok {
+                Ok(mp) => {
+                    let mrep = tv.PureVerifier.check_parsed(mp, msrc, false)
+                    if !mrep.ok || !mrep.all_clauses_proved() {
                         killed = d_inc(killed)
-                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by kernel (" ++ mv.failed_theorem ++ ")" })
-                    } else if PccMutationAuditor.check_mutant_equivalent_omega(orig_bundle, mbundle, fn_name) {
-                        equiv = d_inc(equiv)
-                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutEquivalent, detail = "proved equivalent by Lean `omega`" })
+                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutKilled, detail = "killed by L0 verifier", witness = "" })
                     } else {
+                        var wtxt = ""
+                        match mir.AstLowerer.lower_program_with_config(
+                            fn_name ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
+                        ) {
+                            Ok(mmir) => match PccMutateFast.find_distinguishing_witness(
+                                orig_mir, mmir, fn_name, orig_parsed.arena, orig_parsed.program, scoped_src
+                            ) {
+                                Some(w) => {
+                                    wtxt = w.format_compact()
+                                    concrete_wits = d_inc(concrete_wits)
+                                }
+                                None => {}
+                            }
+                            Err(_) => {}
+                        }
                         weak = d_inc(weak)
-                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec, detail = "SURVIVED & non-equivalent: weak `ensures` spec!" })
+                        let det = if !wtxt.is_empty() {
+                            "SURVIVED & non-equivalent (" ++ wtxt ++ "): weak spec!"
+                        } else {
+                            "SURVIVED L0 verification: weak `ensures` spec!"
+                        }
+                        entries.push(MutantEntry { id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec, detail = det, witness = wtxt })
                     }
                 }
             }
             i = d_inc(i)
         }
-        let non_equiv = len(muts) - equiv
-        let pct = if non_equiv <= 0 { 100 } else { (killed * 100) / non_equiv }
-        Ok(MutationAuditReport {
-                fn_name = fn_name
-                total = len(muts)
-                killed = killed
-                equivalent = equiv
-                survived_weak_spec = weak
-                effective_kill_pct = pct
-                entries = entries
-        })
+        let pct = if len(muts) <= 0 { 100 } else { (killed * 100) / len(muts) }
+        let rep = MutationAuditReport {
+            fn_name = fn_name
+            total = len(muts)
+            killed = killed
+            equivalent = 0
+            survived_weak_spec = weak
+            effective_kill_pct = pct
+            elapsed_ms = t0.elapsed_ms()
+            lean_invocations = 0
+            concrete_kills = 0
+            concrete_witnesses = concrete_wits
+            cache_hit = false
+            entries = entries
+        }
+        cache.store(ckey, rep)
+        Ok(rep)
+    }
+
+    pub fn audit_source_cached(
+        src Text,
+        fn_name Text,
+        inout cache MutationAuditCache
+    ) Result[MutationAuditReport, Text] {
+        let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
+        let ckey = MutationAuditCache.cache_key(fn_name, scoped_src)
+        match cache.lookup(ckey) {
+            Some(hit) => { return Ok(hit) }
+            None => {}
+        }
+        match mir.HighMirPccExporter.export_source(fn_name, scoped_src) {
+            Ok(orig_bundle) => {
+                let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+                if !base_v.ok {
+                    return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
+                }
+                PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, scoped_src, fn_name, cache)
+            }
+            Err(e) => {
+                if e.message.contains("OpListSet") || e.message.contains("OpListNew")
+                    || e.message.contains("OpListPush") {
+                    return PccMutationAuditor.audit_fn_l0_container(src, fn_name, cache)
+                }
+                Err(e.format_human())
+            }
+        }
     }
 
     pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text] {
-        let orig_bundle = match mir.HighMirPccExporter.export_source(fn_name, src) {
-            Ok(b) => b
-            Err(e) => { return Err(e.format_human()) }
-        }
-        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
-        if !base_v.ok {
-            return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
-        }
-        PccMutationAuditor.audit_bundle_fn(orig_bundle, src, fn_name)
+        var cache = MutationAuditCache.new()
+        PccMutationAuditor.audit_source_cached(src, fn_name, cache)
     }
 
-    /// Audits all contracted functions (or a specific `filter_fn`) in `src` fail-closed.
-    pub fn audit_all_contracted(
+    /// Audits all contracted functions (or a specific `filter_fn`) in `src` fail-closed with
+    /// cross-function single-invocation `taut-lean --strict` batching + Stage-4 cache!
+    pub fn audit_all_contracted_cached(
         src Text,
-        filter_fn Text
+        filter_fn Text,
+        inout cache MutationAuditCache
     ) Result[List[MutationAuditReport], Text] {
+        let t_all = time.Instant.now()
         let orig_bundle = match mir.HighMirPccExporter.export_source("spec_mutate", src) {
             Ok(b) => b
-            Err(e) => { return Err(e.format_human()) }
-        }
-        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
-        if !base_v.ok {
-            return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
+            Err(e) => {
+                if (e.message.contains("OpListSet") || e.message.contains("OpListNew") || e.message.contains("OpListPush"))
+                    && !filter_fn.is_empty() {
+                    let r = PccMutationAuditor.audit_fn_l0_container(src, filter_fn, cache)?
+                    return Ok([r])
+                }
+                return Err(e.format_human())
+            }
         }
         var target_fns List[Text] = []
         var fi = 0
@@ -372,14 +867,244 @@ impl PccMutationAuditor {
             }
             return Err("error[PCC-MUTATE]: no contracted functions with `ensures` found to audit")
         }
+        // Single-function fast path delegates directly to `audit_bundle_fn_cached`.
+        if len(target_fns) == 1 {
+            let tfn = target_fns[0]
+            let scoped = PccMutateFast.extract_scoped_source(src, tfn)
+            let ckey = MutationAuditCache.cache_key(tfn, scoped)
+            match cache.lookup(ckey) {
+                Some(hit) => { return Ok([hit]) }
+                None => {}
+            }
+            let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+            if !base_v.ok {
+                return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
+            }
+            let rep = PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, src, tfn, cache)?
+            return Ok([rep])
+        }
+
+        // Multi-function cross-function batch path:
+        //   1. Serve all Stage-4 cache hits in 0 ms
+        //   2. Verify baseline ONCE if any target missed cache
+        //   3. Run Stage 1 (scoped slice + concrete contract falsification) & Stage 2 (concrete witness probe)
+        //      in-process across ALL uncached functions
+        //   4. Run ONE combined `PccMutateBatch.run_combined_batch` across ALL uncached functions!
+        let n_fns = len(target_fns)
         var reports List[MutationAuditReport] = []
+        var is_cached List[Bool] = []
+        var fn_ckeys List[Text] = []
+        var fn_mut_ids List[List[Text]] = []
+        var fn_mut_descs List[List[Text]] = []
+        var fn_verdicts List[List[MutVerdict]] = []
+        var fn_details List[List[Text]] = []
+        var fn_witnesses List[List[Text]] = []
+        var fn_ckills List[Int] = []
+        var any_miss = false
         var ti = 0
-        while ti < len(target_fns) {
-            let rep = PccMutationAuditor.audit_bundle_fn(orig_bundle, src, target_fns[ti])?
-            reports.push(rep)
+        while ti < n_fns {
+            let tfn = target_fns[ti]
+            let scoped = PccMutateFast.extract_scoped_source(src, tfn)
+            let ckey = MutationAuditCache.cache_key(tfn, scoped)
+            fn_ckeys.push(ckey)
+            match cache.lookup(ckey) {
+                Some(hit) => {
+                    reports.push(hit)
+                    is_cached.push(true)
+                }
+                None => {
+                    reports.push(MutationAuditReport {
+                            fn_name = tfn, total = 0, killed = 0, equivalent = 0, survived_weak_spec = 0,
+                            effective_kill_pct = 100, elapsed_ms = 0, lean_invocations = 0,
+                            concrete_kills = 0, concrete_witnesses = 0, cache_hit = false, entries = []
+                    })
+                    is_cached.push(false)
+                    any_miss = true
+                }
+            }
+            fn_mut_ids.push([]); fn_mut_descs.push([]); fn_verdicts.push([])
+            fn_details.push([]); fn_witnesses.push([]); fn_ckills.push(0)
+            ti = d_inc(ti)
+        }
+        if !any_miss {
+            return Ok(reports)
+        }
+
+        let base_v = PccKernelGate.verify_bundle_taut_lean(orig_bundle, false)
+        if !base_v.ok {
+            return Err("baseline failed PCC before mutation audit:\n" ++ base_v.source_diagnostic)
+        }
+
+        var all_batch List[BatchMutItem] = []
+        ti = 0
+        while ti < n_fns {
+            if !is_cached[ti] {
+                let tfn = target_fns[ti]
+                let scoped = PccMutateFast.extract_scoped_source(src, tfn)
+                let orig_parsed = match syntax.Parser.parse_source(scoped) {
+                    Ok(p) => p
+                    Err(pe) => { return Err("parse error in scoped source: " ++ pe.message) }
+                }
+                let scoped_mir = match mir.AstLowerer.lower_program_with_config(
+                    tfn, orig_parsed.arena, orig_parsed.program, mir.MirLowerConfig.default()
+                ) {
+                    Ok(m) => m
+                    Err(_) => orig_bundle.mir_module
+                }
+                let fmeta = match orig_bundle.find_fn_export(tfn) {
+                    Some(fm) => fm
+                    None => { return Err("missing export metadata for `" ++ tfn ++ "`") }
+                }
+                let muts = PccMutationAuditor.generate_mutants(scoped, tfn)
+                var ids List[Text] = []; var descs List[Text] = []
+                var vds List[MutVerdict] = []; var dets List[Text] = []; var wits List[Text] = []
+                var ckills = 0
+                var mi = 0
+                while mi < len(muts) {
+                    let (mid, mdesc, msrc) = muts[mi]
+                    ids.push(mid); descs.push(mdesc)
+                    vds.push(MutVerdict.MutKilled); dets.push(""); wits.push("")
+                    match syntax.Parser.parse_source(msrc) {
+                        Err(pe) => { dets[mi] = "rejected at parse: " ++ pe.message }
+                        Ok(mp) => match mir.AstLowerer.lower_program_with_config(
+                            tfn ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
+                        ) {
+                            Err(le) => { dets[mi] = "rejected at MIR lowering: " ++ le }
+                            Ok(mmir) => match PccMutateFast.falsify_mutant_contract(mmir, tfn, mp.arena, mp.program, msrc) {
+                                Some(cex_r) => {
+                                    dets[mi] = "killed by fast concrete probe (" ++ cex_r ++ ")"
+                                    ckills = d_inc(ckills)
+                                }
+                                None => match mir.HighMirPccExporter.export_pre_rc_module(mmir, mp.arena, mp.program, msrc) {
+                                    Err(pe) => { dets[mi] = "rejected at PCC export: " ++ pe.message }
+                                    Ok(mbundle) => {
+                                        var needs_eq = true
+                                        match PccMutateFast.find_distinguishing_witness(
+                                            scoped_mir, mmir, tfn, orig_parsed.arena, orig_parsed.program, scoped
+                                        ) {
+                                            Some(wit) => {
+                                                wits[mi] = wit.format_compact()
+                                                needs_eq = false
+                                            }
+                                            None => {}
+                                        }
+                                        all_batch.push(BatchMutItem {
+                                                fn_idx = ti
+                                                mut_idx = mi
+                                                fn_name = tfn
+                                                lean_fn = fmeta.lean_fn_name
+                                                is_inout = fmeta.is_inout
+                                                inout_rec = fmeta.inout_record
+                                                returns_unit = fmeta.returns_unit
+                                                has_loop = fmeta.has_loop
+                                                param_names = fmeta.param_names
+                                                param_tys = fmeta.param_tys
+                                                req_props = fmeta.req_props
+                                                mut_bundle = mbundle
+                                                check_equiv = needs_eq
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    mi = d_inc(mi)
+                }
+                fn_mut_ids[ti] = ids; fn_mut_descs[ti] = descs
+                fn_verdicts[ti] = vds; fn_details[ti] = dets; fn_witnesses[ti] = wits
+                fn_ckills[ti] = ckills
+            }
+            ti = d_inc(ti)
+        }
+
+        // ONE single cross-function `taut-lean --strict` invocation for ALL uncached functions!
+        let (outcomes, total_lean_calls) = PccMutateBatch.run_combined_batch(orig_bundle, all_batch)
+        var bi = 0
+        while bi < len(all_batch) && bi < len(outcomes) {
+            let it = all_batch[bi]
+            let oc = outcomes[bi]
+            let f_i = it.fn_idx
+            let m_i = it.mut_idx
+            if !oc.survived {
+                fn_verdicts[f_i][m_i] = MutVerdict.MutKilled
+                fn_details[f_i][m_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
+                fn_witnesses[f_i][m_i] = ""
+            } else if oc.is_equiv {
+                fn_verdicts[f_i][m_i] = MutVerdict.MutEquivalent
+                fn_details[f_i][m_i] = "proved equivalent by batched Lean `omega`"
+                fn_witnesses[f_i][m_i] = ""
+            } else {
+                fn_verdicts[f_i][m_i] = MutVerdict.MutSurvivedWeakSpec
+                let w = fn_witnesses[f_i][m_i]
+                fn_details[f_i][m_i] = if !w.is_empty() {
+                    "SURVIVED & non-equivalent (" ++ w ++ "): weak spec!"
+                } else {
+                    "SURVIVED & non-equivalent: weak `ensures` spec!"
+                }
+            }
+            bi = d_inc(bi)
+        }
+
+        let tot_ms = t_all.elapsed_ms()
+        var first_miss = true
+        ti = 0
+        while ti < n_fns {
+            if !is_cached[ti] {
+                let n_m = len(fn_mut_ids[ti])
+                var ents List[MutantEntry] = []
+                var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
+                var mi = 0
+                while mi < n_m {
+                    let vd = fn_verdicts[ti][mi]
+                    match vd {
+                        MutVerdict.MutKilled => { k_cnt = d_inc(k_cnt) }
+                        MutVerdict.MutEquivalent => { e_cnt = d_inc(e_cnt) }
+                        MutVerdict.MutSurvivedWeakSpec => {
+                            w_cnt = d_inc(w_cnt)
+                            if !fn_witnesses[ti][mi].is_empty() { cw_cnt = d_inc(cw_cnt) }
+                        }
+                    }
+                    ents.push(MutantEntry {
+                            id = fn_mut_ids[ti][mi]
+                            description = fn_mut_descs[ti][mi]
+                            verdict = vd
+                            detail = fn_details[ti][mi]
+                            witness = fn_witnesses[ti][mi]
+                    })
+                    mi = d_inc(mi)
+                }
+                let neq = n_m - e_cnt
+                let pct = if neq <= 0 { 100 } else { (k_cnt * 100) / neq }
+                let rep = MutationAuditReport {
+                    fn_name = target_fns[ti]
+                    total = n_m
+                    killed = k_cnt
+                    equivalent = e_cnt
+                    survived_weak_spec = w_cnt
+                    effective_kill_pct = pct
+                    elapsed_ms = if first_miss { tot_ms } else { 0 }
+                    lean_invocations = if first_miss { total_lean_calls } else { 0 }
+                    concrete_kills = fn_ckills[ti]
+                    concrete_witnesses = cw_cnt
+                    cache_hit = false
+                    entries = ents
+                }
+                first_miss = false
+                reports[ti] = rep
+                cache.store(fn_ckeys[ti], rep)
+            }
             ti = d_inc(ti)
         }
         Ok(reports)
+    }
+
+    /// Audits all contracted functions (or a specific `filter_fn`) in `src` fail-closed.
+    pub fn audit_all_contracted(
+        src Text,
+        filter_fn Text
+    ) Result[List[MutationAuditReport], Text] {
+        var cache = MutationAuditCache.new()
+        PccMutationAuditor.audit_all_contracted_cached(src, filter_fn, cache)
     }
 }
 
@@ -494,32 +1219,16 @@ impl PccDiffOracle {
         }
         let lean_vals = PccDiffOracle.parse_prefixed_lines(r_lean.stdout, "OUT:")
         let k0_res = PccDiffOracle.build_and_run_backend(
-            taut_bin,
-            taut_p,
-            loader.PathUtil.join(tmp_dir, "b_k0"),
-            "kova",
-            "O0"
+            taut_bin, taut_p, loader.PathUtil.join(tmp_dir, "b_k0"), "kova", "O0"
         )
         let k2_res = PccDiffOracle.build_and_run_backend(
-            taut_bin,
-            taut_p,
-            loader.PathUtil.join(tmp_dir, "b_k2"),
-            "kova",
-            "O2"
+            taut_bin, taut_p, loader.PathUtil.join(tmp_dir, "b_k2"), "kova", "O2"
         )
         let a0_res = PccDiffOracle.build_and_run_backend(
-            taut_bin,
-            taut_p,
-            loader.PathUtil.join(tmp_dir, "b_a0"),
-            "llvm",
-            "O0"
+            taut_bin, taut_p, loader.PathUtil.join(tmp_dir, "b_a0"), "llvm", "O0"
         )
         let a2_res = PccDiffOracle.build_and_run_backend(
-            taut_bin,
-            taut_p,
-            loader.PathUtil.join(tmp_dir, "b_a2"),
-            "llvm",
-            "O2"
+            taut_bin, taut_p, loader.PathUtil.join(tmp_dir, "b_a2"), "llvm", "O2"
         )
         remove_temp_dir_best_effort(tmp_dir)
         let k0_vals = k0_res?

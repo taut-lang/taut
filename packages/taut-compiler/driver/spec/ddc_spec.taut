@@ -120,6 +120,7 @@ pub enum DriverCmd {
     CmdExpand = 10
     CmdTest = 11
     CmdVerifyProofs = 12
+    CmdEmitSig = 13
 }
 
 impl DriverCmd {
@@ -146,6 +147,8 @@ impl DriverCmd {
             DriverCmd.CmdBootstrapCheck
         } else if word == "expand" {
             DriverCmd.CmdExpand
+        } else if word == "emit-sig" {
+            DriverCmd.CmdEmitSig
         } else if word == "--self-test" || word == "self-test" {
             DriverCmd.CmdSelfTest
         } else {
