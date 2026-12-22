@@ -447,7 +447,7 @@ jobs:
           echo "=== S2 check packages/taut-compiler/driver (rc=$rc_pkg) ==="
           if [ "$rc_pkg" -ne 0 ]; then cat "$RUNNER_TEMP/s2_pkg_check.log"; else tail -n 15 "$RUNNER_TEMP/s2_pkg_check.log"; fi
           [ "$rc_s3" -eq 0 ] && [ "$rc_pkg" -eq 0 ]
-      - name: Enforce 100% Default-ON Full Proof Coverage Across All 18 `packages/taut-kernel/` Modules (via S3, parallel)
+      - name: Enforce 100% Default-ON Full Proof Coverage Across All 19 `packages/taut-kernel/` Modules (via S3, parallel)
         shell: bash
         run: |
           set -euo pipefail
@@ -455,7 +455,7 @@ jobs:
             bv_bounds dep_check dep_codec dep_guard dep_inductive \
             dep_kernel dep_level euf farkas main receipt \
             receipt_canon receipt_coverage receipt_seal receipt_types \
-            spec_mutate trust_report types \
+            spec_mutate spec_mutate_score trust_report types \
           | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-pure-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
 
   gpu-and-targets-linux:

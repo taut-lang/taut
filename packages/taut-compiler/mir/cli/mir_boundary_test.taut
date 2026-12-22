@@ -424,3 +424,54 @@ fn test_kbc_buf_bounds_and_vmap_fail_closed() {
     discard fb5.push_pool([3000000000])
     assert fb5.encode_checked().is_err()
 }
+
+@test
+fn test_kbc_os_random_bytes_returns_result_abi() {
+    // Regression for S2 SIGSEGV: `std_shim_crypto_src()` + `__mir_os_random_bytes` MUST wrap
+    // bytes in `Result[Bytes, CryptoError]` (`Ok(bs)` / `Err(CryptoError.RngFailure(_))`),
+    // matching `std/crypto/x25519.taut` so S2 `make_unique_temp_dir` never dereferences raw `Bytes*` as `Result`!
+    let src = "import std.crypto\nimport std.os.io\nimport std.text\npub fn main() Int {\n"
+        ++ "    let hex8 = match crypto.random_bytes(8) {\n"
+        ++ "        Ok(bs) => if bs.len() == 8 { crypto.crypto_bytes_to_hex(bs) } else { \"BADLEN\" }\n"
+        ++ "        Err(_) => \"ERR8\"\n"
+        ++ "    }\n"
+        ++ "    let z_ok = match crypto.random_bytes(0) {\n"
+        ++ "        Ok(bs) => bs.len() == 0\n"
+        ++ "        Err(_) => false\n"
+        ++ "    }\n"
+        ++ "    let neg_err = match crypto.random_bytes(-1) {\n"
+        ++ "        Ok(_) => false\n"
+        ++ "        Err(e) => e.message().contains(\"0..=67108864\")\n"
+        ++ "    }\n"
+        ++ "    if hex8.len() == 16 && z_ok && neg_err {\n"
+        ++ "        io.println(\"RANDOM_BYTES_ABI_OK:\" ++ hex8)\n"
+        ++ "        0\n"
+        ++ "    } else {\n"
+        ++ "        io.println(\"RANDOM_BYTES_ABI_FAIL:\" ++ hex8)\n"
+        ++ "        1\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let mir_mod = match mir.AstLowerer.lower_source("rand_abi_test", src) {
+        Ok(m) => m
+        Err(e) => {
+            io.println("lower_source failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(mir_mod) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("emit_module failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("rand_o0", kbc, "-O0")
+    assert rc0 == 0
+    assert out0.contains("RANDOM_BYTES_ABI_OK:")
+    let (rc2, out2) = run_kbc_native_opt("rand_o2", kbc, "-O2")
+    assert rc2 == 0
+    assert out2.contains("RANDOM_BYTES_ABI_OK:")
+}

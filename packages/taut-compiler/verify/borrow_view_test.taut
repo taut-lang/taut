@@ -526,3 +526,121 @@ pub pure fn snapshot_cursor_broken_offset(cur Cursor, i Int) UInt8
     let r_cn = PureVerifier.check_source(cur_neg, false)
     testing.assert_true(!r_cn.ok && r_cn.has_code(DiagCode.E0411), "NEG-8d: Cursor.as_span() broken offset `cur.data.get(i)` MUST fail closed with E0411")
 }
+
+@test
+pub fn test_p0_6_view_iface_json_decoder_fail_closed() {
+    let art_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let rec = ViewRecordIface {
+        name = "Header"
+        is_view = true
+        has_owned_fields = false
+        view_fields = ["name"]
+        field_names = ["name"]
+        field_tys = ["Span[UInt8]"]
+    }
+    let en = ViewEnumIface {
+        name = "ParseErr"
+        variants = ["Empty"]
+    }
+    let fn_i = ViewFnIface {
+        name = "first_view"
+        owner_type = ""
+        param_names = ["buf"]
+        param_tys = ["Bytes"]
+        param_is_view = [false]
+        param_is_inout = [false]
+        ret_ty = "Span[UInt8]"
+        ret_is_view = true
+        origin_kind = OriginKind.Borrowed
+        borrows_param = "buf"
+        borrows_param_idx = 0
+        requires_clauses = ["len(buf) >= 1"]
+        ensures_clauses = ["result.len == 1"]
+    }
+    let mf = ViewInterfaceManifest.seal("demo_mod", art_sha, [rec], [en], [fn_i], "// sig\n")
+    let valid_json = mf.to_json()
+
+    // Positive roundtrip MUST pass
+    match ViewInterfaceManifest.parse_and_verify(valid_json, art_sha) {
+        Ok(parsed) => {
+            testing.assert_eq(parsed.module_name, "demo_mod", "roundtrip module_name")
+            testing.assert_eq_int(len(parsed.records), 1, "roundtrip records len")
+            testing.assert_eq_int(len(parsed.enums), 1, "roundtrip enums len")
+            testing.assert_eq_int(len(parsed.fns), 1, "roundtrip fns len")
+            testing.assert_true(parsed.hash_verified, "roundtrip hash_verified")
+        }
+        Err(e) => testing.assert_true(false, "valid manifest roundtrip must pass: " ++ e)
+    }
+
+    // Negative 1: non-object JSON root
+    testing.assert_true(
+        ViewInterfaceManifest.parse_and_verify("[]", art_sha).is_err(),
+        "non-object root must fail closed"
+    )
+
+    // Negative 2: missing required top-level `records` array (even with forged matching empty-records SHA!)
+    let empty_sha = ViewInterfaceManifest.compute_payload_sha256(VIEW_IFACE_FORMAT, "demo_mod", art_sha, [], [], [])
+    let missing_recs = "{\"format\":\"" ++ VIEW_IFACE_FORMAT ++ "\",\"module_name\":\"demo_mod\",\"artifact_sha256\":\""
+        ++ art_sha ++ "\",\"enums\":[],\"fns\":[],\"sig_text\":\"\",\"payload_sha256\":\"" ++ empty_sha ++ "\"}"
+    match ViewInterfaceManifest.parse_and_verify(missing_recs, art_sha) {
+        Ok(_) => testing.assert_true(false, "missing `records` field must fail closed even with matching SHA")
+        Err(e) => testing.assert_true(e.contains("missing required"), "missing records err: " ++ e)
+    }
+
+    // Negative 3: wrong JSON type for `records` (int instead of array) even with matching empty SHA
+    let bad_recs_ty = "{\"format\":\"" ++ VIEW_IFACE_FORMAT ++ "\",\"module_name\":\"demo_mod\",\"artifact_sha256\":\""
+        ++ art_sha ++ "\",\"records\":42,\"enums\":[],\"fns\":[],\"sig_text\":\"\",\"payload_sha256\":\"" ++ empty_sha ++ "\"}"
+    match ViewInterfaceManifest.parse_and_verify(bad_recs_ty, art_sha) {
+        Ok(_) => testing.assert_true(false, "int `records` must fail closed")
+        Err(e) => testing.assert_true(e.contains("must be a JSON array"), "wrong records type err: " ++ e)
+    }
+
+    // Negative 4: wrong element type inside string array (`view_fields: [123]`) and bool array (`param_is_view: ["no"]`)
+    let bad_str_elem = valid_json.replace_all("\"view_fields\":[\"name\"]", "\"view_fields\":[123]")
+    match ViewInterfaceManifest.parse_and_verify(bad_str_elem, art_sha) {
+        Ok(_) => testing.assert_true(false, "non-string item in view_fields must fail closed")
+        Err(e) => testing.assert_true(e.contains("only JSON strings"), "bad str list elem err: " ++ e)
+    }
+    let bad_bool_elem = valid_json.replace_all("\"param_is_view\":[false]", "\"param_is_view\":[\"no\"]")
+    match ViewInterfaceManifest.parse_and_verify(bad_bool_elem, art_sha) {
+        Ok(_) => testing.assert_true(false, "non-bool item in param_is_view must fail closed")
+        Err(e) => testing.assert_true(e.contains("only JSON booleans"), "bad bool list elem err: " ++ e)
+    }
+
+    // Negative 5: wrong scalar field types (`is_view: 1`, `borrows_param_idx: "0"`, `sig_text: 7`)
+    let bad_bool_scalar = valid_json.replace_all("\"is_view\":true", "\"is_view\":1")
+    match ViewInterfaceManifest.parse_and_verify(bad_bool_scalar, art_sha) {
+        Ok(_) => testing.assert_true(false, "int `is_view` must fail closed")
+        Err(e) => testing.assert_true(e.contains("must be a JSON boolean"), "bad bool scalar err: " ++ e)
+    }
+    let bad_int_scalar = valid_json.replace_all("\"borrows_param_idx\":0", "\"borrows_param_idx\":\"0\"")
+    match ViewInterfaceManifest.parse_and_verify(bad_int_scalar, art_sha) {
+        Ok(_) => testing.assert_true(false, "string `borrows_param_idx` must fail closed")
+        Err(e) => testing.assert_true(e.contains("must be a JSON integer"), "bad int scalar err: " ++ e)
+    }
+    let bad_str_scalar = valid_json.replace_all("\"sig_text\":\"// sig\\n\"", "\"sig_text\":7")
+    match ViewInterfaceManifest.parse_and_verify(bad_str_scalar, art_sha) {
+        Ok(_) => testing.assert_true(false, "int `sig_text` must fail closed")
+        Err(e) => testing.assert_true(e.contains("must be a JSON string"), "bad str scalar err: " ++ e)
+    }
+
+    // Negative 6: unknown `origin_kind` and non-object entry inside `records`
+    let bad_origin = valid_json.replace_all("\"origin_kind\":\"Borrowed\"", "\"origin_kind\":\"ForgedOrigin\"")
+    match ViewInterfaceManifest.parse_and_verify(bad_origin, art_sha) {
+        Ok(_) => testing.assert_true(false, "unknown origin_kind must fail closed")
+        Err(e) => testing.assert_true(e.contains("invalid view interface `origin_kind`"), "bad origin err: " ++ e)
+    }
+    let bad_rec_entry = "{\"format\":\"" ++ VIEW_IFACE_FORMAT ++ "\",\"module_name\":\"demo_mod\",\"artifact_sha256\":\""
+        ++ art_sha ++ "\",\"records\":[99],\"enums\":[],\"fns\":[],\"sig_text\":\"\",\"payload_sha256\":\"" ++ empty_sha ++ "\"}"
+    match ViewInterfaceManifest.parse_and_verify(bad_rec_entry, art_sha) {
+        Ok(_) => testing.assert_true(false, "non-object entry in records must fail closed")
+        Err(e) => testing.assert_true(e.contains("must be a JSON object"), "non-obj entry err: " ++ e)
+    }
+
+    // Negative 7: missing field inside a record entry
+    let missing_is_view = valid_json.replace_all("\"is_view\":true,", "")
+    match ViewInterfaceManifest.parse_and_verify(missing_is_view, art_sha) {
+        Ok(_) => testing.assert_true(false, "missing `is_view` in record entry must fail closed")
+        Err(e) => testing.assert_true(e.contains("missing required"), "missing record field err: " ++ e)
+    }
+}

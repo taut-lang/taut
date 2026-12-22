@@ -2,12 +2,25 @@
 // (CSPRNG SCRAM-SHA-256 + ServerSignature, 'E'->'Z' recovery, 15 Binary/Text OIDs,
 // non-blocking deadlines, @linear PgTx) and Thread-Safe Bounded `DbPool` + `@linear PoolLease`.
 
+import taut_db.ddl as ddl
 import taut_db.postgres.*
 import taut_db.pool.*
 import taut_db.sqlite.*
 import std.sync
 import std.core as ops
 import std.verify
+
+@derive(SqlDdl)
+@ddl.table("derived_orders")
+pub record DerivedOrder {
+    @ddl.primary_key
+    pub id     Int where self > 0
+    @ddl.unique
+    @ddl.col("order_sku")
+    pub sku    Text
+    pub qty    Int where self >= 1
+    pub note   Option[Text]
+}
 
 pub record OrderRow {
     id    Int where self > 0
@@ -1350,4 +1363,22 @@ fn test_def229_sqlite_migration_commit_failure_idempotent_and_ddl_rollback() {
             db.close()
         }
     }
+}
+
+@test
+fn test_ddl_comptime_derive_sql_ddl_sqlite_and_postgres() {
+    let sqlite_sql = DerivedOrder.sql_create_table("sqlite")
+    assert sqlite_sql.contains("CREATE TABLE IF NOT EXISTS \"derived_orders\"")
+    assert sqlite_sql.contains("\"id\" INTEGER NOT NULL PRIMARY KEY")
+    assert sqlite_sql.contains("\"order_sku\" TEXT NOT NULL UNIQUE")
+    assert sqlite_sql.contains("\"qty\" INTEGER NOT NULL")
+    assert sqlite_sql.contains("\"note\" TEXT")
+    assert !sqlite_sql.contains("\"note\" TEXT NOT NULL")
+    assert sqlite_sql.contains("CHECK ((")
+
+    let pg_sql = DerivedOrder.sql_create_table("postgres")
+    assert pg_sql.contains("\"id\" BIGINT NOT NULL PRIMARY KEY")
+    assert pg_sql.contains("\"qty\" BIGINT NOT NULL")
+    assert pg_sql.contains("CHECK (")
+    assert !pg_sql.contains("IS 1")
 }

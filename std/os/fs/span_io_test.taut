@@ -3,6 +3,7 @@
 //   - Seek + sub-window `read_into`, empty span, EOF, and closed-handle error paths
 //   - Verified across LLVM AOT (`live=0`), Kova AOT, ASan+UBSan, and TSan
 
+import std.io as io
 import std.mem as mem
 
 @test
@@ -126,5 +127,107 @@ fn test_distinct_fs_handles() {
         }
         Err(_) => { assert false }
     }
+    assert remove_file(path)
+}
+
+@test
+fn test_file_std_io_reader_writer_unification() {
+    let path = "/tmp/taut_stdio_unify_file_" ++ time_now_ns().to_text() ++ ".bin"
+
+    // 1. Write via `std.io.BufWriter[FileIo]` + `std.io.write_all` + `flush()` + `into_inner()`
+    let wf = match File.open(path, mode = "w") {
+        Ok(f) => f.into_io()
+        Err(_) => {
+            assert false
+            panic("failed to open temp file for std.io write")
+        }
+    }
+    var bw = match io.BufWriter.with_capacity(wf, 8) {
+        Ok(w) => w
+        Err(_) => {
+            assert false
+            panic("failed to create BufWriter[FileIo]")
+        }
+    }
+    let p1 = Bytes.from_text("hello-")
+    let p2 = Bytes.from_text("stdio-")
+    let p3 = Bytes.from_text("file!")
+    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p1)).is_ok()
+    assert bw.buffered() == 6
+    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p2)).is_ok()
+    assert io.write_all(bw, mem.Span[UInt8].from_bytes(p3)).is_ok()
+    let wf_back = match bw.into_inner() {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("BufWriter[FileIo].into_inner failed")
+        }
+    }
+    assert wf_back.into_inner().close()
+
+    // 2. Read back via `std.io.read_exact` directly on `FileIo`
+    var rf = match FileIo.open(path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open temp file for std.io read")
+        }
+    }
+    var arena = mem.ScratchArena.with_capacity(128)
+    let rx_sl = arena.alloc_zeroed(17)
+    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 17) }
+    assert io.read_exact(rf, rx_span).is_ok()
+    let expected = Bytes.from_text("hello-stdio-file!")
+    if rx_span.len() == 17 && expected.len() == 17 {
+        var i = 0
+        while i < 17 {
+            assert rx_span.get_byte(i) == expected.get(i)
+            i += 1
+        }
+    } else {
+        assert false
+    }
+
+    // 3. Subsequent `read_exact` at EOF yields `IoError.UnexpectedEof` (clean Ok(0) EOF, zero -1 sentinel)
+    let eof_sl = arena.alloc_zeroed(4)
+    var eof_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[UInt8]), 4) }
+    match io.read_exact(rf, eof_span) {
+        Err(io.IoError.UnexpectedEof(_)) => {}
+        _ => { assert false }
+    }
+
+    // 4. Rewind & read bounded prefix via `std.io.LimitReader[FileIo]` + `read_to_bytes_bounded`
+    assert rf.seek(0, SEEK_START).is_ok()
+    var lim = match io.LimitReader.new(rf, 11) {
+        Ok(lr) => lr
+        Err(_) => {
+            assert false
+            panic("LimitReader.new(FileIo) failed")
+        }
+    }
+    let got_bs = match io.read_to_bytes_bounded(lim, 64) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.new(0)
+        }
+    }
+    assert got_bs.len() == 11
+    assert got_bs.to_text() == "hello-stdio"
+    assert lim.remaining() == 0
+
+    // 5. Closed `FileIo` fails closed with `IoError.Other` across `read_exact` & `write_all`
+    var closed_f = lim.into_inner()
+    assert closed_f.close()
+    match io.read_exact(closed_f, eof_span) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    match io.write_all(closed_f, mem.Span[UInt8].from_bytes(p1)) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+
+    arena.release()
     assert remove_file(path)
 }

@@ -958,6 +958,7 @@ pure fn build_os_spawn_capture(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
 pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_random_bytes", [K_TY_I64], [K_TY_PTR])
     let bb_alloc = fb.alloc_bb()
+    let bb_open = fb.alloc_bb()
     let bb_read = fb.alloc_bb()
     let bb_fin = fb.alloc_bb()
     let v_n = fb.add_bb_param(bb_alloc, K_TY_I64)
@@ -973,6 +974,10 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     let hdr = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_hdr])
     let cap = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_n, one, MK_A0_A1_VID)
     let dat = fb.emit_call(rt.malloc_idx, K_TY_PTR, [cap])
+    let need_read = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, v_n, zero, MK_A0_A1_VID)
+    fb.emit_br(need_read, bb_open, [], bb_fin, [zero])
+
+    fb.switch_to(bb_open)
     let ur = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.urandom_blob, 0, 0, MK_RAW)
     let rb = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.mode_rb_blob, 0, 0, MK_RAW)
     let fp = fb.emit_call(os_rt.fopen_idx, K_TY_PTR, [ur, rb])
@@ -986,6 +991,9 @@ pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb.emit_jmp(bb_fin, [got])
 
     fb.switch_to(bb_fin)
+    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, v_got, MK_A0_A1_VID)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
     let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_BYTES)
     let off8 = fb.const_int(K_TY_I64, 8)
     let off16 = fb.const_int(K_TY_I64, 16)

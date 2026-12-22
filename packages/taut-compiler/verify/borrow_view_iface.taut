@@ -33,7 +33,14 @@ pure fn json_bool_list(xs List[Bool]) json.JsonValue {
     json.JArr(out)
 }
 
-pure fn parse_json_str_list(v json.JsonValue) List[Text] {
+pure fn j_expect_obj(v json.JsonValue, ctx Text) Result[json.JsonValue, Text] {
+    match v {
+        json.JObj(_) => Ok(v)
+        _ => Err("view interface " ++ ctx ++ " must be a JSON object")
+    }
+}
+
+pure fn parse_json_str_list(v json.JsonValue, key Text) Result[List[Text], Text] {
     var out List[Text] = []
     match v {
         json.JArr(items) => {
@@ -41,17 +48,19 @@ pure fn parse_json_str_list(v json.JsonValue) List[Text] {
             while i < len(items) {
                 match items[i] {
                     json.JStr(s) => out.push(s)
-                    _ => {}
+                    _ => {
+                        return Err("view interface field `" ++ key ++ "` must contain only JSON strings")
+                    }
                 }
                 i = v_inc(i)
             }
+            Ok(out)
         }
-        _ => {}
+        _ => Err("view interface field `" ++ key ++ "` must be a JSON array of strings")
     }
-    out
 }
 
-pure fn parse_json_bool_list(v json.JsonValue) List[Bool] {
+pure fn parse_json_bool_list(v json.JsonValue, key Text) Result[List[Bool], Text] {
     var out List[Bool] = []
     match v {
         json.JArr(items) => {
@@ -59,57 +68,81 @@ pure fn parse_json_bool_list(v json.JsonValue) List[Bool] {
             while i < len(items) {
                 match items[i] {
                     json.JBool(b) => out.push(b)
-                    _ => {}
+                    _ => {
+                        return Err("view interface field `" ++ key ++ "` must contain only JSON booleans")
+                    }
                 }
                 i = v_inc(i)
             }
+            Ok(out)
         }
-        _ => {}
+        _ => Err("view interface field `" ++ key ++ "` must be a JSON array of booleans")
     }
-    out
 }
 
-pure fn j_field_str(obj json.JsonValue, key Text) Text {
+pure fn j_field_str(obj json.JsonValue, key Text) Result[Text, Text] {
     match obj.get(key) {
         Some(v) => match v {
-            json.JStr(s) => s
-            _ => ""
+            json.JStr(s) => Ok(s)
+            _ => Err("view interface field `" ++ key ++ "` must be a JSON string")
         }
-        None => ""
+        None => Err("missing required view interface field `" ++ key ++ "`")
     }
 }
 
-pure fn j_field_bool(obj json.JsonValue, key Text) Bool {
+pure fn j_field_bool(obj json.JsonValue, key Text) Result[Bool, Text] {
     match obj.get(key) {
         Some(v) => match v {
-            json.JBool(b) => b
-            _ => false
+            json.JBool(b) => Ok(b)
+            _ => Err("view interface field `" ++ key ++ "` must be a JSON boolean")
         }
-        None => false
+        None => Err("missing required view interface field `" ++ key ++ "`")
     }
 }
 
-pure fn j_field_int(obj json.JsonValue, key Text) Int {
+pure fn j_field_int(obj json.JsonValue, key Text) Result[Int, Text] {
     match obj.get(key) {
         Some(v) => match v {
-            json.JInt(n) => n
-            _ => -1
+            json.JInt(n) => Ok(n)
+            _ => Err("view interface field `" ++ key ++ "` must be a JSON integer")
         }
-        None => -1
+        None => Err("missing required view interface field `" ++ key ++ "`")
     }
 }
 
-pure fn parse_json_opt_str_list(ov Option[json.JsonValue]) List[Text] {
-    match ov {
-        Some(v) => parse_json_str_list(v)
-        None => []
+pure fn j_field_arr(obj json.JsonValue, key Text) Result[List[json.JsonValue], Text] {
+    match obj.get(key) {
+        Some(v) => match v {
+            json.JArr(items) => Ok(items)
+            _ => Err("view interface field `" ++ key ++ "` must be a JSON array")
+        }
+        None => Err("missing required view interface field `" ++ key ++ "`")
     }
 }
 
-pure fn parse_json_opt_bool_list(ov Option[json.JsonValue]) List[Bool] {
-    match ov {
-        Some(v) => parse_json_bool_list(v)
-        None => []
+pure fn j_field_str_list(obj json.JsonValue, key Text) Result[List[Text], Text] {
+    match obj.get(key) {
+        Some(v) => parse_json_str_list(v, key)
+        None => Err("missing required view interface field `" ++ key ++ "`")
+    }
+}
+
+pure fn j_field_bool_list(obj json.JsonValue, key Text) Result[List[Bool], Text] {
+    match obj.get(key) {
+        Some(v) => parse_json_bool_list(v, key)
+        None => Err("missing required view interface field `" ++ key ++ "`")
+    }
+}
+
+pure fn parse_origin_kind_strict(raw Text) Result[OriginKind, Text] {
+    if raw == "StaticOrEmpty" {
+        Ok(OriginKind.StaticOrEmpty)
+    } else if raw == "Borrowed" {
+        Ok(OriginKind.Borrowed)
+    } else if raw == "Unknown" {
+        Ok(OriginKind.Unknown)
+    } else {
+        Err("invalid view interface `origin_kind`: `" ++ raw ++ "`")
     }
 }
 
@@ -311,18 +344,19 @@ impl ViewInterfaceManifest {
     /// Parses and cryptographically verifies a serialized `ViewInterfaceManifest` fail-closed.
     /// If `expected_artifact_sha256` is non-empty, ALSO enforces exact library artifact freshness!
     pub pure fn parse_and_verify(raw_json Text, expected_artifact_sha256 Text) Result[ViewInterfaceManifest, Text] {
-        let root = match json.JsonValue.parse(raw_json) {
+        let raw_root = match json.JsonValue.parse(raw_json) {
             Ok(v) => v
             Err(e) => { return Err("malformed view interface JSON: " ++ e) }
         }
-        let fmt = j_field_str(root, "format")
+        let root = j_expect_obj(raw_root, "root")?
+        let fmt = j_field_str(root, "format")?
         if fmt != VIEW_IFACE_FORMAT {
             return Err("unsupported view interface format `" ++ fmt ++ "` (expected `" ++ VIEW_IFACE_FORMAT ++ "`)")
         }
-        let mod_name = j_field_str(root, "module_name")
-        let art_sha = j_field_str(root, "artifact_sha256")
-        let claimed_sha = j_field_str(root, "payload_sha256")
-        let sig_txt = j_field_str(root, "sig_text")
+        let mod_name = j_field_str(root, "module_name")?
+        let art_sha = j_field_str(root, "artifact_sha256")?
+        let claimed_sha = j_field_str(root, "payload_sha256")?
+        let sig_txt = j_field_str(root, "sig_text")?
         if mod_name.is_empty() || art_sha.len() != 64 || claimed_sha.len() != 64 {
             return Err("incomplete view interface header (missing module_name or 64-hex SHA-256 digest)")
         }
@@ -334,65 +368,80 @@ impl ViewInterfaceManifest {
             )
         }
         var recs List[ViewRecordIface] = []
-        match root.get("records") {
-            Some(json.JArr(ritems)) => {
-                var ri = 0
-                while ri < len(ritems) {
-                    let rv = ritems[ri]
-                    recs.push(ViewRecordIface {
-                            name = j_field_str(rv, "name")
-                            is_view = j_field_bool(rv, "is_view")
-                            has_owned_fields = j_field_bool(rv, "has_owned_fields")
-                            view_fields = parse_json_opt_str_list(rv.get("view_fields"))
-                            field_names = parse_json_opt_str_list(rv.get("field_names"))
-                            field_tys = parse_json_opt_str_list(rv.get("field_tys"))
-                    })
-                    ri = v_inc(ri)
-                }
+        let ritems = j_field_arr(root, "records")?
+        var ri = 0
+        while ri < len(ritems) {
+            let rv = j_expect_obj(ritems[ri], "records entry")?
+            let r_name = j_field_str(rv, "name")?
+            let r_is_view = j_field_bool(rv, "is_view")?
+            let r_has_owned = j_field_bool(rv, "has_owned_fields")?
+            let r_view_fields = j_field_str_list(rv, "view_fields")?
+            let r_field_names = j_field_str_list(rv, "field_names")?
+            let r_field_tys = j_field_str_list(rv, "field_tys")?
+            if len(r_field_names) != len(r_field_tys) {
+                return Err("view interface record `" ++ r_name ++ "` has mismatched field_names/field_tys lengths")
             }
-            _ => {}
+            recs.push(ViewRecordIface {
+                    name = r_name
+                    is_view = r_is_view
+                    has_owned_fields = r_has_owned
+                    view_fields = r_view_fields
+                    field_names = r_field_names
+                    field_tys = r_field_tys
+            })
+            ri = v_inc(ri)
         }
         var enums List[ViewEnumIface] = []
-        match root.get("enums") {
-            Some(json.JArr(eitems)) => {
-                var eui = 0
-                while eui < len(eitems) {
-                    let ev = eitems[eui]
-                    enums.push(ViewEnumIface {
-                            name = j_field_str(ev, "name")
-                            variants = parse_json_opt_str_list(ev.get("variants"))
-                    })
-                    eui = v_inc(eui)
-                }
-            }
-            _ => {}
+        let eitems = j_field_arr(root, "enums")?
+        var eui = 0
+        while eui < len(eitems) {
+            let ev = j_expect_obj(eitems[eui], "enums entry")?
+            let e_name = j_field_str(ev, "name")?
+            let e_variants = j_field_str_list(ev, "variants")?
+            enums.push(ViewEnumIface {
+                    name = e_name
+                    variants = e_variants
+            })
+            eui = v_inc(eui)
         }
         var fns List[ViewFnIface] = []
-        match root.get("fns") {
-            Some(json.JArr(fitems)) => {
-                var fi = 0
-                while fi < len(fitems) {
-                    let fv = fitems[fi]
-                    let okind = OriginKind.parse(j_field_str(fv, "origin_kind"))
-                    fns.push(ViewFnIface {
-                            name = j_field_str(fv, "name")
-                            owner_type = j_field_str(fv, "owner_type")
-                            param_names = parse_json_opt_str_list(fv.get("param_names"))
-                            param_tys = parse_json_opt_str_list(fv.get("param_tys"))
-                            param_is_view = parse_json_opt_bool_list(fv.get("param_is_view"))
-                            param_is_inout = parse_json_opt_bool_list(fv.get("param_is_inout"))
-                            ret_ty = j_field_str(fv, "ret_ty")
-                            ret_is_view = j_field_bool(fv, "ret_is_view")
-                            origin_kind = okind
-                            borrows_param = j_field_str(fv, "borrows_param")
-                            borrows_param_idx = j_field_int(fv, "borrows_param_idx")
-                            requires_clauses = parse_json_opt_str_list(fv.get("requires"))
-                            ensures_clauses = parse_json_opt_str_list(fv.get("ensures"))
-                    })
-                    fi = v_inc(fi)
-                }
+        let fitems = j_field_arr(root, "fns")?
+        var fi = 0
+        while fi < len(fitems) {
+            let fv = j_expect_obj(fitems[fi], "fns entry")?
+            let f_name = j_field_str(fv, "name")?
+            let f_owner = j_field_str(fv, "owner_type")?
+            let f_pnames = j_field_str_list(fv, "param_names")?
+            let f_ptys = j_field_str_list(fv, "param_tys")?
+            let f_pview = j_field_bool_list(fv, "param_is_view")?
+            let f_pinout = j_field_bool_list(fv, "param_is_inout")?
+            if len(f_pnames) != len(f_ptys) || len(f_pnames) != len(f_pview) || len(f_pnames) != len(f_pinout) {
+                return Err("view interface fn `" ++ f_name ++ "` has mismatched parameter metadata array lengths")
             }
-            _ => {}
+            let f_ret_ty = j_field_str(fv, "ret_ty")?
+            let f_ret_is_view = j_field_bool(fv, "ret_is_view")?
+            let okind_raw = j_field_str(fv, "origin_kind")?
+            let okind = parse_origin_kind_strict(okind_raw)?
+            let f_bparam = j_field_str(fv, "borrows_param")?
+            let f_bidx = j_field_int(fv, "borrows_param_idx")?
+            let f_reqs = j_field_str_list(fv, "requires")?
+            let f_enss = j_field_str_list(fv, "ensures")?
+            fns.push(ViewFnIface {
+                    name = f_name
+                    owner_type = f_owner
+                    param_names = f_pnames
+                    param_tys = f_ptys
+                    param_is_view = f_pview
+                    param_is_inout = f_pinout
+                    ret_ty = f_ret_ty
+                    ret_is_view = f_ret_is_view
+                    origin_kind = okind
+                    borrows_param = f_bparam
+                    borrows_param_idx = f_bidx
+                    requires_clauses = f_reqs
+                    ensures_clauses = f_enss
+            })
+            fi = v_inc(fi)
         }
         let recomputed = ViewInterfaceManifest.compute_payload_sha256(fmt, mod_name, art_sha, recs, enums, fns)
         if recomputed != claimed_sha {

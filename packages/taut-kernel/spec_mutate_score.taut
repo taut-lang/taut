@@ -1,0 +1,401 @@
+// packages/taut-kernel/spec_mutate_score.taut
+// Pure-Taut S1 Specification Mutation Score Evaluator & Anti-Vacuity Report (`SpecMutateScorer`,
+// `SpecMutateReport`). Split from `spec_mutate.taut` to satisfy modularity (`<= 1,450 LOC`)
+// while preserving 100.0% default-on proof coverage (`Needs=0`).
+
+import std.encoding.json
+import std.text
+
+// =========================================================================
+// 5. Mutation Score Evaluator & Anti-Vacuity Report (`SpecMutateScorer`)
+// =========================================================================
+
+pub record MutantOutcome {
+    pub id       MutantId
+    pub file     Text
+    pub fn_name  Text
+    pub line     LineNo
+    pub op       MutationOpKind
+    pub original Text
+    pub mutated  Text
+    pub verdict  MutantVerdict
+    pub detail   Text
+}
+
+pub record FnMutateSummary {
+    pub fn_name   Text
+    pub killed    Int
+    pub survived  Int
+    pub skipped   Int
+    pub score_pct PctTenths
+    pub strength  ContractStrength
+    where killed >= 0 && survived >= 0 && skipped >= 0
+}
+
+pub record SpecMutateReport {
+    pub target         Text
+    pub total_mutants  Int
+    pub killed         Int
+    pub survived       Int
+    pub skipped        Int
+    pub score_pct      PctTenths
+    pub functions      List[FnMutateSummary]
+    pub outcomes       List[MutantOutcome]
+    where total_mutants >= 0 && killed >= 0 && survived >= 0 && skipped >= 0
+}
+
+pub record SpecMutateScorer {
+    pub schema_version Int
+    where schema_version >= 1
+}
+
+pure fn find_fn_idx(names List[Text], target Text) Int {
+    var i = 0
+    while i < names.len() {
+        if names[i] == target {
+            return i
+        }
+        i = step_inc(i)
+    }
+    -1
+}
+
+pure fn json_req_str(obj json.JsonValue, key Text, ctx Text) Result[Text, KernelErr] {
+    match obj.get(key) {
+        Some(v) => match v {
+            json.JStr(s) => Ok(s)
+            _ => Err(KernelErr.new(InvalidFormat, ctx ++ " `" ++ key ++ "` must be a string"))
+        }
+        None => Err(KernelErr.new(InvalidFormat, ctx ++ " missing `" ++ key ++ "`"))
+    }
+}
+
+impl SpecMutateScorer {
+    pub pure fn new() SpecMutateScorer {
+        SpecMutateScorer { schema_version = 1 }
+    }
+
+    pub pure fn score(self, target Text, outcomes List[MutantOutcome]) SpecMutateReport
+        ensures outcomes.len() == 0 => result.killed == 0
+        ensures outcomes.len() == 0 => result.survived == 0
+        ensures outcomes.len() == 0 => result.skipped == 0
+    {
+        if outcomes.len() == 0 {
+            return SpecMutateReport {
+                target,
+                total_mutants = 0,
+                killed = 0,
+                survived = 0,
+                skipped = 0,
+                score_pct = PctTenths.from(1000),
+                functions = [],
+                outcomes = [],
+            }
+        }
+        var fn_names List[Text] = []
+        var fn_killed List[Int] = []
+        var fn_survived List[Int] = []
+        var fn_skipped List[Int] = []
+
+        var total_killed = 0
+        var total_survived = 0
+        var total_skipped = 0
+
+        var i = 0
+        while i < outcomes.len()
+            invariant i >= 0 && total_killed >= 0 && total_survived >= 0 && total_skipped >= 0 && outcomes.len() > 0
+        {
+            let o = outcomes[i]
+            var idx = find_fn_idx(fn_names, o.fn_name)
+            if idx < 0 {
+                idx = fn_names.len()
+                fn_names.push(o.fn_name)
+                fn_killed.push(0)
+                fn_survived.push(0)
+                fn_skipped.push(0)
+            }
+            match o.verdict {
+                Killed => {
+                    total_killed = step_inc(total_killed)
+                    if idx >= 0 && idx < fn_killed.len() {
+                        fn_killed[idx] = step_inc(fn_killed[idx])
+                    }
+                }
+                Survived => {
+                    total_survived = step_inc(total_survived)
+                    if idx >= 0 && idx < fn_survived.len() {
+                        fn_survived[idx] = step_inc(fn_survived[idx])
+                    }
+                }
+                SkippedParseErr => {
+                    total_skipped = step_inc(total_skipped)
+                    if idx >= 0 && idx < fn_skipped.len() {
+                        fn_skipped[idx] = step_inc(fn_skipped[idx])
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+
+        var fn_summaries List[FnMutateSummary] = []
+        var k = 0
+        while k < fn_names.len() && k < fn_killed.len() && k < fn_survived.len() && k < fn_skipped.len()
+            invariant outcomes.len() > 0
+        {
+            let fk = clamp_nonneg(fn_killed[k])
+            let fs = clamp_nonneg(fn_survived[k])
+            let fsk = clamp_nonneg(fn_skipped[k])
+            let active = sum2_capped(fk, fs)
+            let spct = safe_pct_tenths(fk, active, 1000)
+            let strength = if active == 0 {
+                ContractStrength.Untested
+            } else if fs == 0 {
+                ContractStrength.Strong
+            } else if fk == 0 {
+                ContractStrength.Weak
+            } else {
+                ContractStrength.Partial
+            }
+            fn_summaries.push(FnMutateSummary {
+                    fn_name = fn_names[k],
+                    killed = fk,
+                    survived = fs,
+                    skipped = fsk,
+                    score_pct = spct,
+                    strength,
+            })
+            k = step_inc(k)
+        }
+
+        let active_total = sum2_capped(total_killed, total_survived)
+        let overall_pct = safe_pct_tenths(total_killed, active_total, 1000)
+        SpecMutateReport {
+            target,
+            total_mutants = outcomes.len(),
+            killed = total_killed,
+            survived = total_survived,
+            skipped = total_skipped,
+            score_pct = overall_pct,
+            functions = fn_summaries,
+            outcomes,
+        }
+    }
+
+    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, KernelErr]
+        ensures match result {
+        Ok(rep) => rep.total_mutants >= 0 && raw_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if raw_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+        }
+        let root = match json.JsonValue.parse(raw_json) {
+            Err(e) => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON parse error: " ++ e.message))
+            }
+            Ok(v) => v
+        }
+        let target = json_str_or(root, "target", "<input>")
+        let arr_val = match root.get("outcomes") {
+            Some(v) => v
+            None => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate JSON missing `outcomes` array"))
+            }
+        }
+        let arr = match json_as_array(arr_val) {
+            Some(a) => a
+            None => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate `outcomes` is not an array"))
+            }
+        }
+        var outcomes List[MutantOutcome] = []
+        var i = 0
+        while i < arr.len()
+            invariant i >= 0 && raw_json.len() > 0
+        {
+            let obj = arr[i]
+            let raw_id = json_nonneg_int(obj, "id")
+            let safe_id = if raw_id >= 1 { raw_id } else { next_pos_id(i) }
+            let raw_ln = json_nonneg_int(obj, "line")
+            let safe_ln = if raw_ln >= 1 { raw_ln } else { 1 }
+            let op_raw = json_req_str(obj, "op", "spec-mutate outcome")?
+            let op = match MutationOpKind.parse(op_raw) {
+                Some(k) => k
+                None => {
+                    return Err(KernelErr.new(InvalidFormat, "unknown spec-mutate `op`: `" ++ op_raw ++ "`"))
+                }
+            }
+            let verdict_raw = json_req_str(obj, "verdict", "spec-mutate outcome")?
+            let verdict = match MutantVerdict.parse(verdict_raw) {
+                Some(vd) => vd
+                None => {
+                    return Err(KernelErr.new(InvalidFormat, "unknown spec-mutate `verdict`: `" ++ verdict_raw ++ "`"))
+                }
+            }
+            outcomes.push(MutantOutcome {
+                    id = MutantId.from(safe_id),
+                    file = json_str_or(obj, "file", target),
+                    fn_name = json_str_or(obj, "fn_name", "<fn>"),
+                    line = LineNo.from(safe_ln),
+                    op,
+                    original = json_str_or(obj, "original", ""),
+                    mutated = json_str_or(obj, "mutated", ""),
+                    verdict,
+                    detail = json_str_or(obj, "detail", ""),
+            })
+            i = step_inc(i)
+        }
+        if raw_json.len() > 0 {
+            Ok(self.score(target, outcomes))
+        } else {
+            Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+        }
+    }
+}
+
+impl SpecMutateReport {
+    pub pure fn has_weak_specs(self) Bool
+        ensures self.functions.len() == 0 => !result
+    {
+        if self.functions.len() == 0 {
+            return false
+        }
+        var i = 0
+        var weak = false
+        while i < self.functions.len()
+            invariant self.functions.len() > 0
+        {
+            if self.functions[i].strength == ContractStrength.Weak {
+                weak = true
+                break
+            }
+            i = step_inc(i)
+        }
+        weak
+    }
+
+    pub pure fn render_table(self) Text {
+        let active = sum2_capped(self.killed, self.survived)
+        var tb = text.TextBuilder.new()
+        tb.push("=== S1 Specification Mutation Report (`--spec-mutate`) — ")
+        tb.push(self.target)
+        tb.push(" ===\n")
+        tb.push("Score: ")
+        tb.push(text.from_int(self.killed))
+        tb.push("/")
+        tb.push(text.from_int(active))
+        tb.push(" mutants killed (")
+        tb.push(format_pct(self.score_pct))
+        tb.push(")")
+        if self.survived > 0 {
+            tb.push(" | ")
+            tb.push(text.from_int(self.survived))
+            tb.push(" SURVIVED")
+        }
+        if self.skipped > 0 {
+            tb.push(" | ")
+            tb.push(text.from_int(self.skipped))
+            tb.push(" skipped (parse)")
+        }
+        tb.push("\n")
+        if self.functions.len() == 0 {
+            tb.push("  (no `ensures`-bearing functions mutated)\n")
+            return tb.finish()
+        }
+        var i = 0
+        while i < self.functions.len() {
+            let f = self.functions[i]
+            let factive = sum2_capped(f.killed, f.survived)
+            tb.push("  [")
+            tb.push(f.strength.label())
+            tb.push("] ")
+            tb.push(f.fn_name)
+            tb.push(": ")
+            tb.push(text.from_int(f.killed))
+            tb.push("/")
+            tb.push(text.from_int(factive))
+            tb.push(" killed (")
+            tb.push(format_pct(f.score_pct))
+            tb.push(")")
+            if f.strength == ContractStrength.Weak {
+                tb.push(" — weak/under-specified `ensures` contract!")
+            }
+            tb.push("\n")
+            i = step_inc(i)
+        }
+        if self.survived > 0 {
+            tb.push("Survived Mutants (unconstrained by `ensures`):\n")
+            var j = 0
+            while j < self.outcomes.len() {
+                let o = self.outcomes[j]
+                if o.verdict == MutantVerdict.Survived {
+                    tb.push("  [SURVIVED] ")
+                    tb.push(o.fn_name)
+                    tb.push(":")
+                    tb.push(text.from_int(o.line.raw()))
+                    tb.push(" (")
+                    tb.push(o.op.slug())
+                    tb.push("): `")
+                    tb.push(o.original)
+                    tb.push("` -> `")
+                    tb.push(o.mutated)
+                    tb.push("`\n")
+                }
+                j = step_inc(j)
+            }
+        }
+        tb.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var f_arr List[json.JsonValue] = []
+        var i = 0
+        while i < self.functions.len() {
+            let f = self.functions[i]
+            f_arr.push(
+                json.JsonValue.object()
+                .set("fn_name", json.JStr(f.fn_name))
+                .set("killed", json.JInt(f.killed))
+                .set("survived", json.JInt(f.survived))
+                .set("skipped", json.JInt(f.skipped))
+                .set("score_pct_tenths", json.JInt(f.score_pct.raw()))
+                .set("score_pct", json.JStr(format_pct(f.score_pct)))
+                .set("strength", json.JStr(f.strength.slug()))
+            )
+            i = step_inc(i)
+        }
+        var o_arr List[json.JsonValue] = []
+        var j = 0
+        while j < self.outcomes.len() {
+            let o = self.outcomes[j]
+            o_arr.push(
+                json.JsonValue.object()
+                .set("id", json.JInt(o.id.raw()))
+                .set("file", json.JStr(o.file))
+                .set("fn_name", json.JStr(o.fn_name))
+                .set("line", json.JInt(o.line.raw()))
+                .set("op", json.JStr(o.op.slug()))
+                .set("original", json.JStr(o.original))
+                .set("mutated", json.JStr(o.mutated))
+                .set("verdict", json.JStr(o.verdict.slug()))
+                .set("detail", json.JStr(o.detail))
+            )
+            j = step_inc(j)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(SPEC_MUTATE_FORMAT))
+        .set("schema_version", json.JInt(1))
+        .set("target", json.JStr(self.target))
+        .set("total_mutants", json.JInt(self.total_mutants))
+        .set("killed", json.JInt(self.killed))
+        .set("survived", json.JInt(self.survived))
+        .set("skipped", json.JInt(self.skipped))
+        .set("score_pct_tenths", json.JInt(self.score_pct.raw()))
+        .set("score_pct", json.JStr(format_pct(self.score_pct)))
+        .set("has_weak_specs", json.JBool(self.has_weak_specs()))
+        .set("functions", json.JArr(f_arr))
+        .set("outcomes", json.JArr(o_arr))
+        .stringify()
+    }
+}

@@ -3,7 +3,9 @@
 //   - Bidirectional `write_span` + `read_into` using `ScratchArena`-backed spans (ZERO `Bytes` allocation)
 //   - Empty span & closed-socket error handling (LLVM AOT `live=0`, Kova AOT, ASan+UBSan, TSan)
 
+import std.io as io
 import std.mem as mem
+import std.os.fs as fs
 
 @test
 fn test_tcp_stream_span_io_loopback_roundtrip() {
@@ -132,4 +134,160 @@ fn test_tcp_stream_span_io_loopback_roundtrip() {
     arena.release()
     server.close()
     listener.close()
+}
+
+@test
+fn test_tcp_and_unix_stream_std_io_reader_writer_unification() {
+    // 1. Ephemeral loopback TCP stream (`TcpIo`) with `BufWriter`, `write_all`, `read_exact`, `LimitReader`
+    let listener = match tcp_listen("127.0.0.1:0") {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            TcpListener.invalid()
+        }
+    }
+    let port = listener.local_port()
+    assert port > 0
+    let client = match tcp_connect("127.0.0.1:" ++ port.to_text()) {
+        Ok(s) => s.into_io()
+        Err(_) => {
+            assert false
+            TcpStream.invalid().into_io()
+        }
+    }
+    let server = match listener.accept() {
+        Ok(s) => s.into_io()
+        Err(_) => {
+            assert false
+            TcpStream.invalid().into_io()
+        }
+    }
+
+    var bw = match io.BufWriter.with_capacity(client, 8) {
+        Ok(w) => w
+        Err(_) => {
+            assert false
+            panic("BufWriter[TcpIo] failed")
+        }
+    }
+    let msg1 = Bytes.from_text("tcp-")
+    let msg2 = Bytes.from_text("stdio-ok!")
+    assert io.write_all(bw, mem.Span[UInt8].from_bytes(msg1)).is_ok()
+    assert io.write_all(bw, mem.Span[UInt8].from_bytes(msg2)).is_ok()
+    var client_back = match bw.into_inner() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            TcpStream.invalid().into_io()
+        }
+    }
+
+    var arena = mem.ScratchArena.with_capacity(128)
+    let rx_sl = arena.alloc_zeroed(13)
+    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + rx_sl.off).as(MutPtr[UInt8]), 13) }
+    var lim = match io.LimitReader.new(server, 13) {
+        Ok(lr) => lr
+        Err(_) => {
+            assert false
+            panic("LimitReader[TcpIo] failed")
+        }
+    }
+    assert io.read_exact(lim, rx_span).is_ok()
+    assert lim.remaining() == 0
+    let expected = Bytes.from_text("tcp-stdio-ok!")
+    if rx_span.len() == 13 && expected.len() == 13 {
+        var i = 0
+        while i < 13 {
+            assert rx_span.get_byte(i) == expected.get(i)
+            i += 1
+        }
+    } else {
+        assert false
+    }
+
+    // Peer close produces clean EOF (`UnexpectedEof`) and closed stream yields `IoError.Other`
+    var server_back = lim.into_inner()
+    client_back.close()
+    let eof_sl = arena.alloc_zeroed(4)
+    var eof_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.base_addr() + eof_sl.off).as(MutPtr[UInt8]), 4) }
+    match io.read_exact(server_back, eof_span) {
+        Err(io.IoError.UnexpectedEof(_)) => {}
+        _ => { assert false }
+    }
+    match io.write_all(client_back, mem.Span[UInt8].from_bytes(msg1)) {
+        Err(io.IoError.Other(_)) => {}
+        _ => { assert false }
+    }
+    server_back.close()
+    listener.close()
+
+    // 2. Unix domain stream (`UnixIo`) with `BufWriter`, `write_all`, `read_exact`, `LimitReader`
+    let sock_path = "/tmp/taut_stdio_unix_" ++ time_now_ns().to_text() ++ ".sock"
+    match unix_listen(sock_path) {
+        Ok(ul) => {
+            match unix_connect(sock_path) {
+                Ok(ucli) => {
+                    match ul.accept() {
+                        Ok(usrv_in) => {
+                            var ubw = match io.BufWriter.with_capacity(ucli.into_io(), 6) {
+                                Ok(w) => w
+                                Err(_) => {
+                                    assert false
+                                    panic("BufWriter[UnixIo] failed")
+                                }
+                            }
+                            let upay = Bytes.from_text("unix-io-ok")
+                            assert io.write_all(ubw, mem.Span[UInt8].from_bytes(upay)).is_ok()
+                            var ucli_back = match ubw.into_inner() {
+                                Ok(s) => s
+                                Err(_) => {
+                                    assert false
+                                    panic("BufWriter[UnixIo].into_inner failed")
+                                }
+                            }
+                            let urx_sl = arena.alloc_zeroed(10)
+                            var urx_span = unsafe {
+                                mem.MutSpan[UInt8].from_raw((arena.base_addr() + urx_sl.off).as(MutPtr[UInt8]), 10)
+                            }
+                            var ulim = match io.LimitReader.new(usrv_in.into_io(), 10) {
+                                Ok(lr) => lr
+                                Err(_) => {
+                                    assert false
+                                    panic("LimitReader[UnixIo] failed")
+                                }
+                            }
+                            assert io.read_exact(ulim, urx_span).is_ok()
+                            if urx_span.len() == 10 && upay.len() == 10 {
+                                var j = 0
+                                while j < 10 {
+                                    assert urx_span.get_byte(j) == upay.get(j)
+                                    j += 1
+                                }
+                            } else {
+                                assert false
+                            }
+                            var usrv_back = ulim.into_inner()
+                            ucli_back.close()
+                            match io.read_exact(usrv_back, eof_span) {
+                                Err(io.IoError.UnexpectedEof(_)) => {}
+                                _ => { assert false }
+                            }
+                            match io.write_all(ucli_back, mem.Span[UInt8].from_bytes(upay)) {
+                                Err(io.IoError.Other(_)) => {}
+                                _ => { assert false }
+                            }
+                            usrv_back.close()
+                        }
+                        Err(_) => { assert false }
+                    }
+                }
+                Err(_) => { assert false }
+            }
+            ul.close()
+            discard fs.remove_file(sock_path)
+        }
+        Err(_) => {}
+    }
+
+    arena.release()
 }

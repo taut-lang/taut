@@ -663,7 +663,7 @@ pub fn main() Int {
 }
 
 @test
-fn test_taut_kernel_all_18_modules_100pct_default_on_coverage() {
+fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
     let root = cov_test_repo_root()
     let kernel_files = [
         "packages/taut-kernel/bv_bounds.taut",
@@ -682,6 +682,7 @@ fn test_taut_kernel_all_18_modules_100pct_default_on_coverage() {
         "packages/taut-kernel/receipt_seal.taut",
         "packages/taut-kernel/receipt_types.taut",
         "packages/taut-kernel/spec_mutate.taut",
+        "packages/taut-kernel/spec_mutate_score.taut",
         "packages/taut-kernel/trust_report.taut",
         "packages/taut-kernel/types.taut",
     ]

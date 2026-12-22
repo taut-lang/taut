@@ -242,3 +242,96 @@ fn test_spec_mutator_skips_braces_inside_ensures_if_else_contract() {
         i = step_inc(i)
     }
 }
+
+@test
+fn test_p0_6_spec_mutate_enum_parse_and_score_json_fail_closed() {
+    // Positive: all canonical slugs parse to Some(...)
+    testing.assert_true(MutationOpKind.parse("boundary_flip") == Some(MutationOpKind.BoundaryFlip), "boundary_flip")
+    testing.assert_true(MutationOpKind.parse("arith_op_flip") == Some(MutationOpKind.ArithOpFlip), "arith_op_flip")
+    testing.assert_true(MutationOpKind.parse("const_perturb") == Some(MutationOpKind.ConstPerturb), "const_perturb")
+    testing.assert_true(MutationOpKind.parse("cond_negate") == Some(MutationOpKind.CondNegate), "cond_negate")
+    testing.assert_true(MutationOpKind.parse("return_perturb") == Some(MutationOpKind.ReturnPerturb), "return_perturb")
+
+    testing.assert_true(MutantVerdict.parse("killed") == Some(MutantVerdict.Killed), "killed")
+    testing.assert_true(MutantVerdict.parse("survived") == Some(MutantVerdict.Survived), "survived")
+    testing.assert_true(MutantVerdict.parse("parse_error") == Some(MutantVerdict.SkippedParseErr), "parse_error")
+
+    // Negative: unknown / empty / mismatched-case strings MUST fail closed to None
+    testing.assert_true(MutationOpKind.parse("") == None, "empty op must return None")
+    testing.assert_true(MutationOpKind.parse("bogus_op") == None, "unknown op must return None")
+    testing.assert_true(MutationOpKind.parse("ReturnPerturb") == None, "wrong-case op must return None")
+    testing.assert_true(MutantVerdict.parse("") == None, "empty verdict must return None")
+    testing.assert_true(MutantVerdict.parse("passed") == None, "unknown verdict must return None")
+    testing.assert_true(MutantVerdict.parse("KILLED") == None, "wrong-case verdict must return None")
+
+    let scorer = SpecMutateScorer.new()
+
+    // Positive: valid outcomes JSON scores cleanly
+    let valid_json = json.JsonValue.object()
+    .set("target", json.JStr("ok.taut"))
+    .set(
+        "outcomes",
+        json.JArr([
+                json.JsonValue.object()
+                .set("id", json.JInt(1))
+                .set("file", json.JStr("ok.taut"))
+                .set("fn_name", json.JStr("f"))
+                .set("line", json.JInt(3))
+                .set("op", json.JStr("boundary_flip"))
+                .set("original", json.JStr("<"))
+                .set("mutated", json.JStr("<="))
+                .set("verdict", json.JStr("killed"))
+                .set("detail", json.JStr("V1004")),
+        ])
+    )
+    .stringify()
+    match scorer.score_json(valid_json) {
+        Ok(rep) => {
+            testing.assert_eq_int(rep.killed, 1, "valid score_json killed == 1")
+            testing.assert_eq_int(rep.survived, 0, "valid score_json survived == 0")
+        }
+        Err(e) => testing.assert_true(false, "valid score_json must succeed: " ++ e.format())
+    }
+
+    // Negative 1: unknown `op` fails closed with InvalidFormat
+    let bad_op = valid_json.replace_all("\"boundary_flip\"", "\"unknown_op\"")
+    match scorer.score_json(bad_op) {
+        Ok(_) => testing.assert_true(false, "unknown op must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for unknown op")
+    }
+
+    // Negative 2: missing `op` fails closed with InvalidFormat
+    let missing_op = valid_json.replace_all("\"op\":\"boundary_flip\",", "")
+    match scorer.score_json(missing_op) {
+        Ok(_) => testing.assert_true(false, "missing op must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for missing op")
+    }
+
+    // Negative 3: wrong JSON type for `op` fails closed with InvalidFormat
+    let int_op = valid_json.replace_all("\"op\":\"boundary_flip\"", "\"op\":1")
+    match scorer.score_json(int_op) {
+        Ok(_) => testing.assert_true(false, "non-string op must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for int op")
+    }
+
+    // Negative 4: unknown `verdict` fails closed with InvalidFormat
+    let bad_verdict = valid_json.replace_all("\"killed\"", "\"unknown_verdict\"")
+    match scorer.score_json(bad_verdict) {
+        Ok(_) => testing.assert_true(false, "unknown verdict must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for unknown verdict")
+    }
+
+    // Negative 5: missing `verdict` fails closed with InvalidFormat
+    let missing_verdict = valid_json.replace_all("\"verdict\":\"killed\",", "")
+    match scorer.score_json(missing_verdict) {
+        Ok(_) => testing.assert_true(false, "missing verdict must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for missing verdict")
+    }
+
+    // Negative 6: wrong JSON type for `verdict` fails closed with InvalidFormat
+    let bool_verdict = valid_json.replace_all("\"verdict\":\"killed\"", "\"verdict\":true")
+    match scorer.score_json(bool_verdict) {
+        Ok(_) => testing.assert_true(false, "non-string verdict must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for bool verdict")
+    }
+}
