@@ -1253,3 +1253,198 @@ pure fn idx_untouched_by_self_frame(
     }
     !env_key_overlaps(idx_var, base_key)
 }
+
+// ============================================================================
+// Assume-Guarantee Type Obligation Engine (Boundaries 1-5; Finite Deferred)
+// ============================================================================
+
+pub record AgTypeOblig {
+    pub has_bounds     Bool
+    pub bounds         Interval
+    pub need_nonzero   Bool
+    pub where_expr     syntax.ExprId
+    pub display_name   Text
+    pub is_distinct    Bool
+    pub is_narrow_only Bool
+}
+
+impl AgTypeOblig {
+    pub pure fn none() AgTypeOblig {
+        AgTypeOblig {
+            has_bounds = false, bounds = Interval.top(), need_nonzero = false,
+            where_expr = syntax.ExprId.none(), display_name = "", is_distinct = false, is_narrow_only = false
+        }
+    }
+
+    pub pure fn has_any(self) Bool { self.has_bounds || self.need_nonzero || self.where_expr.is_some() }
+}
+
+pub pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
+    if head == "Int8" { return Some(Interval.range(-128, 127)) }
+    if head == "UInt8" || head == "Byte" { return Some(Interval.range(0, 255)) }
+    if head == "Int16" { return Some(Interval.range(-32768, 32767)) }
+    if head == "UInt16" { return Some(Interval.range(0, 65535)) }
+    if head == "Int32" { return Some(Interval.range(-2147483648, 2147483647)) }
+    if head == "UInt32" { return Some(Interval.range(0, 4294967295)) }
+    if head == "UInt64" { return Some(Interval.non_neg()) }
+    if head == "USize" { return Some(if ptr_bits == 32 { Interval.range(0, 4294967295) } else { Interval.non_neg() }) }
+    if head == "ISize" && ptr_bits == 32 { return Some(Interval.range(-2147483648, 2147483647)) }
+    None
+}
+
+pure fn ag_find_type_alias_ret_ty(arena syntax.AstArena, name Text) syntax.TypeId {
+    var i = 0
+    while i < len(arena.decls) {
+        let d = arena.decls[i]
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == name { return d.ret_ty }
+        i = v_inc(i)
+    }
+    syntax.TypeId.none()
+}
+
+pure fn ag_apply_refinement_head(head Text, base AgTypeOblig) AgTypeOblig {
+    var out = base
+    out.display_name = head
+    out.is_narrow_only = false
+    if head == "NonNegative" {
+        out.bounds = if out.has_bounds { out.bounds.intersect(Interval.non_neg()) } else { Interval.non_neg() }
+        out.has_bounds = true
+    } else if head == "Positive" {
+        let p_iv = Interval.range(1, VERIFY_I64_MAX)
+        out.bounds = if out.has_bounds { out.bounds.intersect(p_iv) } else { p_iv }
+        out.has_bounds = true
+    } else {
+        out.need_nonzero = true
+    }
+    out
+}
+
+pub pure fn ag_oblig_for_ast_type(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    types TypeTable,
+    ptr_bits Int,
+    depth Int
+) AgTypeOblig {
+    if depth > 8 || !tid.is_some() { return AgTypeOblig.none() }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) { return AgTypeOblig.none() }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() { return AgTypeOblig.none() }
+    // `Finite[Float]` / `UnitInterval[Float]` explicitly deferred (Under Research).
+    if tn.name == "Finite" || tn.name == "UnitInterval" { return AgTypeOblig.none() }
+    if tn.name.match("NonNegative" | "Positive" | "NonZero") {
+        let base = if len(tn.args) >= 1 { ag_oblig_for_ast_type(arena, tn.args[0], types, ptr_bits, v_inc(depth)) } else { AgTypeOblig.none() }
+        return ag_apply_refinement_head(tn.name, base)
+    }
+    ag_oblig_for_name_elem(arena, tn.name, "", types, ptr_bits, depth)
+}
+
+pub pure fn ag_oblig_for_name_elem(
+    arena syntax.AstArena,
+    head Text,
+    elem Text,
+    types TypeTable,
+    ptr_bits Int,
+    depth Int
+) AgTypeOblig {
+    if depth > 8 || head.is_empty() || head == "Finite" || head == "UnitInterval" { return AgTypeOblig.none() }
+    if head.match("NonNegative" | "Positive" | "NonZero") {
+        let base = if !elem.is_empty() { ag_oblig_for_name_elem(arena, elem, "", types, ptr_bits, v_inc(depth)) } else { AgTypeOblig.none() }
+        return ag_apply_refinement_head(head, base)
+    }
+    match ag_scalar_bounds_for_head(head, ptr_bits) {
+        Some(sb) => {
+            return AgTypeOblig {
+                has_bounds = true, bounds = sb, need_nonzero = false,
+                where_expr = syntax.ExprId.none(), display_name = head, is_distinct = false, is_narrow_only = true
+            }
+        }
+        None => {}
+    }
+    match types.find_distinct(head) {
+        Some(di) => {
+            let alias_ret = ag_find_type_alias_ret_ty(arena, head)
+            var out = if alias_ret.is_some() {
+                ag_oblig_for_ast_type(arena, alias_ret, types, ptr_bits, v_inc(depth))
+            } else {
+                ag_oblig_for_name_elem(arena, types.get(di.base_ty).name, "", types, ptr_bits, v_inc(depth))
+            }
+            out.display_name = head
+            out.is_distinct = di.is_distinct
+            if di.where_expr.is_some() {
+                let wiv = extract_self_refinement_bounds(arena, di.where_expr)
+                if !wiv.is_top() || wiv.empty {
+                    out.bounds = if out.has_bounds { out.bounds.intersect(wiv) } else { wiv }
+                    out.has_bounds = true
+                }
+                out.where_expr = di.where_expr
+                out.is_narrow_only = false
+            }
+            return out
+        }
+        None => {}
+    }
+    AgTypeOblig.none()
+}
+
+pub pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExInt.tag() && !en.text.starts_with("-")
+            && (en.text.ends_with("u64") || en.text.ends_with("usize"))
+        None => false
+    }
+}
+
+pub pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+    if depth > 14 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && !list_has_text(out, cn.text) {
+                out.push(cn.text)
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && !en.text.is_empty()
+        && !list_has_text(out, en.text) {
+        out.push(en.text)
+    }
+    if en.lhs.is_some() { ag_expr_collect_callees(arena, en.lhs, out, v_inc(depth)) }
+    if en.rhs.is_some() { ag_expr_collect_callees(arena, en.rhs, out, v_inc(depth)) }
+    if en.cond.is_some() { ag_expr_collect_callees(arena, en.cond, out, v_inc(depth)) }
+    var ai = 0
+    while ai < len(en.args) {
+        ag_expr_collect_callees(arena, en.args[ai], out, v_inc(depth))
+        ai = v_inc(ai)
+    }
+    ag_stmts_collect_callees(arena, en.stmts, out, v_inc(depth))
+    var mi = 0
+    while mi < len(en.arms) {
+        ag_expr_collect_callees(arena, en.arms[mi].guard, out, v_inc(depth))
+        ag_expr_collect_callees(arena, en.arms[mi].body, out, v_inc(depth))
+        mi = v_inc(mi)
+    }
+}
+
+pub pure fn ag_stmts_collect_callees(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 14 { return }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                ag_expr_collect_callees(arena, st.lhs, out, v_inc(depth))
+                ag_expr_collect_callees(arena, st.expr, out, v_inc(depth))
+                ag_stmts_collect_callees(arena, st.body, out, v_inc(depth))
+                ag_stmts_collect_callees(arena, st.else_body, out, v_inc(depth))
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}

@@ -1264,4 +1264,161 @@ impl L0Verifier {
         }
         (true, has_ret_iv, ret_post_iv)
     }
+
+    pub pure fn eval_expr_parity(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Parity {
+        if depth > 16 || !eid.is_some() { return Parity.Unknown }
+        match eval_const_int_in_env(arena, eid, env, 0) {
+            Some(c) => { return Parity.from_const(c) }
+            None => {}
+        }
+        let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return Parity.Unknown } }
+        let k = en.kind.tag()
+        if k == syntax.ExprKind.ExIdent.tag() { return env.get_parity(en.text) }
+        if k == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            return self.eval_expr_parity(arena, en.lhs, env, types, v_inc(depth)).neg()
+        }
+        if k == syntax.ExprKind.ExBinary.tag() {
+            let op = en.bin_op.tag()
+            if op == syntax.BinOpKind.BinAdd.tag() || op == syntax.BinOpKind.BinSub.tag() {
+                let lp = self.eval_expr_parity(arena, en.lhs, env, types, v_inc(depth))
+                let rp = self.eval_expr_parity(arena, en.rhs, env, types, v_inc(depth))
+                return lp.add(rp)
+            }
+            if op == syntax.BinOpKind.BinMul.tag() {
+                let lp = self.eval_expr_parity(arena, en.lhs, env, types, v_inc(depth))
+                let rp = self.eval_expr_parity(arena, en.rhs, env, types, v_inc(depth))
+                return lp.mul(rp)
+            }
+            if op == syntax.BinOpKind.BinShl.tag() {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(s) => if s >= 1 && s < 64 { return Parity.Even }
+                    None => {}
+                }
+            }
+            if op == syntax.BinOpKind.BinBitAnd.tag() {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => if (c & 1) == 0 { return Parity.Even }
+                    None => {}
+                }
+                match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                    Some(c) => if (c & 1) == 0 { return Parity.Even }
+                    None => {}
+                }
+            }
+            if op == syntax.BinOpKind.BinBitOr.tag() {
+                match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                    Some(c) => if (c & 1) == 1 { return Parity.Odd }
+                    None => {}
+                }
+                match eval_const_int_in_env(arena, en.lhs, env, 0) {
+                    Some(c) => if (c & 1) == 1 { return Parity.Odd }
+                    None => {}
+                }
+            }
+            return Parity.Unknown
+        }
+        if k == syntax.ExprKind.ExIf.tag() && len(en.stmts) == 1 && en.rhs.is_some() {
+            match arena_get_stmt(arena, en.stmts[0]) {
+                Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    var t_env = env.clone_env()
+                    refine_env_from_cond(arena, en.cond, true, t_env, 0)
+                    var e_env = env.clone_env()
+                    refine_env_from_cond(arena, en.cond, false, e_env, 0)
+                    let tp = self.eval_expr_parity(arena, ts.expr, t_env, types, v_inc(depth))
+                    let ep = self.eval_expr_parity(arena, en.rhs, e_env, types, v_inc(depth))
+                    return tp.join(ep)
+                }
+                None => {}
+            }
+            return Parity.Unknown
+        }
+        if (k == syntax.ExprKind.ExBlock.tag() || k == syntax.ExprKind.ExWrapping.tag()) && len(en.stmts) == 1 {
+            match arena_get_stmt(arena, en.stmts[0]) {
+                Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    return self.eval_expr_parity(arena, st.expr, env, types, v_inc(depth))
+                }
+                None => {}
+            }
+        }
+        if k == syntax.ExprKind.ExField.tag() {
+            match extract_ident_or_raw_in_env(arena, eid, env) {
+                Some(fk) => {
+                    let fp = env.get_parity(fk)
+                    if fp.tag() != Parity.Unknown.tag() { return fp }
+                }
+                None => {}
+            }
+            let rty = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let ftid = record_direct_field_type_id(arena, rty, en.text)
+            if ftid.is_some() {
+                let fo = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
+                return extract_parity_from_where(arena, fo.where_expr, "self", 0)
+            }
+            return Parity.Unknown
+        }
+        if k == syntax.ExprKind.ExCall.tag() {
+            let cn = match arena_get_expr(arena, en.lhs) { Some(n) => n, None => { return Parity.Unknown } }
+            if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() || self.is_shadowed_callee(cn.text, env) {
+                return Parity.Unknown
+            }
+            if list_has_text(self.failed_ensures_fns, cn.text) || cn.text == self.active_fn_name {
+                return Parity.Unknown
+            }
+            if !list_has_text(self.verified_ensures_fns, cn.text) && !self.active_fn_name.is_empty()
+                && self.fn_can_reach_target(arena, cn.text, self.active_fn_name) {
+                return Parity.Unknown
+            }
+            match types.find_fn(cn.text) {
+                Some(fs) => {
+                    match arena_get_decl(arena, fs.decl_id) {
+                        Some(fd) => if fd.ret_ty.is_some() {
+                            let ro = ag_oblig_for_ast_type(arena, fd.ret_ty, types, self.ptr_width_bits, 0)
+                            let rp = extract_parity_from_where(arena, ro.where_expr, "self", 0)
+                            if rp.tag() != Parity.Unknown.tag() { return rp }
+                        }
+                        None => {}
+                    }
+                    var ci = 0
+                    while ci < len(fs.clauses) {
+                        let cid = fs.clauses[ci]
+                        if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                            let ep = extract_parity_from_where(arena, cid, "result", 0)
+                            if ep.tag() != Parity.Unknown.tag() { return ep }
+                        }
+                        ci = v_inc(ci)
+                    }
+                }
+                None => {}
+            }
+            return Parity.Unknown
+        }
+        if k == syntax.ExprKind.ExMethodCall.tag() {
+            if en.text == "raw" && len(en.args) == 0 {
+                return self.eval_expr_parity(arena, en.lhs, env, types, v_inc(depth))
+            }
+            let recv_ty = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let qname = recv_ty ++ "." ++ en.text
+            if list_has_text(self.failed_ensures_fns, qname) || qname == self.active_fn_name {
+                return Parity.Unknown
+            }
+            match types.find_method(recv_ty, en.text) {
+                Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                    Some(md) => if md.ret_ty.is_some() {
+                        let ro = ag_oblig_for_ast_type(arena, md.ret_ty, types, self.ptr_width_bits, 0)
+                        return extract_parity_from_where(arena, ro.where_expr, "self", 0)
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        Parity.Unknown
+    }
 }

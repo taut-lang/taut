@@ -1,0 +1,360 @@
+// packages/taut-compiler/verify/soundness_ag_test.taut
+// End-to-End Assume-Guarantee Soundness Regression Suite (FTDD Negative + Positive Controls).
+// Locks every Assume-Without-Guarantee hole & soundness-fuzzer false green across all 5
+// introduction boundaries, container element writes, checked `.as(T)` casts, I64_MIN/-1
+// and `>>` shift bounds, non-circular recursive `ensures`, record `where` invariants, and
+// MVS copy independence.
+
+import std.testing
+
+pub record AgCase {
+    pub name   Text
+    pub source Text
+}
+
+impl AgCase {
+    pub pure fn of(name Text, source Text) AgCase {
+        AgCase { name = name, source = source }
+    }
+
+    pub fn assert_rejected(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected reject for: " ++ self.name)
+    }
+
+    pub fn assert_rejected_with(self, code DiagCode) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected reject for: " ++ self.name)
+        testing.assert_true(res.has_code(code), "wrong diag code for: " ++ self.name)
+    }
+
+    pub fn assert_rejected_contract(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected reject for: " ++ self.name)
+        testing.assert_true(
+            res.has_code(DiagCode.E0411) || res.has_code(DiagCode.E0414),
+            "expected E0411/E0414 contract diag for: " ++ self.name
+        )
+    }
+
+    pub fn assert_accepted(self) {
+        let res = PureVerifier.check_source(self.source, true)
+        testing.assert_true(res.ok, "unexpected false positive reject for: " ++ self.name)
+    }
+}
+
+@test
+pub fn test_ag_param_refinements_five_boundaries() {
+    let negatives = [
+        AgCase.of("NonNegative let -1", "pub pure fn f() Int { let x NonNegative[Int] = -1; x }"),
+        AgCase.of("NonNegative var -1", "pub pure fn f() Int { var x NonNegative[Int] = -1; x }"),
+        AgCase.of("NonNegative reassign -1", "pub pure fn f() Int { var x NonNegative[Int] = 5; x = -1; x }"),
+        AgCase.of("NonNegative compound -=", "pub pure fn f() Int { var x NonNegative[Int] = 5; x -= 10; x }"),
+        AgCase.of("NonNegative inout corrupt", "pub fn f(inout x NonNegative[Int]) { x = -1 }"),
+        AgCase.of("NonNegative return tail", "pub pure fn f() NonNegative[Int] { -1 }"),
+        AgCase.of("NonNegative early return", "pub pure fn f(c Bool) NonNegative[Int] { if c { return -1 }; 5 }"),
+        AgCase.of("NonNegative call arg", "pub pure fn s(v NonNegative[Int]) Int { v }\npub pure fn f() Int { s(-1) }"),
+        AgCase.of("NonNegative record lit", "pub record B { pub v NonNegative[Int] }\npub pure fn f() Int { let b = B { v = -1 }; b.v }"),
+        AgCase.of("NonNegative field mut", "pub record B { pub v NonNegative[Int] }\npub pure fn f() Int { var b = B { v = 1 }; b.v = -1; b.v }"),
+        AgCase.of("Positive let 0", "pub pure fn f() Int { let x Positive[Int] = 0; x }"),
+        AgCase.of("Positive return 0", "pub pure fn f() Positive[Int] { 0 }"),
+        AgCase.of("Positive call arg 0", "pub pure fn s(v Positive[Int]) Int { v }\npub pure fn f() Int { s(0) }"),
+        AgCase.of("Positive record lit 0", "pub record B { pub v Positive[Int] }\npub pure fn f() Int { let b = B { v = 0 }; b.v }"),
+        AgCase.of("Positive compound -= 5", "pub pure fn f() Int { var x Positive[Int] = 5; x -= 5; x }"),
+        AgCase.of("NonZero let 0", "pub pure fn f() Int { let x NonZero[Int] = 0; x }"),
+        AgCase.of("NonZero div smuggle", "pub pure fn sdiv(a Int, d NonZero[Int]) Int requires a >= -100 && a <= 100 { a / d }\npub pure fn f() Int { sdiv(10, 0) }"),
+        AgCase.of("NonZero field mut 0", "pub record B { pub v NonZero[Int] }\npub pure fn f() Int { var b = B { v = 2 }; b.v = 0; b.v }"),
+        AgCase.of("NonNegative[Int8] hi 200", "pub pure fn f() Int { let x NonNegative[Int8] = 200; x }"),
+        AgCase.of("Positive[UInt8] hi 300", "pub pure fn f() Int { let x Positive[UInt8] = 300; x }"),
+        AgCase.of("Positive[UInt8] lo 0", "pub pure fn f() Int { let x Positive[UInt8] = 0; x }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok = AgCase.of(
+        "valid refinements all 5 boundaries",
+        "pub record Box { pub a NonNegative[Int], pub b Positive[Int], pub c NonZero[Int] }\npub pure fn take_pos(v Positive[Int]) NonNegative[Int] { v }\npub pure fn ok(x Int) NonNegative[Int] requires x >= 1 && x <= 100 { var n NonNegative[Int] = x; n = 0; var bx = Box { a = n, b = x, c = x }; bx.a = 7; take_pos(bx.b) }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_nominal_where_types() {
+    let negatives_refuted = [
+        AgCase.of("Port.from(-1)", "pub type Port = Int where self >= 0 && self <= 65535\npub pure fn f() Port { Port.from(-1) }"),
+        AgCase.of("Port.from(65536)", "pub type Port = Int where self >= 0 && self <= 65535\npub pure fn f() Port { Port.from(65536) }"),
+        AgCase.of("NonEmptyIdx.from(0)", "pub type NonEmptyIdx = Int where self >= 1\npub pure fn f() NonEmptyIdx { NonEmptyIdx.from(0) }"),
+        AgCase.of("NonZeroId.from(0)", "pub type NonZeroId = Int where self != 0\npub pure fn f() NonZeroId { NonZeroId.from(0) }"),
+        AgCase.of("Non80Port.from(80)", "pub type Non80Port = UInt16 where self != 80\npub pure fn f() Non80Port { Non80Port.from(80) }"),
+        AgCase.of("SmallPort(UInt16).from(70000)", "pub type SmallPort = UInt16 where self >= 1\npub pure fn f() SmallPort { SmallPort.from(70000) }"),
+        AgCase.of("Unsat.from(5)", "pub type Unsat = Int where self > 10 && self < 5\npub pure fn f() Unsat { Unsat.from(5) }"),
+    ]
+    for c in negatives_refuted {
+        c.assert_rejected_contract()
+    }
+
+    let unproved_nz = AgCase.of(
+        "NonZeroId.from(unconstrained)",
+        "pub type NonZeroId = Int where self != 0\npub pure fn f(x Int) NonZeroId { NonZeroId.from(x) }",
+    )
+    unproved_nz.assert_rejected_with(DiagCode.E0411)
+
+    let ok = AgCase.of(
+        "valid nominal where types",
+        "pub type Port = Int where self >= 0 && self <= 65535\npub type NonZeroId = Int where self != 0\npub type Non80Port = UInt16 where self != 80\npub pure fn ok(c Bool) Int ensures result >= 0 && result <= 65535 { let p = Port.from(443); let id = NonZeroId.from(7); let q = Non80Port.from(443); if c { p.raw() } else { id.raw() + q.raw() } }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_transparent_alias_where() {
+    let negatives = [
+        AgCase.of("alias BoundedU8 let -1", "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn f() Int { let x BoundedU8 = -1; x }"),
+        AgCase.of("alias BoundedU8 let 101", "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn f() Int { let x BoundedU8 = 101; x }"),
+        AgCase.of("alias BoundedU8 reassign 101", "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn f() Int { var x BoundedU8 = 10; x = 101; x }"),
+        AgCase.of("alias BoundedU8 return 150", "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn f() BoundedU8 { 150 }"),
+        AgCase.of("alias BoundedU8 call arg 101", "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn sink(x BoundedU8) Int { x }\npub pure fn f() Int { sink(101) }"),
+        AgCase.of("alias BoundedU8 record field 101", "pub alias BoundedU8 = UInt8 where self <= 100\npub record R { pub x BoundedU8 }\npub pure fn f() Int { let r = R { x = 101 }; r.x }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok = AgCase.of(
+        "valid BoundedU8 alias",
+        "pub alias BoundedU8 = UInt8 where self <= 100\npub pure fn sink(x BoundedU8) Int ensures result >= 0 && result <= 100 { x }\npub pure fn ok() Int ensures result >= 0 && result <= 100 { var x BoundedU8 = 0; x = 100; sink(x) }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_record_where_construction_and_escape() {
+    let hdr = "pub record Span { pub lo Int, pub hi Int, where lo >= 0 && lo <= hi }\n"
+    let negatives = [
+        AgCase.of("record where bad literal", hdr ++ "pub pure fn f() Span { Span { lo = 20, hi = 10 } }"),
+        AgCase.of("record where bad neg lo", hdr ++ "pub pure fn f() Span { Span { lo = -1, hi = 10 } }"),
+        AgCase.of("record where return escape after mut", hdr ++ "pub pure fn f() Span { var s = Span { lo = 0, hi = 10 }; s.lo = 20; s }"),
+        AgCase.of("record where call escape after mut", hdr ++ "pub pure fn rd(s Span) Int ensures result >= 0 { s.hi - s.lo }\npub pure fn f() Int { var s = Span { lo = 0, hi = 10 }; s.lo = 20; rd(s) }"),
+        AgCase.of("record where let-copy escape after mut", hdr ++ "pub pure fn rd(s Span) Int ensures result >= 0 { s.hi - s.lo }\npub pure fn f() Int { var s = Span { lo = 0, hi = 10 }; s.lo = 20; let c = s; rd(c) }"),
+        AgCase.of("record where push escape after mut", hdr ++ "pub pure fn f() Int { var s = Span { lo = 0, hi = 10 }; s.lo = 20; var xs List[Span] = []; xs.push(s); len(xs) }"),
+        AgCase.of("record where nested mut escape", hdr ++ "pub record Outer { pub inner Span }\npub pure fn rd(s Span) Int ensures result >= 0 { s.hi - s.lo }\npub pure fn f() Int { var o = Outer { inner = Span { lo = 0, hi = 10 } }; o.inner.lo = 20; rd(o.inner) }"),
+        AgCase.of("record where inout mid-escape", hdr ++ "pub pure fn rd(s Span) Int ensures result >= 0 { s.hi - s.lo }\npub fn f(inout s Span) Int { s.lo = 20; let bad = rd(s); s.lo = 0; bad }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok_lit = AgCase.of("record where valid lit", hdr ++ "pub pure fn f() Int ensures result == 10 { let s = Span { lo = 0, hi = 10 }; s.hi - s.lo }")
+    ok_lit.assert_accepted()
+
+    let ok_restore = AgCase.of(
+        "record where local break then restore before return",
+        hdr ++ "pub pure fn f() Span { var s = Span { lo = 0, hi = 10 }; s.lo = 20; s.hi = 30; s }",
+    )
+    ok_restore.assert_accepted()
+}
+
+@test
+pub fn test_ag_record_where_match_enum_invariant() {
+    let defs = "@ffi.repr(UInt8)\npub enum CovStatus { Complete = 0 Partial = 1 }\npub record Summary { pub status CovStatus, pub unproved Int, where unproved >= 0 && match status { CovStatus.Complete => unproved == 0 CovStatus.Partial => unproved > 0 } }\n"
+
+    let bad_complete = AgCase.of(
+        "match record where Complete with unproved=1",
+        defs ++ "pub pure fn f() Summary { Summary { status = CovStatus.Complete, unproved = 1 } }",
+    )
+    bad_complete.assert_rejected_contract()
+
+    let bad_partial = AgCase.of(
+        "match record where Partial with unproved=0",
+        defs ++ "pub pure fn f() Summary { Summary { status = CovStatus.Partial, unproved = 0 } }",
+    )
+    bad_partial.assert_rejected_contract()
+
+    let ok_complete = AgCase.of(
+        "match record where valid Complete/Partial",
+        defs ++ "pub pure fn f(n Int) Summary requires n >= 0 && n <= 10 { if n == 0 { Summary { status = CovStatus.Complete, unproved = 0 } } else { Summary { status = CovStatus.Partial, unproved = n } } }",
+    )
+    ok_complete.assert_accepted()
+}
+
+@test
+pub fn test_ag_narrow_ints_and_u64_bitmasks() {
+    let negatives = [
+        AgCase.of("UInt8 let -1", "pub pure fn f() Int { let b UInt8 = -1; b }"),
+        AgCase.of("UInt8 let 256", "pub pure fn f() Int { let b UInt8 = 256; b }"),
+        AgCase.of("UInt8 return 256", "pub pure fn f() UInt8 { 256 }"),
+        AgCase.of("UInt8 call arg -1", "pub pure fn sink(b UInt8) Int { b }\npub pure fn f() Int { sink(-1) }"),
+        AgCase.of("UInt8 record field 300", "pub record P { pub b UInt8 }\npub pure fn f() Int { let p = P { b = 300 }; p.b }"),
+        AgCase.of("Int8 let -129", "pub pure fn f() Int { let b Int8 = -129; b }"),
+        AgCase.of("Int8 let 128", "pub pure fn f() Int { let b Int8 = 128; b }"),
+        AgCase.of("UInt16 let 65536", "pub pure fn f() Int { let b UInt16 = 65536; b }"),
+        AgCase.of("Int16 let 32768", "pub pure fn f() Int { let b Int16 = 32768; b }"),
+        AgCase.of("UInt32 let -1", "pub pure fn f() Int { let b UInt32 = -1; b }"),
+        AgCase.of("UInt32 let 4294967296", "pub pure fn f() Int { let b UInt32 = 4294967296; b }"),
+        AgCase.of("Int32 let 2147483648", "pub pure fn f() Int { let b Int32 = 2147483648; b }"),
+        AgCase.of("UInt64 let -1", "pub pure fn f() UInt64 { let x UInt64 = -1; x }"),
+        AgCase.of("USize let -1", "pub pure fn f() USize { let x USize = -1; x }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok_u64 = AgCase.of(
+        "valid narrow ints & high-bit UInt64 bitmask",
+        "pub pure fn fnv_basis() UInt64 { 0xcbf29ce484222325u64 }\npub pure fn ok_narrow(a UInt8, b Bytes) UInt8 requires len(b) >= 1 { let mask UInt64 = 0xFFFFFFFFFFFFFFFFu64; let inv UInt8 = ~a; let _m = mask; let _v = inv; b[0] }",
+    )
+    ok_u64.assert_accepted()
+}
+
+@test
+pub fn test_ag_container_element_smuggling() {
+    let negatives = [
+        AgCase.of("List[UInt8] lit -1", "pub pure fn f() Int ensures result >= 0 { let xs List[UInt8] = [-1]; xs[0] }"),
+        AgCase.of("List[UInt8] lit 256", "pub pure fn f() Int ensures result <= 255 { let xs List[UInt8] = [256]; xs[0] }"),
+        AgCase.of("List[UInt8] push -1", "pub pure fn f() Int ensures result >= 0 { var xs List[UInt8] = [1]; xs.push(-1); xs[1] }"),
+        AgCase.of("List[UInt8] index assign -1", "pub pure fn f() Int ensures result >= 0 { var xs List[UInt8] = [1]; xs[0] = -1; xs[0] }"),
+        AgCase.of("List[UInt8] List.filled -1", "pub pure fn f() Int ensures result >= 0 { let xs List[UInt8] = List.filled(2, -1); xs[0] }"),
+        AgCase.of("List[NonNegative[Int]] lit -1", "pub pure fn f() Int ensures result >= 0 { let xs List[NonNegative[Int]] = [-1]; xs[0] }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_contract()
+    }
+
+    let ok = AgCase.of(
+        "valid List[UInt8] literal, push, index assign",
+        "pub pure fn f() Int ensures result >= 0 && result <= 255 { var xs List[UInt8] = [1, 2]; xs.push(255); xs[0] = 0; xs[0] }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_checked_as_cast_vs_wrapping_as() {
+    let negatives = [
+        AgCase.of("(-1).as(UInt8)", "pub pure fn f() Int { (-1).as(UInt8) }"),
+        AgCase.of("(256).as(UInt8)", "pub pure fn f() Int { (256).as(UInt8) }"),
+        AgCase.of("(x & 511).as(UInt8)", "pub pure fn f(x Int) UInt8 { (x & 511).as(UInt8) }"),
+        AgCase.of("(128).as(Int8)", "pub pure fn f() Int8 { (128).as(Int8) }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_with(DiagCode.E0413)
+    }
+
+    let ok = AgCase.of(
+        "proved .as(UInt8) and explicit .wrapping_as(UInt8)",
+        "pub pure fn ok_casts(x Int) Int ensures result >= 0 && result <= 510 { let a = (x & 255).as(UInt8); let b = x.wrapping_as(UInt8); a.as(Int) + b.as(Int) }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_div_min_neg1_and_shift_bounds() {
+    let negatives = [
+        AgCase.of("I64_MIN / -1 literal", "pub pure fn f() Int { (-9223372036854775807 - 1) / -1 }"),
+        AgCase.of("I64_MIN % -1 literal", "pub pure fn f() Int { (-9223372036854775807 - 1) % -1 }"),
+        AgCase.of("unbounded a / -1", "pub pure fn f(a Int) Int { a / -1 }"),
+        AgCase.of("unbounded a / b in [-2,-1]", "pub pure fn f(a Int, b Int) Int requires b >= -2 && b <= -1 { a / b }"),
+        AgCase.of("x >> 64", "pub pure fn f(x Int) Int { x >> 64 }"),
+        AgCase.of("x >> -1", "pub pure fn f(x Int) Int { x >> -1 }"),
+        AgCase.of("x >> unbounded s", "pub pure fn f(x Int, s Int) Int { x >> s }"),
+    ]
+    for c in negatives {
+        c.assert_rejected_with(DiagCode.E0412)
+    }
+
+    let ok = AgCase.of(
+        "bounded div by -1 and in-range shift",
+        "pub pure fn f(a Int, x Int) Int requires a >= -1000 && a <= 1000 { let q = a / -1; let _s = x >> 3; q }",
+    )
+    ok.assert_accepted()
+}
+
+@test
+pub fn test_ag_recursive_ensures_non_circular() {
+    let negatives = [
+        AgCase.of("self-rec vacuous ensures", "pub pure fn f(x Int) Int ensures result >= 0 && result <= -1 { f(x) }"),
+        AgCase.of("self-rec false ensures 42", "pub pure fn f(x Int) Int ensures result == 42 { f(x) }"),
+        AgCase.of("mutual-rec vacuous ensures", "pub pure fn f(x Int) Int ensures result >= 0 && result <= -1 { g(x) }\npub pure fn g(x Int) Int ensures result >= 0 && result <= -1 { f(x) }"),
+        AgCase.of("mutual-rec false ensures 1", "pub pure fn f(x Int) Int ensures result == 1 { g(x) }\npub pure fn g(x Int) Int ensures result == 1 { f(x) }"),
+    ]
+    for c in negatives {
+        c.assert_rejected()
+    }
+
+    let ok_base = AgCase.of(
+        "non-recursive callee ensures still usable",
+        "pub pure fn helper(x Int) Int requires x >= 0 && x <= 10 ensures result >= 1 { x + 1 }\npub pure fn caller(x Int) Int requires x >= 0 && x <= 10 ensures result >= 1 { helper(x) }",
+    )
+    ok_base.assert_accepted()
+}
+
+@test
+pub fn test_ag_mvs_value_independence_and_invalidation() {
+    let ok = AgCase.of(
+        "MVS copy independence let b = a; a.x = 99; b.x == 1",
+        "pub record P { pub x Int }\npub pure fn ok_mvs() Int ensures result == 1 { var a = P { x = 1 }; let b = a; a.x = 99; b.x }",
+    )
+    ok.assert_accepted()
+
+    let bad_branch = AgCase.of(
+        "branch mutates field invalidating old fact",
+        "pub record P { pub x Int }\npub pure fn bad(c Bool) Int ensures result == 1 { var a = P { x = 1 }; if c { a.x = 99 }; a.x }",
+    )
+    bad_branch.assert_rejected_contract()
+
+    let bad_loop = AgCase.of(
+        "loop mutates field invalidating old fact",
+        "pub record P { pub x Int }\npub pure fn bad(n Int) Int requires n >= 0 && n <= 10 ensures result == 1 { var a = P { x = 1 }; var i = 0; while i < n { a.x = 99; i += 1 }; a.x }",
+    )
+    bad_loop.assert_rejected_contract()
+}
+
+@test
+pub fn test_ag_parity_algebra_and_const_modulo() {
+    let hdr = "pub alias Odd = Int64 where self % 2 != 0\npub alias Even = Int64 where self % 2 == 0\n"
+
+    // Positive: exact `date-record` preset pattern (non-strict overflow as in Playground)
+    let preset_src = hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub fn main() Int { let sum Even = add_odds(3, 5); sum }\n"
+    let r_preset = PureVerifier.check_source(preset_src, false)
+    testing.assert_true(r_preset.ok, "date-record add_odds(3, 5) Even must pass")
+
+    // Positive: full parity algebra (+, -, *, unary -, if-cond refinement, compound assign, const mod)
+    let algebra_ok = hdr
+        ++ "pub pure fn add_odds(a Odd, b Odd) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 ensures result >= -200 && result <= 200 { a + b }\n"
+        ++ "pub pure fn add_evens(a Even, b Even) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a + b }\n"
+        ++ "pub pure fn add_oe(a Odd, b Even) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a + b }\n"
+        ++ "pub pure fn sub_oo(a Odd, b Odd) Even requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a - b }\n"
+        ++ "pub pure fn sub_eo(a Even, b Odd) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a - b }\n"
+        ++ "pub pure fn mul_ex(a Even, x Int) Even requires a >= -100 && a <= 100 && x >= -100 && x <= 100 { a * x }\n"
+        ++ "pub pure fn mul_xe(x Int, a Even) Even requires a >= -100 && a <= 100 && x >= -100 && x <= 100 { x * a }\n"
+        ++ "pub pure fn mul_oo(a Odd, b Odd) Odd requires a >= -100 && a <= 100 && b >= -100 && b <= 100 { a * b }\n"
+        ++ "pub pure fn neg_o(a Odd) Odd requires a >= -100 && a <= 100 { -a }\n"
+        ++ "pub pure fn neg_e(a Even) Even requires a >= -100 && a <= 100 { -a }\n"
+        ++ "pub pure fn branch_parity(x Int) Even requires x >= -100 && x <= 100 { if x % 2 == 0 { x } else { x + 1 } }\n"
+        ++ "pub pure fn ok_use() Even { var v Even = add_odds(3, 5); v += 2; v -= 4; v *= 3; let _n Odd = -3; v }\n"
+    let r_alg = PureVerifier.check_source(algebra_ok, true)
+    testing.assert_true(r_alg.ok, "sound parity algebra + compound assign + branch refinement must pass")
+
+    // Negative controls: all unsound parity / modulo claims MUST fail closed with E0411/E0414
+    let negatives = [
+        AgCase.of("add_odds(3, 4) even arg", hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub pure fn bad() Even { add_odds(3, 4) }"),
+        AgCase.of("let x Odd = 4", hdr ++ "pub pure fn bad() Int { let x Odd = 4; x }"),
+        AgCase.of("let x Even = 3", hdr ++ "pub pure fn bad() Int { let x Even = 3; x }"),
+        AgCase.of("Odd + Even claimed Even", hdr ++ "pub pure fn bad(a Odd, b Even) Even { a + b }"),
+        AgCase.of("Odd + Odd claimed Odd", hdr ++ "pub pure fn bad(a Odd, b Odd) Odd { a + b }"),
+        AgCase.of("Odd + Unknown claimed Even", hdr ++ "pub pure fn bad(a Odd, b Int) Even { a + b }"),
+        AgCase.of("Odd * Unknown claimed Even", hdr ++ "pub pure fn bad(a Odd, b Int) Even { a * b }"),
+        AgCase.of("let bad Odd = add_odds(3, 5)", hdr ++ "pub pure fn add_odds(a Odd, b Odd) Even { a + b }\npub pure fn bad() Int { let x Odd = add_odds(3, 5); x }"),
+        AgCase.of("var Even += 1", hdr ++ "pub pure fn bad() Even { var x Even = 2; x += 1; x }"),
+        AgCase.of("self-recursive fake_even", hdr ++ "pub pure fn fake_even(x Int) Even { fake_even(x) }"),
+        AgCase.of("Odd claimed % 2 == 1 without >= 0", hdr ++ "pub pure fn bad(a Odd) Int ensures result % 2 == 1 { a }"),
+    ]
+    for c in negatives {
+        let res = PureVerifier.check_source(c.source, false)
+        testing.assert_true(!res.ok, "FALSE GREEN — expected parity reject for: " ++ c.name)
+        testing.assert_true(
+            res.has_code(DiagCode.E0411) || res.has_code(DiagCode.E0414),
+            "expected E0411/E0414 parity diag for: " ++ c.name
+        )
+    }
+}

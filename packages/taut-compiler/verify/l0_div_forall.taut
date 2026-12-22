@@ -404,6 +404,12 @@ impl L0Verifier {
         allow_result Bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
+        match self.verify_const_mod_and_parity_pred(
+            arena, lhs_eid, rhs_eid, op_tag, env, ret_eid, allow_result, types
+        ) {
+            Some(pr) => { return Some(pr) }
+            None => {}
+        }
         // Case 1: `result % d == 0` or `var % d == 0` (`((n + 7) / 8) * 8 % 8 == 0`)
         if op_tag == syntax.BinOpKind.BinEq.tag() {
             match eval_const_int_in_env(arena, rhs_eid, env, 0) {
@@ -1198,61 +1204,29 @@ impl L0Verifier {
         head.match("Int" | "Int64" | "Int8" | "Int16" | "Int32")
     }
 
+    pure fn record_or_taint(inout self, eid syntax.ExprId, k ProvedSiteKind, ok Bool) {
+        if ok { self.record_proved_site(eid, k) } else { self.taint_proved_site(eid, k) }
+    }
+
     pure fn hir_exact_int_head(self, eid syntax.ExprId, types TypeTable) Text {
-        if !eid.is_some() {
-            return ""
-        }
+        if !eid.is_some() { return "" }
         let r = eid.raw()
-        if r <= 0 || r >= len(self.hir_expr_tys) {
-            return ""
-        }
+        if r <= 0 || r >= len(self.hir_expr_tys) { return "" }
         let tid = self.hir_expr_tys[r]
-        if tid.raw() == 0 {
-            return ""
-        }
+        if tid.raw() == 0 { return "" }
         let t = types.get(tid)
-        if t.name == "ISize" || t.name == "USize" {
-            return ""
-        }
-        match t.kind {
-            TyKind.TyInt8 => "Int8"
-            TyKind.TyUInt8 => "UInt8"
-            TyKind.TyInt16 => "Int16"
-            TyKind.TyUInt16 => "UInt16"
-            TyKind.TyInt32 => "Int32"
-            TyKind.TyUInt32 => "UInt32"
-            TyKind.TyInt64 | TyKind.TyInt => "Int"
-            TyKind.TyUInt64 => "UInt64"
-            TyKind.TyDistinct => {
-                match types.find_distinct(t.name) {
-                    Some(di) => {
-                        let bt = types.get(di.base_ty)
-                        if bt.name == "ISize" || bt.name == "USize" {
-                            ""
-                        } else {
-                            match bt.kind {
-                                TyKind.TyInt8 => "Int8"
-                                TyKind.TyUInt8 => "UInt8"
-                                TyKind.TyInt16 => "Int16"
-                                TyKind.TyUInt16 => "UInt16"
-                                TyKind.TyInt32 => "Int32"
-                                TyKind.TyUInt32 => "UInt32"
-                                TyKind.TyInt64 | TyKind.TyInt => "Int"
-                                TyKind.TyUInt64 => "UInt64"
-                                TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32
-                                    | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
-                                    | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
-                                    | TyKind.TyError => ""
-                            }
-                        }
-                    }
-                    None => ""
+        if t.name == "ISize" || t.name == "USize" { return "" }
+        if t.kind.tag() == TyKind.TyDistinct.tag() {
+            match types.find_distinct(t.name) {
+                Some(di) => {
+                    let bt = types.get(di.base_ty)
+                    if bt.name == "ISize" || bt.name == "USize" { return "" }
+                    return ty_kind_exact_int_head(bt.kind)
                 }
+                None => { return "" }
             }
-            TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyText
-                | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum
-                | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => ""
         }
+        ty_kind_exact_int_head(t.kind)
     }
 
     pub pure fn classify_and_record_binop_proof(
@@ -1266,9 +1240,7 @@ impl L0Verifier {
         div_nz Bool,
         types TypeTable
     ) {
-        if !eid.is_some() || self.in_wrapping {
-            return
-        }
+        if !eid.is_some() || self.in_wrapping { return }
         if !op.match(
             syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
             | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
@@ -1287,69 +1259,37 @@ impl L0Verifier {
                 self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
                 return
             }
-            let r64 = if op.tag() == syntax.BinOpKind.BinAdd.tag() {
-                a.add(b)
-            } else if op.tag() == syntax.BinOpKind.BinSub.tag() {
-                a.sub(b)
-            } else {
-                a.mul(b)
-            }
+            let r64 = if op.tag() == syntax.BinOpKind.BinAdd.tag() { a.add(b) }
+            else if op.tag() == syntax.BinOpKind.BinSub.tag() { a.sub(b) } else { a.mul(b) }
             if is_signed {
                 var ok = r64.overflow_ok && !res_iv.empty
                 if ok && bits < 64 {
                     let nb = int_width_bounds_for_head(head)
                     ok = res_iv.lo >= nb.lo && res_iv.hi <= nb.hi
                 }
-                if ok {
-                    self.record_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
-                } else {
-                    self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
-                }
+                self.record_or_taint(eid, ProvedSiteKind.PsNoSignedWrap, ok)
             } else {
                 var ok = r64.overflow_ok && !res_iv.empty && res_iv.lo >= 0
-                if ok && bits < 64 {
-                    let nb = int_width_bounds_for_head(head)
-                    ok = res_iv.hi <= nb.hi
-                } else if ok && bits == 64 {
-                    ok = !a.empty && !b.empty && a.lo >= 0 && a.hi < VERIFY_I64_MAX
-                        && b.lo >= 0 && b.hi < VERIFY_I64_MAX
+                if ok && bits < 64 { ok = res_iv.hi <= int_width_bounds_for_head(head).hi }
+                else if ok && bits == 64 {
+                    ok = !a.empty && !b.empty && a.lo >= 0 && a.hi < VERIFY_I64_MAX && b.lo >= 0
+                        && b.hi < VERIFY_I64_MAX
                 }
-                if ok {
-                    self.record_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
-                } else {
-                    self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
-                }
+                self.record_or_taint(eid, ProvedSiteKind.PsNoUnsignedWrap, ok)
             }
         } else if op.match(syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem) {
-            if bits == 0 || (!is_signed && !is_unsigned) {
-                self.taint_proved_site(eid, ProvedSiteKind.PsDivNonZero)
-                self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
-                return
-            }
-            let nz_ok = (!b.empty && iv_div_nonzero(b.lo, b.hi)) || div_nz
+            let nz_ok = bits > 0 && (is_signed || is_unsigned) && ((!b.empty && iv_div_nonzero(b.lo, b.hi)) || div_nz)
             if !nz_ok {
                 self.taint_proved_site(eid, ProvedSiteKind.PsDivNonZero)
                 self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
                 return
             }
             self.record_proved_site(eid, ProvedSiteKind.PsDivNonZero)
-            if is_unsigned {
-                self.record_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
-            } else {
-                let wmin = if bits < 64 { int_width_bounds_for_head(head).lo } else { VERIFY_I64_MIN }
-                let no_min_m1 = (!a.empty && a.lo > wmin) || (!b.empty && (b.hi < -1 || b.lo > -1))
-                if no_min_m1 {
-                    self.record_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
-                } else {
-                    self.taint_proved_site(eid, ProvedSiteKind.PsDivNoOverflow)
-                }
-            }
+            let wmin = if bits < 64 { int_width_bounds_for_head(head).lo } else { VERIFY_I64_MIN }
+            let ok_ovf = is_unsigned || (!a.empty && a.lo > wmin) || (!b.empty && (b.hi < -1 || b.lo > -1))
+            self.record_or_taint(eid, ProvedSiteKind.PsDivNoOverflow, ok_ovf)
         } else if op.match(syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr) {
-            if bits > 0 && !b.empty && b.lo >= 0 && b.hi < bits {
-                self.record_proved_site(eid, ProvedSiteKind.PsShiftInRange)
-            } else {
-                self.taint_proved_site(eid, ProvedSiteKind.PsShiftInRange)
-            }
+            self.record_or_taint(eid, ProvedSiteKind.PsShiftInRange, bits > 0 && !b.empty && b.lo >= 0 && b.hi < bits)
         }
     }
 
@@ -1361,9 +1301,7 @@ impl L0Verifier {
         r IvOpResult,
         types TypeTable
     ) {
-        if !eid.is_some() || self.in_wrapping {
-            return
-        }
+        if !eid.is_some() || self.in_wrapping { return }
         discard arena
         let head = self.hir_exact_int_head(eid, types)
         let bits = L0Verifier.exact_int_bits_for_proof(head)
@@ -1378,17 +1316,9 @@ impl L0Verifier {
                 let nb = int_width_bounds_for_head(head)
                 ok = r.iv.lo >= nb.lo && r.iv.hi <= nb.hi
             }
-            if ok {
-                self.record_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
-            } else {
-                self.taint_proved_site(eid, ProvedSiteKind.PsNoSignedWrap)
-            }
+            self.record_or_taint(eid, ProvedSiteKind.PsNoSignedWrap, ok)
         } else if L0Verifier.exact_int_is_unsigned_for_proof(head) {
-            if !inner.empty && inner.lo == 0 && inner.hi == 0 {
-                self.record_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
-            } else {
-                self.taint_proved_site(eid, ProvedSiteKind.PsNoUnsignedWrap)
-            }
+            self.record_or_taint(eid, ProvedSiteKind.PsNoUnsignedWrap, !inner.empty && inner.lo == 0 && inner.hi == 0)
         }
     }
 
@@ -1427,13 +1357,85 @@ impl L0Verifier {
     }
 
     pub pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved Bool) {
-        if !eid.is_some() {
-            return
+        if eid.is_some() { self.record_or_taint(eid, ProvedSiteKind.PsBoundsSafe, proved) }
+    }
+
+    pub pure fn eval_callee_ensures_ret(
+        self,
+        arena syntax.AstArena,
+        callee_name Text,
+        fs FnSigInfo,
+        ord_ivs List[Interval],
+        env L0Env,
+        types TypeTable,
+        priv_ret_iv Interval,
+        has_priv_ret_iv Bool
+    ) Interval {
+        var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
+        if has_priv_ret_iv {
+            ret_iv = ret_iv.intersect(priv_ret_iv)
         }
-        if proved {
-            self.record_proved_site(eid, ProvedSiteKind.PsBoundsSafe)
-        } else {
-            self.taint_proved_site(eid, ProvedSiteKind.PsBoundsSafe)
+        if list_has_text(self.failed_ensures_fns, callee_name) || len(fs.clauses) == 0 {
+            return ret_iv
         }
+        var has_res_ens = false
+        var chk_i = 0
+        while chk_i < len(fs.clauses) {
+            let cid0 = fs.clauses[chk_i]
+            if classify_fn_clause(self.source, arena, cid0).tag() == FnClauseKind.FnEnsures.tag()
+                && expr_mentions_ident(arena, cid0, "result", 0) {
+                has_res_ens = true
+                break
+            }
+            chk_i = v_inc(chk_i)
+        }
+        if !has_res_ens {
+            return ret_iv
+        }
+        let is_self_rec = !self.active_fn_name.is_empty() && callee_name == self.active_fn_name
+        let is_cycle = is_self_rec
+            || (!list_has_text(self.verified_ensures_fns, callee_name)
+            && !self.active_fn_name.is_empty()
+            && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
+        if is_cycle {
+            return ret_iv
+        }
+        var ci = 0
+        while ci < len(fs.clauses) {
+            let cid = fs.clauses[ci]
+            if classify_fn_clause(self.source, arena, cid).tag() == FnClauseKind.FnEnsures.tag()
+                && expr_mentions_ident(arena, cid, "result", 0) {
+                var req_env = env.empty_preserving_raw_flags()
+                req_env.set("result", Interval.top())
+                var spi = 0
+                while spi < len(ord_ivs) && spi < len(fs.param_names) {
+                    req_env.set(fs.param_names[spi], ord_ivs[spi])
+                    spi = v_inc(spi)
+                }
+                refine_env_from_cond(arena, cid, true, req_env, 0)
+                let riv = req_env.get("result")
+                if !riv.empty {
+                    ret_iv = ret_iv.intersect(riv)
+                }
+            }
+            ci = v_inc(ci)
+        }
+        ret_iv
+    }
+}
+
+pure fn ty_kind_exact_int_head(k TyKind) Text {
+    match k {
+        TyKind.TyInt8 => "Int8"
+        TyKind.TyUInt8 => "UInt8"
+        TyKind.TyInt16 => "Int16"
+        TyKind.TyUInt16 => "UInt16"
+        TyKind.TyInt32 => "Int32"
+        TyKind.TyUInt32 => "UInt32"
+        TyKind.TyInt64 | TyKind.TyInt => "Int"
+        TyKind.TyUInt64 => "UInt64"
+        TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyText
+            | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum
+            | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => ""
     }
 }

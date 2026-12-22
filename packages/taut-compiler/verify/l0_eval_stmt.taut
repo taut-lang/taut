@@ -232,21 +232,7 @@ impl L0Verifier {
                                 if !ann_elem.is_empty() {
                                     self.set_active_var_elem(st.name, ann_elem)
                                 }
-                                let ann_b = self.refinement_bounds_for_ty(ann_ty, types)
-                                if !ann_b.is_top() && !ann_b.empty {
-                                    self.check_interval_contract(
-                                        arena,
-                                        st.name,
-                                        iv,
-                                        ann_b.lo,
-                                        ann_b.hi,
-                                        syntax.ExprId.none(),
-                                        "",
-                                        Interval.top(),
-                                        "binding `" ++ st.name ++ "` refinement `" ++ ann_ty.display_name() ++ "`",
-                                        st.span
-                                    )
-                                }
+                                self.check_and_seed_let_ag(arena, st, iv, pre_bind_env, env, types)
                             } else if st.pat.is_some() {
                                 let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
                                 var pbi = 0
@@ -354,11 +340,25 @@ impl L0Verifier {
                             }
                         }
                         StAssign => {
+                            self.active_bool_implies = []
                             let rhs_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
                             match arena_get_expr(arena, st.lhs) {
                                 Some(ln) => {
                                     if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
                                         discard self.eval_expr(arena, st.lhs, env, types, v_inc(depth))
+                                        if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                            self.check_list_elem_ag(
+                                                arena,
+                                                ln.lhs,
+                                                st.expr,
+                                                rhs_iv,
+                                                env,
+                                                types,
+                                                "list element assignment",
+                                                st.span
+                                            )
+                                            self.check_escaped_record_wheres(arena, st.expr, env, types, st.span)
+                                        }
                                         if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
                                             && !self.in_wrapping && !self.in_ghost {
                                             self.active_may_trap = true
@@ -425,6 +425,7 @@ impl L0Verifier {
                                         }
                                         env.mark_mutated(ln.text)
                                         env.invalidate_dotted_under(ln.text)
+                                        env.clear_parity(ln.text)
                                         if assign_rhs_finite {
                                             env.add_finite(ln.text)
                                         } else {
@@ -515,22 +516,20 @@ impl L0Verifier {
                                             self.seed_record_lit_fields(
                                                 arena, ln.text, st.expr, pre_assign_env, env, types, 0
                                             )
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                rhs_iv,
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                                             let cur_iv = env.get(ln.text)
                                             let r = cur_iv.add(rhs_iv)
-                                            if !self.in_wrapping && !r.overflow_ok {
-                                                if !self.in_ghost {
-                                                    self.active_may_trap = true
-                                                }
-                                                if self.strict_overflow && !self.defer_helper_ovf {
-                                                    self.add_diag(
-                                                        DiagCode.E0412,
-                                                        "potential 64-bit signed overflow in `+=`",
-                                                        "bound operands or use `wrapping { ... }`",
-                                                        st.span
-                                                    )
-                                                }
-                                            }
                                             let next_iv = if !self.in_wrapping && !r.overflow_ok && !cur_iv.empty
                                                 && !rhs_iv.empty && cur_iv.lo >= 0 && rhs_iv.lo >= 0 {
                                                 let sat_lo = v_checked_add(cur_iv.lo, rhs_iv.lo) ?? cur_iv.lo
@@ -538,20 +537,15 @@ impl L0Verifier {
                                             } else {
                                                 r.iv
                                             }
-                                            if !self.in_wrapping && !self.defer_helper_ovf {
-                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
-                                                if is_narrow_int_type_head(nh) {
-                                                    let nb = int_width_bounds_for_head(nh)
-                                                    if next_iv.empty || next_iv.lo < nb.lo || next_iv.hi > nb.hi {
-                                                        self.add_diag(
-                                                            DiagCode.E0412,
-                                                            "potential narrow integer `" ++ nh ++ "` overflow in `+=`",
-                                                            "bound operands or use `wrapping { ... }`",
-                                                            st.span
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            self.check_assign_ovf(
+                                                arena,
+                                                st.lhs,
+                                                "`+=`",
+                                                r.overflow_ok,
+                                                next_iv,
+                                                types,
+                                                st.span
+                                            )
                                             env.set(ln.text, next_iv)
                                             if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.lo == 1 && rhs_iv.hi == 1 {
@@ -565,35 +559,28 @@ impl L0Verifier {
                                             } else {
                                                 env.clear_var_len_bounds(ln.text)
                                             }
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                next_iv,
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
                                             let r = env.get(ln.text).sub(rhs_iv)
-                                            if !self.in_wrapping && !r.overflow_ok {
-                                                if !self.in_ghost {
-                                                    self.active_may_trap = true
-                                                }
-                                                if self.strict_overflow && !self.defer_helper_ovf {
-                                                    self.add_diag(
-                                                        DiagCode.E0412,
-                                                        "potential 64-bit signed overflow in `-=`",
-                                                        "bound operands or use `wrapping { ... }`",
-                                                        st.span
-                                                    )
-                                                }
-                                            }
-                                            if !self.in_wrapping && !self.defer_helper_ovf {
-                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
-                                                if is_narrow_int_type_head(nh) {
-                                                    let nb = int_width_bounds_for_head(nh)
-                                                    if r.iv.empty || r.iv.lo < nb.lo || r.iv.hi > nb.hi {
-                                                        self.add_diag(
-                                                            DiagCode.E0412,
-                                                            "potential narrow integer `" ++ nh ++ "` overflow in `-=`",
-                                                            "bound operands or use `wrapping { ... }`",
-                                                            st.span
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            self.check_assign_ovf(
+                                                arena,
+                                                st.lhs,
+                                                "`-=`",
+                                                r.overflow_ok,
+                                                r.iv,
+                                                types,
+                                                st.span
+                                            )
                                             env.set(ln.text, r.iv)
                                             if (!self.in_wrapping || r.overflow_ok) && !rhs_iv.empty
                                                 && rhs_iv.lo >= 1 {
@@ -601,45 +588,63 @@ impl L0Verifier {
                                             } else {
                                                 env.clear_var_len_bounds(ln.text)
                                             }
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                r.iv,
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignMul.tag() {
                                             let r = env.get(ln.text).mul(rhs_iv)
-                                            if !self.in_wrapping && !r.overflow_ok {
-                                                if !self.in_ghost {
-                                                    self.active_may_trap = true
-                                                }
-                                                if self.strict_overflow && !self.defer_helper_ovf {
-                                                    self.add_diag(
-                                                        DiagCode.E0412,
-                                                        "potential 64-bit signed overflow in `*=`",
-                                                        "bound operands or use `wrapping { ... }`",
-                                                        st.span
-                                                    )
-                                                }
-                                            }
-                                            if !self.in_wrapping && !self.defer_helper_ovf {
-                                                let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
-                                                if is_narrow_int_type_head(nh) {
-                                                    let nb = int_width_bounds_for_head(nh)
-                                                    if r.iv.empty || r.iv.lo < nb.lo || r.iv.hi > nb.hi {
-                                                        self.add_diag(
-                                                            DiagCode.E0412,
-                                                            "potential narrow integer `" ++ nh ++ "` overflow in `*=`",
-                                                            "bound operands or use `wrapping { ... }`",
-                                                            st.span
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            self.check_assign_ovf(
+                                                arena,
+                                                st.lhs,
+                                                "`*=`",
+                                                r.overflow_ok,
+                                                r.iv,
+                                                types,
+                                                st.span
+                                            )
                                             env.clear_var_len_bounds(ln.text)
                                             env.set(ln.text, r.iv)
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                r.iv,
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         } else {
                                             if !self.in_wrapping && !self.in_ghost {
                                                 self.active_may_trap = true
                                             }
                                             env.clear_var_len_bounds(ln.text)
                                             env.set(ln.text, Interval.top())
+                                            self.check_ident_assign_ag(
+                                                arena,
+                                                ln.text,
+                                                st.assign_op,
+                                                st.expr,
+                                                Interval.top(),
+                                                pre_assign_env,
+                                                env,
+                                                types,
+                                                st.span
+                                            )
                                         }
                                     } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+                                        if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                            self.check_escaped_record_wheres(arena, st.expr, env, types, st.span)
+                                        }
                                         if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
                                             && !self.in_wrapping && !self.in_ghost {
                                             self.active_may_trap = true
@@ -738,21 +743,16 @@ impl L0Verifier {
                                                         None => {}
                                                     }
                                                 }
-                                                if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag()
-                                                    && !self.in_wrapping && !self.defer_helper_ovf {
-                                                    let nh = self.infer_narrow_int_head(arena, st.lhs, types, 0)
-                                                    if is_narrow_int_type_head(nh) {
-                                                        let nb = int_width_bounds_for_head(nh)
-                                                        if post_fiv.empty || post_fiv.lo < nb.lo
-                                                            || post_fiv.hi > nb.hi {
-                                                            self.add_diag(
-                                                                DiagCode.E0412,
-                                                                "potential narrow integer `" ++ nh ++ "` overflow in compound field assignment",
-                                                                "bound operands within `" ++ nh ++ "` range or use `wrapping { ... }`",
-                                                                st.span
-                                                            )
-                                                        }
-                                                    }
+                                                if st.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                                                    self.check_assign_ovf(
+                                                        arena,
+                                                        st.lhs,
+                                                        "compound field assignment",
+                                                        true,
+                                                        post_fiv,
+                                                        types,
+                                                        st.span
+                                                    )
                                                 }
                                                 env.mark_mutated(fkey)
                                                 env.clear_var_len_bounds(fkey)
@@ -762,6 +762,17 @@ impl L0Verifier {
                                                     Some(nl) => { env.set_sym_lin(fkey, nl) }
                                                     None => {}
                                                 }
+                                                self.check_field_assign_ag(
+                                                    arena,
+                                                    ln.lhs,
+                                                    ln.text,
+                                                    st.assign_op,
+                                                    st.expr,
+                                                    post_fiv,
+                                                    env,
+                                                    types,
+                                                    st.span
+                                                )
                                             }
                                             None => {}
                                         }
@@ -852,8 +863,8 @@ impl L0Verifier {
                                 let act_ret_b = self.active_ret_bounds
                                 let act_body = self.active_body
                                 let act_ens = self.active_ensures
-                                if st.expr.is_some() && !act_ret_b.is_top() {
-                                    self.check_return_refinement(
+                                if st.expr.is_some() {
+                                    self.check_return_ag_boundary(
                                         arena,
                                         act_fn,
                                         act_ret_ty,
@@ -861,6 +872,7 @@ impl L0Verifier {
                                         r_iv,
                                         eff_ret_eid,
                                         ret_env,
+                                        types,
                                         st.span
                                     )
                                 }
@@ -885,6 +897,7 @@ impl L0Verifier {
                             env.unreachable = true
                         }
                         StWhile => {
+                            self.active_bool_implies = []
                             let prev_hb = self.has_loop_break
                             let prev_hbl = self.has_loop_break_lbl
                             let prev_be = self.loop_break_env.clone_env()
@@ -971,42 +984,29 @@ impl L0Verifier {
                             discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
                             var post_env = loop_env.clone_env()
                             let has_ast_brk = stmt_list_has_outer_break(arena, st.body, 0)
+                            refine_env_from_cond_subst(
+                                arena,
+                                st.expr,
+                                false,
+                                [],
+                                [],
+                                self.active_var_names,
+                                [],
+                                post_env,
+                                0
+                            )
                             if !has_ast_brk {
-                                refine_env_from_cond_subst(
-                                    arena,
-                                    st.expr,
-                                    false,
-                                    [],
-                                    [],
-                                    self.active_var_names,
-                                    [],
-                                    post_env,
-                                    0
-                                )
                                 L0Verifier.apply_counting_exit_eqs(post_env, count_eqs, false)
+                            } else if self.has_loop_break {
+                                var brk_out = loop_env.clone_env()
+                                brk_out.commit_block_scope(self.loop_break_env, body_locals, body_writes)
+                                post_env = post_env.join(brk_out)
                             } else {
-                                refine_env_from_cond_subst(
-                                    arena,
-                                    st.expr,
-                                    false,
-                                    [],
-                                    [],
-                                    self.active_var_names,
-                                    [],
-                                    post_env,
-                                    0
-                                )
-                                if self.has_loop_break {
-                                    var brk_out = loop_env.clone_env()
-                                    brk_out.commit_block_scope(self.loop_break_env, body_locals, body_writes)
-                                    post_env = post_env.join(brk_out)
-                                } else {
-                                    post_env = loop_env.clone_env()
-                                    var wi = 0
-                                    while wi < len(body_writes) {
-                                        post_env.invalidate_var(body_writes[wi])
-                                        wi = v_inc(wi)
-                                    }
+                                post_env = loop_env.clone_env()
+                                var wi = 0
+                                while wi < len(body_writes) {
+                                    post_env.invalidate_var(body_writes[wi])
+                                    wi = v_inc(wi)
                                 }
                             }
                             let had_lbl_brk = self.has_loop_break && self.has_loop_break_lbl
@@ -1030,6 +1030,7 @@ impl L0Verifier {
                             env = post_env
                         }
                         StFor => {
+                            self.active_bool_implies = []
                             self.eval_for_stmt(arena, st, env, types, v_inc(depth))
                         }
                         StGhost | StProof => {

@@ -2,6 +2,7 @@
 // Shared Exhaustive AST Effect & Control-Flow Walker (0 `_ =>` wildcards over all
 // StmtKind & ExprKind variants): writes, inout calls, breaks/continues, countdown decs.
 
+import std.ffi
 import std.text
 import taut_compiler.syntax
 
@@ -1222,4 +1223,197 @@ pure fn effect_resolve_type_with_params(
 
 pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstArena, tid syntax.TypeId) Text {
     effect_expand_type_str(aliases, arena, tid, [], 0)
+}
+
+// ============================================================================
+// Exact 2-Valued Parity Lattice (`Even` / `Odd` / `Unknown`) & Cond Extraction
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum Parity {
+    Unknown = 0
+    Even = 1
+    Odd = 2
+}
+
+impl Parity {
+    pub pure fn from_const(c Int) Parity {
+        if (c & 1) == 0 { Parity.Even } else { Parity.Odd }
+    }
+
+    pub pure fn add(self, other Parity) Parity {
+        match self {
+            Parity.Unknown => Parity.Unknown
+            Parity.Even => other
+            Parity.Odd => match other {
+                Parity.Unknown => Parity.Unknown
+                Parity.Even => Parity.Odd
+                Parity.Odd => Parity.Even
+            }
+        }
+    }
+
+    pub pure fn mul(self, other Parity) Parity {
+        match self {
+            Parity.Even => Parity.Even
+            Parity.Odd => match other {
+                Parity.Even => Parity.Even
+                Parity.Odd => Parity.Odd
+                Parity.Unknown => Parity.Unknown
+            }
+            Parity.Unknown => match other {
+                Parity.Even => Parity.Even
+                Parity.Odd | Parity.Unknown => Parity.Unknown
+            }
+        }
+    }
+
+    pub pure fn neg(self) Parity {
+        self
+    }
+
+    pub pure fn join(self, other Parity) Parity {
+        if self.tag() == other.tag() { self } else { Parity.Unknown }
+    }
+}
+
+impl L0Env {
+    pub pure fn clear_parity(inout self, name Text) {
+        if name.is_empty() || len(self.ext.mod_zero_facts) == 0 { return }
+        var kept List[ModZeroFact] = []
+        var i = 0
+        while i < len(self.ext.mod_zero_facts) {
+            let mz = self.ext.mod_zero_facts[i]
+            if !(mz.var_name == name && (mz.modulus == 2 || mz.modulus == -2)) {
+                kept.push(mz)
+            }
+            i = v_inc(i)
+        }
+        self.ext.mod_zero_facts = kept
+    }
+
+    pub pure fn record_parity(inout self, name Text, p Parity) {
+        if name.is_empty() { return }
+        match p {
+            Parity.Unknown => {}
+            Parity.Even => { self.add_mod_zero(name, 2) }
+            Parity.Odd => {
+                var i = 0
+                while i < len(self.ext.mod_zero_facts) {
+                    if self.ext.mod_zero_facts[i].var_name == name && self.ext.mod_zero_facts[i].modulus == -2 {
+                        return
+                    }
+                    i = v_inc(i)
+                }
+                self.ext.mod_zero_facts.push(ModZeroFact { var_name = name, modulus = -2 })
+            }
+        }
+    }
+
+    pub pure fn get_parity(self, name Text) Parity {
+        if name.is_empty() { return Parity.Unknown }
+        let iv = self.get(name)
+        if iv.is_point() { return Parity.from_const(iv.lo) }
+        var has_even = false
+        var has_odd = false
+        var i = 0
+        while i < len(self.ext.mod_zero_facts) {
+            let mz = self.ext.mod_zero_facts[i]
+            if mz.var_name == name {
+                if mz.modulus == 2 { has_even = true }
+                if mz.modulus == -2 { has_odd = true }
+            }
+            i = v_inc(i)
+        }
+        if has_even && !has_odd { Parity.Even }
+        else if has_odd && !has_even { Parity.Odd }
+        else { Parity.Unknown }
+    }
+}
+
+pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text) Bool {
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinRem.tag() {
+        return false
+    }
+    let rhs_c = match eval_const_int_in_env(arena, en.rhs, L0Env.new(), 0) { Some(c) => c, None => { return false } }
+    if rhs_c != 2 && rhs_c != -2 { return false }
+    if expr_is_ident_named(arena, en.lhs, target) { return true }
+    match arena_get_expr(arena, en.lhs) {
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "raw" && len(ln.args) == 0
+            && expr_is_ident_named(arena, ln.lhs, target)
+        None => false
+    }
+}
+
+pub pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Parity {
+    if depth > 8 || !eid.is_some() { return Parity.Unknown }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return Parity.Unknown } }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        let inner = extract_parity_from_where(arena, en.lhs, target, v_inc(depth))
+        return match inner {
+            Parity.Even => Parity.Odd
+            Parity.Odd => Parity.Even
+            Parity.Unknown => Parity.Unknown
+        }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return Parity.Unknown }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        let lp = extract_parity_from_where(arena, en.lhs, target, v_inc(depth))
+        let rp = extract_parity_from_where(arena, en.rhs, target, v_inc(depth))
+        if lp.tag() == Parity.Unknown.tag() { return rp }
+        if rp.tag() == Parity.Unknown.tag() { return lp }
+        return if lp.tag() == rp.tag() { lp } else { Parity.Unknown }
+    }
+    let op = en.bin_op.tag()
+    if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return Parity.Unknown }
+    var c_opt Option[Int] = None
+    if match_mod2_target(arena, en.lhs, target) {
+        c_opt = eval_const_int_in_env(arena, en.rhs, L0Env.new(), 0)
+    } else if match_mod2_target(arena, en.rhs, target) {
+        c_opt = eval_const_int_in_env(arena, en.lhs, L0Env.new(), 0)
+    }
+    match c_opt {
+        Some(c) => if op == syntax.BinOpKind.BinEq.tag() {
+            if c == 0 { Parity.Even } else if c == 1 || c == -1 { Parity.Odd } else { Parity.Unknown }
+        } else {
+            if c == 0 { Parity.Odd } else { Parity.Unknown }
+        }
+        None => Parity.Unknown
+    }
+}
+
+pub pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, op_tag UInt8, inout env L0Env) {
+    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return }
+    var mod_eid = syntax.ExprId.none()
+    var c_opt Option[Int] = None
+    match arena_get_expr(arena, cn.lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && ln.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+            mod_eid = cn.lhs
+            c_opt = eval_const_int_in_env(arena, cn.rhs, env, 0)
+        }
+        None => {}
+    }
+    if !mod_eid.is_some() {
+        match arena_get_expr(arena, cn.rhs) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && rn.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+                mod_eid = cn.rhs
+                c_opt = eval_const_int_in_env(arena, cn.lhs, env, 0)
+            }
+            None => {}
+        }
+    }
+    let c = match c_opt { Some(v) => v, None => { return } }
+    let mn = match arena_get_expr(arena, mod_eid) { Some(n) => n, None => { return } }
+    let k = match eval_const_int_in_env(arena, mn.rhs, env, 0) { Some(v) => v, None => { return } }
+    if k != 2 && k != -2 { return }
+    let xk = match extract_ident_or_raw_in_env(arena, mn.lhs, env) { Some(s) => s, None => { return } }
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        if c == 0 { env.record_parity(xk, Parity.Even) }
+        else if c == 1 || c == -1 { env.record_parity(xk, Parity.Odd) }
+    } else if c == 0 {
+        env.record_parity(xk, Parity.Odd)
+    }
 }

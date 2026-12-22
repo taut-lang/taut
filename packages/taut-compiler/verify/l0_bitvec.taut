@@ -938,7 +938,10 @@ impl L0Verifier {
                             fi = v_inc(fi)
                         }
                     }
-                    None => {}
+                    None => match types.find_enum(base_t) {
+                        Some(ei) => { return ei.ty_id }
+                        None => {}
+                    }
                 }
             }
             // Module-qualified type path (`syntax.TypeId`) or constant (`spec.MAX_DRIVER_INT`)
@@ -1413,5 +1416,25 @@ pub pure fn expr_is_proven_int_for_lin(
                 | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
         }
         None => false
+    }
+}
+
+impl L0Verifier {
+    pub pure fn check_i64_div_overflow(inout self, a Interval, b Interval, sp syntax.Span) {
+        if !self.in_ghost { self.active_may_trap = true }
+        let sure_trap = !a.empty && a.is_point() && a.lo == VERIFY_I64_MIN && !b.empty && b.is_point() && b.lo == -1
+        if (self.strict_overflow && !self.defer_helper_ovf) || sure_trap {
+            let m = "potential 64-bit signed division/remainder overflow (`I64_MIN / -1`)"
+            self.add_diag(DiagCode.E0412, m, "guard dividend away from `I64_MIN` or divisor away from `-1`", sp)
+        }
+    }
+
+    pub pure fn check_i64_shr_overflow(inout self, b Interval, sp syntax.Span) {
+        if !self.in_ghost { self.active_may_trap = true }
+        let sure_oob = !b.empty && (b.hi < 0 || b.lo >= 64)
+        if (self.strict_overflow && !self.defer_helper_ovf) || sure_oob {
+            let m = "potential out-of-range shift amount in `>>` (" ++ b.format() ++ ")"
+            self.add_diag(DiagCode.E0412, m, "bound shift amount to `0..63` or wrap in `wrapping { ... }`", sp)
+        }
     }
 }

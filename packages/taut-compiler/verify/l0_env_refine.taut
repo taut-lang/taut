@@ -99,6 +99,7 @@ pub pure fn refine_env_from_cond(
     if refine_repr_enum_cmp(arena, cn.lhs, cn.rhs, op_tag, env) || refine_old_len_cond(arena, cn, op_tag, env) {
         return
     }
+    refine_env_parity_from_cond(arena, cn, op_tag, env)
 
     // Form 1: `ident op const_int`, unoverridden `ident.raw() op const_int`, or `a.b op const_int`
     let lhs_name_opt = match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
